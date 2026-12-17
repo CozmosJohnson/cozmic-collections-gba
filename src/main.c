@@ -59,12 +59,17 @@ const uint8_t gba_header[0xC0] = {
 
 #define KEY_RIGHT   (1 << 4)
 #define KEY_LEFT    (1 << 5)
-#define KEY_UP      (1 << 6)
-#define KEY_DOWN    (1 << 7)
 
 #define VRAM        ((volatile uint16_t *)0x06000000)
 #define SCREEN_W    240
 #define SCREEN_H    160
+
+#define HAND_COUNT  5
+#define CARD_W      26
+#define CARD_H      24
+#define CARD_GAP    4
+#define HAND_BASE_Y 128
+#define ELEVATE_PX  5
 
 static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
     return (r & 31) | ((g & 31) << 5) | ((b & 31) << 10);
@@ -78,9 +83,10 @@ static void vsync(void) {
 static void fill_rect(int x, int y, int w, int h, uint16_t color) {
     for (int py = y; py < y + h; py++) {
         if (py < 0 || py >= SCREEN_H) continue;
+        int row = py * SCREEN_W;
         for (int px = x; px < x + w; px++) {
             if (px < 0 || px >= SCREEN_W) continue;
-            VRAM[py * SCREEN_W + px] = color;
+            VRAM[row + px] = color;
         }
     }
 }
@@ -92,39 +98,85 @@ static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
     fill_rect(x + w - 1, y, 1, h, color);
 }
 
-static void draw_board_grid(uint16_t creature_col, uint16_t trap_col, uint16_t mid_col) {
-    /* 5 Creature Zones across (w=36, gap=4 -> 5*36 + 4*4 = 196px wide, centered at x=22) */
-    int start_x = 22;
-    int slot_w = 36;
-    int gap = 4;
-    int slot_h = 22;
+static int hand_card_x(int index) {
+    int total_w = HAND_COUNT * CARD_W + (HAND_COUNT - 1) * CARD_GAP;
+    int start_x = (SCREEN_W - total_w) / 2;
+    return start_x + index * (CARD_W + CARD_GAP);
+}
 
-    /* Opponent Creature Zones (top half) and Player Creature Zones (bottom half) */
-    int opp_creature_y = 26;
-    int plr_creature_y = 104;
+static void draw_board_static(
+    uint16_t bg_color,
+    uint16_t bar_color,
+    uint16_t creature_col,
+    uint16_t trap_col,
+    uint16_t mid_col
+) {
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+        VRAM[i] = bg_color;
+    }
 
-    /* 3 Trap Zones centered under/above Creature Zones */
-    int trap_start_x = 58;
-    int trap_w = 38;
-    int trap_gap = 5;
-    int trap_h = 18;
-    int opp_trap_y = 52;
-    int plr_trap_y = 82;
+    /* Top & bottom status strips */
+    fill_rect(6, 3, SCREEN_W - 12, 10, bar_color);
+    fill_rect(6, SCREEN_H - 7, SCREEN_W - 12, 4, bar_color);
 
-    /* Center divider line */
-    fill_rect(12, 76, SCREEN_W - 24, 2, mid_col);
+    /* Center battle line */
+    fill_rect(14, 68, SCREEN_W - 28, 2, mid_col);
+
+    /* 5 Creature Zones closer to center (forward) on both sides */
+    int c_start_x = 22;
+    int c_w = 36;
+    int c_gap = 4;
+    int c_h = 18;
+    int opp_creature_y = 47; /* forward toward center */
+    int plr_creature_y = 73; /* forward toward center */
+
+    /* 3 Trap Zones further back from center on both sides */
+    int t_start_x = 58;
+    int t_w = 38;
+    int t_gap = 5;
+    int t_h = 15;
+    int opp_trap_y = 24; /* back near top */
+    int plr_trap_y = 97; /* back toward hand */
 
     for (int i = 0; i < 5; i++) {
-        int x = start_x + i * (slot_w + gap);
-        draw_rect_outline(x, opp_creature_y, slot_w, slot_h, creature_col);
-        draw_rect_outline(x, plr_creature_y, slot_w, slot_h, creature_col);
+        int x = c_start_x + i * (c_w + c_gap);
+        draw_rect_outline(x, opp_creature_y, c_w, c_h, creature_col);
+        draw_rect_outline(x, plr_creature_y, c_w, c_h, creature_col);
     }
 
     for (int t = 0; t < 3; t++) {
-        int tx = trap_start_x + t * (trap_w + trap_gap);
-        draw_rect_outline(tx, opp_trap_y, trap_w, trap_h, trap_col);
-        draw_rect_outline(tx, plr_trap_y, trap_w, trap_h, trap_col);
+        int tx = t_start_x + t * (t_w + t_gap);
+        draw_rect_outline(tx, opp_trap_y, t_w, t_h, trap_col);
+        draw_rect_outline(tx, plr_trap_y, t_w, t_h, trap_col);
     }
+}
+
+static void draw_hand_card(
+    int index,
+    int lift_px,
+    int selected,
+    uint16_t card_fill,
+    uint16_t card_border,
+    uint16_t glow_outer,
+    uint16_t glow_inner
+) {
+    int x = hand_card_x(index);
+    int y = HAND_BASE_Y - lift_px;
+
+    fill_rect(x, y, CARD_W, CARD_H, card_fill);
+    draw_rect_outline(x, y, CARD_W, CARD_H, card_border);
+
+    if (selected) {
+        /* Outer + inner highlight glow around the elevated card */
+        draw_rect_outline(x - 2, y - 2, CARD_W + 4, CARD_H + 4, glow_outer);
+        draw_rect_outline(x - 1, y - 1, CARD_W + 2, CARD_H + 2, glow_inner);
+    }
+}
+
+static void erase_hand_card_area(int index, uint16_t bg_color) {
+    int x = hand_card_x(index);
+    /* Clear full vertical travel range including glow halo and elevation */
+    fill_rect(x - 2, HAND_BASE_Y - ELEVATE_PX - 2, CARD_W + 4, CARD_H + ELEVATE_PX + 4, bg_color);
 }
 
 int main(void) {
@@ -135,45 +187,85 @@ int main(void) {
     uint16_t creature_color = rgb15(10, 22, 30);
     uint16_t trap_color     = rgb15(24, 12, 26);
     uint16_t mid_color      = rgb15(14, 16, 22);
-    uint16_t cursor_color   = rgb15(31, 31, 10);
 
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        VRAM[i] = bg_color;
+    uint16_t card_fill      = rgb15(7, 10, 18);
+    uint16_t card_border    = rgb15(18, 22, 30);
+    uint16_t glow_outer     = rgb15(31, 22, 4);
+    uint16_t glow_inner     = rgb15(31, 31, 14);
+
+    draw_board_static(bg_color, bar_color, creature_color, trap_color, mid_color);
+
+    /* Start selection on the first available hand card (index 0) */
+    int selected = 0;
+    int lift[HAND_COUNT] = { ELEVATE_PX, 0, 0, 0, 0 };
+    uint16_t prev_keys = 0;
+    int repeat_timer = 0;
+
+    for (int i = 0; i < HAND_COUNT; i++) {
+        draw_hand_card(
+            i, lift[i], (i == selected),
+            card_fill, card_border, glow_outer, glow_inner
+        );
     }
-    fill_rect(6, 4, SCREEN_W - 12, 14, bar_color);
-    fill_rect(6, SCREEN_H - 18, SCREEN_W - 12, 14, bar_color);
-    draw_board_grid(creature_color, trap_color, mid_color);
-
-    int cx = 112;
-    int cy = 72;
-    int size = 16;
-
-    draw_rect_outline(cx, cy, size, size, cursor_color);
 
     while (1) {
         vsync();
 
         uint16_t keys = ~REG_KEYINPUT;
-        int nx = cx;
-        int ny = cy;
+        uint16_t pressed = keys & ~prev_keys;
+        int moved_sel = 0;
 
-        if (keys & KEY_LEFT)  nx -= 2;
-        if (keys & KEY_RIGHT) nx += 2;
-        if (keys & KEY_UP)    ny -= 2;
-        if (keys & KEY_DOWN)  ny += 2;
+        if (pressed & KEY_RIGHT) {
+            if (selected < HAND_COUNT - 1) {
+                selected++;
+                moved_sel = 1;
+            }
+            repeat_timer = 14;
+        } else if (pressed & KEY_LEFT) {
+            if (selected > 0) {
+                selected--;
+                moved_sel = 1;
+            }
+            repeat_timer = 14;
+        } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
+            if (repeat_timer > 0) {
+                repeat_timer--;
+            } else {
+                if ((keys & KEY_RIGHT) && selected < HAND_COUNT - 1) {
+                    selected++;
+                    moved_sel = 1;
+                } else if ((keys & KEY_LEFT) && selected > 0) {
+                    selected--;
+                    moved_sel = 1;
+                }
+                repeat_timer = 8;
+            }
+        } else {
+            repeat_timer = 0;
+        }
 
-        if (nx < 2) nx = 2;
-        if (ny < 20) ny = 20;
-        if (nx > SCREEN_W - size - 2) nx = SCREEN_W - size - 2;
-        if (ny > SCREEN_H - size - 20) ny = SCREEN_H - size - 20;
+        prev_keys = keys;
 
-        if (nx != cx || ny != cy) {
-            /* Repaint board zones cleanly before drawing updated cursor */
-            fill_rect(0, 18, SCREEN_W, SCREEN_H - 36, bg_color);
-            draw_board_grid(creature_color, trap_color, mid_color);
-            cx = nx;
-            cy = ny;
-            draw_rect_outline(cx, cy, size, size, cursor_color);
+        int any_anim = moved_sel;
+        for (int i = 0; i < HAND_COUNT; i++) {
+            int target = (i == selected) ? ELEVATE_PX : 0;
+            if (lift[i] != target) {
+                any_anim = 1;
+            }
+        }
+
+        if (any_anim) {
+            for (int i = 0; i < HAND_COUNT; i++) {
+                int target = (i == selected) ? ELEVATE_PX : 0;
+                if (lift[i] < target) lift[i]++;
+                else if (lift[i] > target) lift[i]--;
+
+                erase_hand_card_area(i, bg_color);
+                draw_hand_card(
+                    i, lift[i], (i == selected),
+                    card_fill, card_border, glow_outer, glow_inner
+                );
+            }
         }
     }
 }
