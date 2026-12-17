@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
+#define REG_VCOUNT   (*(volatile const uint16_t *)0x04000006)
 #define REG_KEYINPUT (*(volatile const uint16_t *)0x04000130)
 
 #define MODE_3     0x0003
@@ -33,6 +34,11 @@ static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
     return (r & 31) | ((g & 31) << 5) | ((b & 31) << 10);
 }
 
+static void wait_vblank(void) {
+    while (REG_VCOUNT < 160) {}
+    while (REG_VCOUNT >= 160) {}
+}
+
 static void fill_screen(uint16_t color) {
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
         VRAM[i] = color;
@@ -56,6 +62,8 @@ int main(void) {
     int cursor_y = 72;
 
     while (1) {
+        wait_vblank();
+
         uint16_t keys = ~REG_KEYINPUT;
 
         if (keys & KEY_LEFT)  cursor_x -= 2;
