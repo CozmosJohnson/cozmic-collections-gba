@@ -128,11 +128,38 @@ static int hand_card_x(int index) {
     return start_x + index * (CARD_W + CARD_GAP);
 }
 
+/* Returns first index matching `wanted_occupied` (1 = occupied, 0 = open), or -1 */
+static int find_slot_by_state(const uint8_t *arr, int count, int start_idx, uint8_t wanted_occupied) {
+    for (int step = 0; step < count; step++) {
+        int idx = (start_idx + step) % count;
+        if (arr[idx] == wanted_occupied) {
+            return idx;
+        }
+    }
+    return -1;
+}
+
+/* For trap navigation, prefer occupied traps if any exist; otherwise allow open traps */
+static int find_target_trap(const uint8_t trap_occ[TRAP_COUNT], int preferred_idx) {
+    int idx = find_slot_by_state(trap_occ, TRAP_COUNT, preferred_idx, 1);
+    if (idx >= 0) return idx;
+    return find_slot_by_state(trap_occ, TRAP_COUNT, preferred_idx, 0);
+}
+
+/* For creature navigation, prefer occupied creatures if any exist; otherwise allow open slots */
+static int find_target_creature(const uint8_t cre_occ[ZONE_COUNT], int preferred_idx) {
+    int idx = find_slot_by_state(cre_occ, ZONE_COUNT, preferred_idx, 1);
+    if (idx >= 0) return idx;
+    return find_slot_by_state(cre_occ, ZONE_COUNT, preferred_idx, 0);
+}
+
 static void draw_creature_zone_slot(
     int index,
     int selected,
+    uint8_t occupied,
     uint16_t bg_color,
     uint16_t creature_col,
+    uint16_t occ_fill,
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
@@ -141,14 +168,18 @@ static void draw_creature_zone_slot(
                       selected ? glow_outer : bg_color);
     draw_rect_outline(x - 1, PLR_CREATURE_Y - 1, C_W + 2, C_H + 2,
                       selected ? glow_inner : bg_color);
+    fill_rect(x + 1, PLR_CREATURE_Y + 1, C_W - 2, C_H - 2,
+              occupied ? occ_fill : bg_color);
     draw_rect_outline(x, PLR_CREATURE_Y, C_W, C_H, creature_col);
 }
 
 static void draw_trap_zone_slot(
     int index,
     int selected,
+    uint8_t occupied,
     uint16_t bg_color,
     uint16_t trap_col,
+    uint16_t occ_fill,
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
@@ -157,14 +188,20 @@ static void draw_trap_zone_slot(
                       selected ? glow_outer : bg_color);
     draw_rect_outline(tx - 1, PLR_TRAP_Y - 1, T_W + 2, T_H + 2,
                       selected ? glow_inner : bg_color);
+    fill_rect(tx + 1, PLR_TRAP_Y + 1, T_W - 2, T_H - 2,
+              occupied ? occ_fill : bg_color);
     draw_rect_outline(tx, PLR_TRAP_Y, T_W, T_H, trap_col);
 }
 
 static void draw_board_static(
+    const uint8_t cre_occ[ZONE_COUNT],
+    const uint8_t trap_occ[TRAP_COUNT],
     uint16_t bg_color,
     uint16_t bar_color,
     uint16_t creature_col,
+    uint16_t cre_occ_fill,
     uint16_t trap_col,
+    uint16_t trap_occ_fill,
     uint16_t mid_col,
     uint16_t glow_outer,
     uint16_t glow_inner
@@ -180,13 +217,17 @@ static void draw_board_static(
     for (int i = 0; i < ZONE_COUNT; i++) {
         int x = C_START_X + i * (C_W + C_GAP);
         draw_rect_outline(x, OPP_CREATURE_Y, C_W, C_H, creature_col);
-        draw_creature_zone_slot(i, 0, bg_color, creature_col, glow_outer, glow_inner);
+        draw_creature_zone_slot(
+            i, 0, cre_occ[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
+        );
     }
 
     for (int t = 0; t < TRAP_COUNT; t++) {
         int tx = T_START_X + t * (T_W + T_GAP);
         draw_rect_outline(tx, OPP_TRAP_Y, T_W, T_H, trap_col);
-        draw_trap_zone_slot(t, 0, bg_color, trap_col, glow_outer, glow_inner);
+        draw_trap_zone_slot(
+            t, 0, trap_occ[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
+        );
     }
 }
 
@@ -223,7 +264,9 @@ int main(void) {
     uint16_t bg_color       = rgb15(3, 4, 9);
     uint16_t bar_color      = rgb15(28, 18, 4);
     uint16_t creature_color = rgb15(10, 22, 30);
+    uint16_t cre_occ_fill   = rgb15(6, 14, 22);
     uint16_t trap_color     = rgb15(24, 12, 26);
+    uint16_t trap_occ_fill  = rgb15(16, 7, 19);
     uint16_t mid_color      = rgb15(14, 16, 22);
 
     uint16_t card_fill      = rgb15(7, 10, 18);
@@ -231,9 +274,14 @@ int main(void) {
     uint16_t glow_outer     = rgb15(31, 22, 4);
     uint16_t glow_inner     = rgb15(31, 31, 14);
 
+    /* Sample occupancy: Creature 0 & 2 active; Trap row has 0 active traps so Down skips to Hand */
+    uint8_t cre_occ[ZONE_COUNT] = { 1, 0, 1, 0, 0 };
+    uint8_t trap_occ[TRAP_COUNT] = { 0, 0, 0 };
+
     draw_board_static(
-        bg_color, bar_color, creature_color,
-        trap_color, mid_color, glow_outer, glow_inner
+        cre_occ, trap_occ,
+        bg_color, bar_color, creature_color, cre_occ_fill,
+        trap_color, trap_occ_fill, mid_color, glow_outer, glow_inner
     );
 
     int focus_row = FOCUS_HAND;
@@ -266,14 +314,35 @@ int main(void) {
 
         if (pressed & KEY_UP) {
             if (focus_row == FOCUS_HAND) {
-                focus_row = FOCUS_PLR_CREATURE;
+                int target_c = find_target_creature(cre_occ, zone_sel);
+                if (target_c >= 0) {
+                    zone_sel = target_c;
+                    focus_row = FOCUS_PLR_CREATURE;
+                } else {
+                    int target_t = find_target_trap(trap_occ, trap_sel);
+                    if (target_t >= 0) {
+                        trap_sel = target_t;
+                        focus_row = FOCUS_PLR_TRAP;
+                    }
+                }
             } else if (focus_row == FOCUS_PLR_TRAP) {
-                focus_row = FOCUS_PLR_CREATURE;
+                int target_c = find_target_creature(cre_occ, zone_sel);
+                if (target_c >= 0) {
+                    zone_sel = target_c;
+                    focus_row = FOCUS_PLR_CREATURE;
+                }
             }
             repeat_timer = 14;
         } else if (pressed & KEY_DOWN) {
             if (focus_row == FOCUS_PLR_CREATURE) {
-                focus_row = FOCUS_PLR_TRAP;
+                int target_t = find_slot_by_state(trap_occ, TRAP_COUNT, trap_sel, 1);
+                if (target_t >= 0) {
+                    trap_sel = target_t;
+                    focus_row = FOCUS_PLR_TRAP;
+                } else {
+                    /* No active/occupied Trap Zones: skip straight to Hand */
+                    focus_row = FOCUS_HAND;
+                }
             } else if (focus_row == FOCUS_PLR_TRAP) {
                 focus_row = FOCUS_HAND;
             }
@@ -323,7 +392,8 @@ int main(void) {
                 int now_active = (focus_row == FOCUS_PLR_CREATURE && z == zone_sel);
                 if (was_active != now_active) {
                     draw_creature_zone_slot(
-                        z, now_active, bg_color, creature_color, glow_outer, glow_inner
+                        z, now_active, cre_occ[z], bg_color, creature_color,
+                        cre_occ_fill, glow_outer, glow_inner
                     );
                 }
             }
@@ -335,7 +405,8 @@ int main(void) {
                 int now_active = (focus_row == FOCUS_PLR_TRAP && t == trap_sel);
                 if (was_active != now_active) {
                     draw_trap_zone_slot(
-                        t, now_active, bg_color, trap_color, glow_outer, glow_inner
+                        t, now_active, trap_occ[t], bg_color, trap_color,
+                        trap_occ_fill, glow_outer, glow_inner
                     );
                 }
             }
