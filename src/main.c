@@ -1,42 +1,45 @@
 #include <stdint.h>
 
-#define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
-#define REG_VCOUNT   (*(volatile const uint16_t *)0x04000006)
-#define REG_KEYINPUT (*(volatile const uint16_t *)0x04000130)
+#define REG_DISPCNT      (*(volatile uint16_t *)0x04000000)
+#define REG_VCOUNT       (*(volatile const uint16_t *)0x04000006)
+#define REG_KEYINPUT     (*(volatile const uint16_t *)0x04000130)
 
-#define MODE_3     0x0003
-#define BG2_ENABLE 0x0400
+#define REG_SOUNDCNT_X   (*(volatile uint16_t *)0x04000084)
+#define REG_SOUNDCNT_L   (*(volatile uint16_t *)0x04000080)
+#define REG_SOUNDCNT_H   (*(volatile uint16_t *)0x04000082)
+#define REG_SOUND1CNT_L  (*(volatile uint16_t *)0x04000060)
+#define REG_SOUND1CNT_H  (*(volatile uint16_t *)0x04000062)
+#define REG_SOUND1CNT_X  (*(volatile uint16_t *)0x04000064)
 
-#define KEY_A      (1 << 0)
-#define KEY_B      (1 << 1)
-#define KEY_SELECT (1 << 2)
-#define KEY_START  (1 << 3)
-#define KEY_RIGHT  (1 << 4)
-#define KEY_LEFT   (1 << 5)
-#define KEY_UP     (1 << 6)
-#define KEY_DOWN   (1 << 7)
-#define KEY_R      (1 << 8)
-#define KEY_L      (1 << 9)
+#define MODE_3           0x0003
+#define BG2_ENABLE       0x0400
 
-#define SCREEN_W 240
-#define SCREEN_H 160
-#define VRAM16   ((volatile uint16_t *)0x06000000)
-#define VRAM32   ((volatile uint32_t *)0x06000000)
+#define KEY_A            (1 << 0)
+#define KEY_B            (1 << 1)
+#define KEY_START        (1 << 3)
+#define KEY_RIGHT        (1 << 4)
+#define KEY_LEFT         (1 << 5)
+#define KEY_UP           (1 << 6)
+#define KEY_DOWN         (1 << 7)
+#define KEY_R            (1 << 8)
+#define KEY_L            (1 << 9)
 
-/* 0..2: Opponent 3 slots | 3..5: Player 3 field slots | 6..10: Player 5 hand slots */
-#define TOTAL_SLOTS 11
+#define SCREEN_W         240
+#define SCREEN_H         160
+#define VRAM16           ((volatile uint16_t *)0x06000000)
+#define VRAM32           ((volatile uint32_t *)0x06000000)
+
+#define TOTAL_SLOTS      23
+#define VIEW_BOARD       0
+#define VIEW_DETAILS     1
+#define VIEW_FULLART     2
+#define VIEW_PAUSE       3
 
 typedef struct {
-    int x;
-    int y;
-    int w;
-    int h;
-    uint16_t art_color;
-    uint16_t stat_color;
-    uint16_t accent_color;
-    uint8_t power;
-    uint8_t card_id;
-} CardSlot;
+    int x, y, w, h;
+    uint8_t occupied, face_down, cost, atk, hp;
+    uint16_t art, accent, frame;
+} Slot;
 
 __attribute__((naked, section(".init"))) void _start(void) {
     __asm volatile(
@@ -50,513 +53,216 @@ static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
     return (r & 31) | ((g & 31) << 5) | ((b & 31) << 10);
 }
 
+static void sound_init(void) {
+    REG_SOUNDCNT_X = 0x0080;
+    REG_SOUNDCNT_L = 0x1177;
+    REG_SOUNDCNT_H = 0x0002;
+}
+
+static void beep(uint16_t freq) {
+    REG_SOUND1CNT_L = 0x0000;
+    REG_SOUND1CNT_H = 0x6300;
+    REG_SOUND1CNT_X = 0x8000 | (freq & 0x07FF);
+}
+
 static void wait_vblank(void) {
     while (REG_VCOUNT >= 160) {}
     while (REG_VCOUNT < 160) {}
 }
 
-static void fill_screen(uint16_t color) {
-    uint32_t pair = (uint32_t)color | ((uint32_t)color << 16);
-    for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) {
-        VRAM32[i] = pair;
-    }
+static void clear_bg(uint16_t col) {
+    uint32_t pair = (uint32_t)col | ((uint32_t)col << 16);
+    for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
 }
 
-static void fill_rect(int x, int y, int w, int h, uint16_t color) {
+static void rect(int x, int y, int w, int h, uint16_t col) {
     for (int py = y; py < y + h; py++) {
         if (py < 0 || py >= SCREEN_H) continue;
         for (int px = x; px < x + w; px++) {
-            if (px < 0 || px >= SCREEN_W) continue;
-            VRAM16[py * SCREEN_W + px] = color;
+            if (px >= 0 && px < SCREEN_W) VRAM16[py * SCREEN_W + px] = col;
         }
     }
 }
 
-static void draw_outline(int x, int y, int w, int h, int t, uint16_t color) {
-    fill_rect(x, y, w, t, color);
-    fill_rect(x, y + h - t, w, t, color);
-    fill_rect(x, y, t, h, color);
-    fill_rect(x + w - t, y, t, h, color);
+static void box(int x, int y, int w, int h, int t, uint16_t col) {
+    rect(x, y, w, t, col);
+    rect(x, y + h - t, w, t, col);
+    rect(x, y, t, h, col);
+    rect(x + w - t, y, t, h, col);
 }
 
-static void draw_slot_card(const CardSlot *c, uint16_t frame_col) {
-    fill_rect(c->x, c->y, c->w, c->h, frame_col);
-    if (c->w > 6 && c->h > 12) {
-        int art_h = c->h - 11;
-        if (art_h < 4) art_h = 4;
-        fill_rect(c->x + 3, c->y + 3, c->w - 6, art_h, c->art_color);
-        /* Bold inner emblem block so silhouette reads even on small slots */
-        int badge_w = (c->w - 10 > 4) ? (c->w - 10) : 4;
-        int badge_h = (art_h - 8 > 4) ? (art_h - 8) : 4;
-        fill_rect(c->x + 5, c->y + 5, badge_w, badge_h, c->accent_color);
-
-        /* Blank-style bottom stat strip with power pips */
-        fill_rect(c->x + 3, c->y + c->h - 7, c->w - 6, 4, c->stat_color);
-        int max_pips = (c->w - 6) / 3;
-        if (max_pips > 6) max_pips = 6;
-        int pips = c->power;
-        if (pips > max_pips) pips = max_pips;
-        for (int p = 0; p < pips; p++) {
-            fill_rect(c->x + 4 + p * 3, c->y + c->h - 6, 2, 2, rgb15(31, 25, 6));
-        }
+static void draw_slot(const Slot *s) {
+    if (!s->occupied) {
+        rect(s->x, s->y, s->w, s->h, rgb15(6, 7, 14));
+        box(s->x, s->y, s->w, s->h, 1, rgb15(14, 16, 26));
+        return;
     }
-}
-
-static void clear_slot_halo(const CardSlot *c, uint16_t bg_col) {
-    draw_outline(c->x - 3, c->y - 3, c->w + 6, c->h + 6, 4, bg_col);
-}
-
-static void draw_slot_halos(
-    const CardSlot *slots,
-    int cursor_idx,
-    int selected_idx,
-    uint16_t cursor_col,
-    uint16_t selected_col
-) {
-    if (selected_idx >= 0 && selected_idx < TOTAL_SLOTS) {
-        const CardSlot *s = &slots[selected_idx];
-        draw_outline(s->x - 2, s->y - 2, s->w + 4, s->h + 4, 2, selected_col);
+    if (s->face_down) {
+        rect(s->x, s->y, s->w, s->h, rgb15(16, 10, 26));
+        box(s->x + 3, s->y + 3, s->w - 6, s->h - 6, 1, rgb15(26, 16, 31));
+        return;
     }
-    if (cursor_idx >= 0 && cursor_idx < TOTAL_SLOTS) {
-        const CardSlot *cur = &slots[cursor_idx];
-        draw_outline(cur->x - 3, cur->y - 3, cur->w + 6, cur->h + 6, 2, cursor_col);
-    }
+    rect(s->x, s->y, s->w, s->h, s->frame);
+    int ah = (s->h - 10 > 4) ? (s->h - 10) : 4;
+    rect(s->x + 2, s->y + 2, s->w - 4, ah, s->art);
+    if (s->w > 8 && ah > 6) rect(s->x + 4, s->y + 4, s->w - 8, ah - 4, s->accent);
+    rect(s->x + 2, s->y + s->h - 6, s->w - 4, 4, rgb15(14, 12, 24));
 }
 
-/* Viewing Window on the right panel (x=176..232, y=10..100) */
-static void draw_viewing_window(
-    const CardSlot *slots,
-    int cursor_idx,
-    int selected_idx,
-    int view_mode,
-    uint16_t panel_bg,
-    uint16_t border_col
-) {
-    int vx = 176;
-    int vy = 10;
-    int vw = 56;
-    int vh = 90;
+static void draw_left_window(const Slot *s) {
+    rect(4, 6, 50, 112, rgb15(5, 6, 13));
+    box(4, 6, 50, 112, 2, rgb15(10, 22, 31));
 
-    fill_rect(vx, vy, vw, vh, panel_bg);
-    draw_outline(vx, vy, vw, vh, 2, border_col);
+    if (!s->occupied || s->face_down) {
+        rect(11, 12, 36, 48, rgb15(14, 10, 24));
+        return;
+    }
+    rect(11, 12, 36, 48, s->frame);
+    rect(14, 15, 30, 30, s->art);
+    rect(18, 19, 22, 22, s->accent);
+    rect(14, 47, 30, 10, rgb15(16, 14, 26));
 
-    const CardSlot *focus = &slots[cursor_idx];
-
-    /* Top mode header bar inside viewing window */
-    uint16_t mode_bar = (view_mode == 0) ? rgb15(8, 22, 31) :
-                        (view_mode == 1) ? rgb15(24, 12, 31) : rgb15(28, 16, 4);
-    fill_rect(vx + 3, vy + 3, vw - 6, 7, mode_bar);
-
-    /* Large preview art box inside viewing window */
-    int px = vx + 6;
-    int py = vy + 13;
-    int pw = vw - 12;
-    int ph = 38;
-    fill_rect(px, py, pw, ph, rgb15(24, 25, 30));
-    fill_rect(px + 3, py + 3, pw - 6, ph - 6, focus->art_color);
-    fill_rect(px + 9, py + 8, pw - 18, ph - 16, focus->accent_color);
-
-    /* Stat & power readout area */
-    int sy = vy + 55;
-    fill_rect(vx + 6, sy, vw - 12, 12, focus->stat_color);
-
-    /* Power bars (up to 6 blocks) */
-    int pwr = focus->power;
-    if (pwr > 6) pwr = 6;
     for (int i = 0; i < 6; i++) {
-        uint16_t pip = (i < pwr) ? rgb15(31, 25, 6) : rgb15(8, 8, 14);
-        fill_rect(vx + 6 + i * 7, sy + 16, 5, 6, pip);
+        uint16_t c = (i < s->cost) ? rgb15(8, 22, 31) : rgb15(8, 9, 15);
+        rect(10 + i * 6, 65, 4, 5, c);
     }
-
-    /* Slot & selection indicator strip at bottom of viewing window */
-    uint16_t row_tag = (cursor_idx < 3) ? rgb15(26, 8, 14) :
-                       (cursor_idx < 6) ? rgb15(8, 24, 28) : rgb15(22, 12, 30);
-    fill_rect(vx + 6, vy + vh - 12, vw - 12, 7, row_tag);
-    if (selected_idx >= 0 && selected_idx < TOTAL_SLOTS) {
-        fill_rect(vx + vw - 11, vy + 4, 5, 5, rgb15(8, 31, 18));
-    }
+    rect(10, 74, s->atk * 5 > 38 ? 38 : s->atk * 5, 6, rgb15(31, 14, 4));
+    rect(10, 83, s->hp * 5 > 38 ? 38 : s->hp * 5, 6, rgb15(10, 30, 14));
+    rect(10, 95, 38, 5, rgb15(31, 8, 10));
+    rect(10, 102, 38, 5, rgb15(6, 20, 31));
 }
 
-/* Full-screen Card Zoom overlay when L is toggled on */
-static void draw_card_zoom_overlay(
-    const CardSlot *card,
-    int slot_idx,
-    int view_mode,
-    uint16_t backdrop_col,
-    uint16_t frame_col
-) {
-    fill_screen(backdrop_col);
-    draw_outline(4, 4, SCREEN_W - 8, SCREEN_H - 8, 2, frame_col);
+static void draw_board(const Slot *slots, int cursor, int sel) {
+    clear_bg(rgb15(3, 3, 9));
+    box(2, 2, SCREEN_W - 4, SCREEN_H - 4, 2, rgb15(10, 22, 31));
+    rect(58, 60, 178, 2, rgb15(16, 10, 28));
+    rect(58, 121, 178, 2, rgb15(12, 16, 28));
 
-    /* Left side: Large zoomed card frame (92x136) */
-    int cx = 16;
-    int cy = 12;
-    int cw = 92;
-    int ch = 136;
+    for (int i = 0; i < TOTAL_SLOTS; i++) draw_slot(&slots[i]);
+    draw_left_window(&slots[cursor]);
 
-    fill_rect(cx, cy, cw, ch, frame_col);
-    /* Art window */
-    fill_rect(cx + 6, cy + 6, cw - 12, 86, card->art_color);
-    fill_rect(cx + 18, cy + 16, cw - 36, 66, card->accent_color);
-    fill_rect(cx + 30, cy + 28, cw - 60, 42, card->stat_color);
-
-    /* Blank bottom stat zone with crisp power gauge */
-    fill_rect(cx + 6, cy + 96, cw - 12, 34, card->stat_color);
-    int pwr = card->power;
-    if (pwr > 6) pwr = 6;
-    for (int i = 0; i < 6; i++) {
-        uint16_t bar_c = (i < pwr) ? rgb15(31, 24, 6) : rgb15(6, 6, 12);
-        fill_rect(cx + 12 + i * 11, cy + 106, 8, 14, bar_c);
-    }
-
-    /* Right side: Zoom inspector & controls legend bars */
-    int ix = 118;
-    int iy = 12;
-    int iw = 106;
-    int ih = 136;
-
-    fill_rect(ix, iy, iw, ih, rgb15(6, 7, 15));
-    draw_outline(ix, iy, iw, ih, 2, rgb15(14, 24, 31));
-
-    /* Card ID / slot color blocks */
-    fill_rect(ix + 8, iy + 10, iw - 16, 14, card->art_color);
-    fill_rect(ix + 8, iy + 30, iw - 16, 10, card->accent_color);
-
-    /* Row badge: Top (Opp), Mid (Field), Bot (Hand) */
-    uint16_t zone_c = (slot_idx < 3) ? rgb15(28, 9, 14) :
-                      (slot_idx < 6) ? rgb15(8, 25, 30) : rgb15(24, 12, 31);
-    fill_rect(ix + 8, iy + 48, iw - 16, 12, zone_c);
-
-    /* Visual power pips */
-    for (int p = 0; p < 6; p++) {
-        uint16_t pc = (p < pwr) ? rgb15(12, 31, 16) : rgb15(10, 10, 18);
-        fill_rect(ix + 8 + p * 15, iy + 68, 11, 11, pc);
-    }
-
-    /* Mode / L-B hint bars */
-    uint16_t hint_c = (view_mode == 0) ? rgb15(10, 22, 31) :
-                      (view_mode == 1) ? rgb15(22, 10, 30) : rgb15(30, 18, 6);
-    fill_rect(ix + 8, iy + 90, iw - 16, 8, hint_c);
-    fill_rect(ix + 8, iy + 104, iw - 16, 8, rgb15(20, 22, 28));
-    fill_rect(ix + 8, iy + 118, iw - 16, 8, rgb15(31, 22, 8));
+    if (sel >= 0) box(slots[sel].x - 1, slots[sel].y - 1, slots[sel].w + 2, slots[sel].h + 2, 1, rgb15(8, 31, 16));
+    box(slots[cursor].x - 2, slots[cursor].y - 2, slots[cursor].w + 4, slots[cursor].h + 4, 2, rgb15(31, 26, 6));
 }
 
-static void draw_arena_structure(uint16_t arena_col, uint16_t divider_col) {
-    draw_outline(4, 4, SCREEN_W - 8, SCREEN_H - 8, 2, arena_col);
-    fill_rect(10, 52, 160, 2, divider_col);
-    fill_rect(10, 104, SCREEN_W - 20, 2, divider_col);
+static void get_bounds(int c, int *lo, int *hi) {
+    if (c <= 2)       { *lo = 0;  *hi = 2; }
+    else if (c <= 7)  { *lo = 3;  *hi = 7; }
+    else if (c <= 12) { *lo = 8;  *hi = 12; }
+    else if (c <= 15) { *lo = 13; *hi = 15; }
+    else              { *lo = 16; *hi = 22; }
 }
 
-static void draw_board_base(
-    const CardSlot *slots,
-    int cursor_idx,
-    int selected_idx,
-    int view_mode,
-    uint16_t bg_col,
-    uint16_t arena_col,
-    uint16_t divider_col,
-    uint16_t frame_col,
-    uint16_t cursor_col,
-    uint16_t selected_col
-) {
-    fill_screen(bg_col);
-    draw_arena_structure(arena_col, divider_col);
-
-    for (int i = 0; i < TOTAL_SLOTS; i++) {
-        draw_slot_card(&slots[i], frame_col);
-    }
-
-    draw_viewing_window(slots, cursor_idx, selected_idx, view_mode, rgb15(5, 6, 14), arena_col);
-    draw_slot_halos(slots, cursor_idx, selected_idx, cursor_col, selected_col);
+static int go_up(int c) {
+    if (c <= 2) return c;
+    if (c <= 7) return (c - 3) * 3 / 5;
+    if (c <= 12) return c - 5;
+    if (c <= 15) return 8 + ((c - 13) * 5) / 3;
+    int col = (c - 16) * 3 / 7;
+    return 13 + (col > 2 ? 2 : col);
 }
 
-static int clamp_row_up(int cursor) {
-    if (cursor >= 6) {
-        /* Hand (6..10) -> Player Field (3..5) */
-        int idx = 3 + ((cursor - 6) * 3) / 5;
-        if (idx > 5) idx = 5;
-        return idx;
+static int go_down(int c) {
+    if (c <= 2) return 3 + (c * 5) / 3;
+    if (c <= 7) return c + 5;
+    if (c <= 12) {
+        int col = (c - 8) * 3 / 5;
+        return 13 + (col > 2 ? 2 : col);
     }
-    if (cursor >= 3) {
-        /* Player Field (3..5) -> Opponent Field (0..2) */
-        return cursor - 3;
+    if (c <= 15) {
+        int col = (c - 13) * 7 / 3;
+        return 16 + (col > 6 ? 6 : col);
     }
-    return cursor;
-}
-
-static int clamp_row_down(int cursor) {
-    if (cursor < 3) {
-        /* Opponent Field (0..2) -> Player Field (3..5) */
-        return cursor + 3;
-    }
-    if (cursor < 6) {
-        /* Player Field (3..5) -> Hand (6..10) */
-        int idx = 6 + ((cursor - 3) * 5) / 3;
-        if (idx > 10) idx = 10;
-        return idx;
-    }
-    return cursor;
-}
-
-static int step_row_left(int cursor) {
-    if (cursor < 3) {
-        return (cursor > 0) ? (cursor - 1) : 0;
-    }
-    if (cursor < 6) {
-        return (cursor > 3) ? (cursor - 1) : 3;
-    }
-    return (cursor > 6) ? (cursor - 1) : 6;
-}
-
-static int step_row_right(int cursor) {
-    if (cursor < 3) {
-        return (cursor < 2) ? (cursor + 1) : 2;
-    }
-    if (cursor < 6) {
-        return (cursor < 5) ? (cursor + 1) : 5;
-    }
-    return (cursor < 10) ? (cursor + 1) : 10;
+    return c;
 }
 
 int main(void) {
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
+    sound_init();
 
-    CardSlot slots[TOTAL_SLOTS] = {
-        /* 0..2: Opponent 3 slots */
-        { 18, 10, 26, 36, rgb15(14, 6, 22), rgb15(18, 10, 26), rgb15(31, 10, 16), 3, 1 },
-        { 56, 10, 26, 36, rgb15(18, 8, 14), rgb15(18, 10, 26), rgb15(31, 18, 6),  4, 2 },
-        { 94, 10, 26, 36, rgb15(8, 12, 24), rgb15(18, 10, 26), rgb15(10, 26, 31), 2, 3 },
+    const uint16_t fr = rgb15(24, 25, 30);
+    Slot slots[TOTAL_SLOTS];
 
-        /* 3..5: Player 3 field slots */
-        { 18, 59, 28, 39, rgb15(6, 20, 31), rgb15(14, 10, 26), rgb15(12, 30, 22), 4, 4 },
-        { 58, 59, 28, 39, rgb15(30, 14, 4), rgb15(14, 10, 26), rgb15(31, 24, 8),  5, 5 },
-        { 98, 59, 28, 39, rgb15(14, 8, 28), rgb15(14, 10, 26), rgb15(24, 12, 31), 3, 6 },
+    for (int i = 0; i < 3; i++)  slots[i]      = (Slot){ 90 + i * 32, 6,   26, 20, i == 1, 1, 2, 0, 0, rgb15(18, 8, 28), rgb15(28, 12, 31), fr };
+    for (int i = 0; i < 5; i++)  slots[3 + i]  = (Slot){ 60 + i * 29, 30,  25, 26, i >= 1 && i <= 3, 0, 2 + i, 3, 4, rgb15(16, 6, 20), rgb15(31, 10, 14), fr };
+    for (int i = 0; i < 5; i++)  slots[8 + i]  = (Slot){ 60 + i * 29, 66,  25, 26, i == 1 || i == 3, 0, 1 + i, 4, 3, rgb15(6, 18, 30), rgb15(10, 30, 22), fr };
+    for (int i = 0; i < 3; i++)  slots[13 + i] = (Slot){ 90 + i * 32, 96,  26, 20, i == 0, 1, 2, 0, 0, rgb15(20, 8, 28), rgb15(28, 16, 31), fr };
+    for (int i = 0; i < 7; i++)  slots[16 + i] = (Slot){ 10 + i * 31, 126, 27, 29, 1, 0, 1 + (i % 5), 2 + (i % 4), 2 + ((i + 1) % 4), rgb15(8 + i * 3, 14 + (i % 3) * 6, 28 - (i % 4) * 4), rgb15(26, 24, 30), fr };
 
-        /* 6..10: Player 5 hand slots */
-        { 12, 111, 32, 41, rgb15(8, 24, 31), rgb15(18, 12, 28), rgb15(20, 30, 14), 2, 7 },
-        { 56, 111, 32, 41, rgb15(31, 16, 6), rgb15(18, 12, 28), rgb15(31, 26, 10), 5, 8 },
-        { 100, 111, 32, 41, rgb15(18, 7, 29), rgb15(18, 12, 28), rgb15(10, 24, 31), 6, 9 },
-        { 144, 111, 32, 41, rgb15(7, 26, 15), rgb15(18, 12, 28), rgb15(31, 18, 8),  3, 10 },
-        { 188, 111, 32, 41, rgb15(31, 22, 8), rgb15(18, 12, 28), rgb15(22, 10, 31), 4, 11 }
-    };
-
-    int cursor = 7;
-    int prev_cursor = 7;
-    int selected = -1;
-    int prev_selected = -1;
-    int zoomed = 0;
-    int view_mode = 0;
-    uint16_t prev_keys = 0;
-
-    int board_dirty = 1;
-    int accent_dirty = 0;
-    int cursor_dirty = 0;
-    int view_dirty = 0;
+    int cursor = 19, sel = -1, mode = VIEW_BOARD, saved_c = 19, saved_s = -1;
+    uint16_t prev = 0;
+    int dirty = 1;
 
     while (1) {
         wait_vblank();
-
         uint16_t keys = ~REG_KEYINPUT;
-        uint16_t pressed = keys & ~prev_keys;
-        prev_keys = keys;
+        uint16_t hit = keys & ~prev;
+        prev = keys;
 
-        uint16_t bg_col = rgb15(3, 3, 9);
-        uint16_t arena_col = (view_mode == 0) ? rgb15(8, 22, 31) :
-                             (view_mode == 1) ? rgb15(24, 12, 31) : rgb15(31, 16, 4);
-        uint16_t divider_col = (view_mode == 0) ? rgb15(16, 8, 26) :
-                               (view_mode == 1) ? rgb15(8, 26, 28) : rgb15(22, 10, 30);
-        uint16_t frame_col = rgb15(24, 25, 30);
-        uint16_t cursor_col = rgb15(31, 26, 6);
-        uint16_t selected_col = rgb15(8, 31, 18);
+        if (mode == VIEW_BOARD) {
+            int lo, hi, next = cursor;
+            get_bounds(cursor, &lo, &hi);
+            if ((hit & KEY_LEFT) && cursor > lo) next = cursor - 1;
+            else if ((hit & KEY_RIGHT) && cursor < hi) next = cursor + 1;
+            else if (hit & KEY_UP) next = go_up(cursor);
+            else if (hit & KEY_DOWN) next = go_down(cursor);
 
-        if (pressed & KEY_L) {
-            zoomed = !zoomed;
-            board_dirty = 1;
-        }
-
-        if (pressed & KEY_R) {
-            view_mode = (view_mode + 1) % 3;
-            arena_col = (view_mode == 0) ? rgb15(8, 22, 31) :
-                        (view_mode == 1) ? rgb15(24, 12, 31) : rgb15(31, 16, 4);
-            divider_col = (view_mode == 0) ? rgb15(16, 8, 26) :
-                          (view_mode == 1) ? rgb15(8, 26, 28) : rgb15(22, 10, 30);
-            if (zoomed) {
-                board_dirty = 1;
-            } else {
-                accent_dirty = 1;
-                view_dirty = 1;
-            }
-        }
-
-        if (pressed & KEY_START) {
-            for (int i = 0; i < TOTAL_SLOTS; i++) {
-                slots[i].power = (uint8_t)((i % 5) + 2);
-            }
-            selected = -1;
-            zoomed = 0;
-            board_dirty = 1;
-        }
-
-        if (pressed & KEY_SELECT) {
-            /* Cycle art/accent swatches on the focused slot for contrast testing */
-            CardSlot *cur = &slots[cursor];
-            uint16_t tmp_art = cur->art_color;
-            cur->art_color = cur->accent_color;
-            cur->accent_color = tmp_art;
-            if (zoomed) {
-                board_dirty = 1;
-            } else {
-                draw_slot_card(cur, frame_col);
-                cursor_dirty = 1;
-                view_dirty = 1;
-            }
-        }
-
-        if (pressed & KEY_LEFT) {
-            int next = step_row_left(cursor);
             if (next != cursor) {
                 cursor = next;
-                if (zoomed) board_dirty = 1;
-                else {
-                    cursor_dirty = 1;
-                    view_dirty = 1;
+                beep(1550);
+                dirty = 1;
+            }
+            if (hit & KEY_A) {
+                if (sel == -1 && slots[cursor].occupied) { sel = cursor; beep(1820); dirty = 1; }
+                else if (sel == cursor) { sel = -1; beep(1250); dirty = 1; }
+                else if (sel != -1) {
+                    Slot tmp = slots[sel];
+                    slots[sel].occupied = slots[cursor].occupied; slots[sel].face_down = slots[cursor].face_down;
+                    slots[sel].cost = slots[cursor].cost; slots[sel].atk = slots[cursor].atk; slots[sel].hp = slots[cursor].hp;
+                    slots[sel].art = slots[cursor].art; slots[sel].accent = slots[cursor].accent; slots[sel].frame = slots[cursor].frame;
+                    slots[cursor].occupied = tmp.occupied; slots[cursor].face_down = tmp.face_down;
+                    slots[cursor].cost = tmp.cost; slots[cursor].atk = tmp.atk; slots[cursor].hp = tmp.hp;
+                    slots[cursor].art = tmp.art; slots[cursor].accent = tmp.accent; slots[cursor].frame = tmp.frame;
+                    sel = -1; beep(1820); dirty = 1;
                 }
+            } else if ((hit & KEY_B) && sel != -1) {
+                sel = -1; beep(1250); dirty = 1;
+            } else if (hit & KEY_L) {
+                saved_c = cursor; saved_s = sel; mode = VIEW_DETAILS; beep(1750); dirty = 1;
+            } else if (hit & KEY_R) {
+                saved_c = cursor; saved_s = sel; mode = VIEW_FULLART; beep(1750); dirty = 1;
+            } else if (hit & KEY_START) {
+                saved_c = cursor; saved_s = sel; mode = VIEW_PAUSE; beep(1600); dirty = 1;
             }
-        }
-
-        if (pressed & KEY_RIGHT) {
-            int next = step_row_right(cursor);
-            if (next != cursor) {
-                cursor = next;
-                if (zoomed) board_dirty = 1;
-                else {
-                    cursor_dirty = 1;
-                    view_dirty = 1;
-                }
-            }
-        }
-
-        if (pressed & KEY_UP) {
-            int next = clamp_row_up(cursor);
-            if (next != cursor) {
-                cursor = next;
-                if (zoomed) board_dirty = 1;
-                else {
-                    cursor_dirty = 1;
-                    view_dirty = 1;
-                }
-            }
-        }
-
-        if (pressed & KEY_DOWN) {
-            int next = clamp_row_down(cursor);
-            if (next != cursor) {
-                cursor = next;
-                if (zoomed) board_dirty = 1;
-                else {
-                    cursor_dirty = 1;
-                    view_dirty = 1;
-                }
-            }
-        }
-
-        if (pressed & KEY_A) {
-            if (selected == -1) {
-                selected = cursor;
-            } else if (selected == cursor) {
-                if (slots[cursor].power < 6) {
-                    slots[cursor].power++;
-                }
-            } else {
-                uint16_t a_art = slots[selected].art_color;
-                uint16_t a_stat = slots[selected].stat_color;
-                uint16_t a_acc = slots[selected].accent_color;
-                uint8_t a_pwr = slots[selected].power;
-                uint8_t a_id = slots[selected].card_id;
-
-                slots[selected].art_color = slots[cursor].art_color;
-                slots[selected].stat_color = slots[cursor].stat_color;
-                slots[selected].accent_color = slots[cursor].accent_color;
-                slots[selected].power = slots[cursor].power;
-                slots[selected].card_id = slots[cursor].card_id;
-
-                slots[cursor].art_color = a_art;
-                slots[cursor].stat_color = a_stat;
-                slots[cursor].accent_color = a_acc;
-                slots[cursor].power = a_pwr;
-                slots[cursor].card_id = a_id;
-
-                selected = -1;
-            }
-
-            if (zoomed) {
-                board_dirty = 1;
-            } else {
-                for (int i = 0; i < TOTAL_SLOTS; i++) {
-                    draw_slot_card(&slots[i], frame_col);
-                }
-                cursor_dirty = 1;
-                view_dirty = 1;
-            }
-        }
-
-        if (pressed & KEY_B) {
-            if (zoomed) {
-                zoomed = 0;
-                board_dirty = 1;
-            } else if (selected != -1) {
-                selected = -1;
-                cursor_dirty = 1;
-                view_dirty = 1;
-            }
-        }
-
-        if (board_dirty) {
-            if (zoomed) {
-                draw_card_zoom_overlay(&slots[cursor], cursor, view_mode, bg_col, frame_col);
-            } else {
-                draw_board_base(
-                    slots,
-                    cursor,
-                    selected,
-                    view_mode,
-                    bg_col,
-                    arena_col,
-                    divider_col,
-                    frame_col,
-                    cursor_col,
-                    selected_col
-                );
-            }
-            prev_cursor = cursor;
-            prev_selected = selected;
-            board_dirty = 0;
-            accent_dirty = 0;
-            cursor_dirty = 0;
-            view_dirty = 0;
         } else {
-            if (accent_dirty) {
-                draw_arena_structure(arena_col, divider_col);
-                accent_dirty = 0;
+            uint16_t mask = (mode == VIEW_DETAILS) ? (KEY_B | KEY_L) : (mode == VIEW_FULLART) ? (KEY_B | KEY_R) : (KEY_B | KEY_START);
+            if (hit & mask) {
+                cursor = saved_c; sel = saved_s; mode = VIEW_BOARD; beep(1250); dirty = 1;
             }
-            if (cursor_dirty) {
-                if (prev_cursor >= 0 && prev_cursor < TOTAL_SLOTS) {
-                    clear_slot_halo(&slots[prev_cursor], bg_col);
-                    draw_slot_card(&slots[prev_cursor], frame_col);
-                }
-                if (prev_selected >= 0 && prev_selected < TOTAL_SLOTS) {
-                    clear_slot_halo(&slots[prev_selected], bg_col);
-                    draw_slot_card(&slots[prev_selected], frame_col);
-                }
-                draw_slot_halos(slots, cursor, selected, cursor_col, selected_col);
-                prev_cursor = cursor;
-                prev_selected = selected;
-                cursor_dirty = 0;
+        }
+
+        if (dirty) {
+            if (mode == VIEW_BOARD) draw_board(slots, cursor, sel);
+            else if (mode == VIEW_DETAILS) {
+                clear_bg(rgb15(3, 3, 9));
+                box(4, 4, 232, 152, 2, rgb15(10, 22, 31));
+                rect(16, 20, 72, 96, slots[cursor].art);
+                rect(100, 20, 120, 20, rgb15(28, 14, 6));
+                rect(100, 48, 120, 20, rgb15(8, 26, 14));
+                rect(100, 76, 120, 40, rgb15(12, 14, 26));
+            } else if (mode == VIEW_FULLART) {
+                clear_bg(rgb15(2, 2, 7));
+                rect(69, 12, 102, 136, slots[cursor].frame);
+                rect(75, 18, 90, 124, slots[cursor].art);
+                rect(89, 34, 62, 92, slots[cursor].accent);
+            } else {
+                box(64, 38, 112, 84, 2, rgb15(31, 24, 6));
+                rect(66, 40, 108, 80, rgb15(6, 7, 16));
+                rect(78, 54, 84, 14, rgb15(10, 24, 31));
+                rect(78, 76, 84, 14, rgb15(16, 10, 26));
+                rect(78, 98, 84, 14, rgb15(26, 10, 12));
             }
-            if (view_dirty) {
-                draw_viewing_window(slots, cursor, selected, view_mode, rgb15(5, 6, 14), arena_col);
-                view_dirty = 0;
-            }
+            dirty = 0;
         }
     }
 }
