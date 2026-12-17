@@ -1,31 +1,12 @@
 #include <stdint.h>
 #include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
+#include <stddef.h>
 
 /* =========================================================================
  *  COZMIC COLLECTIONS — GBA SKELETON ENGINE (src/main.c)
- *  Resolution: 240x160 (Mode 3 16-bit bitmap, clean & warning-free)
+ *  Freestanding GBA C (no hosted <string.h> or <stdio.h> required)
+ *  Resolution: 240x160 (Mode 3 16-bit bitmap)
  *  Target: mGBA / devkitARM (arm-none-eabi-gcc)
- *
- *  Features:
- *   - Main Menu (START DUEL / RECORD BOOK / BOOSTERS)
- *   - 4 AI Opponents: Morty (Easy), Obi-won (Medium), Batman (Hard), Yami Yugi (Nightmare)
- *   - Wide Hearthstone-style Playmat (no left sidebar): 5 Creature & 3 Trap zones/side
- *   - Middle-guided D-pad cursor movement + auto hand-cursor reset on new turn
- *   - True 50/50 D20 initiative roll with tie tracking & auto re-roll
- *   - Pause Menu (START): RESUME / SURRENDER (with YES/NO confirm) / QUIT TO MENU
- *   - 10-card universal booster pack, max 3-pack batch with bulk discount
- *   - 9-Page Shareable Record Book backed by GBA SRAM (0x0E000000) with uint32_t counters:
- *       1: Rivals Ledger (Morty, Obi-won, Batman, Yami Yugi)
- *       2: D20 Initiative & Ties (1-20 histogram, Nat 20s, Nat 1s, ties, streak)
- *       3: Lifetime Totals, Packs & Timers (Playtime, Fastest Win, Longest Match)
- *       4: The Shiny Atom Shrine (packs/cards/time to pull it)
- *       5: Most Played Monster (Creature)
- *       6: Most Played Spell
- *       7: Most Played Gear
- *       8: Most Played Trap
- *       9: Prismatic / Chase Counter (dry streak + total chase pulls)
  * ========================================================================= */
 
 /* ---- GBA Hardware Registers ---- */
@@ -85,13 +66,86 @@
 #define MAX_BATCH_PACKS    3
 #define PACK_COST_SINGLE   100u
 #define PACK_COST_DOUBLE   190u
-#define PACK_COST_TRIPLE   255u   /* Bulk discount for max 3-pack bundle */
+#define PACK_COST_TRIPLE   255u
 #define NUM_RECORD_PAGES   9
 #define NUM_SAMPLE_CARDS   12
-#define SHINY_ATOM_ID      11     /* Single rarest card ID */
+#define SHINY_ATOM_ID      11
 
-#define SRAM_MAGIC         0x434F5A4Du /* "COZM" */
+#define SRAM_MAGIC         0x434F5A4Du
 #define SRAM_VERSION       1u
+
+/* ---- Freestanding Memory & String Helpers ---- */
+static void *gba_memset(void *dst, int val, size_t len) {
+    uint8_t *p = (uint8_t *)dst;
+    for (size_t i = 0; i < len; i++) p[i] = (uint8_t)val;
+    return dst;
+}
+
+static void gba_str_copy(char *dst, size_t n, const char *src) {
+    if (n == 0) return;
+    size_t i = 0;
+    while (i + 1 < n && src[i] != '\0') {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void gba_str_cat(char *dst, size_t n, const char *src) {
+    if (n == 0) return;
+    size_t dlen = 0;
+    while (dlen < n && dst[dlen] != '\0') dlen++;
+    size_t i = 0;
+    while (dlen + i + 1 < n && src[i] != '\0') {
+        dst[dlen + i] = src[i];
+        i++;
+    }
+    dst[dlen + i] = '\0';
+}
+
+static void gba_u32_to_str(char *buf, size_t n, uint32_t v) {
+    if (n == 0) return;
+    char tmp[16];
+    int idx = 0;
+    if (v == 0u) {
+        tmp[idx++] = '0';
+    } else {
+        while (v > 0u && idx < 15) {
+            tmp[idx++] = (char)('0' + (v % 10u));
+            v /= 10u;
+        }
+    }
+    size_t out = 0;
+    while (idx > 0 && out + 1 < n) {
+        buf[out++] = tmp[--idx];
+    }
+    buf[out] = '\0';
+}
+
+static void gba_s32_to_str(char *buf, size_t n, int v) {
+    if (n == 0) return;
+    if (v < 0) {
+        if (n > 1) {
+            buf[0] = '-';
+            gba_u32_to_str(buf + 1, n - 1, (uint32_t)(-v));
+        } else {
+            buf[0] = '\0';
+        }
+    } else {
+        gba_u32_to_str(buf, n, (uint32_t)v);
+    }
+}
+
+static void gba_pad2(char *buf, size_t n, uint32_t v) {
+    if (n < 3) {
+        if (n > 0) buf[0] = '\0';
+        return;
+    }
+    v %= 100u;
+    buf[0] = (char)('0' + (v / 10u));
+    buf[1] = (char)('0' + (v % 10u));
+    buf[2] = '\0';
+}
 
 /* ---- Card Definitions ---- */
 typedef enum {
@@ -116,7 +170,7 @@ typedef struct {
     uint8_t     cost;
     uint8_t     atk;
     uint8_t     hp;
-    uint16_t    art_col;   /* Placeholder color until 48x64 sprite swap */
+    uint16_t    art_col;
 } CardDef;
 
 static const CardDef CARD_DB[NUM_SAMPLE_CARDS] = {
@@ -143,18 +197,17 @@ typedef struct {
 } OpponentInfo;
 
 static const OpponentInfo OPPONENTS[NUM_OPPONENTS] = {
-    { "MORTY",     "EASY",      35u,  COL_GREEN_VIB  }, /* ~0.35 pack per duel */
+    { "MORTY",     "EASY",      35u,  COL_GREEN_VIB  },
     { "OBI-WON",   "MEDIUM",    65u,  COL_ELEC_BLUE  },
     { "BATMAN",    "HARD",      110u, COL_ORANGE_BRT },
     { "YAMI YUGI", "NIGHTMARE", 180u, COL_PURPLE_90S }
 };
 
-/* ---- Persistent SRAM Save Structure (uint32_t headroom everywhere) ---- */
+/* ---- Persistent SRAM Save Structure ---- */
 typedef struct {
     uint32_t magic;
     uint32_t version;
 
-    /* Economy & Lifetime Collection */
     uint32_t gold;
     uint32_t boosters_opened;
     uint32_t cards_collected_ever;
@@ -162,20 +215,17 @@ typedef struct {
     uint32_t chase_dry_packs;
     uint32_t chase_dry_cards;
 
-    /* Shiny Atom Shrine (Page 4) */
-    uint32_t shiny_atom_pulled;      /* 0 = unclaimed, 1 = pulled */
-    uint32_t shiny_atom_packs;       /* Packs opened when pulled */
-    uint32_t shiny_atom_cards;       /* Cards opened when pulled */
-    uint32_t shiny_atom_time_sec;    /* Playtime seconds when pulled */
+    uint32_t shiny_atom_pulled;
+    uint32_t shiny_atom_packs;
+    uint32_t shiny_atom_cards;
+    uint32_t shiny_atom_time_sec;
 
-    /* Timers (Page 3) */
     uint32_t total_playtime_sec;
-    uint32_t fastest_win_sec;        /* 0 = none yet */
+    uint32_t fastest_win_sec;
     uint32_t fastest_win_turns;
     uint32_t longest_match_sec;
     uint32_t longest_match_turns;
 
-    /* Per-Opponent Records (Page 1) */
     uint32_t opp_wins[NUM_OPPONENTS];
     uint32_t opp_losses[NUM_OPPONENTS];
     uint32_t opp_best_streak[NUM_OPPONENTS];
@@ -184,26 +234,23 @@ typedef struct {
     uint32_t global_best_streak;
     uint32_t total_gold_earned;
 
-    /* Combat Totals (Page 3) */
     uint32_t total_damage_dealt;
     uint32_t biggest_single_hit;
     uint32_t creatures_summoned;
     uint32_t traps_set;
 
-    /* D20 Initiative & Ties (Page 2) */
     uint32_t player_d20_counts[20];
     uint32_t enemy_d20_counts[20];
     uint32_t d20_ties;
     uint32_t cur_tie_streak;
     uint32_t best_tie_streak;
 
-    /* Per-Card Play Counts for Dynamic Pages 5-8 */
     uint32_t card_plays[NUM_SAMPLE_CARDS];
 } SaveData;
 
 static SaveData g_save;
 
-/* ---- RNG (Deterministic xorshift32, never tied to animation frames) ---- */
+/* ---- RNG ---- */
 static uint32_t g_rng_state = 0xC0231C55u;
 
 static uint32_t rng_next(void) {
@@ -236,7 +283,7 @@ static void poll_input(void) {
     g_keys_down = (uint16_t)(g_keys_curr & ~g_keys_prev);
 }
 
-/* ---- Minimal Drawing Primitives ---- */
+/* ---- Drawing Primitives ---- */
 static inline void put_px(int x, int y, uint16_t col) {
     if ((unsigned)x < SCREEN_W && (unsigned)y < SCREEN_H) {
         VRAM_M3[y * SCREEN_W + x] = col;
@@ -271,19 +318,16 @@ static void clear_screen(uint16_t col) {
     }
 }
 
-/* ---- Compact 3x5 Bitmap Font (uppercase + digits + symbols) ---- */
+/* ---- Compact 3x5 Bitmap Font ---- */
 static const uint8_t FONT3X5[48][5] = {
-    /* 0-9 */
     {7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,7,1,7},{5,5,7,1,1},
     {7,4,7,1,7},{7,4,7,5,7},{7,1,1,2,2},{7,5,7,5,7},{7,5,7,1,7},
-    /* A-Z */
     {7,5,7,5,5},{6,5,6,5,6},{7,4,4,4,7},{6,5,5,5,6},{7,4,6,4,7},
     {7,4,6,4,4},{7,4,5,5,7},{5,5,7,5,5},{7,2,2,2,7},{1,1,1,5,7},
     {5,5,6,5,5},{4,4,4,4,7},{5,7,7,5,5},{5,7,7,7,5},{7,5,5,5,7},
     {7,5,7,4,4},{7,5,5,7,3},{7,5,6,5,5},{7,4,7,1,7},{7,2,2,2,2},
     {5,5,5,5,7},{5,5,5,5,2},{5,5,7,7,5},{5,5,2,5,5},{5,5,2,2,2},
     {7,1,2,4,7},
-    /* Symbols: : / - . ! ? + ( ) % , space */
     {0,2,0,2,0},{1,1,2,4,4},{0,0,7,0,0},{0,0,0,0,2},{2,2,2,0,2},
     {7,1,2,0,2},{0,2,7,2,0},{2,4,4,4,2},{2,1,1,1,2},{5,1,2,4,5},
     {0,0,0,2,4},{0,0,0,0,0}
@@ -324,29 +368,49 @@ static void draw_text(int x, int y, const char *s, uint16_t col, int scale) {
     }
 }
 
-/* ---- Formatting Helpers ---- */
 static void fmt_time_hms(char *buf, size_t n, uint32_t sec) {
-    uint32_t h = sec / 3600u;
-    uint32_t m = (sec % 3600u) / 60u;
-    uint32_t s = sec % 60u;
-    snprintf(buf, n, "%02lu:%02lu:%02lu", (unsigned long)h, (unsigned long)m, (unsigned long)s);
+    char h[4], m[4], s[4];
+    gba_pad2(h, sizeof(h), sec / 3600u);
+    gba_pad2(m, sizeof(m), (sec % 3600u) / 60u);
+    gba_pad2(s, sizeof(s), sec % 60u);
+    gba_str_copy(buf, n, h);
+    gba_str_cat(buf, n, ":");
+    gba_str_cat(buf, n, m);
+    gba_str_cat(buf, n, ":");
+    gba_str_cat(buf, n, s);
 }
 
 static void fmt_time_ms(char *buf, size_t n, uint32_t sec) {
-    uint32_t m = sec / 60u;
-    uint32_t s = sec % 60u;
-    snprintf(buf, n, "%02lu:%02lu", (unsigned long)m, (unsigned long)s);
+    char m[4], s[4];
+    gba_pad2(m, sizeof(m), sec / 60u);
+    gba_pad2(s, sizeof(s), sec % 60u);
+    gba_str_copy(buf, n, m);
+    gba_str_cat(buf, n, ":");
+    gba_str_cat(buf, n, s);
 }
 
 static void fmt_big_num(char *buf, size_t n, uint32_t v) {
+    char a[16], b[16];
     if (v >= 1000000u) {
-        snprintf(buf, n, "%lu.%luM", (unsigned long)(v / 1000000u),
-                 (unsigned long)((v % 1000000u) / 100000u));
+        gba_u32_to_str(a, sizeof(a), v / 1000000u);
+        gba_u32_to_str(b, sizeof(b), (v % 1000000u) / 100000u);
+        gba_str_copy(buf, n, a);
+        gba_str_cat(buf, n, ".");
+        gba_str_cat(buf, n, b);
+        gba_str_cat(buf, n, "M");
     } else if (v >= 1000u) {
-        snprintf(buf, n, "%lu,%03lu", (unsigned long)(v / 1000u),
-                 (unsigned long)(v % 1000u));
+        char th[4];
+        gba_u32_to_str(a, sizeof(a), v / 1000u);
+        uint32_t rem = v % 1000u;
+        th[0] = (char)('0' + (rem / 100u));
+        th[1] = (char)('0' + ((rem / 10u) % 10u));
+        th[2] = (char)('0' + (rem % 10u));
+        th[3] = '\0';
+        gba_str_copy(buf, n, a);
+        gba_str_cat(buf, n, ",");
+        gba_str_cat(buf, n, th);
     } else {
-        snprintf(buf, n, "%lu", (unsigned long)v);
+        gba_u32_to_str(buf, n, v);
     }
 }
 
@@ -359,10 +423,10 @@ static void save_write(void) {
 }
 
 static void save_init_defaults(void) {
-    memset(&g_save, 0, sizeof(SaveData));
+    gba_memset(&g_save, 0, sizeof(SaveData));
     g_save.magic   = SRAM_MAGIC;
     g_save.version = SRAM_VERSION;
-    g_save.gold    = 260u; /* Enough to test a 3-pack discounted bundle right away */
+    g_save.gold    = 260u;
     save_write();
 }
 
@@ -376,7 +440,6 @@ static void save_load(void) {
     }
 }
 
-/* ---- Helper: Most Played Card by Type (rarer card wins ties) ---- */
 static int find_most_played_by_type(CardType type) {
     int best_id = -1;
     uint32_t best_plays = 0;
@@ -418,7 +481,7 @@ static int g_menu_cursor = 0;
 static int g_opp_cursor  = 0;
 static int g_book_page   = 0;
 static int g_pause_cursor = 0;
-static int g_surrender_cursor = 1; /* Default NO */
+static int g_surrender_cursor = 1;
 static int g_pack_batch_qty = 1;
 static int g_last_pack_pulls[MAX_BATCH_PACKS * PACK_SIZE];
 static int g_last_pull_count = 0;
@@ -448,7 +511,7 @@ typedef struct {
     bool e_traps[NUM_TRAP_ZONES];
     uint8_t p_hand[MAX_HAND];
     int p_hand_count;
-    int cur_zone;      /* 0=hand, 1=p_board, 2=e_board */
+    int cur_zone;
     int cur_idx;
     int last_p_roll, last_e_roll;
     bool last_roll_tie;
@@ -492,7 +555,7 @@ static void duel_start_roll(void) {
 }
 
 static void start_duel(int opp_idx) {
-    memset(&g_duel, 0, sizeof(DuelState));
+    gba_memset(&g_duel, 0, sizeof(DuelState));
     g_duel.opp_idx = opp_idx;
     g_duel.p_life  = START_LIFE;
     g_duel.e_life  = START_LIFE;
@@ -502,7 +565,7 @@ static void start_duel(int opp_idx) {
     g_duel.e_mana     = 1;
     g_duel.turn_num   = 1;
     g_duel.match_start_sec = g_save.total_playtime_sec;
-    g_duel.cur_zone = 0; /* Hand */
+    g_duel.cur_zone = 0;
     g_duel.cur_idx  = 0;
     for (int i = 0; i < START_HAND; i++) duel_draw_card();
     g_screen = SCR_INITIATIVE;
@@ -513,7 +576,6 @@ static void finish_duel(bool player_won) {
     uint32_t elapsed = g_save.total_playtime_sec - g_duel.match_start_sec;
     if (elapsed == 0) elapsed = 1;
 
-    /* Longest Match */
     if ((uint32_t)g_duel.turn_num > g_save.longest_match_turns ||
         ((uint32_t)g_duel.turn_num == g_save.longest_match_turns &&
          elapsed > g_save.longest_match_sec)) {
@@ -551,6 +613,7 @@ static void finish_duel(bool player_won) {
 }
 
 static void begin_player_turn(void) {
+    char bt_s[12];
     g_duel.player_turn = true;
     g_duel.turn_num++;
     if (g_duel.p_max_mana < MAX_MANA) g_duel.p_max_mana++;
@@ -559,16 +622,16 @@ static void begin_player_turn(void) {
     for (int i = 0; i < NUM_CREATURE_ZONES; i++) {
         if (g_duel.p_board[i].occupied) g_duel.p_board[i].can_attack = true;
     }
-    /* Auto hand-cursor reset on new turn */
     g_duel.cur_zone = 0;
     g_duel.cur_idx  = 0;
-    snprintf(g_duel.banner, sizeof(g_duel.banner), "YOUR TURN %d", g_duel.turn_num);
+    gba_s32_to_str(bt_s, sizeof(bt_s), g_duel.turn_num);
+    gba_str_copy(g_duel.banner, sizeof(g_duel.banner), "YOUR TURN ");
+    gba_str_cat(g_duel.banner, sizeof(g_duel.banner), bt_s);
 }
 
 static void ai_take_turn(void) {
     if (g_duel.e_max_mana < MAX_MANA) g_duel.e_max_mana++;
     g_duel.e_mana = g_duel.e_max_mana;
-    /* Simple phased skeleton AI: summon a creature if space exists */
     for (int i = 0; i < NUM_CREATURE_ZONES; i++) {
         if (!g_duel.e_board[i].occupied) {
             uint8_t cid = (uint8_t)(rng_next() % 3u);
@@ -580,7 +643,6 @@ static void ai_take_turn(void) {
             break;
         }
     }
-    /* Attack player directly with up to 1 ready creature per turn for skeleton pacing */
     for (int i = 0; i < NUM_CREATURE_ZONES; i++) {
         if (g_duel.e_board[i].occupied && g_duel.e_board[i].can_attack) {
             g_duel.p_life -= g_duel.e_board[i].atk;
@@ -622,7 +684,7 @@ static void open_booster_batch(int qty) {
             uint32_t r = rng_next() % 100000u;
             int cid;
             if (r == 0u) {
-                cid = SHINY_ATOM_ID; /* Extremely rare Shiny Atom */
+                cid = SHINY_ATOM_ID;
                 hit_ultra = true;
                 g_save.total_chase_pulls++;
                 if (g_save.shiny_atom_pulled == 0u) {
@@ -632,7 +694,7 @@ static void open_booster_batch(int qty) {
                     g_save.shiny_atom_time_sec = g_save.total_playtime_sec;
                 }
             } else if (r < 4000u) {
-                cid = (r & 1u) ? 3 : 10; /* Ultra */
+                cid = (r & 1u) ? 3 : 10;
                 hit_ultra = true;
                 g_save.total_chase_pulls++;
             } else if (r < 25000u) {
@@ -671,10 +733,10 @@ static void render_menu(void) {
         draw_text(82, y + 1, items[i], sel ? COL_WHITE : COL_MUTED, 1);
     }
 
-    char gbuf[32];
-    char nbuf[16];
+    char gbuf[32], nbuf[16];
     fmt_big_num(nbuf, sizeof(nbuf), g_save.gold);
-    snprintf(gbuf, sizeof(gbuf), "GOLD: %s", nbuf);
+    gba_str_copy(gbuf, sizeof(gbuf), "GOLD: ");
+    gba_str_cat(gbuf, sizeof(gbuf), nbuf);
     draw_text(16, 138, gbuf, COL_GOLD, 1);
     draw_text(142, 138, "A: SELECT", COL_MUTED, 1);
 }
@@ -692,11 +754,17 @@ static void render_opp_select(void) {
         draw_text(26, y + 4, OPPONENTS[i].name, COL_WHITE, 1);
         draw_text(26, y + 13, OPPONENTS[i].tier, OPPONENTS[i].accent, 1);
 
-        char rbuf[24];
-        snprintf(rbuf, sizeof(rbuf), "W:%lu L:%lu  +%luG",
-                 (unsigned long)g_save.opp_wins[i],
-                 (unsigned long)g_save.opp_losses[i],
-                 (unsigned long)OPPONENTS[i].gold_reward);
+        char rbuf[32], w_s[12], l_s[12], g_s[12];
+        gba_u32_to_str(w_s, sizeof(w_s), g_save.opp_wins[i]);
+        gba_u32_to_str(l_s, sizeof(l_s), g_save.opp_losses[i]);
+        gba_u32_to_str(g_s, sizeof(g_s), OPPONENTS[i].gold_reward);
+        gba_str_copy(rbuf, sizeof(rbuf), "W:");
+        gba_str_cat(rbuf, sizeof(rbuf), w_s);
+        gba_str_cat(rbuf, sizeof(rbuf), " L:");
+        gba_str_cat(rbuf, sizeof(rbuf), l_s);
+        gba_str_cat(rbuf, sizeof(rbuf), "  +");
+        gba_str_cat(rbuf, sizeof(rbuf), g_s);
+        gba_str_cat(rbuf, sizeof(rbuf), "G");
         draw_text(114, y + 8, rbuf, sel ? COL_GOLD : COL_MUTED, 1);
     }
     draw_text(18, 144, "A: DUEL   B: BACK", COL_MUTED, 1);
@@ -707,16 +775,14 @@ static void render_initiative(void) {
     draw_rect_border(12, 14, 216, 132, COL_ELEC_BLUE);
     draw_text(56, 24, "D20 INITIATIVE ROLL", COL_GOLD, 1);
 
-    /* Player die */
     fill_rect(34, 48, 60, 52, COL_PANEL);
     draw_rect_border(34, 48, 60, 52, COL_GREEN_VIB);
     draw_text(52, 54, "YOU", COL_GREEN_VIB, 1);
     char pbuf[8], ebuf[8];
-    snprintf(pbuf, sizeof(pbuf), "%d", g_duel.last_p_roll);
-    snprintf(ebuf, sizeof(ebuf), "%d", g_duel.last_e_roll);
+    gba_s32_to_str(pbuf, sizeof(pbuf), g_duel.last_p_roll);
+    gba_s32_to_str(ebuf, sizeof(ebuf), g_duel.last_e_roll);
     draw_text(52, 70, pbuf, g_duel.last_p_roll == 20 ? COL_GOLD : COL_WHITE, 2);
 
-    /* Enemy die */
     fill_rect(146, 48, 60, 52, COL_PANEL);
     draw_rect_border(146, 48, 60, 52, OPPONENTS[g_duel.opp_idx].accent);
     draw_text(154, 54, OPPONENTS[g_duel.opp_idx].name, OPPONENTS[g_duel.opp_idx].accent, 1);
@@ -734,65 +800,86 @@ static void render_initiative(void) {
 }
 
 static void render_duel(void) {
-    /* Wide Hearthstone-style Playmat (no left sidebar) */
     clear_screen(COL_PLAYMAT);
     fill_rect(0, 74, SCREEN_W, 2, COL_PLAYMAT_HI);
 
-    /* Top bar: Enemy Info */
     fill_rect(0, 0, SCREEN_W, 14, COL_PANEL);
     draw_text(6, 4, OPPONENTS[g_duel.opp_idx].name, OPPONENTS[g_duel.opp_idx].accent, 1);
-    char hud[48];
-    snprintf(hud, sizeof(hud), "LP:%d  M:%d/%d  T:%d",
-             g_duel.e_life, g_duel.e_mana, g_duel.e_max_mana, g_duel.turn_num);
+
+    char hud[48], lp_s[12], m_s[12], mm_s[12], t_s[12];
+    gba_s32_to_str(lp_s, sizeof(lp_s), g_duel.e_life);
+    gba_s32_to_str(m_s, sizeof(m_s), g_duel.e_mana);
+    gba_s32_to_str(mm_s, sizeof(mm_s), g_duel.e_max_mana);
+    gba_s32_to_str(t_s, sizeof(t_s), g_duel.turn_num);
+    gba_str_copy(hud, sizeof(hud), "LP:");
+    gba_str_cat(hud, sizeof(hud), lp_s);
+    gba_str_cat(hud, sizeof(hud), "  M:");
+    gba_str_cat(hud, sizeof(hud), m_s);
+    gba_str_cat(hud, sizeof(hud), "/");
+    gba_str_cat(hud, sizeof(hud), mm_s);
+    gba_str_cat(hud, sizeof(hud), "  T:");
+    gba_str_cat(hud, sizeof(hud), t_s);
     draw_text(110, 4, hud, COL_WHITE, 1);
 
-    /* Enemy Trap Zones (3) */
     for (int i = 0; i < NUM_TRAP_ZONES; i++) {
         int x = 58 + i * 44;
         fill_rect(x, 18, 34, 14, COL_PANEL);
         draw_rect_border(x, 18, 34, 14, g_duel.e_traps[i] ? COL_PURPLE_90S : COL_BORDER);
     }
 
-    /* Enemy Creature Zones (5) */
     for (int i = 0; i < NUM_CREATURE_ZONES; i++) {
         int x = 14 + i * 44;
         bool sel = (g_duel.cur_zone == 2 && g_duel.cur_idx == i);
         fill_rect(x, 36, 36, 32, g_duel.e_board[i].occupied ? CARD_DB[g_duel.e_board[i].card_id].art_col : COL_PANEL);
         draw_rect_border(x, 36, 36, 32, sel ? COL_GOLD : COL_BORDER);
         if (g_duel.e_board[i].occupied) {
-            char sbuf[12];
-            snprintf(sbuf, sizeof(sbuf), "%d/%d", g_duel.e_board[i].atk, g_duel.e_board[i].hp);
+            char sbuf[12], a_s[8], h_s[8];
+            gba_u32_to_str(a_s, sizeof(a_s), g_duel.e_board[i].atk);
+            gba_u32_to_str(h_s, sizeof(h_s), g_duel.e_board[i].hp);
+            gba_str_copy(sbuf, sizeof(sbuf), a_s);
+            gba_str_cat(sbuf, sizeof(sbuf), "/");
+            gba_str_cat(sbuf, sizeof(sbuf), h_s);
             fill_rect(x + 2, 58, 32, 8, COL_SHADOW);
             draw_text(x + 6, 59, sbuf, COL_WHITE, 1);
         }
     }
 
-    /* Player Creature Zones (5) */
     for (int i = 0; i < NUM_CREATURE_ZONES; i++) {
         int x = 14 + i * 44;
         bool sel = (g_duel.cur_zone == 1 && g_duel.cur_idx == i);
         fill_rect(x, 80, 36, 32, g_duel.p_board[i].occupied ? CARD_DB[g_duel.p_board[i].card_id].art_col : COL_PANEL);
         draw_rect_border(x, 80, 36, 32, sel ? COL_GOLD : COL_BORDER);
         if (g_duel.p_board[i].occupied) {
-            char sbuf[12];
-            snprintf(sbuf, sizeof(sbuf), "%d/%d", g_duel.p_board[i].atk, g_duel.p_board[i].hp);
+            char sbuf[12], a_s[8], h_s[8];
+            gba_u32_to_str(a_s, sizeof(a_s), g_duel.p_board[i].atk);
+            gba_u32_to_str(h_s, sizeof(h_s), g_duel.p_board[i].hp);
+            gba_str_copy(sbuf, sizeof(sbuf), a_s);
+            gba_str_cat(sbuf, sizeof(sbuf), "/");
+            gba_str_cat(sbuf, sizeof(sbuf), h_s);
             fill_rect(x + 2, 102, 32, 8, COL_SHADOW);
             draw_text(x + 6, 103, sbuf, g_duel.p_board[i].can_attack ? COL_GREEN_VIB : COL_MUTED, 1);
         }
     }
 
-    /* Player Trap Zones (3) */
     for (int i = 0; i < NUM_TRAP_ZONES; i++) {
         int x = 58 + i * 44;
         fill_rect(x, 115, 34, 10, COL_PANEL);
         draw_rect_border(x, 115, 34, 10, g_duel.p_traps[i] ? COL_PURPLE_90S : COL_BORDER);
     }
 
-    /* Bottom Bar: Player Hand + Corner Badges */
     fill_rect(0, 128, SCREEN_W, 32, COL_PANEL);
-    snprintf(hud, sizeof(hud), "LP:%d", g_duel.p_life);
+    char plp_s[12], pm_s[12], pmm_s[12];
+    gba_s32_to_str(plp_s, sizeof(plp_s), g_duel.p_life);
+    gba_str_copy(hud, sizeof(hud), "LP:");
+    gba_str_cat(hud, sizeof(hud), plp_s);
     draw_text(4, 134, hud, COL_GREEN_VIB, 1);
-    snprintf(hud, sizeof(hud), "M:%d/%d", g_duel.p_mana, g_duel.p_max_mana);
+
+    gba_s32_to_str(pm_s, sizeof(pm_s), g_duel.p_mana);
+    gba_s32_to_str(pmm_s, sizeof(pmm_s), g_duel.p_max_mana);
+    gba_str_copy(hud, sizeof(hud), "M:");
+    gba_str_cat(hud, sizeof(hud), pm_s);
+    gba_str_cat(hud, sizeof(hud), "/");
+    gba_str_cat(hud, sizeof(hud), pmm_s);
     draw_text(4, 145, hud, COL_ELEC_BLUE, 1);
 
     for (int i = 0; i < g_duel.p_hand_count; i++) {
@@ -803,7 +890,7 @@ static void render_duel(void) {
         fill_rect(x, y, 23, 26, CARD_DB[cid].art_col);
         draw_rect_border(x, y, 23, 26, sel ? COL_GOLD : COL_SHADOW);
         char cbuf[4];
-        snprintf(cbuf, sizeof(cbuf), "%d", CARD_DB[cid].cost);
+        gba_u32_to_str(cbuf, sizeof(cbuf), CARD_DB[cid].cost);
         fill_rect(x + 1, y + 1, 7, 7, COL_SHADOW);
         draw_text(x + 2, y + 2, cbuf, COL_GOLD, 1);
     }
@@ -847,22 +934,26 @@ static void render_duel_result(void) {
     draw_rect_border(20, 20, 200, 120, g_duel.player_won ? COL_GREEN_VIB : COL_RED_ALERT);
     draw_text(74, 40, g_duel.player_won ? "VICTORY!" : "DEFEAT",
               g_duel.player_won ? COL_GOLD : COL_RED_ALERT, 2);
-    char buf[40];
-    snprintf(buf, sizeof(buf), "GOLD EARNED: +%lu", (unsigned long)g_duel.last_gold_won);
+
+    char buf[40], gw_s[16], tn_s[12];
+    gba_u32_to_str(gw_s, sizeof(gw_s), g_duel.last_gold_won);
+    gba_s32_to_str(tn_s, sizeof(tn_s), g_duel.turn_num);
+    gba_str_copy(buf, sizeof(buf), "GOLD EARNED: +");
+    gba_str_cat(buf, sizeof(buf), gw_s);
     draw_text(68, 78, buf, COL_GOLD, 1);
-    snprintf(buf, sizeof(buf), "TURNS: %d", g_duel.turn_num);
+
+    gba_str_copy(buf, sizeof(buf), "TURNS: ");
+    gba_str_cat(buf, sizeof(buf), tn_s);
     draw_text(92, 92, buf, COL_WHITE, 1);
     draw_text(64, 120, "A/B: CONTINUE", COL_MUTED, 1);
 }
 
-/* ---- 9-Page Record Book Renderer ---- */
 static void render_card_spotlight_page(const char *title, CardType type) {
     int cid = find_most_played_by_type(type);
     const CardDef *c = &CARD_DB[cid];
     uint32_t plays = g_save.card_plays[cid];
 
     draw_text(16, 18, title, COL_GOLD, 1);
-    /* Vertical 3:4 art frame (48x64 exact GBA target ratio) */
     fill_rect(22, 34, 60, 80, c->art_col);
     draw_rect_border(22, 34, 60, 80, c->rarity == RAR_PRISMATIC ? COL_PRISMATIC : COL_GOLD);
     draw_text(30, 68, "48X64", COL_SHADOW, 1);
@@ -871,14 +962,25 @@ static void render_card_spotlight_page(const char *title, CardType type) {
     const char *rnames[4] = { "COMMON", "RARE", "ULTRA", "PRISMATIC" };
     draw_text(96, 48, rnames[c->rarity], c->rarity == RAR_PRISMATIC ? COL_PRISMATIC : COL_CYAN, 1);
 
-    char buf[32], nbuf[16];
+    char buf[32], nbuf[16], co_s[8];
     fmt_big_num(nbuf, sizeof(nbuf), plays);
-    snprintf(buf, sizeof(buf), "PLAYED: %s", nbuf);
+    gba_str_copy(buf, sizeof(buf), "PLAYED: ");
+    gba_str_cat(buf, sizeof(buf), nbuf);
     draw_text(96, 68, buf, COL_GREEN_VIB, 1);
-    snprintf(buf, sizeof(buf), "COST: %d", c->cost);
+
+    gba_u32_to_str(co_s, sizeof(co_s), c->cost);
+    gba_str_copy(buf, sizeof(buf), "COST: ");
+    gba_str_cat(buf, sizeof(buf), co_s);
     draw_text(96, 82, buf, COL_ELEC_BLUE, 1);
+
     if (type == TYPE_CREATURE || type == TYPE_GEAR) {
-        snprintf(buf, sizeof(buf), "ATK:%d HP:%d", c->atk, c->hp);
+        char at_s[8], hp_s[8];
+        gba_u32_to_str(at_s, sizeof(at_s), c->atk);
+        gba_u32_to_str(hp_s, sizeof(hp_s), c->hp);
+        gba_str_copy(buf, sizeof(buf), "ATK:");
+        gba_str_cat(buf, sizeof(buf), at_s);
+        gba_str_cat(buf, sizeof(buf), " HP:");
+        gba_str_cat(buf, sizeof(buf), hp_s);
         draw_text(96, 94, buf, COL_ORANGE_BRT, 1);
     }
 }
@@ -890,7 +992,7 @@ static void render_record_book(void) {
     char buf[64], n1[16], n2[16], tbuf[16];
 
     switch (g_book_page) {
-        case 0: { /* Page 1: Rivals Ledger */
+        case 0: {
             draw_text(16, 14, "1/9  RIVALS LEDGER", COL_GOLD, 1);
             for (int i = 0; i < NUM_OPPONENTS; i++) {
                 int y = 30 + i * 24;
@@ -898,32 +1000,57 @@ static void render_record_book(void) {
                 draw_rect_border(14, y, 212, 20, OPPONENTS[i].accent);
                 draw_text(20, y + 3, OPPONENTS[i].name, COL_WHITE, 1);
                 draw_text(20, y + 12, OPPONENTS[i].tier, OPPONENTS[i].accent, 1);
-                snprintf(buf, sizeof(buf), "W:%lu  L:%lu  STRK:%lu",
-                         (unsigned long)g_save.opp_wins[i],
-                         (unsigned long)g_save.opp_losses[i],
-                         (unsigned long)g_save.opp_best_streak[i]);
+
+                char ow_s[12], ol_s[12], os_s[12];
+                gba_u32_to_str(ow_s, sizeof(ow_s), g_save.opp_wins[i]);
+                gba_u32_to_str(ol_s, sizeof(ol_s), g_save.opp_losses[i]);
+                gba_u32_to_str(os_s, sizeof(os_s), g_save.opp_best_streak[i]);
+                gba_str_copy(buf, sizeof(buf), "W:");
+                gba_str_cat(buf, sizeof(buf), ow_s);
+                gba_str_cat(buf, sizeof(buf), "  L:");
+                gba_str_cat(buf, sizeof(buf), ol_s);
+                gba_str_cat(buf, sizeof(buf), "  STRK:");
+                gba_str_cat(buf, sizeof(buf), os_s);
                 draw_text(94, y + 7, buf, COL_WHITE, 1);
             }
             fmt_big_num(n1, sizeof(n1), g_save.total_gold_earned);
-            snprintf(buf, sizeof(buf), "TOTAL GOLD EARNED: %s", n1);
+            gba_str_copy(buf, sizeof(buf), "TOTAL GOLD EARNED: ");
+            gba_str_cat(buf, sizeof(buf), n1);
             draw_text(16, 129, buf, COL_GOLD, 1);
             break;
         }
-        case 1: { /* Page 2: D20 Initiative & Ties */
+        case 1: {
             draw_text(16, 14, "2/9  D20 INITIATIVE & TIES", COL_GOLD, 1);
             uint32_t p_nat20 = g_save.player_d20_counts[19];
             uint32_t p_nat1  = g_save.player_d20_counts[0];
             uint32_t e_nat20 = g_save.enemy_d20_counts[19];
             uint32_t e_nat1  = g_save.enemy_d20_counts[0];
-            snprintf(buf, sizeof(buf), "YOU  N20:%lu  N1:%lu", (unsigned long)p_nat20, (unsigned long)p_nat1);
+
+            char a_s[12], b_s[12];
+            gba_u32_to_str(a_s, sizeof(a_s), p_nat20);
+            gba_u32_to_str(b_s, sizeof(b_s), p_nat1);
+            gba_str_copy(buf, sizeof(buf), "YOU  N20:");
+            gba_str_cat(buf, sizeof(buf), a_s);
+            gba_str_cat(buf, sizeof(buf), "  N1:");
+            gba_str_cat(buf, sizeof(buf), b_s);
             draw_text(16, 28, buf, COL_GREEN_VIB, 1);
-            snprintf(buf, sizeof(buf), "FOE  N20:%lu  N1:%lu", (unsigned long)e_nat20, (unsigned long)e_nat1);
+
+            gba_u32_to_str(a_s, sizeof(a_s), e_nat20);
+            gba_u32_to_str(b_s, sizeof(b_s), e_nat1);
+            gba_str_copy(buf, sizeof(buf), "FOE  N20:");
+            gba_str_cat(buf, sizeof(buf), a_s);
+            gba_str_cat(buf, sizeof(buf), "  N1:");
+            gba_str_cat(buf, sizeof(buf), b_s);
             draw_text(124, 28, buf, COL_ORANGE_BRT, 1);
-            snprintf(buf, sizeof(buf), "TIES:%lu  BEST CHAIN:%lu",
-                     (unsigned long)g_save.d20_ties, (unsigned long)g_save.best_tie_streak);
+
+            gba_u32_to_str(a_s, sizeof(a_s), g_save.d20_ties);
+            gba_u32_to_str(b_s, sizeof(b_s), g_save.best_tie_streak);
+            gba_str_copy(buf, sizeof(buf), "TIES:");
+            gba_str_cat(buf, sizeof(buf), a_s);
+            gba_str_cat(buf, sizeof(buf), "  BEST CHAIN:");
+            gba_str_cat(buf, sizeof(buf), b_s);
             draw_text(16, 40, buf, COL_CYAN, 1);
 
-            /* 1-20 Bar Histogram (Player rolls) */
             uint32_t max_c = 1;
             for (int i = 0; i < 20; i++) {
                 if (g_save.player_d20_counts[i] > max_c) max_c = g_save.player_d20_counts[i];
@@ -940,40 +1067,61 @@ static void render_record_book(void) {
             draw_text(204, 122, "20", COL_GOLD, 1);
             break;
         }
-        case 2: { /* Page 3: Lifetime Totals, Packs & Timers */
+        case 2: {
             draw_text(16, 14, "3/9  LIFETIME & TIMERS", COL_GOLD, 1);
+            char ft_s[12], lt_s[12], su_s[12], bs_s[12];
+
             fmt_time_hms(tbuf, sizeof(tbuf), g_save.total_playtime_sec);
-            snprintf(buf, sizeof(buf), "PLAYTIME: %s", tbuf);
+            gba_str_copy(buf, sizeof(buf), "PLAYTIME: ");
+            gba_str_cat(buf, sizeof(buf), tbuf);
             draw_text(16, 30, buf, COL_WHITE, 1);
 
             fmt_time_ms(tbuf, sizeof(tbuf), g_save.fastest_win_sec);
-            snprintf(buf, sizeof(buf), "FASTEST WIN: %s (%luT)",
-                     tbuf, (unsigned long)g_save.fastest_win_turns);
+            gba_u32_to_str(ft_s, sizeof(ft_s), g_save.fastest_win_turns);
+            gba_str_copy(buf, sizeof(buf), "FASTEST WIN: ");
+            gba_str_cat(buf, sizeof(buf), tbuf);
+            gba_str_cat(buf, sizeof(buf), " (");
+            gba_str_cat(buf, sizeof(buf), ft_s);
+            gba_str_cat(buf, sizeof(buf), "T)");
             draw_text(16, 44, buf, COL_GREEN_VIB, 1);
 
             fmt_time_ms(tbuf, sizeof(tbuf), g_save.longest_match_sec);
-            snprintf(buf, sizeof(buf), "LONGEST MATCH: %s (%luT)",
-                     tbuf, (unsigned long)g_save.longest_match_turns);
+            gba_u32_to_str(lt_s, sizeof(lt_s), g_save.longest_match_turns);
+            gba_str_copy(buf, sizeof(buf), "LONGEST MATCH: ");
+            gba_str_cat(buf, sizeof(buf), tbuf);
+            gba_str_cat(buf, sizeof(buf), " (");
+            gba_str_cat(buf, sizeof(buf), lt_s);
+            gba_str_cat(buf, sizeof(buf), "T)");
             draw_text(16, 58, buf, COL_ORANGE_BRT, 1);
 
             fmt_big_num(n1, sizeof(n1), g_save.boosters_opened);
             fmt_big_num(n2, sizeof(n2), g_save.cards_collected_ever);
-            snprintf(buf, sizeof(buf), "PACKS OPENED: %s", n1);
+            gba_str_copy(buf, sizeof(buf), "PACKS OPENED: ");
+            gba_str_cat(buf, sizeof(buf), n1);
             draw_text(16, 78, buf, COL_ELEC_BLUE, 1);
-            snprintf(buf, sizeof(buf), "CARDS EVER:   %s", n2);
+
+            gba_str_copy(buf, sizeof(buf), "CARDS EVER:   ");
+            gba_str_cat(buf, sizeof(buf), n2);
             draw_text(16, 92, buf, COL_CYAN, 1);
 
             fmt_big_num(n1, sizeof(n1), g_save.total_damage_dealt);
             fmt_big_num(n2, sizeof(n2), g_save.biggest_single_hit);
-            snprintf(buf, sizeof(buf), "DMG:%s  MAX HIT:%s", n1, n2);
+            gba_str_copy(buf, sizeof(buf), "DMG:");
+            gba_str_cat(buf, sizeof(buf), n1);
+            gba_str_cat(buf, sizeof(buf), "  MAX HIT:");
+            gba_str_cat(buf, sizeof(buf), n2);
             draw_text(16, 110, buf, COL_WHITE, 1);
-            snprintf(buf, sizeof(buf), "SUMMONS:%lu  BEST STRK:%lu",
-                     (unsigned long)g_save.creatures_summoned,
-                     (unsigned long)g_save.global_best_streak);
+
+            gba_u32_to_str(su_s, sizeof(su_s), g_save.creatures_summoned);
+            gba_u32_to_str(bs_s, sizeof(bs_s), g_save.global_best_streak);
+            gba_str_copy(buf, sizeof(buf), "SUMMONS:");
+            gba_str_cat(buf, sizeof(buf), su_s);
+            gba_str_cat(buf, sizeof(buf), "  BEST STRK:");
+            gba_str_cat(buf, sizeof(buf), bs_s);
             draw_text(16, 122, buf, COL_MUTED, 1);
             break;
         }
-        case 3: { /* Page 4: THE SHINY ATOM SHRINE */
+        case 3: {
             draw_text(16, 14, "4/9  THE SHINY ATOM", COL_PRISMATIC, 1);
             if (g_save.shiny_atom_pulled) {
                 fill_rect(22, 34, 60, 80, COL_PRISMATIC);
@@ -983,12 +1131,6 @@ static void render_record_book(void) {
                 fmt_big_num(n1, sizeof(n1), g_save.shiny_atom_packs);
                 fmt_big_num(n2, sizeof(n2), g_save.shiny_atom_cards);
                 fmt_time_hms(tbuf, sizeof(tbuf), g_save.shiny_atom_time_sec);
-                snprintf(buf, sizeof(buf), "PACKS: %s", n1);
-                draw_text(96, 56, buf, COL_WHITE, 1);
-                snprintf(buf, sizeof(buf), "CARDS: %s", n2);
-                draw_text(96, 70, buf, COL_CYAN, 1);
-                snprintf(buf, sizeof(buf), "TIME:  %s", tbuf);
-                draw_text(96, 84, buf, COL_GREEN_VIB, 1);
             } else {
                 fill_rect(22, 34, 60, 80, COL_SHADOW);
                 draw_rect_border(22, 34, 60, 80, COL_MUTED);
@@ -997,29 +1139,39 @@ static void render_record_book(void) {
                 fmt_big_num(n1, sizeof(n1), g_save.boosters_opened);
                 fmt_big_num(n2, sizeof(n2), g_save.cards_collected_ever);
                 fmt_time_hms(tbuf, sizeof(tbuf), g_save.total_playtime_sec);
-                snprintf(buf, sizeof(buf), "PACKS: %s", n1);
-                draw_text(96, 56, buf, COL_WHITE, 1);
-                snprintf(buf, sizeof(buf), "CARDS: %s", n2);
-                draw_text(96, 70, buf, COL_CYAN, 1);
-                snprintf(buf, sizeof(buf), "HUNT:  %s", tbuf);
-                draw_text(96, 84, buf, COL_ORANGE_BRT, 1);
             }
+            gba_str_copy(buf, sizeof(buf), "PACKS: ");
+            gba_str_cat(buf, sizeof(buf), n1);
+            draw_text(96, 56, buf, COL_WHITE, 1);
+
+            gba_str_copy(buf, sizeof(buf), "CARDS: ");
+            gba_str_cat(buf, sizeof(buf), n2);
+            draw_text(96, 70, buf, COL_CYAN, 1);
+
+            gba_str_copy(buf, sizeof(buf), g_save.shiny_atom_pulled ? "TIME:  " : "HUNT:  ");
+            gba_str_cat(buf, sizeof(buf), tbuf);
+            draw_text(96, 84, buf, g_save.shiny_atom_pulled ? COL_GREEN_VIB : COL_ORANGE_BRT, 1);
             break;
         }
         case 4: render_card_spotlight_page("5/9  MOST PLAYED MONSTER", TYPE_CREATURE); break;
         case 5: render_card_spotlight_page("6/9  MOST PLAYED SPELL",   TYPE_SPELL);    break;
         case 6: render_card_spotlight_page("7/9  MOST PLAYED GEAR",    TYPE_GEAR);     break;
         case 7: render_card_spotlight_page("8/9  MOST PLAYED TRAP",    TYPE_TRAP);     break;
-        case 8: { /* Page 9: Prismatic / Chase Counter */
+        case 8: {
             draw_text(16, 14, "9/9  CHASE COUNTER", COL_PRISMATIC, 1);
             fmt_big_num(n1, sizeof(n1), g_save.chase_dry_packs);
             fmt_big_num(n2, sizeof(n2), g_save.chase_dry_cards);
-            snprintf(buf, sizeof(buf), "DRY STREAK PACKS: %s", n1);
+            gba_str_copy(buf, sizeof(buf), "DRY STREAK PACKS: ");
+            gba_str_cat(buf, sizeof(buf), n1);
             draw_text(16, 38, buf, COL_ORANGE_BRT, 1);
-            snprintf(buf, sizeof(buf), "DRY STREAK CARDS: %s", n2);
+
+            gba_str_copy(buf, sizeof(buf), "DRY STREAK CARDS: ");
+            gba_str_cat(buf, sizeof(buf), n2);
             draw_text(16, 54, buf, COL_WHITE, 1);
+
             fmt_big_num(n1, sizeof(n1), g_save.total_chase_pulls);
-            snprintf(buf, sizeof(buf), "TOTAL CHASE PULLS: %s", n1);
+            gba_str_copy(buf, sizeof(buf), "TOTAL CHASE PULLS: ");
+            gba_str_cat(buf, sizeof(buf), n1);
             draw_text(16, 78, buf, COL_PRISMATIC, 1);
             draw_text(16, 102, "KEEP RIPPING FOR SHINY ATOM!", COL_CYAN, 1);
             break;
@@ -1034,8 +1186,10 @@ static void render_booster(void) {
     draw_rect_border(8, 8, SCREEN_W - 16, SCREEN_H - 16, COL_ELEC_BLUE);
     if (!g_showing_pulls) {
         draw_text(22, 20, "UNIVERSAL BOOSTER (10 CARDS)", COL_GOLD, 1);
-        char buf[40];
-        snprintf(buf, sizeof(buf), "YOUR GOLD: %lu", (unsigned long)g_save.gold);
+        char buf[48], yg_s[16];
+        gba_u32_to_str(yg_s, sizeof(yg_s), g_save.gold);
+        gba_str_copy(buf, sizeof(buf), "YOUR GOLD: ");
+        gba_str_cat(buf, sizeof(buf), yg_s);
         draw_text(22, 42, buf, COL_GREEN_VIB, 1);
 
         for (int q = 1; q <= MAX_BATCH_PACKS; q++) {
@@ -1043,10 +1197,18 @@ static void render_booster(void) {
             bool sel = (q == g_pack_batch_qty);
             fill_rect(22, y, 196, 16, sel ? COL_PURPLE_90S : COL_PANEL);
             draw_rect_border(22, y, 196, 16, sel ? COL_GOLD : COL_BORDER);
-            snprintf(buf, sizeof(buf), "%d PACK%s (%d CARDS)  %luG%s",
-                     q, q > 1 ? "S" : "", q * PACK_SIZE,
-                     (unsigned long)batch_cost(q),
-                     q == 3 ? " SAVE!" : "");
+
+            char qs_s[8], qc_s[12], qg_s[16];
+            gba_s32_to_str(qs_s, sizeof(qs_s), q);
+            gba_s32_to_str(qc_s, sizeof(qc_s), q * PACK_SIZE);
+            gba_u32_to_str(qg_s, sizeof(qg_s), batch_cost(q));
+            gba_str_copy(buf, sizeof(buf), qs_s);
+            gba_str_cat(buf, sizeof(buf), q > 1 ? " PACKS (" : " PACK (");
+            gba_str_cat(buf, sizeof(buf), qc_s);
+            gba_str_cat(buf, sizeof(buf), " CARDS)  ");
+            gba_str_cat(buf, sizeof(buf), qg_s);
+            gba_str_cat(buf, sizeof(buf), "G");
+            if (q == 3) gba_str_cat(buf, sizeof(buf), " SAVE!");
             draw_text(28, y + 5, buf, sel ? COL_WHITE : COL_MUTED, 1);
         }
         draw_text(22, 134, "A: OPEN BATCH   B: BACK", COL_MUTED, 1);
@@ -1059,8 +1221,13 @@ static void render_booster(void) {
             uint16_t col = c->rarity == RAR_PRISMATIC ? COL_PRISMATIC :
                            c->rarity == RAR_ULTRA ? COL_ORANGE_BRT :
                            c->rarity == RAR_RARE ? COL_CYAN : COL_WHITE;
-            char line[36];
-            snprintf(line, sizeof(line), "%2d. %s", idx + 1, c->name);
+            char line[36], num_s[8];
+            gba_s32_to_str(num_s, sizeof(num_s), idx + 1);
+            if (idx + 1 < 10) gba_str_copy(line, sizeof(line), " ");
+            else line[0] = '\0';
+            gba_str_cat(line, sizeof(line), num_s);
+            gba_str_cat(line, sizeof(line), ". ");
+            gba_str_cat(line, sizeof(line), c->name);
             draw_text(20, 30 + i * 10, line, col, 1);
         }
         draw_text(18, 136, "UP/DN: SCROLL   B: DONE", COL_MUTED, 1);
@@ -1078,7 +1245,6 @@ int main(void) {
         wait_vblank();
         poll_input();
         g_frame_count++;
-        /* Mix RNG lightly with frame activity on user presses */
         if (g_keys_down) g_rng_state ^= (g_frame_count * 2654435761u) ^ g_keys_down;
         if ((g_frame_count % 60u) == 0u) g_save.total_playtime_sec++;
 
@@ -1124,7 +1290,6 @@ int main(void) {
                     if (g_duel.ai_timer > 0) g_duel.ai_timer--;
                     else ai_take_turn();
                 } else {
-                    /* Middle-guided D-pad movement */
                     if (g_keys_down & KEY_LEFT) {
                         if (g_duel.cur_idx > 0) g_duel.cur_idx--;
                     }
@@ -1134,7 +1299,7 @@ int main(void) {
                     }
                     if (g_keys_down & KEY_UP && g_duel.cur_zone < 2) {
                         g_duel.cur_zone++;
-                        if (g_duel.cur_idx >= NUM_CREATURE_ZONES) g_duel.cur_idx = 2; /* middle-guided */
+                        if (g_duel.cur_idx >= NUM_CREATURE_ZONES) g_duel.cur_idx = 2;
                     }
                     if (g_keys_down & KEY_DOWN && g_duel.cur_zone > 0) {
                         g_duel.cur_zone--;
@@ -1142,7 +1307,6 @@ int main(void) {
                             g_duel.cur_idx = g_duel.p_hand_count > 0 ? g_duel.p_hand_count - 1 : 0;
                         }
                     }
-                    /* Play card from hand or attack from board */
                     if (g_keys_down & KEY_A) {
                         if (g_duel.cur_zone == 0 && g_duel.p_hand_count > 0) {
                             uint8_t cid = g_duel.p_hand[g_duel.cur_idx];
@@ -1175,7 +1339,6 @@ int main(void) {
                                         }
                                     }
                                 }
-                                /* Remove card from hand */
                                 for (int h = g_duel.cur_idx; h < g_duel.p_hand_count - 1; h++) {
                                     g_duel.p_hand[h] = g_duel.p_hand[h + 1];
                                 }
@@ -1202,7 +1365,6 @@ int main(void) {
                             }
                         }
                     }
-                    /* B ends turn quickly in skeleton build */
                     if (g_keys_down & KEY_B) {
                         g_duel.player_turn = false;
                         g_duel.ai_timer = 30;
@@ -1220,7 +1382,7 @@ int main(void) {
                 if (g_keys_down & KEY_A) {
                     if (g_pause_cursor == 0) g_screen = SCR_DUEL;
                     else if (g_pause_cursor == 1) {
-                        g_surrender_cursor = 1; /* Default NO */
+                        g_surrender_cursor = 1;
                         g_screen = SCR_SURRENDER_CONFIRM;
                     } else {
                         save_write();
