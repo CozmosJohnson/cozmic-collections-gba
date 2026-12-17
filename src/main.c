@@ -92,17 +92,57 @@ static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
     fill_rect(x + w - 1, y, 1, h, color);
 }
 
+static void draw_board_grid(uint16_t creature_col, uint16_t trap_col, uint16_t mid_col) {
+    /* 5 Creature Zones across (w=36, gap=4 -> 5*36 + 4*4 = 196px wide, centered at x=22) */
+    int start_x = 22;
+    int slot_w = 36;
+    int gap = 4;
+    int slot_h = 22;
+
+    /* Opponent Creature Zones (top half) and Player Creature Zones (bottom half) */
+    int opp_creature_y = 26;
+    int plr_creature_y = 104;
+
+    /* 3 Trap Zones centered under/above Creature Zones */
+    int trap_start_x = 58;
+    int trap_w = 38;
+    int trap_gap = 5;
+    int trap_h = 18;
+    int opp_trap_y = 52;
+    int plr_trap_y = 82;
+
+    /* Center divider line */
+    fill_rect(12, 76, SCREEN_W - 24, 2, mid_col);
+
+    for (int i = 0; i < 5; i++) {
+        int x = start_x + i * (slot_w + gap);
+        draw_rect_outline(x, opp_creature_y, slot_w, slot_h, creature_col);
+        draw_rect_outline(x, plr_creature_y, slot_w, slot_h, creature_col);
+    }
+
+    for (int t = 0; t < 3; t++) {
+        int tx = trap_start_x + t * (trap_w + trap_gap);
+        draw_rect_outline(tx, opp_trap_y, trap_w, trap_h, trap_col);
+        draw_rect_outline(tx, plr_trap_y, trap_w, trap_h, trap_col);
+    }
+}
+
 int main(void) {
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
 
-    uint16_t bg_color     = rgb15(3, 4, 9);
-    uint16_t bar_color    = rgb15(28, 18, 4);
-    uint16_t cursor_color = rgb15(31, 31, 10);
+    uint16_t bg_color       = rgb15(3, 4, 9);
+    uint16_t bar_color      = rgb15(28, 18, 4);
+    uint16_t creature_color = rgb15(10, 22, 30);
+    uint16_t trap_color     = rgb15(24, 12, 26);
+    uint16_t mid_color      = rgb15(14, 16, 22);
+    uint16_t cursor_color   = rgb15(31, 31, 10);
 
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
         VRAM[i] = bg_color;
     }
-    fill_rect(8, 8, SCREEN_W - 16, 18, bar_color);
+    fill_rect(6, 4, SCREEN_W - 12, 14, bar_color);
+    fill_rect(6, SCREEN_H - 18, SCREEN_W - 12, 14, bar_color);
+    draw_board_grid(creature_color, trap_color, mid_color);
 
     int cx = 112;
     int cy = 72;
@@ -113,7 +153,6 @@ int main(void) {
     while (1) {
         vsync();
 
-        /* Active-low buttons: bit is 0 when pressed */
         uint16_t keys = ~REG_KEYINPUT;
         int nx = cx;
         int ny = cy;
@@ -124,13 +163,14 @@ int main(void) {
         if (keys & KEY_DOWN)  ny += 2;
 
         if (nx < 2) nx = 2;
-        if (ny < 30) ny = 30;
+        if (ny < 20) ny = 20;
         if (nx > SCREEN_W - size - 2) nx = SCREEN_W - size - 2;
-        if (ny > SCREEN_H - size - 2) ny = SCREEN_H - size - 2;
+        if (ny > SCREEN_H - size - 20) ny = SCREEN_H - size - 20;
 
         if (nx != cx || ny != cy) {
-            /* Erase old cursor and draw new one */
-            draw_rect_outline(cx, cy, size, size, bg_color);
+            /* Repaint board zones cleanly before drawing updated cursor */
+            fill_rect(0, 18, SCREEN_W, SCREEN_H - 36, bg_color);
+            draw_board_grid(creature_color, trap_color, mid_color);
             cx = nx;
             cy = ny;
             draw_rect_outline(cx, cy, size, size, cursor_color);
