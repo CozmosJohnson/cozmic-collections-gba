@@ -23,7 +23,7 @@ jobs:
           set -e
           mkdir -p build
           arm-none-eabi-gcc -mcpu=arm7tdmi -mtune=arm7tdmi -O2 -Wall -Wextra -ffreestanding -c src/main.c -o build/main.o
-          arm-none-eabi-ld -mcpu=arm7tdmi -Ttext=0x08000000 build/main.o -o build/cozmic_collections.elf
+          arm-none-eabi-ld -m armelf -Ttext=0x08000000 build/main.o -o build/cozmic_collections.elf
           arm-none-eabi-objcopy -O binary build/cozmic_collections.elf build/cozmic_collections.gba
           python3 - <<'EOF'
           rom = bytearray(open("build/cozmic_collections.gba", "rb").read())
