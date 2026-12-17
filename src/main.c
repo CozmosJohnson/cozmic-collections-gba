@@ -38,11 +38,13 @@
 #define TOTAL_SLOTS      23
 #define DECK_SIZE        30
 
-#define VIEW_BOARD       0
-#define VIEW_DETAILS     1
-#define VIEW_FULLART     2
-#define VIEW_PAUSE       3
-#define VIEW_GAMEOVER    4
+#define VIEW_TITLE       0
+#define VIEW_COINFLIP    1
+#define VIEW_BOARD       2
+#define VIEW_DETAILS     3
+#define VIEW_FULLART     4
+#define VIEW_PAUSE       5
+#define VIEW_GAMEOVER    6
 
 typedef struct {
     int x, y, w, h;
@@ -59,7 +61,9 @@ typedef struct {
     int player_life, opp_life;
     int mana, max_mana, turn;
     int deck_rem, opp_deck_rem;
-    int status; /* 0 = playing, 1 = win, 2 = lose */
+    int status;       /* 0 = playing, 1 = win, 2 = lose */
+    int coin_heads;   /* 1 = player first, 0 = opp first */
+    int coin_step;
 } DuelState;
 
 __attribute__((naked, section(".init"))) void _start(void) {
@@ -103,6 +107,10 @@ static uint32_t div10_u32(uint32_t n) {
 
 static uint32_t mod10_u32(uint32_t n) {
     return n - div10_u32(n) * 10u;
+}
+
+static int abs_diff(int a, int b) {
+    return (a >= b) ? (a - b) : (b - a);
 }
 
 static void fill_screen(uint16_t col) {
@@ -163,6 +171,9 @@ static uint8_t glyph5x7(char ch, int row) {
         case 'U': { static const uint8_t g[7] = {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}; return g[row]; }
         case 'V': { static const uint8_t g[7] = {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}; return g[row]; }
         case 'W': { static const uint8_t g[7] = {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}; return g[row]; }
+        case 'X': { static const uint8_t g[7] = {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}; return g[row]; }
+        case 'Y': { static const uint8_t g[7] = {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}; return g[row]; }
+        case 'Z': { static const uint8_t g[7] = {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}; return g[row]; }
         case ':': { static const uint8_t g[7] = {0x00,0x04,0x04,0x00,0x04,0x04,0x00}; return g[row]; }
         case '/': { static const uint8_t g[7] = {0x01,0x02,0x02,0x04,0x08,0x08,0x10}; return g[row]; }
         case '-': { static const uint8_t g[7] = {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}; return g[row]; }
@@ -317,7 +328,43 @@ static void draw_left_window(const Slot *s, const DuelState *ds, int sel) {
     draw_int(35, 94, ds->deck_rem, COL_TEXT_WHITE);
 
     rect(7, 105, 44, 9, (sel >= 0) ? COL_GREEN_VIB : COL_PURPLE_DARK);
-    draw_text(10, 106, (sel >= 0) ? "SEL" : "RDY", COL_TEXT_WHITE);
+    draw_text(10, 106, (sel >= 0) ? "TGT" : "RDY", COL_TEXT_WHITE);
+}
+
+static void draw_title_popup(void) {
+    fill_screen(COL_BG);
+    box(6, 6, 228, 148, 2, COL_ELEC_BLUE);
+    rect(28, 34, 184, 92, COL_PANEL);
+    box(28, 34, 184, 92, 2, COL_PURPLE_90S);
+    rect(36, 42, 168, 20, COL_PURPLE_DARK);
+    draw_text(60, 48, "COZMIC COLLECTIONS", COL_GOLD_CURSOR);
+    draw_text(66, 74, "DUEL READY!", COL_GREEN_VIB);
+    draw_text(54, 96, "PRESS START", COL_ELEC_BLUE);
+}
+
+static void draw_coinflip(const DuelState *ds) {
+    fill_screen(COL_BG);
+    box(6, 6, 228, 148, 2, COL_PURPLE_90S);
+    rect(34, 28, 172, 104, COL_PANEL);
+    box(34, 28, 172, 104, 2, COL_ELEC_BLUE);
+
+    draw_text(78, 38, "COIN FLIP", COL_GOLD_CURSOR);
+
+    uint16_t coin_c = (ds->coin_step < 6) ?
+        ((ds->coin_step & 1) ? COL_ELEC_BLUE : COL_ORANGE_BRT) :
+        (ds->coin_heads ? COL_GREEN_VIB : COL_ORANGE_BRT);
+    rect(96, 54, 48, 32, coin_c);
+    box(96, 54, 48, 32, 2, COL_FRAME_LIGHT);
+
+    if (ds->coin_step < 6) {
+        draw_text(90, 66, "FLIPPING", COL_TEXT_WHITE);
+        draw_text(52, 108, "A OR START:FLIP", COL_TEXT_DIM);
+    } else {
+        draw_text(102, 66, ds->coin_heads ? "HEADS" : "TAILS", COL_TEXT_WHITE);
+        draw_text(54, 94, ds->coin_heads ? "YOU GO FIRST!" : "OPP GOES FIRST",
+                  ds->coin_heads ? COL_GREEN_VIB : COL_ORANGE_BRT);
+        draw_text(54, 112, "PRESS A / START", COL_ELEC_BLUE);
+    }
 }
 
 static void draw_details(const Slot *s) {
@@ -420,6 +467,57 @@ static int opp_has_creatures(const Slot *slots) {
         if (slots[i].occupied && slots[i].hp > 0) return 1;
     }
     return 0;
+}
+
+/* Smart auto-target when selecting a hand card or field creature */
+static int auto_target_for_selection(const Slot *slots, int sel_idx) {
+    const Slot *s = &slots[sel_idx];
+
+    /* Hand card: closest open slot in its matching row */
+    if (sel_idx >= 16) {
+        if (s->type == TYPE_TRAP) {
+            int order[3] = { 14, 13, 15 };
+            for (int k = 0; k < 3; k++) {
+                if (!slots[order[k]].occupied) return order[k];
+            }
+            return 14;
+        }
+        if (s->type == TYPE_SPELL) {
+            for (int i = 3; i <= 7; i++) {
+                if (slots[i].occupied && slots[i].type == TYPE_CREATURE) return i;
+            }
+            for (int i = 8; i <= 12; i++) {
+                if (slots[i].occupied && slots[i].type == TYPE_CREATURE) return i;
+            }
+            return 5;
+        }
+        /* Creature / Gear -> closest open player creature slot around center (10) */
+        int best = -1, best_d = 99;
+        for (int i = 8; i <= 12; i++) {
+            if (!slots[i].occupied) {
+                int d = abs_diff(i, 10);
+                if (d < best_d) { best_d = d; best = i; }
+            }
+        }
+        return (best != -1) ? best : 10;
+    }
+
+    /* Friendly field creature: center opp creature (5), closest opp creature, or center opp slot (1) */
+    if (sel_idx >= 8 && sel_idx <= 12) {
+        if (!opp_has_creatures(slots) || (s->keywords & KW_DIRECT)) {
+            return 1;
+        }
+        int best = -1, best_d = 99;
+        for (int i = 3; i <= 7; i++) {
+            if (slots[i].occupied && slots[i].hp > 0) {
+                int d = abs_diff(i, 5);
+                if (d < best_d) { best_d = d; best = i; }
+            }
+        }
+        return (best != -1) ? best : 1;
+    }
+
+    return sel_idx;
 }
 
 static void resolve_attack(Slot *slots, DuelState *ds, int atk_idx, int def_idx) {
@@ -544,6 +642,8 @@ static void init_duel(Slot *slots, DuelState *ds, DeckCard *deck) {
     ds->deck_rem = 25;
     ds->opp_deck_rem = 25;
     ds->status = 0;
+    ds->coin_heads = 1;
+    ds->coin_step = 0;
 
     for (uint32_t i = 0; i < DECK_SIZE; i++) {
         uint32_t m10 = mod10_u32(i);
@@ -584,18 +684,57 @@ int main(void) {
     Slot slots[TOTAL_SLOTS];
     init_duel(slots, &ds, deck);
 
-    int cursor = 19, prev_c = 19, sel = -1, mode = VIEW_BOARD;
+    int cursor = 19, prev_c = 19, sel = -1, mode = VIEW_TITLE;
     int saved_c = 19, saved_s = -1;
     uint16_t prev = 0;
+    uint32_t rng = 0x5A39B12Du;
     int need_full = 1, need_halo = 0, need_preview = 0;
+
+    draw_title_popup();
 
     while (1) {
         while (REG_VCOUNT >= 160) {}
         while (REG_VCOUNT < 160) {}
 
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+
         uint16_t keys = (uint16_t)(~REG_KEYINPUT);
         uint16_t hit = (uint16_t)(keys & ~prev);
         prev = keys;
+
+        if (mode == VIEW_TITLE) {
+            if (hit & KEY_START) {
+                ds.coin_step = 0;
+                ds.coin_heads = (int)(rng & 1u);
+                mode = VIEW_COINFLIP;
+                draw_coinflip(&ds);
+            }
+            continue;
+        }
+
+        if (mode == VIEW_COINFLIP) {
+            if (ds.coin_step < 6) {
+                if (hit & (KEY_A | KEY_START)) {
+                    ds.coin_step = 6;
+                    ds.coin_heads = (int)(rng & 1u);
+                    draw_coinflip(&ds);
+                } else if ((rng & 7u) == 0u) {
+                    ds.coin_step++;
+                    ds.coin_heads = (int)(rng & 1u);
+                    draw_coinflip(&ds);
+                }
+            } else if (hit & (KEY_A | KEY_START)) {
+                if (!ds.coin_heads) {
+                    /* Opponent won flip: take opening turn before player Turn 1 */
+                    run_enemy_turn(slots, &ds, deck);
+                }
+                mode = VIEW_BOARD;
+                need_full = 1;
+            }
+            continue;
+        }
 
         if (ds.status != 0 && mode != VIEW_GAMEOVER) {
             mode = VIEW_GAMEOVER;
@@ -606,8 +745,9 @@ int main(void) {
         if (mode == VIEW_GAMEOVER) {
             if (hit & (KEY_START | KEY_A)) {
                 init_duel(slots, &ds, deck);
-                cursor = 19; prev_c = 19; sel = -1; mode = VIEW_BOARD;
-                need_full = 1;
+                cursor = 19; prev_c = 19; sel = -1;
+                mode = VIEW_COINFLIP;
+                draw_coinflip(&ds);
             }
             continue;
         }
@@ -641,6 +781,7 @@ int main(void) {
                 if (sel == -1) {
                     if (slots[cursor].occupied && !slots[cursor].face_down && slots[cursor].row != 0 && slots[cursor].row != 1) {
                         sel = cursor;
+                        cursor = auto_target_for_selection(slots, sel);
                         need_halo = 1;
                         need_preview = 1;
                     }
@@ -714,8 +855,9 @@ int main(void) {
         } else if (mode == VIEW_PAUSE) {
             if (hit & KEY_START) {
                 init_duel(slots, &ds, deck);
-                cursor = 19; prev_c = 19; sel = -1; mode = VIEW_BOARD;
-                need_full = 1;
+                cursor = 19; prev_c = 19; sel = -1;
+                mode = VIEW_COINFLIP;
+                draw_coinflip(&ds);
             } else if (hit & KEY_B) {
                 cursor = saved_c; sel = saved_s; mode = VIEW_BOARD; need_full = 1;
             }
