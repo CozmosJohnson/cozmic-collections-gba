@@ -50,9 +50,17 @@ const uint8_t gba_header[0xC0] = {
     0, 0
 };
 
-#define REG_DISPCNT (*(volatile uint16_t *)0x04000000)
+#define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
+#define REG_VCOUNT   (*(volatile uint16_t *)0x04000006)
+#define REG_KEYINPUT (*(volatile uint16_t *)0x04000130)
+
 #define MODE_3      0x0003
 #define BG2_ENABLE  0x0400
+
+#define KEY_RIGHT   (1 << 4)
+#define KEY_LEFT    (1 << 5)
+#define KEY_UP      (1 << 6)
+#define KEY_DOWN    (1 << 7)
 
 #define VRAM        ((volatile uint16_t *)0x06000000)
 #define SCREEN_W    240
@@ -60,6 +68,11 @@ const uint8_t gba_header[0xC0] = {
 
 static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
     return (r & 31) | ((g & 31) << 5) | ((b & 31) << 10);
+}
+
+static void vsync(void) {
+    while (REG_VCOUNT >= 160) {}
+    while (REG_VCOUNT < 160) {}
 }
 
 static void fill_rect(int x, int y, int w, int h, uint16_t color) {
@@ -72,20 +85,56 @@ static void fill_rect(int x, int y, int w, int h, uint16_t color) {
     }
 }
 
+static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
+    fill_rect(x, y, w, 1, color);
+    fill_rect(x, y + h - 1, w, 1, color);
+    fill_rect(x, y, 1, h, color);
+    fill_rect(x + w - 1, y, 1, h, color);
+}
+
 int main(void) {
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
 
-    uint16_t bg_color  = rgb15(3, 4, 9);
-    uint16_t bar_color = rgb15(28, 18, 4);
+    uint16_t bg_color     = rgb15(3, 4, 9);
+    uint16_t bar_color    = rgb15(28, 18, 4);
+    uint16_t cursor_color = rgb15(31, 31, 10);
 
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
         VRAM[i] = bg_color;
     }
-
     fill_rect(8, 8, SCREEN_W - 16, 18, bar_color);
 
+    int cx = 112;
+    int cy = 72;
+    int size = 16;
+
+    draw_rect_outline(cx, cy, size, size, cursor_color);
+
     while (1) {
-        /* Safe idle loop for initial boot check */
+        vsync();
+
+        /* Active-low buttons: bit is 0 when pressed */
+        uint16_t keys = ~REG_KEYINPUT;
+        int nx = cx;
+        int ny = cy;
+
+        if (keys & KEY_LEFT)  nx -= 2;
+        if (keys & KEY_RIGHT) nx += 2;
+        if (keys & KEY_UP)    ny -= 2;
+        if (keys & KEY_DOWN)  ny += 2;
+
+        if (nx < 2) nx = 2;
+        if (ny < 30) ny = 30;
+        if (nx > SCREEN_W - size - 2) nx = SCREEN_W - size - 2;
+        if (ny > SCREEN_H - size - 2) ny = SCREEN_H - size - 2;
+
+        if (nx != cx || ny != cy) {
+            /* Erase old cursor and draw new one */
+            draw_rect_outline(cx, cy, size, size, bg_color);
+            cx = nx;
+            cy = ny;
+            draw_rect_outline(cx, cy, size, size, cursor_color);
+        }
     }
 }
 
