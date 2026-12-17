@@ -57,10 +57,14 @@ const uint8_t gba_header[0xC0] = {
 #define MODE_3      0x0003
 #define BG2_ENABLE  0x0400
 
+/* GBA KEYINPUT bits (active low) */
+#define KEY_B       (1 << 1)
 #define KEY_RIGHT   (1 << 4)
 #define KEY_LEFT    (1 << 5)
 #define KEY_UP      (1 << 6)
 #define KEY_DOWN    (1 << 7)
+#define KEY_R       (1 << 8)
+#define KEY_L       (1 << 9)
 
 #define VRAM        ((volatile uint16_t *)0x06000000)
 #define SCREEN_W    240
@@ -90,8 +94,16 @@ const uint8_t gba_header[0xC0] = {
 
 enum FocusRow {
     FOCUS_HAND = 0,
-    FOCUS_PLR_CREATURE = 1,
-    FOCUS_PLR_TRAP = 2
+    FOCUS_PLR_TRAP = 1,
+    FOCUS_PLR_CREATURE = 2,
+    FOCUS_OPP_CREATURE = 3,
+    FOCUS_OPP_TRAP = 4
+};
+
+enum ViewMode {
+    VIEW_BOARD = 0,
+    VIEW_FULL_ART = 1,
+    VIEW_DETAILS = 2
 };
 
 static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
@@ -137,37 +149,44 @@ static int abs_i(int v) {
     return (v < 0) ? -v : v;
 }
 
-/* Map a hand index onto a 0..4 creature slot without jumping across the whole board */
-static int map_hand_to_creature_pref(int hand_idx, int hand_count) {
-    if (hand_count <= 1) return 2;
-    int mapped = (hand_idx * (ZONE_COUNT - 1) + (hand_count - 1) / 2) / (hand_count - 1);
+/* Map hand card (0..hand_count-1) to a nearby 0..2 trap index */
+static int map_hand_to_trap_pref(int hand_idx, int hand_count) {
+    if (hand_count <= 1) return 1;
+    int mapped = (hand_idx * (TRAP_COUNT - 1) + (hand_count - 1) / 2) / (hand_count - 1);
     if (mapped < 0) mapped = 0;
-    if (mapped >= ZONE_COUNT) mapped = ZONE_COUNT - 1;
+    if (mapped >= TRAP_COUNT) mapped = TRAP_COUNT - 1;
     return mapped;
 }
 
-/* Map a 0..4 creature index onto a 0..2 trap slot directly above/below */
-static int map_creature_to_trap_pref(int cre_idx) {
-    if (cre_idx <= 1) return 0;
-    if (cre_idx >= 3) return 2;
-    return 1;
-}
-
-/* Map a 0..2 trap index onto a 0..4 creature slot */
+/* Map 0..2 trap index to a nearby 0..4 creature index */
 static int map_trap_to_creature_pref(int trap_idx) {
     if (trap_idx == 0) return 0;
     if (trap_idx == 1) return 2;
     return 4;
 }
 
-/* Find nearest filled slot (occ[i] != 0) to `pref_idx`; returns -1 if row has no filled slots */
+/* Map 0..4 creature index to a nearby 0..2 trap index */
+static int map_creature_to_trap_pref(int cre_idx) {
+    if (cre_idx <= 1) return 0;
+    if (cre_idx >= 3) return 2;
+    return 1;
+}
+
+/* Map 0..2 trap index to a nearby 0..hand_count-1 hand index */
+static int map_trap_to_hand_pref(int trap_idx, int hand_count) {
+    if (hand_count <= 1) return 0;
+    int mapped = (trap_idx * (hand_count - 1) + (TRAP_COUNT - 1) / 2) / (TRAP_COUNT - 1);
+    if (mapped < 0) mapped = 0;
+    if (mapped >= hand_count) mapped = hand_count - 1;
+    return mapped;
+}
+
 static int find_nearest_filled(const uint8_t *occ, int count, int pref_idx) {
     int best_idx = -1;
     int best_dist = 9999;
     for (int i = 0; i < count; i++) {
         if (!occ[i]) continue;
         int d = abs_i(i - pref_idx);
-        /* Tie-break slightly toward earlier index so left-side movement stays predictable */
         if (d < best_dist) {
             best_dist = d;
             best_idx = i;
@@ -176,7 +195,6 @@ static int find_nearest_filled(const uint8_t *occ, int count, int pref_idx) {
     return best_idx;
 }
 
-/* Step left/right across filled slots in a row; stay put if no other filled slot in that direction */
 static int step_filled_horizontal(const uint8_t *occ, int count, int cur_idx, int dir) {
     int idx = cur_idx + dir;
     while (idx >= 0 && idx < count) {
@@ -186,8 +204,9 @@ static int step_filled_horizontal(const uint8_t *occ, int count, int cur_idx, in
     return cur_idx;
 }
 
-static void draw_creature_zone_slot(
-    int index,
+static void draw_creature_slot_at(
+    int x,
+    int y,
     int selected,
     uint8_t occupied,
     uint16_t bg_color,
@@ -196,18 +215,18 @@ static void draw_creature_zone_slot(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
-    int x = C_START_X + index * (C_W + C_GAP);
-    draw_rect_outline(x - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4,
+    draw_rect_outline(x - 2, y - 2, C_W + 4, C_H + 4,
                       selected ? glow_outer : bg_color);
-    draw_rect_outline(x - 1, PLR_CREATURE_Y - 1, C_W + 2, C_H + 2,
+    draw_rect_outline(x - 1, y - 1, C_W + 2, C_H + 2,
                       selected ? glow_inner : bg_color);
-    fill_rect(x + 1, PLR_CREATURE_Y + 1, C_W - 2, C_H - 2,
+    fill_rect(x + 1, y + 1, C_W - 2, C_H - 2,
               occupied ? occ_fill : bg_color);
-    draw_rect_outline(x, PLR_CREATURE_Y, C_W, C_H, creature_col);
+    draw_rect_outline(x, y, C_W, C_H, creature_col);
 }
 
-static void draw_trap_zone_slot(
-    int index,
+static void draw_trap_slot_at(
+    int tx,
+    int ty,
     int selected,
     uint8_t occupied,
     uint16_t bg_color,
@@ -216,52 +235,13 @@ static void draw_trap_zone_slot(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
-    int tx = T_START_X + index * (T_W + T_GAP);
-    draw_rect_outline(tx - 2, PLR_TRAP_Y - 2, T_W + 4, T_H + 4,
+    draw_rect_outline(tx - 2, ty - 2, T_W + 4, T_H + 4,
                       selected ? glow_outer : bg_color);
-    draw_rect_outline(tx - 1, PLR_TRAP_Y - 1, T_W + 2, T_H + 2,
+    draw_rect_outline(tx - 1, ty - 1, T_W + 2, T_H + 2,
                       selected ? glow_inner : bg_color);
-    fill_rect(tx + 1, PLR_TRAP_Y + 1, T_W - 2, T_H - 2,
+    fill_rect(tx + 1, ty + 1, T_W - 2, T_H - 2,
               occupied ? occ_fill : bg_color);
-    draw_rect_outline(tx, PLR_TRAP_Y, T_W, T_H, trap_col);
-}
-
-static void draw_board_static(
-    const uint8_t cre_occ[ZONE_COUNT],
-    const uint8_t trap_occ[TRAP_COUNT],
-    uint16_t bg_color,
-    uint16_t bar_color,
-    uint16_t creature_col,
-    uint16_t cre_occ_fill,
-    uint16_t trap_col,
-    uint16_t trap_occ_fill,
-    uint16_t mid_col,
-    uint16_t glow_outer,
-    uint16_t glow_inner
-) {
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        VRAM[i] = bg_color;
-    }
-
-    fill_rect(6, 3, SCREEN_W - 12, 10, bar_color);
-    fill_rect(6, SCREEN_H - 7, SCREEN_W - 12, 4, bar_color);
-    fill_rect(14, 68, SCREEN_W - 28, 2, mid_col);
-
-    for (int i = 0; i < ZONE_COUNT; i++) {
-        int x = C_START_X + i * (C_W + C_GAP);
-        draw_rect_outline(x, OPP_CREATURE_Y, C_W, C_H, creature_col);
-        draw_creature_zone_slot(
-            i, 0, cre_occ[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
-        );
-    }
-
-    for (int t = 0; t < TRAP_COUNT; t++) {
-        int tx = T_START_X + t * (T_W + T_GAP);
-        draw_rect_outline(tx, OPP_TRAP_Y, T_W, T_H, trap_col);
-        draw_trap_zone_slot(
-            t, 0, trap_occ[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
-        );
-    }
+    draw_rect_outline(tx, ty, T_W, T_H, trap_col);
 }
 
 static void draw_hand_card(
@@ -292,6 +272,156 @@ static void erase_card_only_bbox(int index, int hand_count, int lift_px, uint16_
     fill_rect(x - 2, y - 2, CARD_W + 4, CARD_H + 4, bg_color);
 }
 
+static void draw_full_board_screen(
+    int focus_row,
+    int hand_count,
+    int hand_sel,
+    const int lift[MAX_HAND],
+    int plr_trap_sel,
+    int plr_cre_sel,
+    int opp_cre_sel,
+    int opp_trap_sel,
+    const uint8_t plr_cre_occ[ZONE_COUNT],
+    const uint8_t plr_trap_occ[TRAP_COUNT],
+    const uint8_t opp_cre_occ[ZONE_COUNT],
+    const uint8_t opp_trap_occ[TRAP_COUNT],
+    uint16_t bg_color,
+    uint16_t bar_color,
+    uint16_t creature_col,
+    uint16_t cre_occ_fill,
+    uint16_t trap_col,
+    uint16_t trap_occ_fill,
+    uint16_t mid_col,
+    uint16_t card_fill,
+    uint16_t card_border,
+    uint16_t glow_outer,
+    uint16_t glow_inner
+) {
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+        VRAM[i] = bg_color;
+    }
+
+    fill_rect(6, 3, SCREEN_W - 12, 10, bar_color);
+    fill_rect(6, SCREEN_H - 7, SCREEN_W - 12, 4, bar_color);
+    fill_rect(14, 68, SCREEN_W - 28, 2, mid_col);
+
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        int x = C_START_X + i * (C_W + C_GAP);
+        draw_creature_slot_at(
+            x, OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && i == opp_cre_sel),
+            opp_cre_occ[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
+        );
+        draw_creature_slot_at(
+            x, PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && i == plr_cre_sel),
+            plr_cre_occ[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
+        );
+    }
+
+    for (int t = 0; t < TRAP_COUNT; t++) {
+        int tx = T_START_X + t * (T_W + T_GAP);
+        draw_trap_slot_at(
+            tx, OPP_TRAP_Y, (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel),
+            opp_trap_occ[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
+        );
+        draw_trap_slot_at(
+            tx, PLR_TRAP_Y, (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel),
+            plr_trap_occ[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
+        );
+    }
+
+    for (int i = 0; i < hand_count; i++) {
+        draw_hand_card(
+            i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel),
+            card_fill, card_border, glow_outer, glow_inner
+        );
+    }
+}
+
+static void draw_inspection_overlay(
+    enum ViewMode mode,
+    int focus_row,
+    int slot_index,
+    uint16_t bg_color,
+    uint16_t bar_color,
+    uint16_t glow_outer,
+    uint16_t glow_inner
+) {
+    uint16_t panel_bg = rgb15(5, 7, 14);
+    uint16_t art_bg   = rgb15(12, 18, 28);
+    uint16_t accent_a = rgb15(28, 18, 4);
+    uint16_t accent_b = rgb15(10, 24, 28);
+
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+        VRAM[i] = bg_color;
+    }
+
+    /* Top mode header bar: highlights R (Art) vs L (Details) mode */
+    fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg);
+    draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
+
+    /* Left tab = R: Full Art, Right tab = L: Details & Stats */
+    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : rgb15(8, 10, 16));
+    fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : rgb15(8, 10, 16));
+
+    if (mode == VIEW_FULL_ART) {
+        /* Centered vertical 3:4 full-art frame on 240x160 screen (72x96 at x=84, y=28) */
+        int art_x = 84;
+        int art_y = 28;
+        int art_w = 72;
+        int art_h = 96;
+
+        draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer);
+        draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner);
+        fill_rect(art_x, art_y, art_w, art_h, art_bg);
+
+        /* Visual silhouette/frame bars reflecting row & slot index */
+        int badge_w = 12 + ((slot_index + 1) * 8);
+        if (badge_w > art_w - 12) badge_w = art_w - 12;
+        fill_rect(art_x + 6, art_y + 8, badge_w, 8, glow_outer);
+        fill_rect(art_x + 12, art_y + 24, art_w - 24, art_h - 40,
+                  (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(24, 10, 14) : rgb15(14, 22, 30));
+    } else {
+        /* Key Details & Stats panel */
+        int px = 16;
+        int py = 26;
+        int pw = SCREEN_W - 32;
+        int ph = 104;
+
+        fill_rect(px, py, pw, ph, panel_bg);
+        draw_rect_outline(px, py, pw, ph, accent_b);
+        draw_rect_outline(px + 1, py + 1, pw - 2, ph - 2, glow_inner);
+
+        /* Row / side indicator strip */
+        fill_rect(px + 8, py + 10, pw - 16, 12,
+                  (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(26, 9, 12) : bar_color);
+
+        /* Stat bars (Cost / ATK / HP / Slot index visual bars) */
+        int stat_base_y = py + 32;
+        int widths[3] = {
+            24 + ((slot_index + 1) * 18),
+            36 + ((focus_row + 1) * 20),
+            42 + (((slot_index + focus_row) % 5) * 18)
+        };
+        uint16_t stat_cols[3] = {
+            rgb15(10, 22, 31),
+            rgb15(31, 14, 8),
+            rgb15(10, 28, 14)
+        };
+
+        for (int s = 0; s < 3; s++) {
+            int sy = stat_base_y + s * 20;
+            draw_rect_outline(px + 12, sy, pw - 24, 12, rgb15(16, 20, 28));
+            int bw = widths[s];
+            if (bw > pw - 28) bw = pw - 28;
+            fill_rect(px + 14, sy + 2, bw, 8, stat_cols[s]);
+        }
+    }
+
+    /* Bottom footer bar indicating L/R switch and B return */
+    fill_rect(12, SCREEN_H - 18, SCREEN_W - 24, 10, panel_bg);
+    draw_rect_outline(12, SCREEN_H - 18, SCREEN_W - 24, 10, rgb15(20, 22, 28));
+}
+
 int main(void) {
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
 
@@ -308,16 +438,14 @@ int main(void) {
     uint16_t glow_outer     = rgb15(31, 22, 4);
     uint16_t glow_inner     = rgb15(31, 31, 14);
 
-    /* Demo layout: 7 cards in hand (set to 5 to test 5-or-lower spacing), all creature & trap slots full */
     int hand_count = 7;
-    uint8_t cre_occ[ZONE_COUNT] = { 1, 1, 1, 1, 1 };
-    uint8_t trap_occ[TRAP_COUNT] = { 1, 1, 1 };
+    uint8_t plr_cre_occ[ZONE_COUNT] = { 1, 1, 1, 1, 1 };
+    uint8_t plr_trap_occ[TRAP_COUNT] = { 1, 1, 1 };
+    uint8_t opp_cre_occ[ZONE_COUNT] = { 1, 1, 1, 1, 1 };
+    uint8_t opp_trap_occ[TRAP_COUNT] = { 1, 1, 1 };
 
-    draw_board_static(
-        cre_occ, trap_occ,
-        bg_color, bar_color, creature_color, cre_occ_fill,
-        trap_color, trap_occ_fill, mid_color, glow_outer, glow_inner
-    );
+    enum ViewMode view_mode = VIEW_BOARD;
+    enum ViewMode prev_view_mode = VIEW_BOARD;
 
     int focus_row = FOCUS_HAND;
     int prev_focus_row = FOCUS_HAND;
@@ -327,166 +455,302 @@ int main(void) {
     int lift[MAX_HAND] = { ELEVATE_PX, 0, 0, 0, 0, 0, 0 };
     int prev_lift[MAX_HAND] = { ELEVATE_PX, 0, 0, 0, 0, 0, 0 };
 
-    int zone_sel = 0;
-    int prev_zone_sel = 0;
+    int plr_trap_sel = 0;
+    int prev_plr_trap_sel = 0;
 
-    int trap_sel = 0;
-    int prev_trap_sel = 0;
+    int plr_cre_sel = 0;
+    int prev_plr_cre_sel = 0;
+
+    int opp_cre_sel = 0;
+    int prev_opp_cre_sel = 0;
+
+    int opp_trap_sel = 0;
+    int prev_opp_trap_sel = 0;
 
     uint16_t prev_keys = 0;
     int repeat_timer = 0;
 
-    for (int i = 0; i < hand_count; i++) {
-        draw_hand_card(
-            i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel),
-            card_fill, card_border, glow_outer, glow_inner
-        );
-    }
+    draw_full_board_screen(
+        focus_row, hand_count, hand_sel, lift,
+        plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel,
+        plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ,
+        bg_color, bar_color, creature_color, cre_occ_fill,
+        trap_color, trap_occ_fill, mid_color,
+        card_fill, card_border, glow_outer, glow_inner
+    );
 
     while (1) {
         uint16_t keys = ~REG_KEYINPUT;
         uint16_t pressed = keys & ~prev_keys;
 
-        if (pressed & KEY_UP) {
-            if (focus_row == FOCUS_HAND) {
-                int target_c = find_nearest_filled(
-                    cre_occ, ZONE_COUNT, map_hand_to_creature_pref(hand_sel, hand_count)
-                );
-                if (target_c >= 0) {
-                    zone_sel = target_c;
-                    focus_row = FOCUS_PLR_CREATURE;
-                } else {
-                    int target_t = find_nearest_filled(
-                        trap_occ, TRAP_COUNT, map_creature_to_trap_pref(zone_sel)
+        if (pressed & KEY_R) {
+            view_mode = VIEW_FULL_ART;
+        } else if (pressed & KEY_L) {
+            view_mode = VIEW_DETAILS;
+        } else if ((pressed & KEY_B) && view_mode != VIEW_BOARD) {
+            view_mode = VIEW_BOARD;
+        } else if (view_mode == VIEW_BOARD) {
+            if (pressed & KEY_UP) {
+                if (focus_row == FOCUS_HAND) {
+                    int idx = find_nearest_filled(
+                        plr_trap_occ, TRAP_COUNT, map_hand_to_trap_pref(hand_sel, hand_count)
                     );
-                    if (target_t >= 0) {
-                        trap_sel = target_t;
+                    if (idx >= 0) {
+                        plr_trap_sel = idx;
                         focus_row = FOCUS_PLR_TRAP;
+                    } else {
+                        idx = find_nearest_filled(
+                            plr_cre_occ, ZONE_COUNT, map_hand_to_creature_pref(hand_sel, hand_count)
+                        );
+                        if (idx >= 0) {
+                            plr_cre_sel = idx;
+                            focus_row = FOCUS_PLR_CREATURE;
+                        }
+                    }
+                } else if (focus_row == FOCUS_PLR_TRAP) {
+                    int idx = find_nearest_filled(
+                        plr_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(plr_trap_sel)
+                    );
+                    if (idx >= 0) {
+                        plr_cre_sel = idx;
+                        focus_row = FOCUS_PLR_CREATURE;
+                    } else {
+                        idx = find_nearest_filled(
+                            opp_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(plr_trap_sel)
+                        );
+                        if (idx >= 0) {
+                            opp_cre_sel = idx;
+                            focus_row = FOCUS_OPP_CREATURE;
+                        }
+                    }
+                } else if (focus_row == FOCUS_PLR_CREATURE) {
+                    int idx = find_nearest_filled(opp_cre_occ, ZONE_COUNT, plr_cre_sel);
+                    if (idx >= 0) {
+                        opp_cre_sel = idx;
+                        focus_row = FOCUS_OPP_CREATURE;
+                    } else {
+                        idx = find_nearest_filled(
+                            opp_trap_occ, TRAP_COUNT, map_creature_to_trap_pref(plr_cre_sel)
+                        );
+                        if (idx >= 0) {
+                            opp_trap_sel = idx;
+                            focus_row = FOCUS_OPP_TRAP;
+                        }
+                    }
+                } else if (focus_row == FOCUS_OPP_CREATURE) {
+                    int idx = find_nearest_filled(
+                        opp_trap_occ, TRAP_COUNT, map_creature_to_trap_pref(opp_cre_sel)
+                    );
+                    if (idx >= 0) {
+                        opp_trap_sel = idx;
+                        focus_row = FOCUS_OPP_TRAP;
                     }
                 }
-            } else if (focus_row == FOCUS_PLR_CREATURE) {
-                int target_t = find_nearest_filled(
-                    trap_occ, TRAP_COUNT, map_creature_to_trap_pref(zone_sel)
-                );
-                if (target_t >= 0) {
-                    trap_sel = target_t;
-                    focus_row = FOCUS_PLR_TRAP;
-                }
-            }
-            repeat_timer = 14;
-        } else if (pressed & KEY_DOWN) {
-            if (focus_row == FOCUS_PLR_TRAP) {
-                int target_c = find_nearest_filled(
-                    cre_occ, ZONE_COUNT, map_trap_to_creature_pref(trap_sel)
-                );
-                if (target_c >= 0) {
-                    zone_sel = target_c;
-                    focus_row = FOCUS_PLR_CREATURE;
-                } else if (hand_count > 0) {
-                    focus_row = FOCUS_HAND;
-                }
-            } else if (focus_row == FOCUS_PLR_CREATURE) {
-                if (hand_count > 0) {
-                    focus_row = FOCUS_HAND;
-                } else {
-                    int target_t = find_nearest_filled(
-                        trap_occ, TRAP_COUNT, map_creature_to_trap_pref(zone_sel)
+                repeat_timer = 14;
+            } else if (pressed & KEY_DOWN) {
+                if (focus_row == FOCUS_OPP_TRAP) {
+                    int idx = find_nearest_filled(
+                        opp_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(opp_trap_sel)
                     );
-                    if (target_t >= 0) {
-                        trap_sel = target_t;
+                    if (idx >= 0) {
+                        opp_cre_sel = idx;
+                        focus_row = FOCUS_OPP_CREATURE;
+                    } else {
+                        idx = find_nearest_filled(
+                            plr_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(opp_trap_sel)
+                        );
+                        if (idx >= 0) {
+                            plr_cre_sel = idx;
+                            focus_row = FOCUS_PLR_CREATURE;
+                        }
+                    }
+                } else if (focus_row == FOCUS_OPP_CREATURE) {
+                    int idx = find_nearest_filled(plr_cre_occ, ZONE_COUNT, opp_cre_sel);
+                    if (idx >= 0) {
+                        plr_cre_sel = idx;
+                        focus_row = FOCUS_PLR_CREATURE;
+                    } else {
+                        idx = find_nearest_filled(
+                            plr_trap_occ, TRAP_COUNT, map_creature_to_trap_pref(opp_cre_sel)
+                        );
+                        if (idx >= 0) {
+                            plr_trap_sel = idx;
+                            focus_row = FOCUS_PLR_TRAP;
+                        } else if (hand_count > 0) {
+                            focus_row = FOCUS_HAND;
+                        }
+                    }
+                } else if (focus_row == FOCUS_PLR_CREATURE) {
+                    int idx = find_nearest_filled(
+                        plr_trap_occ, TRAP_COUNT, map_creature_to_trap_pref(plr_cre_sel)
+                    );
+                    if (idx >= 0) {
+                        plr_trap_sel = idx;
                         focus_row = FOCUS_PLR_TRAP;
+                    } else if (hand_count > 0) {
+                        focus_row = FOCUS_HAND;
+                    }
+                } else if (focus_row == FOCUS_PLR_TRAP) {
+                    if (hand_count > 0) {
+                        hand_sel = map_trap_to_hand_pref(plr_trap_sel, hand_count);
+                        focus_row = FOCUS_HAND;
                     }
                 }
-            }
-            repeat_timer = 14;
-        } else if (pressed & KEY_RIGHT) {
-            if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) hand_sel++;
-            else if (focus_row == FOCUS_PLR_CREATURE) zone_sel = step_filled_horizontal(cre_occ, ZONE_COUNT, zone_sel, +1);
-            else if (focus_row == FOCUS_PLR_TRAP) trap_sel = step_filled_horizontal(trap_occ, TRAP_COUNT, trap_sel, +1);
-            repeat_timer = 14;
-        } else if (pressed & KEY_LEFT) {
-            if (focus_row == FOCUS_HAND && hand_sel > 0) hand_sel--;
-            else if (focus_row == FOCUS_PLR_CREATURE) zone_sel = step_filled_horizontal(cre_occ, ZONE_COUNT, zone_sel, -1);
-            else if (focus_row == FOCUS_PLR_TRAP) trap_sel = step_filled_horizontal(trap_occ, TRAP_COUNT, trap_sel, -1);
-            repeat_timer = 14;
-        } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
-            if (repeat_timer > 0) {
-                repeat_timer--;
+                repeat_timer = 14;
+            } else if (pressed & KEY_RIGHT) {
+                if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) hand_sel++;
+                else if (focus_row == FOCUS_PLR_TRAP) plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1);
+                else if (focus_row == FOCUS_PLR_CREATURE) plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1);
+                else if (focus_row == FOCUS_OPP_CREATURE) opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1);
+                else if (focus_row == FOCUS_OPP_TRAP) opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1);
+                repeat_timer = 14;
+            } else if (pressed & KEY_LEFT) {
+                if (focus_row == FOCUS_HAND && hand_sel > 0) hand_sel--;
+                else if (focus_row == FOCUS_PLR_TRAP) plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1);
+                else if (focus_row == FOCUS_PLR_CREATURE) plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1);
+                else if (focus_row == FOCUS_OPP_CREATURE) opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1);
+                else if (focus_row == FOCUS_OPP_TRAP) opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1);
+                repeat_timer = 14;
+            } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
+                if (repeat_timer > 0) {
+                    repeat_timer--;
+                } else {
+                    if (keys & KEY_RIGHT) {
+                        if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) hand_sel++;
+                        else if (focus_row == FOCUS_PLR_TRAP) plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1);
+                        else if (focus_row == FOCUS_PLR_CREATURE) plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1);
+                        else if (focus_row == FOCUS_OPP_CREATURE) opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1);
+                        else if (focus_row == FOCUS_OPP_TRAP) opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1);
+                    } else if (keys & KEY_LEFT) {
+                        if (focus_row == FOCUS_HAND && hand_sel > 0) hand_sel--;
+                        else if (focus_row == FOCUS_PLR_TRAP) plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1);
+                        else if (focus_row == FOCUS_PLR_CREATURE) plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1);
+                        else if (focus_row == FOCUS_OPP_CREATURE) opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1);
+                        else if (focus_row == FOCUS_OPP_TRAP) opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1);
+                    }
+                    repeat_timer = 8;
+                }
             } else {
-                if ((keys & KEY_RIGHT)) {
-                    if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) hand_sel++;
-                    else if (focus_row == FOCUS_PLR_CREATURE) zone_sel = step_filled_horizontal(cre_occ, ZONE_COUNT, zone_sel, +1);
-                    else if (focus_row == FOCUS_PLR_TRAP) trap_sel = step_filled_horizontal(trap_occ, TRAP_COUNT, trap_sel, +1);
-                } else if ((keys & KEY_LEFT)) {
-                    if (focus_row == FOCUS_HAND && hand_sel > 0) hand_sel--;
-                    else if (focus_row == FOCUS_PLR_CREATURE) zone_sel = step_filled_horizontal(cre_occ, ZONE_COUNT, zone_sel, -1);
-                    else if (focus_row == FOCUS_PLR_TRAP) trap_sel = step_filled_horizontal(trap_occ, TRAP_COUNT, trap_sel, -1);
-                }
-                repeat_timer = 8;
+                repeat_timer = 0;
             }
-        } else {
-            repeat_timer = 0;
         }
 
         prev_keys = keys;
 
         for (int i = 0; i < hand_count; i++) {
-            int target = (focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0;
+            int target = (view_mode == VIEW_BOARD && focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0;
             if (lift[i] < target) lift[i]++;
             else if (lift[i] > target) lift[i]--;
         }
 
+        int active_slot = hand_sel;
+        if (focus_row == FOCUS_PLR_TRAP) active_slot = plr_trap_sel;
+        else if (focus_row == FOCUS_PLR_CREATURE) active_slot = plr_cre_sel;
+        else if (focus_row == FOCUS_OPP_CREATURE) active_slot = opp_cre_sel;
+        else if (focus_row == FOCUS_OPP_TRAP) active_slot = opp_trap_sel;
+
         vsync();
 
-        if (focus_row != prev_focus_row || zone_sel != prev_zone_sel) {
-            for (int z = 0; z < ZONE_COUNT; z++) {
-                int was_active = (prev_focus_row == FOCUS_PLR_CREATURE && z == prev_zone_sel);
-                int now_active = (focus_row == FOCUS_PLR_CREATURE && z == zone_sel);
-                if (was_active != now_active) {
-                    draw_creature_zone_slot(
-                        z, now_active, cre_occ[z], bg_color, creature_color,
-                        cre_occ_fill, glow_outer, glow_inner
-                    );
-                }
+        if (view_mode != VIEW_BOARD) {
+            if (view_mode != prev_view_mode) {
+                draw_inspection_overlay(
+                    view_mode, focus_row, active_slot,
+                    bg_color, bar_color, glow_outer, glow_inner
+                );
             }
-        }
-
-        if (focus_row != prev_focus_row || trap_sel != prev_trap_sel) {
-            for (int t = 0; t < TRAP_COUNT; t++) {
-                int was_active = (prev_focus_row == FOCUS_PLR_TRAP && t == prev_trap_sel);
-                int now_active = (focus_row == FOCUS_PLR_TRAP && t == trap_sel);
-                if (was_active != now_active) {
-                    draw_trap_zone_slot(
-                        t, now_active, trap_occ[t], bg_color, trap_color,
-                        trap_occ_fill, glow_outer, glow_inner
-                    );
-                }
-            }
-        }
-
-        for (int i = 0; i < hand_count; i++) {
-            int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel);
-            int now_sel = (focus_row == FOCUS_HAND && i == hand_sel);
-            if (lift[i] != prev_lift[i] || was_sel != now_sel) {
-                erase_card_only_bbox(i, hand_count, prev_lift[i], bg_color);
-            }
-        }
-        for (int i = 0; i < hand_count; i++) {
-            int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel);
-            int now_sel = (focus_row == FOCUS_HAND && i == hand_sel);
-            if (lift[i] != prev_lift[i] || was_sel != now_sel) {
-                draw_hand_card(
-                    i, hand_count, lift[i], now_sel,
+        } else {
+            if (prev_view_mode != VIEW_BOARD) {
+                /* Restore full board with exact previous selection preserved */
+                draw_full_board_screen(
+                    focus_row, hand_count, hand_sel, lift,
+                    plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel,
+                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ,
+                    bg_color, bar_color, creature_color, cre_occ_fill,
+                    trap_color, trap_occ_fill, mid_color,
                     card_fill, card_border, glow_outer, glow_inner
                 );
-                prev_lift[i] = lift[i];
+                for (int i = 0; i < hand_count; i++) prev_lift[i] = lift[i];
+            } else {
+                if (focus_row != prev_focus_row || opp_cre_sel != prev_opp_cre_sel) {
+                    for (int z = 0; z < ZONE_COUNT; z++) {
+                        int was_a = (prev_focus_row == FOCUS_OPP_CREATURE && z == prev_opp_cre_sel);
+                        int now_a = (focus_row == FOCUS_OPP_CREATURE && z == opp_cre_sel);
+                        if (was_a != now_a) {
+                            draw_creature_slot_at(
+                                C_START_X + z * (C_W + C_GAP), OPP_CREATURE_Y, now_a,
+                                opp_cre_occ[z], bg_color, creature_color, cre_occ_fill,
+                                glow_outer, glow_inner
+                            );
+                        }
+                    }
+                }
+                if (focus_row != prev_focus_row || opp_trap_sel != prev_opp_trap_sel) {
+                    for (int t = 0; t < TRAP_COUNT; t++) {
+                        int was_a = (prev_focus_row == FOCUS_OPP_TRAP && t == prev_opp_trap_sel);
+                        int now_a = (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel);
+                        if (was_a != now_a) {
+                            draw_trap_slot_at(
+                                T_START_X + t * (T_W + T_GAP), OPP_TRAP_Y, now_a,
+                                opp_trap_occ[t], bg_color, trap_color, trap_occ_fill,
+                                glow_outer, glow_inner
+                            );
+                        }
+                    }
+                }
+                if (focus_row != prev_focus_row || plr_cre_sel != prev_plr_cre_sel) {
+                    for (int z = 0; z < ZONE_COUNT; z++) {
+                        int was_a = (prev_focus_row == FOCUS_PLR_CREATURE && z == prev_plr_cre_sel);
+                        int now_a = (focus_row == FOCUS_PLR_CREATURE && z == plr_cre_sel);
+                        if (was_a != now_a) {
+                            draw_creature_slot_at(
+                                C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, now_a,
+                                plr_cre_occ[z], bg_color, creature_color, cre_occ_fill,
+                                glow_outer, glow_inner
+                            );
+                        }
+                    }
+                }
+                if (focus_row != prev_focus_row || plr_trap_sel != prev_plr_trap_sel) {
+                    for (int t = 0; t < TRAP_COUNT; t++) {
+                        int was_a = (prev_focus_row == FOCUS_PLR_TRAP && t == prev_plr_trap_sel);
+                        int now_a = (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel);
+                        if (was_a != now_a) {
+                            draw_trap_slot_at(
+                                T_START_X + t * (T_W + T_GAP), PLR_TRAP_Y, now_a,
+                                plr_trap_occ[t], bg_color, trap_color, trap_occ_fill,
+                                glow_outer, glow_inner
+                            );
+                        }
+                    }
+                }
+                for (int i = 0; i < hand_count; i++) {
+                    int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel);
+                    int now_sel = (focus_row == FOCUS_HAND && i == hand_sel);
+                    if (lift[i] != prev_lift[i] || was_sel != now_sel) {
+                        erase_card_only_bbox(i, hand_count, prev_lift[i], bg_color);
+                    }
+                }
+                for (int i = 0; i < hand_count; i++) {
+                    int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel);
+                    int now_sel = (focus_row == FOCUS_HAND && i == hand_sel);
+                    if (lift[i] != prev_lift[i] || was_sel != now_sel) {
+                        draw_hand_card(
+                            i, hand_count, lift[i], now_sel,
+                            card_fill, card_border, glow_outer, glow_inner
+                        );
+                        prev_lift[i] = lift[i];
+                    }
+                }
             }
         }
 
+        prev_view_mode = view_mode;
         prev_focus_row = focus_row;
         prev_hand_sel = hand_sel;
-        prev_zone_sel = zone_sel;
-        prev_trap_sel = trap_sel;
+        prev_plr_trap_sel = plr_trap_sel;
+        prev_plr_cre_sel = plr_cre_sel;
+        prev_opp_cre_sel = opp_cre_sel;
+        prev_opp_trap_sel = opp_trap_sel;
     }
 }
 
