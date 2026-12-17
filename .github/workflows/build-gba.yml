@@ -2,35 +2,59 @@ name: Build GBA ROM
 
 on:
   push:
-    branches: [ "**" ]
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install ARM toolchain
         run: |
-          set -e
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi make python3
+          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi python3
 
-      - name: Build ROM
+      - name: Compile and link ROM
         run: |
-          set -e
-          mkdir -p build
+          arm-none-eabi-gcc -mthumb-interwork -marm -O2 -Wall -Wextra -ffreestanding -c src/main.c -o build.o
+          arm-none-eabi-ld -T gba.ld build.o -o cozmic_collections.elf
+          arm-none-eabi-objcopy -O binary cozmic_collections.elf cozmic_collections.gba
 
-          arm-none-eabi-gcc -mcpu=arm7tdmi -mtune=arm7tdmi -O2 -Wall -Wextra -ffreestanding -c src/main.c -o build/main.o
-          arm-none-eabi-ld --gc-sections -T gba.ld build/main.o -o build/cozmic_collections.elf
-          arm-none-eabi-objcopy -O binary build/cozmic_collections.elf build/cozmic_collections.gba
+      - name: Fix GBA header checksum and verify size
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+          import sys
 
-          ls -lh build/cozmic_collections.gba
+          rom_path = Path("cozmic_collections.gba")
+          if not rom_path.exists():
+              print("ERROR: cozmic_collections.gba was not created.")
+              sys.exit(1)
+
+          data = bytearray(rom_path.read_bytes())
+          if len(data) < 0xC0:
+              print(f"ERROR: ROM is too small ({len(data)} bytes).")
+              sys.exit(1)
+
+          # Ensure 4-byte alignment
+          while len(data) % 4 != 0:
+              data.append(0)
+
+          # Fixed byte at 0xB2 and complement checksum at 0xBD
+          data[0xB2] = 0x96
+          checksum = (-sum(data[0xA0:0xBD]) - 0x19) & 0xFF
+          data[0xBD] = checksum
+
+          rom_path.write_bytes(data)
+          print(f"OK: cozmic_collections.gba size = {len(data)} bytes, checksum = 0x{checksum:02X}")
+          EOF
 
       - name: Upload GBA ROM artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cozmic-collections-rom
-          path: build/cozmic_collections.gba
+          name: cozmic-collections-gba
+          path: cozmic_collections.gba
