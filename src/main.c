@@ -74,6 +74,35 @@
 #define SRAM_MAGIC         0x434F5A4Du
 #define SRAM_VERSION       1u
 
+/* ---- ARM EABI Unsigned Division & Modulo Helpers (freestanding link) ---- */
+uint32_t __aeabi_uidiv(uint32_t num, uint32_t den) {
+    if (den == 0u) return 0u;
+    uint32_t q = 0u;
+    uint32_t r = 0u;
+    for (int bit = 31; bit >= 0; bit--) {
+        r = (r << 1) | ((num >> bit) & 1u);
+        if (r >= den) {
+            r -= den;
+            q |= (1u << bit);
+        }
+    }
+    return q;
+}
+
+uint32_t __aeabi_uidivmod(uint32_t num, uint32_t den) {
+    if (den == 0u) return 0u;
+    uint32_t q = 0u;
+    uint32_t r = 0u;
+    for (int bit = 31; bit >= 0; bit--) {
+        r = (r << 1) | ((num >> bit) & 1u);
+        if (r >= den) {
+            r -= den;
+            q |= (1u << bit);
+        }
+    }
+    return r;
+}
+
 /* ---- Freestanding Memory & String Helpers ---- */
 static void *gba_memset(void *dst, int val, size_t len) {
     uint8_t *p = (uint8_t *)dst;
@@ -1237,6 +1266,21 @@ static void render_booster(void) {
 /* =========================================================================
  *  MAIN LOOP
  * ========================================================================= */
+/* ---- GBA Header & Startup Entry (_start) ---- */
+__attribute__((section(".gba_header"), used))
+static const uint8_t GBA_HEADER[192] = {
+    0x2E, 0x00, 0x00, 0xEA
+};
+
+__attribute__((naked, noreturn, section(".text.start")))
+void _start(void) {
+    __asm volatile (
+        "ldr sp, =0x03007F00\n"
+        "bl main\n"
+        "1: b 1b\n"
+    );
+}
+
 int main(void) {
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
     save_load();
