@@ -62,7 +62,7 @@ const uint8_t gba_header[0xC0] = {
 #define KEY_UP      (1 << 6)
 #define KEY_DOWN    (1 << 7)
 
-#define VRAM        ((volatile uint32_t *)0x06000000)
+#define VRAM        ((volatile uint16_t *)0x06000000)
 #define SCREEN_W    240
 #define SCREEN_H    160
 
@@ -86,9 +86,6 @@ enum FocusRow {
     FOCUS_PLR_CREATURE = 1
 };
 
-/* Offscreen 240x160 frame buffer to prevent partial-frame flicker */
-static uint16_t frame_buf[SCREEN_W * SCREEN_H];
-
 static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
     return (r & 31) | ((g & 31) << 5) | ((b & 31) << 10);
 }
@@ -98,22 +95,13 @@ static void vsync(void) {
     while (REG_VCOUNT < 160) {}
 }
 
-static void present_frame(void) {
-    const uint32_t *src = (const uint32_t *)frame_buf;
-    volatile uint32_t *dst = VRAM;
-    /* 240 * 160 * 2 bytes = 76,800 bytes = 19,200 uint32_t words */
-    for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) {
-        dst[i] = src[i];
-    }
-}
-
 static void fill_rect(int x, int y, int w, int h, uint16_t color) {
     for (int py = y; py < y + h; py++) {
         if (py < 0 || py >= SCREEN_H) continue;
         int row = py * SCREEN_W;
         for (int px = x; px < x + w; px++) {
             if (px < 0 || px >= SCREEN_W) continue;
-            frame_buf[row + px] = color;
+            VRAM[row + px] = color;
         }
     }
 }
@@ -131,33 +119,39 @@ static int hand_card_x(int index) {
     return start_x + index * (CARD_W + CARD_GAP);
 }
 
-static void render_scene(
-    int focus_row,
-    int hand_sel,
-    const int lift[HAND_COUNT],
-    int zone_sel,
+static void draw_creature_zone_slot(
+    int index,
+    int selected,
+    uint16_t bg_color,
+    uint16_t creature_col,
+    uint16_t glow_outer,
+    uint16_t glow_inner
+) {
+    int x = C_START_X + index * (C_W + C_GAP);
+    draw_rect_outline(x - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4,
+                      selected ? glow_outer : bg_color);
+    draw_rect_outline(x - 1, PLR_CREATURE_Y - 1, C_W + 2, C_H + 2,
+                      selected ? glow_inner : bg_color);
+    draw_rect_outline(x, PLR_CREATURE_Y, C_W, C_H, creature_col);
+}
+
+static void draw_board_static(
     uint16_t bg_color,
     uint16_t bar_color,
     uint16_t creature_col,
     uint16_t trap_col,
     uint16_t mid_col,
-    uint16_t card_fill,
-    uint16_t card_border,
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        frame_buf[i] = bg_color;
+        VRAM[i] = bg_color;
     }
 
-    /* Top & bottom status strips */
     fill_rect(6, 3, SCREEN_W - 12, 10, bar_color);
     fill_rect(6, SCREEN_H - 7, SCREEN_W - 12, 4, bar_color);
-
-    /* Center battle line */
     fill_rect(14, 68, SCREEN_W - 28, 2, mid_col);
 
-    /* 3 Trap Zones further back from center on both sides */
     int t_start_x = 58;
     int t_w = 38;
     int t_gap = 5;
@@ -168,13 +162,7 @@ static void render_scene(
     for (int i = 0; i < ZONE_COUNT; i++) {
         int x = C_START_X + i * (C_W + C_GAP);
         draw_rect_outline(x, OPP_CREATURE_Y, C_W, C_H, creature_col);
-
-        int active_z = (focus_row == FOCUS_PLR_CREATURE && i == zone_sel);
-        if (active_z) {
-            draw_rect_outline(x - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, glow_outer);
-            draw_rect_outline(x - 1, PLR_CREATURE_Y - 1, C_W + 2, C_H + 2, glow_inner);
-        }
-        draw_rect_outline(x, PLR_CREATURE_Y, C_W, C_H, creature_col);
+        draw_creature_zone_slot(i, 0, bg_color, creature_col, glow_outer, glow_inner);
     }
 
     for (int t = 0; t < 3; t++) {
@@ -182,20 +170,34 @@ static void render_scene(
         draw_rect_outline(tx, opp_trap_y, t_w, t_h, trap_col);
         draw_rect_outline(tx, plr_trap_y, t_w, t_h, trap_col);
     }
+}
 
-    for (int i = 0; i < HAND_COUNT; i++) {
-        int x = hand_card_x(i);
-        int y = HAND_BASE_Y - lift[i];
-        int selected = (focus_row == FOCUS_HAND && i == hand_sel);
+static void draw_hand_card(
+    int index,
+    int lift_px,
+    int selected,
+    uint16_t card_fill,
+    uint16_t card_border,
+    uint16_t glow_outer,
+    uint16_t glow_inner
+) {
+    int x = hand_card_x(index);
+    int y = HAND_BASE_Y - lift_px;
 
-        fill_rect(x, y, CARD_W, CARD_H, card_fill);
-        draw_rect_outline(x, y, CARD_W, CARD_H, card_border);
+    fill_rect(x, y, CARD_W, CARD_H, card_fill);
+    draw_rect_outline(x, y, CARD_W, CARD_H, card_border);
 
-        if (selected) {
-            draw_rect_outline(x - 2, y - 2, CARD_W + 4, CARD_H + 4, glow_outer);
-            draw_rect_outline(x - 1, y - 1, CARD_W + 2, CARD_H + 2, glow_inner);
-        }
+    if (selected) {
+        draw_rect_outline(x - 2, y - 2, CARD_W + 4, CARD_H + 4, glow_outer);
+        draw_rect_outline(x - 1, y - 1, CARD_W + 2, CARD_H + 2, glow_inner);
     }
+}
+
+static void erase_card_only_bbox(int index, int lift_px, uint16_t bg_color) {
+    int x = hand_card_x(index);
+    int y = HAND_BASE_Y - lift_px;
+    /* Clear card + 2px glow around its current position */
+    fill_rect(x - 2, y - 2, CARD_W + 4, CARD_H + 4, bg_color);
 }
 
 int main(void) {
@@ -212,21 +214,31 @@ int main(void) {
     uint16_t glow_outer     = rgb15(31, 22, 4);
     uint16_t glow_inner     = rgb15(31, 31, 14);
 
+    draw_board_static(
+        bg_color, bar_color, creature_color,
+        trap_color, mid_color, glow_outer, glow_inner
+    );
+
     int focus_row = FOCUS_HAND;
+    int prev_focus_row = FOCUS_HAND;
+
     int hand_sel = 0;
+    int prev_hand_sel = 0;
     int lift[HAND_COUNT] = { ELEVATE_PX, 0, 0, 0, 0 };
+    int prev_lift[HAND_COUNT] = { ELEVATE_PX, 0, 0, 0, 0 };
+
     int zone_sel = 0;
+    int prev_zone_sel = 0;
 
     uint16_t prev_keys = 0;
     int repeat_timer = 0;
 
-    render_scene(
-        focus_row, hand_sel, lift, zone_sel,
-        bg_color, bar_color, creature_color, trap_color, mid_color,
-        card_fill, card_border, glow_outer, glow_inner
-    );
-    vsync();
-    present_frame();
+    for (int i = 0; i < HAND_COUNT; i++) {
+        draw_hand_card(
+            i, lift[i], (focus_row == FOCUS_HAND && i == hand_sel),
+            card_fill, card_border, glow_outer, glow_inner
+        );
+    }
 
     while (1) {
         uint16_t keys = ~REG_KEYINPUT;
@@ -275,13 +287,43 @@ int main(void) {
             else if (lift[i] > target) lift[i]--;
         }
 
-        render_scene(
-            focus_row, hand_sel, lift, zone_sel,
-            bg_color, bar_color, creature_color, trap_color, mid_color,
-            card_fill, card_border, glow_outer, glow_inner
-        );
         vsync();
-        present_frame();
+
+        if (focus_row != prev_focus_row || zone_sel != prev_zone_sel) {
+            for (int z = 0; z < ZONE_COUNT; z++) {
+                int was_active = (prev_focus_row == FOCUS_PLR_CREATURE && z == prev_zone_sel);
+                int now_active = (focus_row == FOCUS_PLR_CREATURE && z == zone_sel);
+                if (was_active != now_active) {
+                    draw_creature_zone_slot(
+                        z, now_active, bg_color, creature_color, glow_outer, glow_inner
+                    );
+                }
+            }
+        }
+
+        /* Erase only cards that moved or changed selection, then draw updated cards */
+        for (int i = 0; i < HAND_COUNT; i++) {
+            int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel);
+            int now_sel = (focus_row == FOCUS_HAND && i == hand_sel);
+            if (lift[i] != prev_lift[i] || was_sel != now_sel) {
+                erase_card_only_bbox(i, prev_lift[i], bg_color);
+            }
+        }
+        for (int i = 0; i < HAND_COUNT; i++) {
+            int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel);
+            int now_sel = (focus_row == FOCUS_HAND && i == hand_sel);
+            if (lift[i] != prev_lift[i] || was_sel != now_sel) {
+                draw_hand_card(
+                    i, lift[i], now_sel,
+                    card_fill, card_border, glow_outer, glow_inner
+                );
+                prev_lift[i] = lift[i];
+            }
+        }
+
+        prev_focus_row = focus_row;
+        prev_hand_sel = hand_sel;
+        prev_zone_sel = zone_sel;
     }
 }
 
