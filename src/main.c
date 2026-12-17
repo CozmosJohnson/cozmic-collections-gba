@@ -20,7 +20,8 @@
 
 #define SCREEN_W 240
 #define SCREEN_H 160
-#define VRAM     ((volatile uint16_t *)0x06000000)
+#define VRAM16   ((volatile uint16_t *)0x06000000)
+#define VRAM32   ((volatile uint32_t *)0x06000000)
 
 __attribute__((naked, section(".init"))) void _start(void) {
     __asm volatile(
@@ -35,12 +36,14 @@ static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
 }
 
 static void wait_vblank(void) {
+    while (REG_VCOUNT >= 160) {}
     while (REG_VCOUNT < 160) {}
 }
 
 static void fill_screen(uint16_t color) {
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        VRAM[i] = color;
+    uint32_t pair = (uint32_t)color | ((uint32_t)color << 16);
+    for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) {
+        VRAM32[i] = pair;
     }
 }
 
@@ -49,7 +52,7 @@ static void fill_rect(int x, int y, int w, int h, uint16_t color) {
         if (py < 0 || py >= SCREEN_H) continue;
         for (int px = x; px < x + w; px++) {
             if (px < 0 || px >= SCREEN_W) continue;
-            VRAM[py * SCREEN_W + px] = color;
+            VRAM16[py * SCREEN_W + px] = color;
         }
     }
 }
