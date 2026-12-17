@@ -126,7 +126,7 @@ static void clear_slot_data(Slot *s) {
 static void draw_slot(const Slot *s) {
     if (!s->occupied) {
         uint16_t e_bg = (s->row == 0 || s->row == 3) ? rgb15(8, 5, 14) : rgb15(5, 8, 16);
-        uint16_t e_bd = (s->row == 0 || s->row == 3) ? rgb16(16, 9, 24) : rgb15(10, 16, 26);
+        uint16_t e_bd = (s->row == 0 || s->row == 3) ? rgb15(16, 9, 24) : rgb15(10, 16, 26);
         rect(s->x, s->y, s->w, s->h, e_bg);
         box(s->x, s->y, s->w, s->h, 1, e_bd);
         return;
@@ -142,7 +142,6 @@ static void draw_slot(const Slot *s) {
     if (s->w > 8 && ah > 6) rect(s->x + 4, s->y + 4, s->w - 8, ah - 4, s->accent);
     rect(s->x + 2, s->y + s->h - 6, s->w - 4, 4, type_col(s->type));
 
-    /* Dim top-left corner if creature already acted this turn */
     if (s->type == TYPE_CREATURE && s->exhausted) {
         rect(s->x + 2, s->y + 2, 4, 4, rgb15(10, 10, 14));
     }
@@ -302,7 +301,6 @@ static void resolve_attack(Slot *slots, DuelState *ds, int atk_idx, int def_idx)
 }
 
 static void run_enemy_turn(Slot *slots, DuelState *ds) {
-    /* Ready enemy creatures attack available player creatures or direct life */
     for (int e = 3; e <= 7; e++) {
         Slot *ec = &slots[e];
         if (!ec->occupied || ec->type != TYPE_CREATURE || ec->exhausted) continue;
@@ -332,7 +330,6 @@ static void run_enemy_turn(Slot *slots, DuelState *ds) {
         }
     }
 
-    /* Advance to player's next turn and refresh ready flags + mana */
     ds->turn++;
     if (ds->max_mana < 10) ds->max_mana++;
     ds->mana = ds->max_mana;
@@ -440,7 +437,6 @@ int main(void) {
                     need_preview = 1;
                 } else {
                     Slot *src = &slots[sel], *dst = &slots[cursor];
-                    /* Play card from Hand (16..22) to open Player Creature (8..12) or Trap (13..15) */
                     if (sel >= 16 && !dst->occupied && ds.mana >= src->cost) {
                         if ((src->type == TYPE_CREATURE && dst->row == 2) ||
                             (src->type == TYPE_TRAP && dst->row == 3)) {
