@@ -348,7 +348,6 @@ static void draw_inspection_overlay(
 ) {
     uint16_t panel_bg = rgb15(5, 7, 14);
     uint16_t art_bg   = rgb15(12, 18, 28);
-    uint16_t accent_a = rgb15(28, 18, 4);
     uint16_t accent_b = rgb15(10, 24, 28);
 
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
@@ -374,7 +373,6 @@ static void draw_inspection_overlay(
         draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner);
         fill_rect(art_x, art_y, art_w, art_h, art_bg);
 
-        /* Visual silhouette/frame bars reflecting row & slot index */
         int badge_w = 12 + ((slot_index + 1) * 8);
         if (badge_w > art_w - 12) badge_w = art_w - 12;
         fill_rect(art_x + 6, art_y + 8, badge_w, 8, glow_outer);
@@ -391,11 +389,9 @@ static void draw_inspection_overlay(
         draw_rect_outline(px, py, pw, ph, accent_b);
         draw_rect_outline(px + 1, py + 1, pw - 2, ph - 2, glow_inner);
 
-        /* Row / side indicator strip */
         fill_rect(px + 8, py + 10, pw - 16, 12,
                   (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(26, 9, 12) : bar_color);
 
-        /* Stat bars (Cost / ATK / HP / Slot index visual bars) */
         int stat_base_y = py + 32;
         int widths[3] = {
             24 + ((slot_index + 1) * 18),
@@ -417,7 +413,6 @@ static void draw_inspection_overlay(
         }
     }
 
-    /* Bottom footer bar indicating L/R switch and B return */
     fill_rect(12, SCREEN_H - 18, SCREEN_W - 24, 10, panel_bg);
     draw_rect_outline(12, SCREEN_H - 18, SCREEN_W - 24, 10, rgb15(20, 22, 28));
 }
@@ -500,7 +495,7 @@ int main(void) {
                         focus_row = FOCUS_PLR_TRAP;
                     } else {
                         idx = find_nearest_filled(
-                            plr_cre_occ, ZONE_COUNT, map_hand_to_creature_pref(hand_sel, hand_count)
+                            plr_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(plr_trap_sel)
                         );
                         if (idx >= 0) {
                             plr_cre_sel = idx;
@@ -660,7 +655,6 @@ int main(void) {
             }
         } else {
             if (prev_view_mode != VIEW_BOARD) {
-                /* Restore full board with exact previous selection preserved */
                 draw_full_board_screen(
                     focus_row, hand_count, hand_sel, lift,
                     plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel,
