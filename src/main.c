@@ -51,7 +51,7 @@
 
 typedef struct {
     int x, y, w, h;
-    uint8_t row, occupied, face_down, type, cost, atk, hp, keywords;
+    uint8_t row, occupied, face_down, type, cost, atk, hp, keywords, exhausted;
     uint16_t art, accent, frame;
 } Slot;
 
@@ -118,10 +118,15 @@ static uint16_t type_col(uint8_t t) {
     return rgb15(8, 9, 16);
 }
 
+static void clear_slot_data(Slot *s) {
+    s->occupied = 0; s->face_down = 0; s->type = TYPE_EMPTY;
+    s->cost = 0; s->atk = 0; s->hp = 0; s->keywords = KW_NONE; s->exhausted = 0;
+}
+
 static void draw_slot(const Slot *s) {
     if (!s->occupied) {
         uint16_t e_bg = (s->row == 0 || s->row == 3) ? rgb15(8, 5, 14) : rgb15(5, 8, 16);
-        uint16_t e_bd = (s->row == 0 || s->row == 3) ? rgb15(16, 9, 24) : rgb15(10, 16, 26);
+        uint16_t e_bd = (s->row == 0 || s->row == 3) ? rgb16(16, 9, 24) : rgb15(10, 16, 26);
         rect(s->x, s->y, s->w, s->h, e_bg);
         box(s->x, s->y, s->w, s->h, 1, e_bd);
         return;
@@ -137,6 +142,10 @@ static void draw_slot(const Slot *s) {
     if (s->w > 8 && ah > 6) rect(s->x + 4, s->y + 4, s->w - 8, ah - 4, s->accent);
     rect(s->x + 2, s->y + s->h - 6, s->w - 4, 4, type_col(s->type));
 
+    /* Dim top-left corner if creature already acted this turn */
+    if (s->type == TYPE_CREATURE && s->exhausted) {
+        rect(s->x + 2, s->y + 2, 4, 4, rgb15(10, 10, 14));
+    }
     if (s->keywords & KW_SHIELD)      rect(s->x + s->w - 4, s->y + 1, 3, 3, rgb15(8, 28, 31));
     else if (s->keywords & KW_RUSH)   rect(s->x + s->w - 4, s->y + 1, 3, 3, rgb15(31, 10, 8));
     else if (s->keywords & KW_DIRECT) rect(s->x + s->w - 4, s->y + 1, 3, 3, rgb15(31, 26, 6));
@@ -167,13 +176,11 @@ static void draw_left_window(const Slot *s, const DuelState *ds, int sel) {
         rect(14, 47, 30, 10, type_col(s->type));
     }
 
-    /* Cost pips (max 6 visible in compact view) */
     for (int i = 0; i < 6; i++) {
         uint16_t c = (s->occupied && !s->face_down && i < s->cost) ? rgb15(8, 22, 31) : rgb15(8, 9, 15);
         rect(10 + i * 6, 64, 4, 5, c);
     }
 
-    /* ATK & HP bars */
     rect(10, 72, 38, 6, rgb15(10, 6, 10));
     rect(10, 80, 38, 6, rgb15(6, 12, 8));
     if (s->occupied && !s->face_down && s->type == TYPE_CREATURE) {
@@ -181,24 +188,16 @@ static void draw_left_window(const Slot *s, const DuelState *ds, int sel) {
         rect(10, 80, (s->hp * 5 > 38) ? 38 : (s->hp * 5), 6, rgb15(10, 30, 14));
     }
 
-    /* Life (red) & Mana (cyan) bars out of 20 / 10 */
-    int pl = (ds->player_life * 38) / 20;
-    if (pl < 0) pl = 0;
-    int ol = (ds->opp_life * 38) / 20;
-    if (ol < 0) ol = 0;
-    int mn = (ds->mana * 38) / 10;
-    if (mn > 38) mn = 38;
+    int pl = (ds->player_life * 38) / 20; if (pl < 0) pl = 0; if (pl > 38) pl = 38;
+    int ol = (ds->opp_life * 38) / 20;    if (ol < 0) ol = 0; if (ol > 38) ol = 38;
+    int mn = (ds->mana * 38) / 10;        if (mn < 0) mn = 0; if (mn > 38) mn = 38;
 
     rect(10, 91, 38, 4, rgb15(10, 4, 6));
-    rect(10, 91, ol, 4, rgb15(28, 8, 16));   /* Opp Life */
-
+    rect(10, 91, ol, 4, rgb15(28, 8, 16));
     rect(10, 97, 38, 4, rgb15(10, 4, 6));
-    rect(10, 97, pl, 4, rgb15(31, 8, 8));    /* Player Life */
-
+    rect(10, 97, pl, 4, rgb15(31, 8, 8));
     rect(10, 103, 38, 5, rgb15(6, 10, 18));
-    rect(10, 103, mn, 5, rgb15(6, 24, 31));  /* Mana */
-
-    /* Turn pip + selection indicator */
+    rect(10, 103, mn, 5, rgb15(6, 24, 31));
     rect(10, 111, 38, 3, (ds->turn & 1) ? rgb15(10, 28, 31) : rgb15(31, 14, 6));
     rect(47, 9, 4, 4, (sel >= 0) ? rgb15(8, 31, 16) : rgb15(5, 6, 13));
 }
@@ -225,7 +224,6 @@ static void draw_details(const Slot *s) {
     rect(142, 84, 34, 10, (s->keywords & KW_SHIELD) ? rgb15(8, 28, 31) : rgb15(10, 10, 18));
     rect(180, 84, 34, 10, (s->keywords & KW_DIRECT) ? rgb15(31, 26, 6) : rgb15(10, 10, 18));
     rect(104, 102, 114, 28, rgb15(10, 12, 22));
-    /* Hint bar: R = Full Art, B/L = Back */
     rect(14, 122, 72, 8, rgb15(20, 22, 30));
     rect(14, 134, 72, 8, rgb15(8, 22, 31));
 }
@@ -258,7 +256,6 @@ static void draw_board(const Slot *slots, const DuelState *ds, int cursor, int s
     rect(58, 60, 178, 2, rgb15(16, 10, 28));
     rect(58, 121, 178, 2, rgb15(12, 16, 28));
 
-    /* Opponent & Player Deck/Graveyard stacks */
     box(210, 8, 24, 20, 1, rgb15(16, 12, 26));
     rect(212, 10, 20, 16, rgb15(10, 8, 20));
     box(210, 32, 24, 20, 1, rgb15(18, 18, 24));
@@ -269,6 +266,79 @@ static void draw_board(const Slot *slots, const DuelState *ds, int cursor, int s
     for (int i = 0; i < TOTAL_SLOTS; i++) draw_slot(&slots[i]);
     draw_left_window(&slots[cursor], ds, sel);
     draw_halos(slots, cursor, sel);
+}
+
+static int opp_has_creatures(const Slot *slots) {
+    for (int i = 3; i <= 7; i++) {
+        if (slots[i].occupied && slots[i].hp > 0) return 1;
+    }
+    return 0;
+}
+
+static void resolve_attack(Slot *slots, DuelState *ds, int atk_idx, int def_idx) {
+    Slot *att = &slots[atk_idx];
+    if (!att->occupied || att->type != TYPE_CREATURE || att->exhausted) return;
+
+    if (def_idx >= 3 && def_idx <= 7 && slots[def_idx].occupied && slots[def_idx].hp > 0) {
+        Slot *def = &slots[def_idx];
+        if (def->keywords & KW_SHIELD) {
+            def->keywords &= (uint8_t)~KW_SHIELD;
+        } else {
+            def->hp = (def->hp > att->atk) ? (uint8_t)(def->hp - att->atk) : 0;
+        }
+        if (att->keywords & KW_SHIELD) {
+            att->keywords &= (uint8_t)~KW_SHIELD;
+        } else {
+            att->hp = (att->hp > def->atk) ? (uint8_t)(att->hp - def->atk) : 0;
+        }
+        if (def->hp == 0) clear_slot_data(def);
+        if (att->hp == 0) clear_slot_data(att);
+        else att->exhausted = 1;
+    } else if (!opp_has_creatures(slots) || (att->keywords & KW_DIRECT)) {
+        ds->opp_life -= att->atk;
+        if (ds->opp_life < 0) ds->opp_life = 0;
+        att->exhausted = 1;
+    }
+}
+
+static void run_enemy_turn(Slot *slots, DuelState *ds) {
+    /* Ready enemy creatures attack available player creatures or direct life */
+    for (int e = 3; e <= 7; e++) {
+        Slot *ec = &slots[e];
+        if (!ec->occupied || ec->type != TYPE_CREATURE || ec->exhausted) continue;
+
+        int target = -1;
+        for (int p = 8; p <= 12; p++) {
+            if (slots[p].occupied && slots[p].hp > 0) {
+                target = p;
+                break;
+            }
+        }
+        if (target != -1) {
+            Slot *pc = &slots[target];
+            if (pc->keywords & KW_SHIELD) pc->keywords &= (uint8_t)~KW_SHIELD;
+            else pc->hp = (pc->hp > ec->atk) ? (uint8_t)(pc->hp - ec->atk) : 0;
+
+            if (ec->keywords & KW_SHIELD) ec->keywords &= (uint8_t)~KW_SHIELD;
+            else ec->hp = (ec->hp > pc->atk) ? (uint8_t)(ec->hp - pc->atk) : 0;
+
+            if (pc->hp == 0) clear_slot_data(pc);
+            if (ec->hp == 0) clear_slot_data(ec);
+            else ec->exhausted = 1;
+        } else {
+            ds->player_life -= ec->atk;
+            if (ds->player_life < 0) ds->player_life = 0;
+            ec->exhausted = 1;
+        }
+    }
+
+    /* Advance to player's next turn and refresh ready flags + mana */
+    ds->turn++;
+    if (ds->max_mana < 10) ds->max_mana++;
+    ds->mana = ds->max_mana;
+    for (int i = 0; i < TOTAL_SLOTS; i++) {
+        slots[i].exhausted = 0;
+    }
 }
 
 static void get_bounds(int c, int *lo, int *hi) {
@@ -308,23 +378,23 @@ int main(void) {
 
     const uint16_t bg = rgb15(3, 3, 9);
     const uint16_t fr = rgb15(24, 25, 30);
-    DuelState ds = { 20, 20, 1, 1, 1 };
+    DuelState ds = { 20, 20, 3, 3, 1 };
     Slot slots[TOTAL_SLOTS];
 
     for (int i = 0; i < 3; i++)
-        slots[i] = (Slot){ 90 + i * 32, 6, 26, 20, 0, i == 1, 1, TYPE_TRAP, 2, 0, 0, KW_NONE, rgb15(18, 8, 28), rgb15(28, 12, 31), fr };
+        slots[i] = (Slot){ 90 + i * 32, 6, 26, 20, 0, i == 1, 1, TYPE_TRAP, 2, 0, 0, KW_NONE, 0, rgb15(18, 8, 28), rgb15(28, 12, 31), fr };
     for (int i = 0; i < 5; i++)
-        slots[3 + i] = (Slot){ 60 + i * 29, 30, 25, 26, 1, i >= 1 && i <= 3, 0, TYPE_CREATURE, 2 + i, 2 + (i % 3), 3 + (i % 2), (i == 2) ? KW_SHIELD : KW_NONE, rgb15(16, 6, 20), rgb15(31, 10, 14), fr };
+        slots[3 + i] = (Slot){ 60 + i * 29, 30, 25, 26, 1, i >= 1 && i <= 3, 0, TYPE_CREATURE, 2 + i, 2 + (i % 2), 2 + (i % 2), (i == 2) ? KW_SHIELD : KW_NONE, 0, rgb15(16, 6, 20), rgb15(31, 10, 14), fr };
     for (int i = 0; i < 5; i++)
-        slots[8 + i] = (Slot){ 60 + i * 29, 66, 25, 26, 2, i == 1 || i == 3, 0, TYPE_CREATURE, 1 + i, 3 + (i % 2), 4 - (i % 2), (i == 1) ? KW_RUSH : KW_DIRECT, rgb15(6, 18, 30), rgb15(10, 30, 22), fr };
+        slots[8 + i] = (Slot){ 60 + i * 29, 66, 25, 26, 2, i == 1 || i == 3, 0, TYPE_CREATURE, 1 + i, 3 + (i % 2), 3, (i == 1) ? KW_RUSH : KW_DIRECT, 0, rgb15(6, 18, 30), rgb15(10, 30, 22), fr };
     for (int i = 0; i < 3; i++)
-        slots[13 + i] = (Slot){ 90 + i * 32, 96, 26, 20, 3, i == 0, 1, TYPE_TRAP, 2, 0, 0, KW_NONE, rgb15(20, 8, 28), rgb15(28, 16, 31), fr };
+        slots[13 + i] = (Slot){ 90 + i * 32, 96, 26, 20, 3, i == 0, 1, TYPE_TRAP, 2, 0, 0, KW_NONE, 0, rgb15(20, 8, 28), rgb15(28, 16, 31), fr };
 
-    uint8_t h_types[7] = { TYPE_CREATURE, TYPE_SPELL, TYPE_GEAR, TYPE_CREATURE, TYPE_TRAP, TYPE_CREATURE, TYPE_SPELL };
+    uint8_t h_types[7] = { TYPE_CREATURE, TYPE_SPELL, TYPE_CREATURE, TYPE_CREATURE, TYPE_TRAP, TYPE_CREATURE, TYPE_SPELL };
     for (int i = 0; i < 7; i++)
-        slots[16 + i] = (Slot){ 10 + i * 31, 126, 27, 29, 4, 1, 0, h_types[i], 1 + (i % 5), 2 + (i % 4), 2 + ((i + 1) % 4), (i == 0) ? KW_RUSH : (i == 3) ? KW_SHIELD : (i == 5) ? KW_DIRECT : KW_NONE, rgb15(8 + i * 3, 14 + (i % 3) * 6, 28 - (i % 4) * 4), rgb15(26, 24, 30), fr };
+        slots[16 + i] = (Slot){ 10 + i * 31, 126, 27, 29, 4, 1, 0, h_types[i], 1 + (i % 3), 2 + (i % 3), 2 + ((i + 1) % 3), (i == 0) ? KW_RUSH : (i == 3) ? KW_SHIELD : (i == 5) ? KW_DIRECT : KW_NONE, 0, rgb15(8 + i * 3, 14 + (i % 3) * 6, 28 - (i % 4) * 4), rgb15(26, 24, 30), fr };
 
-    int cursor = 19, prev_c = 19, sel = -1, prev_s = -1, mode = VIEW_BOARD;
+    int cursor = 19, prev_c = 19, sel = -1, mode = VIEW_BOARD;
     int saved_c = 19, saved_s = -1;
     uint16_t prev = 0;
     int need_full = 1, need_halo = 0, need_preview = 0;
@@ -350,29 +420,53 @@ int main(void) {
                 need_preview = 1;
             }
             if (hit & KEY_SELECT) {
-                /* End Turn demo: advance turn, grow max mana up to 10, refill */
-                ds.turn++;
-                if (ds.max_mana < 10) ds.max_mana++;
-                ds.mana = ds.max_mana;
+                sel = -1;
+                run_enemy_turn(slots, &ds);
                 beep(1680);
-                need_preview = 1;
+                need_full = 1;
             }
             if (hit & KEY_A) {
-                if (sel == -1 && slots[cursor].occupied) {
-                    sel = cursor; beep(1820); need_halo = 1; need_preview = 1;
+                if (sel == -1) {
+                    if (slots[cursor].occupied && !slots[cursor].face_down && slots[cursor].row != 0 && slots[cursor].row != 1) {
+                        sel = cursor;
+                        beep(1820);
+                        need_halo = 1;
+                        need_preview = 1;
+                    }
                 } else if (sel == cursor) {
-                    sel = -1; beep(1250); need_halo = 1; need_preview = 1;
-                } else if (sel != -1) {
-                    Slot *a = &slots[sel], *b = &slots[cursor];
-                    Slot tmp = *a;
-                    a->occupied = b->occupied; a->face_down = b->face_down; a->type = b->type;
-                    a->cost = b->cost; a->atk = b->atk; a->hp = b->hp; a->keywords = b->keywords;
-                    a->art = b->art; a->accent = b->accent; a->frame = b->frame;
-                    b->occupied = tmp.occupied; b->face_down = tmp.face_down; b->type = tmp.type;
-                    b->cost = tmp.cost; b->atk = tmp.atk; b->hp = tmp.hp; b->keywords = tmp.keywords;
-                    b->art = tmp.art; b->accent = tmp.accent; b->frame = tmp.frame;
-                    draw_slot(a); draw_slot(b);
-                    sel = -1; beep(1820); need_halo = 1; need_preview = 1;
+                    sel = -1;
+                    beep(1250);
+                    need_halo = 1;
+                    need_preview = 1;
+                } else {
+                    Slot *src = &slots[sel], *dst = &slots[cursor];
+                    /* Play card from Hand (16..22) to open Player Creature (8..12) or Trap (13..15) */
+                    if (sel >= 16 && !dst->occupied && ds.mana >= src->cost) {
+                        if ((src->type == TYPE_CREATURE && dst->row == 2) ||
+                            (src->type == TYPE_TRAP && dst->row == 3)) {
+                            ds.mana -= src->cost;
+                            uint8_t fd = (src->type == TYPE_TRAP) ? 1 : 0;
+                            uint8_t ex = (src->keywords & KW_RUSH) ? 0 : 1;
+                            dst->occupied = 1; dst->face_down = fd; dst->type = src->type;
+                            dst->cost = src->cost; dst->atk = src->atk; dst->hp = src->hp;
+                            dst->keywords = src->keywords; dst->exhausted = ex;
+                            dst->art = src->art; dst->accent = src->accent; dst->frame = src->frame;
+                            clear_slot_data(src);
+                            sel = -1;
+                            beep(1900);
+                            need_full = 1;
+                        }
+                    } else if (sel >= 8 && sel <= 12 && (dst->row == 1 || dst->row == 0)) {
+                        resolve_attack(slots, &ds, sel, cursor);
+                        sel = -1;
+                        beep(1480);
+                        need_full = 1;
+                    } else {
+                        sel = -1;
+                        beep(1250);
+                        need_halo = 1;
+                        need_preview = 1;
+                    }
                 }
             } else if ((hit & KEY_B) && sel != -1) {
                 sel = -1; beep(1250); need_halo = 1; need_preview = 1;
@@ -404,16 +498,13 @@ int main(void) {
         if (mode == VIEW_BOARD) {
             if (need_full) {
                 draw_board(slots, &ds, cursor, sel);
-                prev_c = cursor; prev_s = sel;
+                prev_c = cursor;
                 need_full = need_halo = need_preview = 0;
             } else {
                 if (need_halo) {
                     clear_halo(&slots[prev_c], bg); draw_slot(&slots[prev_c]);
-                    if (prev_s >= 0 && prev_s < TOTAL_SLOTS) {
-                        clear_halo(&slots[prev_s], bg); draw_slot(&slots[prev_s]);
-                    }
                     draw_halos(slots, cursor, sel);
-                    prev_c = cursor; prev_s = sel;
+                    prev_c = cursor;
                     need_halo = 0;
                 }
                 if (need_preview) {
