@@ -149,46 +149,78 @@ static int abs_i(int v) {
     return (v < 0) ? -v : v;
 }
 
-/* Map hand card (0..hand_count-1) to a nearby 0..2 trap index */
-static int map_hand_to_trap_pref(int hand_idx, int hand_count) {
-    if (hand_count <= 1) return 1;
-    int mapped = (hand_idx * (TRAP_COUNT - 1) + (hand_count - 1) / 2) / (hand_count - 1);
-    if (mapped < 0) mapped = 0;
-    if (mapped >= TRAP_COUNT) mapped = TRAP_COUNT - 1;
-    return mapped;
+static int hand_center_x(int index, int hand_count) {
+    return hand_card_x(index, hand_count) + CARD_W / 2;
 }
 
-/* Map 0..2 trap index to a nearby 0..4 creature index */
-static int map_trap_to_creature_pref(int trap_idx) {
-    if (trap_idx == 0) return 0;
-    if (trap_idx == 1) return 2;
-    return 4;
+static int creature_center_x(int index) {
+    return C_START_X + index * (C_W + C_GAP) + C_W / 2;
 }
 
-/* Map 0..4 creature index to a nearby 0..2 trap index */
-static int map_creature_to_trap_pref(int cre_idx) {
-    if (cre_idx <= 1) return 0;
-    if (cre_idx >= 3) return 2;
-    return 1;
+static int trap_center_x(int index) {
+    return T_START_X + index * (T_W + T_GAP) + T_W / 2;
 }
 
-/* Map 0..2 trap index to a nearby 0..hand_count-1 hand index */
-static int map_trap_to_hand_pref(int trap_idx, int hand_count) {
-    if (hand_count <= 1) return 0;
-    int mapped = (trap_idx * (hand_count - 1) + (TRAP_COUNT - 1) / 2) / (TRAP_COUNT - 1);
-    if (mapped < 0) mapped = 0;
-    if (mapped >= hand_count) mapped = hand_count - 1;
-    return mapped;
+static int current_focus_center_x(
+    int focus_row,
+    int hand_count,
+    int hand_sel,
+    int plr_trap_sel,
+    int plr_cre_sel,
+    int opp_cre_sel,
+    int opp_trap_sel
+) {
+    if (focus_row == FOCUS_HAND) return hand_center_x(hand_sel, hand_count);
+    if (focus_row == FOCUS_PLR_TRAP) return trap_center_x(plr_trap_sel);
+    if (focus_row == FOCUS_PLR_CREATURE) return creature_center_x(plr_cre_sel);
+    if (focus_row == FOCUS_OPP_CREATURE) return creature_center_x(opp_cre_sel);
+    return trap_center_x(opp_trap_sel);
 }
 
-static int find_nearest_filled(const uint8_t *occ, int count, int pref_idx) {
+/* Pick filled slot on target row nearest `target_x`, lightly weighting `memory_idx` so
+ * going back and forth between two rows feels steady without big horizontal jumps. */
+static int pick_aligned_hand(const uint8_t *hand_occ, int hand_count, int target_x, int memory_idx) {
     int best_idx = -1;
-    int best_dist = 9999;
-    for (int i = 0; i < count; i++) {
+    int best_score = 999999;
+    for (int i = 0; i < hand_count; i++) {
+        if (hand_occ && !hand_occ[i]) continue;
+        int dx = abs_i(hand_center_x(i, hand_count) - target_x);
+        int mem_bias = (memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0;
+        int score = dx * 4 + mem_bias;
+        if (score < best_score) {
+            best_score = score;
+            best_idx = i;
+        }
+    }
+    return best_idx;
+}
+
+static int pick_aligned_creature(const uint8_t *occ, int target_x, int memory_idx) {
+    int best_idx = -1;
+    int best_score = 999999;
+    for (int i = 0; i < ZONE_COUNT; i++) {
         if (!occ[i]) continue;
-        int d = abs_i(i - pref_idx);
-        if (d < best_dist) {
-            best_dist = d;
+        int dx = abs_i(creature_center_x(i) - target_x);
+        int mem_bias = (memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0;
+        int score = dx * 4 + mem_bias;
+        if (score < best_score) {
+            best_score = score;
+            best_idx = i;
+        }
+    }
+    return best_idx;
+}
+
+static int pick_aligned_trap(const uint8_t *occ, int target_x, int memory_idx) {
+    int best_idx = -1;
+    int best_score = 999999;
+    for (int i = 0; i < TRAP_COUNT; i++) {
+        if (!occ[i]) continue;
+        int dx = abs_i(trap_center_x(i) - target_x);
+        int mem_bias = (memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0;
+        int score = dx * 4 + mem_bias;
+        if (score < best_score) {
+            best_score = score;
             best_idx = i;
         }
     }
@@ -445,21 +477,27 @@ int main(void) {
     int focus_row = FOCUS_HAND;
     int prev_focus_row = FOCUS_HAND;
 
+    /* Current selected index and remembered last index per row */
     int hand_sel = 0;
+    int mem_hand_sel = 0;
     int prev_hand_sel = 0;
     int lift[MAX_HAND] = { ELEVATE_PX, 0, 0, 0, 0, 0, 0 };
     int prev_lift[MAX_HAND] = { ELEVATE_PX, 0, 0, 0, 0, 0, 0 };
 
     int plr_trap_sel = 0;
+    int mem_plr_trap_sel = 0;
     int prev_plr_trap_sel = 0;
 
     int plr_cre_sel = 0;
+    int mem_plr_cre_sel = 0;
     int prev_plr_cre_sel = 0;
 
     int opp_cre_sel = 0;
+    int mem_opp_cre_sel = 0;
     int prev_opp_cre_sel = 0;
 
     int opp_trap_sel = 0;
+    int mem_opp_trap_sel = 0;
     int prev_opp_trap_sel = 0;
 
     uint16_t prev_keys = 0;
@@ -485,143 +523,154 @@ int main(void) {
         } else if ((pressed & KEY_B) && view_mode != VIEW_BOARD) {
             view_mode = VIEW_BOARD;
         } else if (view_mode == VIEW_BOARD) {
+            int cur_x = current_focus_center_x(
+                focus_row, hand_count, hand_sel,
+                plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel
+            );
+
             if (pressed & KEY_UP) {
                 if (focus_row == FOCUS_HAND) {
-                    int idx = find_nearest_filled(
-                        plr_trap_occ, TRAP_COUNT, map_hand_to_trap_pref(hand_sel, hand_count)
-                    );
+                    int idx = pick_aligned_trap(plr_trap_occ, cur_x, mem_plr_trap_sel);
                     if (idx >= 0) {
                         plr_trap_sel = idx;
+                        mem_plr_trap_sel = idx;
                         focus_row = FOCUS_PLR_TRAP;
                     } else {
-                        idx = find_nearest_filled(
-                            plr_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(plr_trap_sel)
-                        );
+                        idx = pick_aligned_creature(plr_cre_occ, cur_x, mem_plr_cre_sel);
                         if (idx >= 0) {
                             plr_cre_sel = idx;
+                            mem_plr_cre_sel = idx;
                             focus_row = FOCUS_PLR_CREATURE;
                         }
                     }
                 } else if (focus_row == FOCUS_PLR_TRAP) {
-                    int idx = find_nearest_filled(
-                        plr_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(plr_trap_sel)
-                    );
+                    int idx = pick_aligned_creature(plr_cre_occ, cur_x, mem_plr_cre_sel);
                     if (idx >= 0) {
                         plr_cre_sel = idx;
+                        mem_plr_cre_sel = idx;
                         focus_row = FOCUS_PLR_CREATURE;
                     } else {
-                        idx = find_nearest_filled(
-                            opp_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(plr_trap_sel)
-                        );
+                        idx = pick_aligned_creature(opp_cre_occ, cur_x, mem_opp_cre_sel);
                         if (idx >= 0) {
                             opp_cre_sel = idx;
+                            mem_opp_cre_sel = idx;
                             focus_row = FOCUS_OPP_CREATURE;
                         }
                     }
                 } else if (focus_row == FOCUS_PLR_CREATURE) {
-                    int idx = find_nearest_filled(opp_cre_occ, ZONE_COUNT, plr_cre_sel);
+                    int idx = pick_aligned_creature(opp_cre_occ, cur_x, mem_opp_cre_sel);
                     if (idx >= 0) {
                         opp_cre_sel = idx;
+                        mem_opp_cre_sel = idx;
                         focus_row = FOCUS_OPP_CREATURE;
                     } else {
-                        idx = find_nearest_filled(
-                            opp_trap_occ, TRAP_COUNT, map_creature_to_trap_pref(plr_cre_sel)
-                        );
+                        idx = pick_aligned_trap(opp_trap_occ, cur_x, mem_opp_trap_sel);
                         if (idx >= 0) {
                             opp_trap_sel = idx;
+                            mem_opp_trap_sel = idx;
                             focus_row = FOCUS_OPP_TRAP;
                         }
                     }
                 } else if (focus_row == FOCUS_OPP_CREATURE) {
-                    int idx = find_nearest_filled(
-                        opp_trap_occ, TRAP_COUNT, map_creature_to_trap_pref(opp_cre_sel)
-                    );
+                    int idx = pick_aligned_trap(opp_trap_occ, cur_x, mem_opp_trap_sel);
                     if (idx >= 0) {
                         opp_trap_sel = idx;
+                        mem_opp_trap_sel = idx;
                         focus_row = FOCUS_OPP_TRAP;
                     }
                 }
                 repeat_timer = 14;
             } else if (pressed & KEY_DOWN) {
                 if (focus_row == FOCUS_OPP_TRAP) {
-                    int idx = find_nearest_filled(
-                        opp_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(opp_trap_sel)
-                    );
+                    int idx = pick_aligned_creature(opp_cre_occ, cur_x, mem_opp_cre_sel);
                     if (idx >= 0) {
                         opp_cre_sel = idx;
+                        mem_opp_cre_sel = idx;
                         focus_row = FOCUS_OPP_CREATURE;
                     } else {
-                        idx = find_nearest_filled(
-                            plr_cre_occ, ZONE_COUNT, map_trap_to_creature_pref(opp_trap_sel)
-                        );
+                        idx = pick_aligned_creature(plr_cre_occ, cur_x, mem_plr_cre_sel);
                         if (idx >= 0) {
                             plr_cre_sel = idx;
+                            mem_plr_cre_sel = idx;
                             focus_row = FOCUS_PLR_CREATURE;
                         }
                     }
                 } else if (focus_row == FOCUS_OPP_CREATURE) {
-                    int idx = find_nearest_filled(plr_cre_occ, ZONE_COUNT, opp_cre_sel);
+                    int idx = pick_aligned_creature(plr_cre_occ, cur_x, mem_plr_cre_sel);
                     if (idx >= 0) {
                         plr_cre_sel = idx;
+                        mem_plr_cre_sel = idx;
                         focus_row = FOCUS_PLR_CREATURE;
                     } else {
-                        idx = find_nearest_filled(
-                            plr_trap_occ, TRAP_COUNT, map_creature_to_trap_pref(opp_cre_sel)
-                        );
+                        idx = pick_aligned_trap(plr_trap_occ, cur_x, mem_plr_trap_sel);
                         if (idx >= 0) {
                             plr_trap_sel = idx;
+                            mem_plr_trap_sel = idx;
                             focus_row = FOCUS_PLR_TRAP;
                         } else if (hand_count > 0) {
+                            int h_idx = pick_aligned_hand(0, hand_count, cur_x, mem_hand_sel);
+                            if (h_idx >= 0) {
+                                hand_sel = h_idx;
+                                mem_hand_sel = h_idx;
+                            }
                             focus_row = FOCUS_HAND;
                         }
                     }
                 } else if (focus_row == FOCUS_PLR_CREATURE) {
-                    int idx = find_nearest_filled(
-                        plr_trap_occ, TRAP_COUNT, map_creature_to_trap_pref(plr_cre_sel)
-                    );
+                    int idx = pick_aligned_trap(plr_trap_occ, cur_x, mem_plr_trap_sel);
                     if (idx >= 0) {
                         plr_trap_sel = idx;
+                        mem_plr_trap_sel = idx;
                         focus_row = FOCUS_PLR_TRAP;
                     } else if (hand_count > 0) {
+                        int h_idx = pick_aligned_hand(0, hand_count, cur_x, mem_hand_sel);
+                        if (h_idx >= 0) {
+                            hand_sel = h_idx;
+                            mem_hand_sel = h_idx;
+                        }
                         focus_row = FOCUS_HAND;
                     }
                 } else if (focus_row == FOCUS_PLR_TRAP) {
                     if (hand_count > 0) {
-                        hand_sel = map_trap_to_hand_pref(plr_trap_sel, hand_count);
+                        int h_idx = pick_aligned_hand(0, hand_count, cur_x, mem_hand_sel);
+                        if (h_idx >= 0) {
+                            hand_sel = h_idx;
+                            mem_hand_sel = h_idx;
+                        }
                         focus_row = FOCUS_HAND;
                     }
                 }
                 repeat_timer = 14;
             } else if (pressed & KEY_RIGHT) {
-                if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) hand_sel++;
-                else if (focus_row == FOCUS_PLR_TRAP) plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1);
-                else if (focus_row == FOCUS_PLR_CREATURE) plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1);
-                else if (focus_row == FOCUS_OPP_CREATURE) opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1);
-                else if (focus_row == FOCUS_OPP_TRAP) opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1);
+                if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) { hand_sel++; mem_hand_sel = hand_sel; }
+                else if (focus_row == FOCUS_PLR_TRAP) { plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1); mem_plr_trap_sel = plr_trap_sel; }
+                else if (focus_row == FOCUS_PLR_CREATURE) { plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1); mem_plr_cre_sel = plr_cre_sel; }
+                else if (focus_row == FOCUS_OPP_CREATURE) { opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1); mem_opp_cre_sel = opp_cre_sel; }
+                else if (focus_row == FOCUS_OPP_TRAP) { opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1); mem_opp_trap_sel = opp_trap_sel; }
                 repeat_timer = 14;
             } else if (pressed & KEY_LEFT) {
-                if (focus_row == FOCUS_HAND && hand_sel > 0) hand_sel--;
-                else if (focus_row == FOCUS_PLR_TRAP) plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1);
-                else if (focus_row == FOCUS_PLR_CREATURE) plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1);
-                else if (focus_row == FOCUS_OPP_CREATURE) opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1);
-                else if (focus_row == FOCUS_OPP_TRAP) opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1);
+                if (focus_row == FOCUS_HAND && hand_sel > 0) { hand_sel--; mem_hand_sel = hand_sel; }
+                else if (focus_row == FOCUS_PLR_TRAP) { plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1); mem_plr_trap_sel = plr_trap_sel; }
+                else if (focus_row == FOCUS_PLR_CREATURE) { plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1); mem_plr_cre_sel = plr_cre_sel; }
+                else if (focus_row == FOCUS_OPP_CREATURE) { opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1); mem_opp_cre_sel = opp_cre_sel; }
+                else if (focus_row == FOCUS_OPP_TRAP) { opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1); mem_opp_trap_sel = opp_trap_sel; }
                 repeat_timer = 14;
             } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
                 if (repeat_timer > 0) {
                     repeat_timer--;
                 } else {
                     if (keys & KEY_RIGHT) {
-                        if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) hand_sel++;
-                        else if (focus_row == FOCUS_PLR_TRAP) plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1);
-                        else if (focus_row == FOCUS_PLR_CREATURE) plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1);
-                        else if (focus_row == FOCUS_OPP_CREATURE) opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1);
-                        else if (focus_row == FOCUS_OPP_TRAP) opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1);
+                        if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) { hand_sel++; mem_hand_sel = hand_sel; }
+                        else if (focus_row == FOCUS_PLR_TRAP) { plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1); mem_plr_trap_sel = plr_trap_sel; }
+                        else if (focus_row == FOCUS_PLR_CREATURE) { plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1); mem_plr_cre_sel = plr_cre_sel; }
+                        else if (focus_row == FOCUS_OPP_CREATURE) { opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1); mem_opp_cre_sel = opp_cre_sel; }
+                        else if (focus_row == FOCUS_OPP_TRAP) { opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1); mem_opp_trap_sel = opp_trap_sel; }
                     } else if (keys & KEY_LEFT) {
-                        if (focus_row == FOCUS_HAND && hand_sel > 0) hand_sel--;
-                        else if (focus_row == FOCUS_PLR_TRAP) plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1);
-                        else if (focus_row == FOCUS_PLR_CREATURE) plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1);
-                        else if (focus_row == FOCUS_OPP_CREATURE) opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1);
-                        else if (focus_row == FOCUS_OPP_TRAP) opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1);
+                        if (focus_row == FOCUS_HAND && hand_sel > 0) { hand_sel--; mem_hand_sel = hand_sel; }
+                        else if (focus_row == FOCUS_PLR_TRAP) { plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1); mem_plr_trap_sel = plr_trap_sel; }
+                        else if (focus_row == FOCUS_PLR_CREATURE) { plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1); mem_plr_cre_sel = plr_cre_sel; }
+                        else if (focus_row == FOCUS_OPP_CREATURE) { opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1); mem_opp_cre_sel = opp_cre_sel; }
+                        else if (focus_row == FOCUS_OPP_TRAP) { opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1); mem_opp_trap_sel = opp_trap_sel; }
                     }
                     repeat_timer = 8;
                 }
