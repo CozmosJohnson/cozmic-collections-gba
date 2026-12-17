@@ -27,7 +27,8 @@ jobs:
           ENTRY(_start)
           SECTIONS {
             . = 0x08000000;
-            .text : { *(.init) *(.text*) *(.rodata*) }
+            .init : { KEEP(*(.init)) }
+            .text : { *(.text*) *(.rodata*) }
             .data : { *(.data*) }
             .bss  : { *(.bss*) *(COMMON) }
           }
@@ -41,11 +42,6 @@ jobs:
           rom = bytearray(open("build/cozmic_collections.gba", "rb").read())
           if len(rom) < 0xC0:
               rom.extend(b"\x00" * (0xC0 - len(rom)))
-
-          # Copy entry code to 0xC0 and branch from 0x00 -> 0x080000C0
-          entry = bytes(rom[0:16])
-          rom[0xC0:0xC0 + len(entry)] = entry
-          rom[0x00:0x04] = b"\x2e\x00\x00\xea"
 
           # Standard 156-byte GBA Nintendo logo block (0x04..0x9F)
           nintendo_logo = bytes.fromhex(
