@@ -26,7 +26,7 @@ jobs:
           cat > build/gba.ld <<'EOF'
           ENTRY(_start)
           SECTIONS {
-            . = 0x08000000;
+            . = 0x080000C0;
             .init : { KEEP(*(.init)) }
             .text : { *(.text*) *(.rodata*) }
             .data : { *(.data*) }
@@ -39,9 +39,11 @@ jobs:
           arm-none-eabi-objcopy -O binary build/cozmic_collections.elf build/cozmic_collections.gba
 
           python3 - <<'EOF'
-          rom = bytearray(open("build/cozmic_collections.gba", "rb").read())
-          if len(rom) < 0xC0:
-              rom.extend(b"\x00" * (0xC0 - len(rom)))
+          code = bytearray(open("build/cozmic_collections.gba", "rb").read())
+          rom = bytearray(b"\x00" * 0xC0)
+
+          # Branch at 0x08000000 -> 0x080000C0 (PC+8 = 0x08000008, offset = +0xB8 = 0x2E words)
+          rom[0x00:0x04] = b"\x2e\x00\x00\xea"
 
           # Standard 156-byte GBA Nintendo logo block (0x04..0x9F)
           nintendo_logo = bytes.fromhex(
@@ -66,6 +68,7 @@ jobs:
           chk = (0x19 + sum(rom[0xA0:0xBD])) & 0xFF
           rom[0xBD] = (-chk) & 0xFF
 
+          rom.extend(code)
           open("build/cozmic_collections.gba", "wb").write(rom)
           EOF
           ls -lh build/cozmic_collections.gba
