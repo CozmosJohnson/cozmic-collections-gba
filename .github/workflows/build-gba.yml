@@ -16,11 +16,17 @@ jobs:
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y curl xz-utils ca-certificates
-          curl -fsSL https://apt.devkitpro.org/install-devkitpro-pacman -o /tmp/install-devkitpro-pacman
-          chmod +x /tmp/install-devkitpro-pacman
-          sudo /tmp/install-devkitpro-pacman
-          sudo dkp-pacman -Syu --noconfirm gba-dev
+          sudo apt-get install -y curl xz-utils ca-certificates make
+          mkdir -p /opt/devkitpro
+          curl -fsSL -A "Mozilla/5.0" "https://github.com/devkitPro/buildscripts/releases/latest/download/devkitarm-linux-x86_64.tar.xz" -o /tmp/devkitarm.tar.xz || \
+          curl -fsSL -A "Mozilla/5.0" "https://apt.devkitpro.org/install-devkitpro-pacman" -o /tmp/install-devkitpro-pacman
+          if [ -f /tmp/devkitarm.tar.xz ]; then
+            tar -xf /tmp/devkitarm.tar.xz -C /opt/devkitpro
+          else
+            chmod +x /tmp/install-devkitpro-pacman
+            sudo /tmp/install-devkitpro-pacman
+            sudo dkp-pacman -Syu --noconfirm gba-dev
+          fi
 
       - name: Build ROM
         env:
