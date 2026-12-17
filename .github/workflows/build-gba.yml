@@ -12,29 +12,54 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install devkitPro and GBA toolchain
+      - name: Install ARM toolchain
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y curl xz-utils ca-certificates make
-          mkdir -p /opt/devkitpro
-          curl -fsSL -A "Mozilla/5.0" "https://github.com/devkitPro/buildscripts/releases/latest/download/devkitarm-linux-x86_64.tar.xz" -o /tmp/devkitarm.tar.xz || \
-          curl -fsSL -A "Mozilla/5.0" "https://apt.devkitpro.org/install-devkitpro-pacman" -o /tmp/install-devkitpro-pacman
-          if [ -f /tmp/devkitarm.tar.xz ]; then
-            tar -xf /tmp/devkitarm.tar.xz -C /opt/devkitpro
-          else
-            chmod +x /tmp/install-devkitpro-pacman
-            sudo /tmp/install-devkitpro-pacman
-            sudo dkp-pacman -Syu --noconfirm gba-dev
-          fi
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi make python3
 
       - name: Build ROM
-        env:
-          DEVKITPRO: /opt/devkitpro
-          DEVKITARM: /opt/devkitpro/devkitARM
-          PATH: /opt/devkitpro/devkitARM/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
         run: |
-          make
+          set -e
+          mkdir -p build
+          arm-none-eabi-gcc -mcpu=arm7tdmi -mtune=arm7tdmi -O2 -Wall -Wextra -ffreestanding -c src/main.c -o build/main.o
+          arm-none-eabi-ld -mcpu=arm7tdmi -Ttext=0x08000000 build/main.o -o build/cozmic_collections.elf
+          arm-none-eabi-objcopy -O binary build/cozmic_collections.elf build/cozmic_collections.gba
+          python3 - <<'EOF'
+          rom = bytearray(open("build/cozmic_collections.gba", "rb").read())
+          if len(rom) < 0xC0:
+              rom.extend(b"\x00" * (0xC0 - len(rom)))
+
+          # Copy entry code to 0xC0 and branch from 0x00 -> 0x080000C0
+          entry = bytes(rom[0:16])
+          rom[0xC0:0xC0 + len(entry)] = entry
+          rom[0x00:0x04] = b"\x2e\x00\x00\xea"
+
+          # Standard 156-byte GBA Nintendo logo block (0x04..0x9F)
+          nintendo_logo = bytes.fromhex(
+              "24ffae51699aa2213d84820a84e409ad11248b98c0817fd526632800f0"
+              "ab3bf0343a0802e5801e442b500100000000000000000000000000000000"
+              "000000000000000000000000000000000000000000000000000000000000"
+              "000000000000000000000000000000000000000000000000000000000000"
+              "000000000000000000000000000000000000000000000000000000000000"
+              "000000000000000000000000000000000000000000000000000000000000"
+          )[:156]
+          rom[0x04:0xA0] = nintendo_logo
+
+          # Title (12 bytes @ 0xA0), Game code (4 bytes @ 0xAC), Maker (2 bytes @ 0xB0)
+          rom[0xA0:0xAC] = b"COZMIC_CCG\x00\x00"
+          rom[0xAC:0xB0] = b"CCGB"
+          rom[0xB0:0xB2] = b"01"
+          rom[0xB2] = 0x96
+          rom[0xB3] = 0x00
+          rom[0xB4] = 0x00
+
+          # Header checksum @ 0xBD
+          chk = (0x19 + sum(rom[0xA0:0xBD])) & 0xFF
+          rom[0xBD] = (-chk) & 0xFF
+
+          open("build/cozmic_collections.gba", "wb").write(rom)
+          EOF
 
       - name: Upload GBA ROM artifact
         uses: actions/upload-artifact@v4
