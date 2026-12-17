@@ -4,13 +4,6 @@
 #define REG_VCOUNT       (*(volatile const uint16_t *)0x04000006)
 #define REG_KEYINPUT     (*(volatile const uint16_t *)0x04000130)
 
-#define REG_SOUNDCNT_X   (*(volatile uint16_t *)0x04000084)
-#define REG_SOUNDCNT_L   (*(volatile uint16_t *)0x04000080)
-#define REG_SOUNDCNT_H   (*(volatile uint16_t *)0x04000082)
-#define REG_SOUND1CNT_L  (*(volatile uint16_t *)0x04000060)
-#define REG_SOUND1CNT_H  (*(volatile uint16_t *)0x04000062)
-#define REG_SOUND1CNT_X  (*(volatile uint16_t *)0x04000064)
-
 #define MODE_3           0x0003
 #define BG2_ENABLE       0x0400
 
@@ -94,11 +87,10 @@ static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
 #define COL_TEXT_WHITE   rgb15(31, 31, 31)
 #define COL_TEXT_DIM     rgb15(16, 15, 24)
 
-/* Helper division/modulo without calling __aeabi_idiv */
 static uint32_t div10_u32(uint32_t n) {
     uint32_t q = 0;
-    while (n >= 10) {
-        uint32_t sub = 10, mult = 1;
+    while (n >= 10u) {
+        uint32_t sub = 10u, mult = 1u;
         while ((sub << 1) <= n) {
             sub <<= 1;
             mult <<= 1;
@@ -110,32 +102,10 @@ static uint32_t div10_u32(uint32_t n) {
 }
 
 static uint32_t mod10_u32(uint32_t n) {
-    return n - div10_u32(n) * 10;
+    return n - div10_u32(n) * 10u;
 }
 
-static uint32_t mod_small_u32(uint32_t n, uint32_t d) {
-    while (n >= d) n -= d;
-    return n;
-}
-
-static void sound_init(void) {
-    REG_SOUNDCNT_X = 0x0080;
-    REG_SOUNDCNT_L = 0x1177;
-    REG_SOUNDCNT_H = 0x0002;
-}
-
-static void beep(uint16_t freq) {
-    REG_SOUND1CNT_L = 0x0000;
-    REG_SOUND1CNT_H = 0x6300;
-    REG_SOUND1CNT_X = (uint16_t)(0x8000 | (freq & 0x07FF));
-}
-
-static void wait_vblank(void) {
-    while (REG_VCOUNT >= 160) {}
-    while (REG_VCOUNT < 160) {}
-}
-
-static void clear_bg(uint16_t col) {
+static void fill_screen(uint16_t col) {
     uint32_t pair = (uint32_t)col | ((uint32_t)col << 16);
     for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
 }
@@ -279,4 +249,495 @@ static void draw_slot(const Slot *s) {
     rect(s->x + 2, s->y + s->h - 8, s->w - 4, 6, type_col(s->type));
     if (s->type == TYPE_CREATURE) {
         draw_int(s->x + 3, s->y + s->h - 8, s->atk, COL_TEXT_WHITE);
-        draw_int(s->x + s->w - 8, s->y +
+        draw_int(s->x + s->w - 8, s->y + s->h - 8, s->hp, COL_GREEN_VIB);
+    }
+
+    if (s->type == TYPE_CREATURE && s->exhausted) {
+        box(s->x + 1, s->y + 1, s->w - 2, s->h - 2, 1, COL_TEXT_DIM);
+    }
+    if (s->keywords & KW_SHIELD)      rect(s->x + s->w - 4, s->y + 2, 3, 3, COL_ELEC_BLUE);
+    else if (s->keywords & KW_RUSH)   rect(s->x + s->w - 4, s->y + 2, 3, 3, COL_ORANGE_BRT);
+    else if (s->keywords & KW_DIRECT) rect(s->x + s->w - 4, s->y + 2, 3, 3, COL_GREEN_VIB);
+}
+
+static void clear_halo(const Slot *s) {
+    box(s->x - 2, s->y - 2, s->w + 4, s->h + 4, 2, COL_BG);
+}
+
+static void draw_halos(const Slot *slots, int cursor, int sel) {
+    if (sel >= 0 && sel < TOTAL_SLOTS) {
+        box(slots[sel].x - 1, slots[sel].y - 1, slots[sel].w + 2, slots[sel].h + 2, 1, COL_GREEN_VIB);
+    }
+    box(slots[cursor].x - 2, slots[cursor].y - 2, slots[cursor].w + 4, slots[cursor].h + 4, 2, COL_GOLD_CURSOR);
+}
+
+static void draw_left_window(const Slot *s, const DuelState *ds, int sel) {
+    rect(4, 6, 50, 112, COL_PANEL);
+    box(4, 6, 50, 112, 2, COL_ELEC_BLUE);
+
+    if (!s->occupied || s->face_down) {
+        rect(11, 10, 36, 40, COL_PURPLE_DARK);
+        box(13, 12, 32, 36, 1, COL_PURPLE_90S);
+        draw_text(16, 26, s->face_down ? "TRAP" : "OPEN", COL_TEXT_DIM);
+    } else {
+        rect(11, 10, 36, 40, s->frame);
+        rect(14, 13, 30, 22, s->art);
+        rect(18, 16, 22, 16, s->accent);
+        rect(14, 36, 30, 11, type_col(s->type));
+        draw_text(16, 38, "C:", COL_TEXT_WHITE);
+        draw_int(28, 38, s->cost, COL_TEXT_WHITE);
+    }
+
+    rect(7, 53, 44, 10, COL_BG);
+    if (s->occupied && !s->face_down && s->type == TYPE_CREATURE) {
+        draw_char(8, 55, 'A', COL_ORANGE_BRT);
+        draw_int(14, 55, s->atk, COL_TEXT_WHITE);
+        draw_char(29, 55, 'H', COL_GREEN_VIB);
+        draw_int(35, 55, s->hp, COL_TEXT_WHITE);
+    } else {
+        draw_text(9, 55, "A:- H:-", COL_TEXT_DIM);
+    }
+
+    rect(7, 66, 44, 10, COL_BG);
+    draw_char(8, 68, 'M', COL_ELEC_BLUE);
+    draw_int(14, 68, ds->mana, COL_ELEC_BLUE);
+    draw_char(26, 68, '/', COL_TEXT_DIM);
+    draw_int(32, 68, ds->max_mana, COL_TEXT_WHITE);
+
+    rect(7, 79, 44, 10, COL_BG);
+    draw_char(8, 81, 'P', COL_GREEN_VIB);
+    draw_int(14, 81, ds->player_life, COL_TEXT_WHITE);
+    draw_char(29, 81, 'O', COL_ORANGE_BRT);
+    draw_int(35, 81, ds->opp_life, COL_TEXT_WHITE);
+
+    rect(7, 92, 44, 10, COL_BG);
+    draw_char(8, 94, 'T', COL_PURPLE_90S);
+    draw_int(14, 94, ds->turn, COL_TEXT_WHITE);
+    draw_char(29, 94, 'D', COL_GOLD_CURSOR);
+    draw_int(35, 94, ds->deck_rem, COL_TEXT_WHITE);
+
+    rect(7, 105, 44, 9, (sel >= 0) ? COL_GREEN_VIB : COL_PURPLE_DARK);
+    draw_text(10, 106, (sel >= 0) ? "SEL" : "RDY", COL_TEXT_WHITE);
+}
+
+static void draw_details(const Slot *s) {
+    fill_screen(COL_BG);
+    box(4, 4, 232, 152, 2, COL_ELEC_BLUE);
+
+    rect(14, 14, 72, 96, s->occupied ? s->frame : COL_PURPLE_DARK);
+    if (s->occupied && !s->face_down) {
+        rect(18, 18, 64, 62, s->art);
+        rect(26, 26, 48, 46, s->accent);
+        rect(18, 84, 64, 22, type_col(s->type));
+    }
+
+    rect(96, 14, 130, 132, COL_PANEL);
+    box(96, 14, 130, 132, 2, COL_PURPLE_90S);
+
+    draw_text(104, 22, "CARD INFO", COL_GOLD_CURSOR);
+    draw_text(104, 36, "COST:", COL_ELEC_BLUE);
+    draw_int(138, 36, s->cost, COL_TEXT_WHITE);
+
+    draw_text(104, 50, "ATK:", COL_ORANGE_BRT);
+    draw_int(132, 50, s->atk, COL_TEXT_WHITE);
+    draw_text(156, 50, "HP:", COL_GREEN_VIB);
+    draw_int(178, 50, s->hp, COL_TEXT_WHITE);
+
+    draw_text(104, 66, "KW:", COL_PURPLE_90S);
+    if (s->keywords & KW_RUSH)   draw_text(126, 66, "RUSH", COL_ORANGE_BRT);
+    if (s->keywords & KW_SHIELD) draw_text(156, 66, "SHD", COL_ELEC_BLUE);
+    if (s->keywords & KW_DIRECT) draw_text(180, 66, "DIR", COL_GREEN_VIB);
+
+    rect(104, 82, 114, 36, COL_BG);
+    draw_text(108, 88, (s->type == TYPE_CREATURE) ? "CREATURE UNIT" :
+                       (s->type == TYPE_SPELL)    ? "SPELL EFFECT" :
+                       (s->type == TYPE_TRAP)     ? "SET TRAP" : "CARD", COL_TEXT_WHITE);
+    draw_text(108, 102, "R:ART  B:BACK", COL_TEXT_DIM);
+    draw_text(14, 120, "L/B:BACK", COL_TEXT_WHITE);
+    draw_text(14, 132, "R:FULLART", COL_ELEC_BLUE);
+}
+
+static void draw_fullart(const Slot *s) {
+    fill_screen(COL_BG);
+    box(4, 4, 232, 152, 2, COL_PURPLE_90S);
+    if (!s->occupied || s->face_down) {
+        rect(69, 12, 102, 136, COL_PURPLE_DARK);
+        box(77, 20, 86, 120, 2, COL_PURPLE_90S);
+        draw_text(86, 74, "HIDDEN", COL_TEXT_WHITE);
+        return;
+    }
+    rect(69, 12, 102, 136, s->frame);
+    rect(75, 18, 90, 124, s->art);
+    rect(87, 32, 66, 96, s->accent);
+    rect(99, 48, 42, 64, type_col(s->type));
+    draw_text(10, 14, "L:INFO", COL_ELEC_BLUE);
+    draw_text(182, 14, "B/R:RET", COL_TEXT_WHITE);
+}
+
+static void draw_pause(const DuelState *ds) {
+    rect(56, 36, 128, 88, COL_PANEL);
+    box(56, 36, 128, 88, 2, COL_GOLD_CURSOR);
+    draw_text(72, 46, "PAUSE MENU", COL_GOLD_CURSOR);
+    draw_text(66, 62, "TURN:", COL_ELEC_BLUE);
+    draw_int(102, 62, ds->turn, COL_TEXT_WHITE);
+    draw_text(66, 76, "START:NEW DUEL", COL_GREEN_VIB);
+    draw_text(66, 90, "B/START:RESUME", COL_TEXT_WHITE);
+}
+
+static void draw_gameover(const DuelState *ds) {
+    rect(52, 42, 136, 76, COL_PANEL);
+    box(52, 42, 136, 76, 2, (ds->status == 1) ? COL_GREEN_VIB : COL_ORANGE_BRT);
+    draw_text(74, 56, (ds->status == 1) ? "VICTORY!" : "DEFEAT!",
+              (ds->status == 1) ? COL_GREEN_VIB : COL_ORANGE_BRT);
+    draw_text(64, 74, "TURN:", COL_ELEC_BLUE);
+    draw_int(98, 74, ds->turn, COL_TEXT_WHITE);
+    draw_text(64, 92, "START:REMATCH", COL_TEXT_WHITE);
+}
+
+static void draw_board(const Slot *slots, const DuelState *ds, int cursor, int sel) {
+    fill_screen(COL_BG);
+    box(2, 2, SCREEN_W - 4, SCREEN_H - 4, 2, COL_ELEC_BLUE);
+    rect(58, 60, 178, 2, COL_PURPLE_90S);
+    rect(58, 121, 178, 2, COL_ELEC_BLUE);
+
+    box(210, 8, 24, 20, 1, COL_PURPLE_90S);
+    rect(212, 10, 20, 16, COL_PURPLE_DARK);
+    draw_int(214, 15, ds->opp_deck_rem, COL_TEXT_WHITE);
+    box(210, 32, 24, 20, 1, COL_TEXT_DIM);
+
+    box(210, 68, 24, 20, 1, COL_ELEC_BLUE);
+    rect(212, 70, 20, 16, COL_PANEL);
+    draw_int(214, 75, ds->deck_rem, COL_TEXT_WHITE);
+    box(210, 92, 24, 20, 1, COL_TEXT_DIM);
+
+    for (int i = 0; i < TOTAL_SLOTS; i++) draw_slot(&slots[i]);
+    draw_left_window(&slots[cursor], ds, sel);
+    draw_halos(slots, cursor, sel);
+}
+
+static int opp_has_creatures(const Slot *slots) {
+    for (int i = 3; i <= 7; i++) {
+        if (slots[i].occupied && slots[i].hp > 0) return 1;
+    }
+    return 0;
+}
+
+static void resolve_attack(Slot *slots, DuelState *ds, int atk_idx, int def_idx) {
+    Slot *att = &slots[atk_idx];
+    if (!att->occupied || att->type != TYPE_CREATURE || att->exhausted) return;
+
+    if (def_idx >= 3 && def_idx <= 7 && slots[def_idx].occupied && slots[def_idx].hp > 0) {
+        Slot *def = &slots[def_idx];
+        if (def->keywords & KW_SHIELD) def->keywords &= (uint8_t)~KW_SHIELD;
+        else def->hp = (def->hp > att->atk) ? (uint8_t)(def->hp - att->atk) : 0;
+
+        if (att->keywords & KW_SHIELD) att->keywords &= (uint8_t)~KW_SHIELD;
+        else att->hp = (att->hp > def->atk) ? (uint8_t)(att->hp - def->atk) : 0;
+
+        if (def->hp == 0) clear_slot_data(def);
+        if (att->hp == 0) clear_slot_data(att);
+        else att->exhausted = 1;
+    } else if (!opp_has_creatures(slots) || (att->keywords & KW_DIRECT)) {
+        ds->opp_life -= att->atk;
+        if (ds->opp_life <= 0) { ds->opp_life = 0; ds->status = 1; }
+        att->exhausted = 1;
+    }
+}
+
+static void draw_one_card(Slot *slots, DuelState *ds, const DeckCard *deck) {
+    int open_hand = -1;
+    for (int h = 16; h <= 22; h++) {
+        if (!slots[h].occupied) { open_hand = h; break; }
+    }
+    if (ds->deck_rem <= 0) {
+        ds->status = 2;
+        return;
+    }
+    ds->deck_rem--;
+    if (open_hand != -1) {
+        uint32_t idx = mod10_u32((uint32_t)ds->deck_rem);
+        const DeckCard *dc = &deck[idx];
+        slots[open_hand].occupied = 1;
+        slots[open_hand].face_down = 0;
+        slots[open_hand].type = dc->type;
+        slots[open_hand].cost = dc->cost;
+        slots[open_hand].atk = dc->atk;
+        slots[open_hand].hp = dc->hp;
+        slots[open_hand].keywords = dc->keywords;
+        slots[open_hand].exhausted = 0;
+        slots[open_hand].art = dc->art;
+        slots[open_hand].accent = dc->accent;
+        slots[open_hand].frame = COL_FRAME_LIGHT;
+    }
+}
+
+static void run_enemy_turn(Slot *slots, DuelState *ds, const DeckCard *deck) {
+    if (ds->status != 0) return;
+
+    for (int e = 3; e <= 7; e++) {
+        Slot *ec = &slots[e];
+        if (!ec->occupied || ec->type != TYPE_CREATURE || ec->exhausted) continue;
+
+        int target = -1;
+        for (int p = 8; p <= 12; p++) {
+            if (slots[p].occupied && slots[p].hp > 0) { target = p; break; }
+        }
+        if (target != -1) {
+            Slot *pc = &slots[target];
+            if (pc->keywords & KW_SHIELD) pc->keywords &= (uint8_t)~KW_SHIELD;
+            else pc->hp = (pc->hp > ec->atk) ? (uint8_t)(pc->hp - ec->atk) : 0;
+
+            if (ec->keywords & KW_SHIELD) ec->keywords &= (uint8_t)~KW_SHIELD;
+            else ec->hp = (ec->hp > pc->atk) ? (uint8_t)(ec->hp - pc->atk) : 0;
+
+            if (pc->hp == 0) clear_slot_data(pc);
+            if (ec->hp == 0) clear_slot_data(ec);
+            else ec->exhausted = 1;
+        } else {
+            ds->player_life -= ec->atk;
+            if (ds->player_life <= 0) { ds->player_life = 0; ds->status = 2; }
+            ec->exhausted = 1;
+        }
+        if (ds->status != 0) return;
+    }
+
+    if (ds->opp_deck_rem > 0) ds->opp_deck_rem--;
+
+    ds->turn++;
+    if (ds->max_mana < 10) ds->max_mana++;
+    ds->mana = ds->max_mana;
+    for (int i = 0; i < TOTAL_SLOTS; i++) slots[i].exhausted = 0;
+
+    draw_one_card(slots, ds, deck);
+}
+
+static void get_bounds(int c, int *lo, int *hi) {
+    if (c <= 2)       { *lo = 0;  *hi = 2; }
+    else if (c <= 7)  { *lo = 3;  *hi = 7; }
+    else if (c <= 12) { *lo = 8;  *hi = 12; }
+    else if (c <= 15) { *lo = 13; *hi = 15; }
+    else              { *lo = 16; *hi = 22; }
+}
+
+static int go_up(int c) {
+    if (c <= 2) return c;
+    if (c <= 7) return (c == 3 || c == 4) ? 0 : (c == 5) ? 1 : 2;
+    if (c <= 12) return c - 5;
+    if (c <= 15) return 8 + (c - 13) * 2;
+    return (c <= 18) ? 13 : (c <= 20) ? 14 : 15;
+}
+
+static int go_down(int c) {
+    if (c <= 2) return (c == 0) ? 3 : (c == 1) ? 5 : 7;
+    if (c <= 7) return c + 5;
+    if (c <= 12) return (c <= 9) ? 13 : (c <= 11) ? 14 : 15;
+    if (c <= 15) return (c == 13) ? 16 : (c == 14) ? 19 : 22;
+    return c;
+}
+
+static void init_duel(Slot *slots, DuelState *ds, DeckCard *deck) {
+    ds->player_life = 20;
+    ds->opp_life = 20;
+    ds->mana = 2;
+    ds->max_mana = 2;
+    ds->turn = 1;
+    ds->deck_rem = 25;
+    ds->opp_deck_rem = 25;
+    ds->status = 0;
+
+    for (uint32_t i = 0; i < DECK_SIZE; i++) {
+        uint32_t m10 = mod10_u32(i);
+        uint8_t t = (m10 == 4u || m10 == 9u) ? TYPE_TRAP : (m10 == 5u || m10 == 8u) ? TYPE_SPELL : TYPE_CREATURE;
+        uint8_t kw = (m10 == 0u || m10 == 5u) ? KW_RUSH : (m10 == 2u || m10 == 7u) ? KW_SHIELD : (m10 == 4u) ? KW_DIRECT : KW_NONE;
+        deck[i] = (DeckCard){
+            t, (uint8_t)(1u + (m10 & 3u)), (uint8_t)(2u + (m10 & 3u)), (uint8_t)(2u + ((m10 + 1u) & 3u)), kw,
+            (i & 1u) ? COL_ELEC_BLUE : COL_PURPLE_90S,
+            (m10 & 1u) ? COL_ORANGE_BRT : COL_GREEN_VIB
+        };
+    }
+
+    for (int i = 0; i < TOTAL_SLOTS; i++) clear_slot_data(&slots[i]);
+
+    for (int i = 0; i < 3; i++)
+        slots[i] = (Slot){ 90 + i * 32, 6, 26, 20, 0, (uint8_t)(i == 1), 1, TYPE_TRAP, 2, 0, 0, KW_NONE, 0, COL_PURPLE_90S, COL_ORANGE_BRT, COL_FRAME_LIGHT };
+    for (int i = 0; i < 5; i++)
+        slots[3 + i] = (Slot){ 60 + i * 29, 30, 25, 26, 1, (uint8_t)(i >= 1 && i <= 3), 0, TYPE_CREATURE, (uint8_t)(2 + (i & 1)), (uint8_t)(2 + (i & 1)), (uint8_t)(2 + ((i + 1) & 1)), (i == 2) ? KW_SHIELD : KW_NONE, 0, COL_PURPLE_90S, COL_ORANGE_BRT, COL_FRAME_LIGHT };
+    for (int i = 0; i < 5; i++)
+        slots[8 + i] = (Slot){ 60 + i * 29, 66, 25, 26, 2, (uint8_t)(i == 1 || i == 3), 0, TYPE_CREATURE, (uint8_t)(1 + (i & 1)), (uint8_t)(3 + (i & 1)), 3, (i == 1) ? KW_RUSH : KW_DIRECT, 0, COL_ELEC_BLUE, COL_GREEN_VIB, COL_FRAME_LIGHT };
+    for (int i = 0; i < 3; i++)
+        slots[13 + i] = (Slot){ 90 + i * 32, 96, 26, 20, 3, (uint8_t)(i == 0), 1, TYPE_TRAP, 2, 0, 0, KW_NONE, 0, COL_PURPLE_90S, COL_ELEC_BLUE, COL_FRAME_LIGHT };
+
+    for (int i = 0; i < 7; i++) {
+        const DeckCard *dc = &deck[i];
+        slots[16 + i] = (Slot){
+            10 + i * 31, 126, 27, 29, 4, 1, 0, dc->type, dc->cost, dc->atk, dc->hp, dc->keywords, 0,
+            dc->art, dc->accent, COL_FRAME_LIGHT
+        };
+    }
+}
+
+int main(void) {
+    REG_DISPCNT = MODE_3 | BG2_ENABLE;
+
+    DuelState ds;
+    DeckCard deck[DECK_SIZE];
+    Slot slots[TOTAL_SLOTS];
+    init_duel(slots, &ds, deck);
+
+    int cursor = 19, prev_c = 19, sel = -1, mode = VIEW_BOARD;
+    int saved_c = 19, saved_s = -1;
+    uint16_t prev = 0;
+    int need_full = 1, need_halo = 0, need_preview = 0;
+
+    while (1) {
+        while (REG_VCOUNT >= 160) {}
+        while (REG_VCOUNT < 160) {}
+
+        uint16_t keys = (uint16_t)(~REG_KEYINPUT);
+        uint16_t hit = (uint16_t)(keys & ~prev);
+        prev = keys;
+
+        if (ds.status != 0 && mode != VIEW_GAMEOVER) {
+            mode = VIEW_GAMEOVER;
+            draw_gameover(&ds);
+            continue;
+        }
+
+        if (mode == VIEW_GAMEOVER) {
+            if (hit & (KEY_START | KEY_A)) {
+                init_duel(slots, &ds, deck);
+                cursor = 19; prev_c = 19; sel = -1; mode = VIEW_BOARD;
+                need_full = 1;
+            }
+            continue;
+        }
+
+        if (mode == VIEW_BOARD) {
+            int lo, hi, next = cursor;
+            get_bounds(cursor, &lo, &hi);
+            if ((hit & KEY_LEFT) && cursor > lo) next = cursor - 1;
+            else if ((hit & KEY_RIGHT) && cursor < hi) next = cursor + 1;
+            else if (hit & KEY_UP) next = go_up(cursor);
+            else if (hit & KEY_DOWN) next = go_down(cursor);
+
+            if (next != cursor) {
+                cursor = next;
+                need_halo = 1;
+                need_preview = 1;
+            }
+            if (hit & KEY_SELECT) {
+                sel = -1;
+                run_enemy_turn(slots, &ds, deck);
+                if (ds.status != 0) {
+                    mode = VIEW_GAMEOVER;
+                    draw_gameover(&ds);
+                } else {
+                    for (int i = 0; i < TOTAL_SLOTS; i++) draw_slot(&slots[i]);
+                    draw_halos(slots, cursor, sel);
+                    draw_left_window(&slots[cursor], &ds, sel);
+                }
+            }
+            if (hit & KEY_A) {
+                if (sel == -1) {
+                    if (slots[cursor].occupied && !slots[cursor].face_down && slots[cursor].row != 0 && slots[cursor].row != 1) {
+                        sel = cursor;
+                        need_halo = 1;
+                        need_preview = 1;
+                    }
+                } else if (sel == cursor) {
+                    sel = -1;
+                    need_halo = 1;
+                    need_preview = 1;
+                } else {
+                    Slot *src = &slots[sel], *dst = &slots[cursor];
+                    if (sel >= 16 && ds.mana >= src->cost) {
+                        if (src->type == TYPE_SPELL && (dst->row == 1 || dst->row == 2)) {
+                            ds.mana -= src->cost;
+                            if (dst->occupied && dst->type == TYPE_CREATURE) {
+                                if (dst->row == 2) dst->atk += 1;
+                                else {
+                                    dst->hp = (dst->hp > 1) ? (uint8_t)(dst->hp - 1) : 0;
+                                    if (dst->hp == 0) clear_slot_data(dst);
+                                }
+                            }
+                            clear_slot_data(src);
+                            sel = -1;
+                            draw_slot(src); draw_slot(dst);
+                            need_halo = 1; need_preview = 1;
+                        } else if (!dst->occupied && ((src->type == TYPE_CREATURE && dst->row == 2) ||
+                                                        (src->type == TYPE_TRAP && dst->row == 3))) {
+                            ds.mana -= src->cost;
+                            dst->occupied = 1;
+                            dst->face_down = (src->type == TYPE_TRAP) ? 1 : 0;
+                            dst->type = src->type; dst->cost = src->cost;
+                            dst->atk = src->atk; dst->hp = src->hp;
+                            dst->keywords = src->keywords;
+                            dst->exhausted = (src->keywords & KW_RUSH) ? 0 : 1;
+                            dst->art = src->art; dst->accent = src->accent; dst->frame = src->frame;
+                            clear_slot_data(src);
+                            sel = -1;
+                            draw_slot(src); draw_slot(dst);
+                            need_halo = 1; need_preview = 1;
+                        } else {
+                            sel = -1; need_halo = 1; need_preview = 1;
+                        }
+                    } else if (sel >= 8 && sel <= 12 && (dst->row == 1 || dst->row == 0)) {
+                        resolve_attack(slots, &ds, sel, cursor);
+                        sel = -1;
+                        draw_slot(src); draw_slot(dst);
+                        need_halo = 1; need_preview = 1;
+                    } else {
+                        sel = -1; need_halo = 1; need_preview = 1;
+                    }
+                }
+            } else if ((hit & KEY_B) && sel != -1) {
+                sel = -1; need_halo = 1; need_preview = 1;
+            } else if (hit & KEY_L) {
+                saved_c = cursor; saved_s = sel; mode = VIEW_DETAILS; draw_details(&slots[cursor]);
+            } else if (hit & KEY_R) {
+                saved_c = cursor; saved_s = sel; mode = VIEW_FULLART; draw_fullart(&slots[cursor]);
+            } else if (hit & KEY_START) {
+                saved_c = cursor; saved_s = sel; mode = VIEW_PAUSE; draw_pause(&ds);
+            }
+        } else if (mode == VIEW_DETAILS) {
+            if (hit & KEY_R) {
+                mode = VIEW_FULLART; draw_fullart(&slots[cursor]);
+            } else if (hit & (KEY_B | KEY_L)) {
+                cursor = saved_c; sel = saved_s; mode = VIEW_BOARD; need_full = 1;
+            }
+        } else if (mode == VIEW_FULLART) {
+            if (hit & KEY_L) {
+                mode = VIEW_DETAILS; draw_details(&slots[cursor]);
+            } else if (hit & (KEY_B | KEY_R)) {
+                cursor = saved_c; sel = saved_s; mode = VIEW_BOARD; need_full = 1;
+            }
+        } else if (mode == VIEW_PAUSE) {
+            if (hit & KEY_START) {
+                init_duel(slots, &ds, deck);
+                cursor = 19; prev_c = 19; sel = -1; mode = VIEW_BOARD;
+                need_full = 1;
+            } else if (hit & KEY_B) {
+                cursor = saved_c; sel = saved_s; mode = VIEW_BOARD; need_full = 1;
+            }
+        }
+
+        if (mode == VIEW_BOARD) {
+            if (need_full) {
+                draw_board(slots, &ds, cursor, sel);
+                prev_c = cursor;
+                need_full = need_halo = need_preview = 0;
+            } else {
+                if (need_halo) {
+                    clear_halo(&slots[prev_c]); draw_slot(&slots[prev_c]);
+                    draw_halos(slots, cursor, sel);
+                    prev_c = cursor;
+                    need_halo = 0;
+                }
+                if (need_preview) {
+                    draw_left_window(&slots[cursor], &ds, sel);
+                    need_preview = 0;
+                }
+            }
+        }
+    }
+}
