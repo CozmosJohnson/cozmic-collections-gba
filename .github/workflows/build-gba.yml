@@ -24,7 +24,7 @@ jobs:
           mkdir -p build
 
           arm-none-eabi-gcc -mcpu=arm7tdmi -mtune=arm7tdmi -O2 -Wall -Wextra -ffreestanding -c src/main.c -o build/main.o
-          arm-none-eabi-ld -m armelf -T gba.ld build/main.o -o build/cozmic_collections.elf
+          arm-none-eabi-ld --gc-sections -T gba.ld build/main.o -o build/cozmic_collections.elf
           arm-none-eabi-objcopy -O binary build/cozmic_collections.elf build/cozmic_collections.gba
 
           ls -lh build/cozmic_collections.gba
