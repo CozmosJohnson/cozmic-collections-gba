@@ -23,9 +23,9 @@
 
 __attribute__((naked, section(".init"))) void _start(void) {
     __asm volatile(
+        ".arm\n"
         "ldr sp, =0x03007F00\n"
-        "bl main\n"
-        "b .\n"
+        "b main\n"
     );
 }
 
