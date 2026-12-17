@@ -14,9 +14,10 @@ jobs:
 
       - name: Install devkitPro and GBA toolchain
         run: |
+          set -e
           sudo apt-get update
-          sudo apt-get install -y wget xz-utils
-          wget -q https://apt.devkitpro.org/install-devkitpro-pacman -O /tmp/install-devkitpro-pacman
+          sudo apt-get install -y curl xz-utils ca-certificates
+          curl -fsSL https://apt.devkitpro.org/install-devkitpro-pacman -o /tmp/install-devkitpro-pacman
           chmod +x /tmp/install-devkitpro-pacman
           sudo /tmp/install-devkitpro-pacman
           sudo dkp-pacman -Syu --noconfirm gba-dev
