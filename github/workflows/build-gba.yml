@@ -1,0 +1,36 @@
+name: Build GBA ROM
+
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install devkitPro and GBA toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget xz-utils
+          wget -q https://apt.devkitpro.org/install-devkitpro-pacman -O /tmp/install-devkitpro-pacman
+          chmod +x /tmp/install-devkitpro-pacman
+          sudo /tmp/install-devkitpro-pacman
+          sudo dkp-pacman -Syu --noconfirm gba-dev
+
+      - name: Build ROM
+        env:
+          DEVKITPRO: /opt/devkitpro
+          DEVKITARM: /opt/devkitpro/devkitARM
+          PATH: /opt/devkitpro/devkitARM/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        run: |
+          make
+
+      - name: Upload GBA ROM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cozmic-collections-rom
+          path: build/cozmic_collections.gba
