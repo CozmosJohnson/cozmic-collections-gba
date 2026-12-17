@@ -127,16 +127,16 @@ static void draw_board_static(
     int c_w = 36;
     int c_gap = 4;
     int c_h = 18;
-    int opp_creature_y = 47; /* forward toward center */
-    int plr_creature_y = 73; /* forward toward center */
+    int opp_creature_y = 47;
+    int plr_creature_y = 73;
 
     /* 3 Trap Zones further back from center on both sides */
     int t_start_x = 58;
     int t_w = 38;
     int t_gap = 5;
     int t_h = 15;
-    int opp_trap_y = 24; /* back near top */
-    int plr_trap_y = 97; /* back toward hand */
+    int opp_trap_y = 24;
+    int plr_trap_y = 97;
 
     for (int i = 0; i < 5; i++) {
         int x = c_start_x + i * (c_w + c_gap);
@@ -167,16 +167,21 @@ static void draw_hand_card(
     draw_rect_outline(x, y, CARD_W, CARD_H, card_border);
 
     if (selected) {
-        /* Outer + inner highlight glow around the elevated card */
         draw_rect_outline(x - 2, y - 2, CARD_W + 4, CARD_H + 4, glow_outer);
         draw_rect_outline(x - 1, y - 1, CARD_W + 2, CARD_H + 2, glow_inner);
     }
 }
 
-static void erase_hand_card_area(int index, uint16_t bg_color) {
-    int x = hand_card_x(index);
-    /* Clear full vertical travel range including glow halo and elevation */
-    fill_rect(x - 2, HAND_BASE_Y - ELEVATE_PX - 2, CARD_W + 4, CARD_H + ELEVATE_PX + 4, bg_color);
+static void erase_entire_hand_band(uint16_t bg_color) {
+    int left_x = hand_card_x(0) - 2;
+    int right_x = hand_card_x(HAND_COUNT - 1) + CARD_W + 2;
+    fill_rect(
+        left_x,
+        HAND_BASE_Y - ELEVATE_PX - 2,
+        right_x - left_x,
+        CARD_H + ELEVATE_PX + 4,
+        bg_color
+    );
 }
 
 int main(void) {
@@ -195,7 +200,6 @@ int main(void) {
 
     draw_board_static(bg_color, bar_color, creature_color, trap_color, mid_color);
 
-    /* Start selection on the first available hand card (index 0) */
     int selected = 0;
     int lift[HAND_COUNT] = { ELEVATE_PX, 0, 0, 0, 0 };
     uint16_t prev_keys = 0;
@@ -259,8 +263,10 @@ int main(void) {
                 int target = (i == selected) ? ELEVATE_PX : 0;
                 if (lift[i] < target) lift[i]++;
                 else if (lift[i] > target) lift[i]--;
+            }
 
-                erase_hand_card_area(i, bg_color);
+            erase_entire_hand_band(bg_color);
+            for (int i = 0; i < HAND_COUNT; i++) {
                 draw_hand_card(
                     i, lift[i], (i == selected),
                     card_fill, card_border, glow_outer, glow_inner
