@@ -45,7 +45,12 @@
 #define VIEW_FULLART     4
 #define VIEW_PAUSE       5
 #define VIEW_GAMEOVER    6
-#define VIEW_ENEMYTHINK  7
+#define VIEW_ENEMYTURN   7
+
+#define EPHASE_THINK     0
+#define EPHASE_SUMMON    1
+#define EPHASE_ATTACK    2
+#define EPHASE_END       3
 
 typedef struct {
     int x, y, w, h;
@@ -60,13 +65,15 @@ typedef struct {
 
 typedef struct {
     int player_life, opp_life;
-    int mana, max_mana, turn;
+    int mana, max_mana, opp_mana, turn;
     int deck_rem, opp_deck_rem;
     int status;       /* 0 = playing, 1 = win, 2 = lose */
     int coin_heads;   /* 1 = player first, 0 = opp first */
     int coin_step;
     int coin_timer;
-    int think_timer;
+    int e_phase;
+    int e_timer;
+    int e_atk_slot;
 } DuelState;
 
 __attribute__((naked, section(".init"))) void _start(void) {
@@ -240,7 +247,6 @@ static void clear_slot_data(Slot *s) {
 }
 
 static void draw_slot(const Slot *s) {
-    /* Clear slot interior first so upright <-> tapped swap leaves no ghost pixels */
     rect(s->x, s->y, s->w, s->h, COL_BG);
 
     if (!s->occupied) {
@@ -257,7 +263,6 @@ static void draw_slot(const Slot *s) {
         return;
     }
 
-    /* Tapped sideways visual when a creature has finished its action for the turn */
     if (s->type == TYPE_CREATURE && s->exhausted) {
         int tx = s->x;
         int ty = s->y + 5;
@@ -361,7 +366,6 @@ static void draw_title_popup(void) {
     draw_text(54, 96, "PRESS START", COL_ELEC_BLUE);
 }
 
-/* Static coin-flip frame drawn ONCE to prevent full-screen flicker */
 static void draw_coinflip_frame(void) {
     fill_screen(COL_BG);
     box(6, 6, 228, 148, 2, COL_PURPLE_90S);
@@ -370,7 +374,6 @@ static void draw_coinflip_frame(void) {
     draw_text(78, 38, "COIN FLIP", COL_GOLD_CURSOR);
 }
 
-/* Partial update of ONLY the coin and text line */
 static void draw_coinflip_dynamic(const DuelState *ds) {
     uint16_t coin_c = (ds->coin_step < 6) ?
         ((ds->coin_step & 1) ? COL_ELEC_BLUE : COL_ORANGE_BRT) :
@@ -391,8 +394,7 @@ static void draw_coinflip_dynamic(const DuelState *ds) {
     }
 }
 
-/* Thought-bubble cloud with animated "..." during enemy turn */
-static void draw_enemy_thought_bubble(int dots) {
+static void draw_enemy_bubble(int dots) {
     rect(96, 12, 48, 22, COL_TEXT_WHITE);
     box(96, 12, 48, 22, 1, COL_ELEC_BLUE);
     rect(104, 34, 6, 4, COL_TEXT_WHITE);
@@ -598,13 +600,44 @@ static void draw_one_card(Slot *slots, DuelState *ds, const DeckCard *deck) {
     }
 }
 
-static void run_enemy_turn(Slot *slots, DuelState *ds, const DeckCard *deck) {
-    if (ds->status != 0) return;
+/* Summon up to 1 opponent creature per turn if open slot & opp_mana allow */
+static void enemy_try_summon(Slot *slots, DuelState *ds, const DeckCard *deck) {
+    if (ds->opp_deck_rem <= 0) return;
 
+    int open_slot = -1;
+    int order[5] = { 5, 4, 6, 3, 7 };
+    for (int k = 0; k < 5; k++) {
+        if (!slots[order[k]].occupied) { open_slot = order[k]; break; }
+    }
+    if (open_slot == -1) return;
+
+    const DeckCard *dc = &deck[mod10_u32((uint32_t)(ds->turn + ds->opp_deck_rem))];
+    int cost = (dc->cost > 4) ? 4 : (int)dc->cost;
+    if (ds->opp_mana >= cost) {
+        ds->opp_mana -= cost;
+        ds->opp_deck_rem--;
+        slots[open_slot].occupied = 1;
+        slots[open_slot].face_down = 0;
+        slots[open_slot].type = TYPE_CREATURE;
+        slots[open_slot].cost = (uint8_t)cost;
+        slots[open_slot].atk = (dc->atk < 2) ? 2 : dc->atk;
+        slots[open_slot].hp = (dc->hp < 2) ? 2 : dc->hp;
+        slots[open_slot].keywords = dc->keywords;
+        /* Can attack if it has Rush and turn > 1 */
+        slots[open_slot].exhausted = ((dc->keywords & KW_RUSH) && ds->turn > 1) ? 0 : 1;
+        slots[open_slot].art = COL_PURPLE_90S;
+        slots[open_slot].accent = COL_ORANGE_BRT;
+        slots[open_slot].frame = COL_FRAME_LIGHT;
+    }
+}
+
+/* Step one ready enemy creature attack and return target slot (-1 if none) */
+static int enemy_step_one_attack(Slot *slots, DuelState *ds, int *out_att) {
     for (int e = 3; e <= 7; e++) {
         Slot *ec = &slots[e];
         if (!ec->occupied || ec->type != TYPE_CREATURE || ec->exhausted) continue;
 
+        *out_att = e;
         int target = -1;
         for (int p = 8; p <= 12; p++) {
             if (slots[p].occupied && slots[p].hp > 0) { target = p; break; }
@@ -625,16 +658,18 @@ static void run_enemy_turn(Slot *slots, DuelState *ds, const DeckCard *deck) {
             if (ds->player_life <= 0) { ds->player_life = 0; ds->status = 2; }
             ec->exhausted = 1;
         }
-        if (ds->status != 0) return;
+        return target;
     }
+    *out_att = -1;
+    return -1;
+}
 
-    if (ds->opp_deck_rem > 0) ds->opp_deck_rem--;
-
+static void start_next_player_turn(Slot *slots, DuelState *ds, const DeckCard *deck) {
     ds->turn++;
     if (ds->max_mana < 10) ds->max_mana++;
     ds->mana = ds->max_mana;
+    ds->opp_mana = (ds->turn < 10) ? ds->turn : 10;
     for (int i = 0; i < TOTAL_SLOTS; i++) slots[i].exhausted = 0;
-
     draw_one_card(slots, ds, deck);
 }
 
@@ -667,6 +702,7 @@ static void init_duel(Slot *slots, DuelState *ds, DeckCard *deck) {
     ds->opp_life = 20;
     ds->mana = 2;
     ds->max_mana = 2;
+    ds->opp_mana = 2;
     ds->turn = 1;
     ds->deck_rem = 25;
     ds->opp_deck_rem = 25;
@@ -674,7 +710,9 @@ static void init_duel(Slot *slots, DuelState *ds, DeckCard *deck) {
     ds->coin_heads = 1;
     ds->coin_step = 0;
     ds->coin_timer = 0;
-    ds->think_timer = 0;
+    ds->e_phase = EPHASE_THINK;
+    ds->e_timer = 0;
+    ds->e_atk_slot = -1;
 
     for (uint32_t i = 0; i < DECK_SIZE; i++) {
         uint32_t m10 = mod10_u32(i);
@@ -764,10 +802,11 @@ int main(void) {
                 }
             } else if (hit & (KEY_A | KEY_START)) {
                 if (!ds.coin_heads) {
-                    mode = VIEW_BOARD;
                     draw_board(slots, &ds, cursor, sel);
-                    ds.think_timer = 60;
-                    mode = VIEW_ENEMYTHINK;
+                    ds.e_phase = EPHASE_THINK;
+                    ds.e_timer = 75;
+                    draw_enemy_bubble(1);
+                    mode = VIEW_ENEMYTURN;
                 } else {
                     mode = VIEW_BOARD;
                     need_full = 1;
@@ -776,13 +815,43 @@ int main(void) {
             continue;
         }
 
-        if (mode == VIEW_ENEMYTHINK) {
-            ds.think_timer--;
-            if (ds.think_timer == 45)      draw_enemy_thought_bubble(1);
-            else if (ds.think_timer == 30) draw_enemy_thought_bubble(2);
-            else if (ds.think_timer == 15) draw_enemy_thought_bubble(3);
-            else if (ds.think_timer <= 0) {
-                run_enemy_turn(slots, &ds, deck);
+        if (mode == VIEW_ENEMYTURN) {
+            ds.e_timer--;
+            if (ds.e_phase == EPHASE_THINK) {
+                if (ds.e_timer == 50)      draw_enemy_bubble(2);
+                else if (ds.e_timer == 25) draw_enemy_bubble(3);
+                else if (ds.e_timer <= 0) {
+                    draw_board(slots, &ds, cursor, sel);
+                    enemy_try_summon(slots, &ds, deck);
+                    for (int i = 0; i < TOTAL_SLOTS; i++) draw_slot(&slots[i]);
+                    draw_left_window(&slots[cursor], &ds, sel);
+                    ds.e_phase = EPHASE_ATTACK;
+                    ds.e_timer = 45;
+                }
+            } else if (ds.e_phase == EPHASE_ATTACK) {
+                if (ds.e_timer <= 0) {
+                    int att_i = -1;
+                    int def_i = enemy_step_one_attack(slots, &ds, &att_i);
+                    if (att_i != -1) {
+                        for (int i = 0; i < TOTAL_SLOTS; i++) draw_slot(&slots[i]);
+                        box(slots[att_i].x - 2, slots[att_i].y - 2, slots[att_i].w + 4, slots[att_i].h + 4, 2, COL_ORANGE_BRT);
+                        if (def_i >= 0) {
+                            box(slots[def_i].x - 2, slots[def_i].y - 2, slots[def_i].w + 4, slots[def_i].h + 4, 2, COL_ELEC_BLUE);
+                        }
+                        draw_left_window(&slots[cursor], &ds, sel);
+                        if (ds.status != 0) {
+                            mode = VIEW_GAMEOVER;
+                            draw_gameover(&ds);
+                            continue;
+                        }
+                        ds.e_timer = 45;
+                    } else {
+                        ds.e_phase = EPHASE_END;
+                        ds.e_timer = 20;
+                    }
+                }
+            } else if (ds.e_phase == EPHASE_END && ds.e_timer <= 0) {
+                start_next_player_turn(slots, &ds, deck);
                 if (ds.status != 0) {
                     mode = VIEW_GAMEOVER;
                     draw_gameover(&ds);
@@ -826,16 +895,16 @@ int main(void) {
             }
             if (hit & KEY_SELECT) {
                 sel = -1;
-                ds.think_timer = 60;
-                draw_enemy_thought_bubble(1);
-                mode = VIEW_ENEMYTHINK;
+                ds.e_phase = EPHASE_THINK;
+                ds.e_timer = 75;
+                draw_enemy_bubble(1);
+                mode = VIEW_ENEMYTURN;
                 continue;
             }
             if (hit & KEY_A) {
                 if (sel == -1) {
                     Slot *cs = &slots[cursor];
                     if (cs->occupied && !cs->face_down && cs->row != 0 && cs->row != 1) {
-                        /* Don't allow selecting tapped/exhausted creatures to attack */
                         if (cs->type == TYPE_CREATURE && cs->row == 2 && cs->exhausted) {
                             need_preview = 1;
                         } else {
@@ -891,7 +960,7 @@ int main(void) {
                         resolve_attack(slots, &ds, sel, cursor);
                         draw_slot(src); draw_slot(dst);
                         sel = -1;
-                        cursor = ret_cursor; /* Auto-return cursor to the attacker slot */
+                        cursor = ret_cursor;
                         need_halo = 1; need_preview = 1;
                     } else {
                         sel = -1;
