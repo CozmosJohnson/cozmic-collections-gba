@@ -1271,7 +1271,9 @@ static void render_booster(void) {
 /* Offset 0x04..0x9F: Standard GBA Nintendo logo bytes (required by BIOS/emulators) */
 __attribute__((section(".gba_header"), used))
 const uint8_t GBA_HEADER[192] = {
+    /* 0x00..0x03: branch to 0x080000C0 */
     0x2E, 0x00, 0x00, 0xEA,
+    /* 0x04..0x9F: standard GBA logo (156 bytes) */
     0x24,0xFF,0xAE,0x51,0x69,0x9A,0xA2,0x21,0x3D,0x84,0x82,0x0A,0x84,0xE4,0x09,0xAD,
     0x11,0x24,0x8B,0x98,0xC0,0x81,0x7F,0x21,0xA3,0x52,0xBE,0x19,0x93,0x09,0xCE,0x20,
     0x10,0x46,0x4A,0x4A,0xF8,0x27,0x31,0xEC,0x58,0xC7,0xE8,0x33,0x82,0xE3,0xCE,0xBF,
@@ -1282,51 +1284,51 @@ const uint8_t GBA_HEADER[192] = {
     0x12,0xB0,0x65,0xF8,0x56,0x1B,0x9A,0x3E,0x09,0x7A,0x9E,0x1C,0x77,0x1E,0x4E,0x72,
     0x19,0x39,0x2D,0x6B,0xD4,0x31,0x7A,0x5C,0xD0,0x55,0x83,0xB2,0x77,0x74,0x8A,0xD8,
     0xB6,0x58,0xDF,0xB5,0x3C,0x79,0x97,0xDF,0x59,0x4D,0x64,0x2D,0x74,0x5E,0xC3,0x5B,
-    /* Game title (12 bytes: 0xA0..0xAB) + Game code (4 bytes: 0xAC..0xAF) + Maker (2 bytes: 0xB0..0xB1) */
+    /* 0xA0..0xAB: Game title (12 bytes) */
     'C','O','Z','M','I','C','G','B','A','0','0','1',
-    'A','C','Z','E', '0','1',
-    /* Fixed byte 0x96, Main unit code, Device type, 7 reserved zeros, Version, Complement (0xBD), 2 reserved zeros */
-    0x96, 0x00, 0x00, 0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-    0x00, 0x6E, 0x00, 0x00
+    /* 0xAC..0xAF: Game code (4 bytes) */
+    'A','C','Z','E',
+    /* 0xB0..0xB1: Maker code (2 bytes) */
+    '0','1',
+    /* 0xB2: Fixed value 0x96 */
+    0x96,
+    /* 0xB3: Main unit code */
+    0x00,
+    /* 0xB4: Device type */
+    0x00,
+    /* 0xB5..0xBB: Reserved (7 bytes) */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    /* 0xBC: Software version */
+    0x00,
+    /* 0xBD: Header checksum */
+    0x6E,
+    /* 0xBE..0xBF: Reserved (2 bytes) */
+    0x00, 0x00
 };
 
-extern uint8_t __data_start[];
-extern uint8_t __data_end[];
-extern uint8_t __data_load[];
-extern uint8_t __bss_start[];
-extern uint8_t __bss_end[];
-
+/* Self-contained _start without needing external linker symbols if linked without a custom script */
 __attribute__((naked, noreturn, section(".text.start")))
 void _start(void) {
     __asm volatile (
         "ldr sp, =0x03007F00\n"
-        /* Copy .data from ROM (__data_load) to IWRAM (__data_start..__data_end) */
-        "ldr r0, =__data_load\n"
-        "ldr r1, =__data_start\n"
-        "ldr r2, =__data_end\n"
-        "1:\n"
-        "cmp r1, r2\n"
-        "bhs 2f\n"
-        "ldr r3, [r0], #4\n"
-        "str r3, [r1], #4\n"
-        "b 1b\n"
-        "2:\n"
-        /* Zero .bss (__bss_start..__bss_end) */
-        "ldr r0, =__bss_start\n"
-        "ldr r1, =__bss_end\n"
-        "mov r2, #0\n"
-        "3:\n"
-        "cmp r0, r1\n"
-        "bhs 4f\n"
-        "str r2, [r0], #4\n"
-        "b 3b\n"
-        "4:\n"
         "bl main\n"
-        "5: b 5b\n"
+        "1: b 1b\n"
     );
 }
 
 int main(void) {
+    g_screen = SCR_MENU;
+    g_menu_cursor = 0;
+    g_opp_cursor = 0;
+    g_book_page = 0;
+    g_pause_cursor = 0;
+    g_surrender_cursor = 1;
+    g_pack_batch_qty = 1;
+    g_last_pull_count = 0;
+    g_pull_scroll = 0;
+    g_showing_pulls = false;
+    g_rng_state = 0xC0231C55u;
+
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
     save_load();
 
