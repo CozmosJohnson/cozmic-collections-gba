@@ -36,7 +36,6 @@ static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
 
 static void wait_vblank(void) {
     while (REG_VCOUNT < 160) {}
-    while (REG_VCOUNT >= 160) {}
 }
 
 static void fill_screen(uint16_t color) {
@@ -55,11 +54,26 @@ static void fill_rect(int x, int y, int w, int h, uint16_t color) {
     }
 }
 
+static void draw_border(uint16_t color) {
+    fill_rect(4, 4, SCREEN_W - 8, 2, color);
+    fill_rect(4, SCREEN_H - 6, SCREEN_W - 8, 2, color);
+    fill_rect(4, 4, 2, SCREEN_H - 8, color);
+    fill_rect(SCREEN_W - 6, 4, 2, SCREEN_H - 8, color);
+}
+
 int main(void) {
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
 
     int cursor_x = 112;
     int cursor_y = 72;
+    int prev_x = cursor_x;
+    int prev_y = cursor_y;
+    uint16_t prev_bg = rgb15(3, 4, 10);
+    uint16_t prev_box = rgb15(31, 22, 6);
+
+    fill_screen(prev_bg);
+    draw_border(rgb15(20, 22, 31));
+    fill_rect(cursor_x, cursor_y, 16, 16, prev_box);
 
     while (1) {
         wait_vblank();
@@ -84,12 +98,20 @@ int main(void) {
         if (keys & KEY_L) bg_color = rgb15(10, 6, 18);
         if (keys & KEY_R) bg_color = rgb15(18, 12, 4);
 
-        fill_screen(bg_color);
-        fill_rect(4, 4, SCREEN_W - 8, 2, rgb15(20, 22, 31));
-        fill_rect(4, SCREEN_H - 6, SCREEN_W - 8, 2, rgb15(20, 22, 31));
-        fill_rect(4, 4, 2, SCREEN_H - 8, rgb15(20, 22, 31));
-        fill_rect(SCREEN_W - 6, 4, 2, SCREEN_H - 8, rgb15(20, 22, 31));
-
-        fill_rect(cursor_x, cursor_y, 16, 16, box_color);
+        if (bg_color != prev_bg) {
+            fill_screen(bg_color);
+            draw_border(rgb15(20, 22, 31));
+            fill_rect(cursor_x, cursor_y, 16, 16, box_color);
+            prev_bg = bg_color;
+            prev_box = box_color;
+            prev_x = cursor_x;
+            prev_y = cursor_y;
+        } else if (cursor_x != prev_x || cursor_y != prev_y || box_color != prev_box) {
+            fill_rect(prev_x, prev_y, 16, 16, bg_color);
+            fill_rect(cursor_x, cursor_y, 16, 16, box_color);
+            prev_box = box_color;
+            prev_x = cursor_x;
+            prev_y = cursor_y;
+        }
     }
 }
