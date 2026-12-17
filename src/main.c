@@ -172,16 +172,10 @@ static void draw_hand_card(
     }
 }
 
-static void erase_entire_hand_band(uint16_t bg_color) {
-    int left_x = hand_card_x(0) - 2;
-    int right_x = hand_card_x(HAND_COUNT - 1) + CARD_W + 2;
-    fill_rect(
-        left_x,
-        HAND_BASE_Y - ELEVATE_PX - 2,
-        right_x - left_x,
-        CARD_H + ELEVATE_PX + 4,
-        bg_color
-    );
+static void erase_card_slot(int index, uint16_t bg_color) {
+    int x = hand_card_x(index);
+    /* Only erase the card + 2px glow border without touching adjacent cards */
+    fill_rect(x - 2, HAND_BASE_Y - ELEVATE_PX - 2, CARD_W + 4, CARD_H + ELEVATE_PX + 4, bg_color);
 }
 
 int main(void) {
@@ -201,7 +195,9 @@ int main(void) {
     draw_board_static(bg_color, bar_color, creature_color, trap_color, mid_color);
 
     int selected = 0;
+    int prev_selected = 0;
     int lift[HAND_COUNT] = { ELEVATE_PX, 0, 0, 0, 0 };
+    int prev_lift[HAND_COUNT] = { ELEVATE_PX, 0, 0, 0, 0 };
     uint16_t prev_keys = 0;
     int repeat_timer = 0;
 
@@ -213,35 +209,21 @@ int main(void) {
     }
 
     while (1) {
-        vsync();
-
         uint16_t keys = ~REG_KEYINPUT;
         uint16_t pressed = keys & ~prev_keys;
-        int moved_sel = 0;
 
         if (pressed & KEY_RIGHT) {
-            if (selected < HAND_COUNT - 1) {
-                selected++;
-                moved_sel = 1;
-            }
+            if (selected < HAND_COUNT - 1) selected++;
             repeat_timer = 14;
         } else if (pressed & KEY_LEFT) {
-            if (selected > 0) {
-                selected--;
-                moved_sel = 1;
-            }
+            if (selected > 0) selected--;
             repeat_timer = 14;
         } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
             if (repeat_timer > 0) {
                 repeat_timer--;
             } else {
-                if ((keys & KEY_RIGHT) && selected < HAND_COUNT - 1) {
-                    selected++;
-                    moved_sel = 1;
-                } else if ((keys & KEY_LEFT) && selected > 0) {
-                    selected--;
-                    moved_sel = 1;
-                }
+                if ((keys & KEY_RIGHT) && selected < HAND_COUNT - 1) selected++;
+                else if ((keys & KEY_LEFT) && selected > 0) selected--;
                 repeat_timer = 8;
             }
         } else {
@@ -250,28 +232,34 @@ int main(void) {
 
         prev_keys = keys;
 
-        int any_anim = moved_sel;
+        int any_change = (selected != prev_selected);
         for (int i = 0; i < HAND_COUNT; i++) {
             int target = (i == selected) ? ELEVATE_PX : 0;
-            if (lift[i] != target) {
-                any_anim = 1;
+            if (lift[i] < target) lift[i]++;
+            else if (lift[i] > target) lift[i]--;
+
+            if (lift[i] != prev_lift[i]) {
+                any_change = 1;
             }
         }
 
-        if (any_anim) {
+        if (any_change) {
+            vsync();
             for (int i = 0; i < HAND_COUNT; i++) {
-                int target = (i == selected) ? ELEVATE_PX : 0;
-                if (lift[i] < target) lift[i]++;
-                else if (lift[i] > target) lift[i]--;
+                int is_sel = (i == selected);
+                int was_sel = (i == prev_selected);
+                if (lift[i] != prev_lift[i] || is_sel != was_sel) {
+                    erase_card_slot(i, bg_color);
+                    draw_hand_card(
+                        i, lift[i], is_sel,
+                        card_fill, card_border, glow_outer, glow_inner
+                    );
+                    prev_lift[i] = lift[i];
+                }
             }
-
-            erase_entire_hand_band(bg_color);
-            for (int i = 0; i < HAND_COUNT; i++) {
-                draw_hand_card(
-                    i, lift[i], (i == selected),
-                    card_fill, card_border, glow_outer, glow_inner
-                );
-            }
+            prev_selected = selected;
+        } else {
+            vsync();
         }
     }
 }
