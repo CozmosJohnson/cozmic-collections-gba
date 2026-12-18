@@ -86,7 +86,8 @@ const uint8_t gba_header[0xC0] = {
 #define CARD_H               24
 #define HAND_BASE_Y          124
 #define ELEVATE_PX           5
-#define LOAD_FRAMES          125 /* ~2.1s at ~59.7 Hz VBlank */
+#define LOAD_MIN_FRAMES      30  /* ~0.5s at ~59.7 Hz VBlank */
+#define LOAD_MAX_FRAMES      600 /* ~10.0s at ~59.7 Hz VBlank */
 
 #define LOAD_BAR_X           30
 #define LOAD_BAR_Y           112
@@ -217,7 +218,6 @@ static const uint8_t *glyph_5x7(char ch) {
     static const uint8_t g_e[7]     = { 31, 16, 16, 30, 16, 16, 31 };
     static const uint8_t g_f[7]     = { 31, 16, 16, 28, 16, 16, 16 };
     static const uint8_t g_g[7]     = { 14, 17, 16, 23, 17, 17, 15 };
-    static const uint8_t g_g_lo[7]  = { 0, 0, 15, 17, 15, 1, 14 };
     static const uint8_t g_h[7]     = { 17, 17, 17, 31, 17, 17, 17 };
     static const uint8_t g_i[7]     = { 14, 4, 4, 4, 4, 4, 14 };
     static const uint8_t g_k[7]     = { 17, 18, 20, 24, 20, 18, 17 };
@@ -253,7 +253,6 @@ static const uint8_t *glyph_5x7(char ch) {
         case 'E': return g_e;
         case 'F': return g_f;
         case 'G': return g_g;
-        case 'g': return g_g_lo;
         case 'H': return g_h;
         case 'I': return g_i;
         case 'K': return g_k;
@@ -337,6 +336,12 @@ static int roll_d20_1_to_20(uint32_t seed) {
     return (int)r0_19 + 1;
 }
 
+static int roll_load_frames(uint32_t *seed) {
+    uint32_t r = lcg_next(seed) ^ ((uint32_t)REG_VCOUNT * 2654435761u);
+    int span = LOAD_MAX_FRAMES - LOAD_MIN_FRAMES + 1;
+    return LOAD_MIN_FRAMES + (int)(((r >> 16) * (uint32_t)span) >> 16);
+}
+
 static void draw_title_prompt(int blink_on) {
     uint16_t bg_col   = rgb15(3, 4, 10);
     uint16_t gold_col = rgb15(31, 24, 6);
@@ -374,9 +379,9 @@ static void draw_loading_bar_init(int reversing) {
     clear_vram_fast(bg_col);
 
     /* Subtle art frame above the slim bar */
-    draw_rect_outline(74, 24, 92, 74, rgb15(12, 16, 28));
-    fill_rect(76, 26, 88, 70, rgb15(5, 7, 15));
-    draw_text_5x7(reversing ? 76 : 82, 54, reversing ? "gnidaoL" : "LOADING", 2, purple_rim);
+    draw_rect_outline(56, 24, 128, 74, rgb15(12, 16, 28));
+    fill_rect(58, 26, 124, 70, rgb15(5, 7, 15));
+    draw_text_5x7(reversing ? 66 : 78, 54, reversing ? "UNLOADING" : "LOADING", 2, purple_rim);
 
     fill_rect(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, box_bg);
     draw_rect_outline(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, purple_rim);
@@ -388,7 +393,7 @@ static void draw_loading_bar_init(int reversing) {
     }
 }
 
-static void draw_loading_bar_step_ex(int frame_idx, int reversing, int *prev_fill_w) {
+static void draw_loading_bar_step_ex(int frame_idx, int total_frames, int reversing, int *prev_fill_w) {
     uint16_t purple_fill = rgb15(20, 7, 30);
     uint16_t purple_hi   = rgb15(27, 14, 31);
     uint16_t blue_fuse   = rgb15(6, 17, 31);
@@ -396,12 +401,13 @@ static void draw_loading_bar_step_ex(int frame_idx, int reversing, int *prev_fil
     uint16_t spark_white = rgb15(28, 31, 31);
     uint16_t box_bg      = rgb15(6, 8, 16);
 
-    int clamped = (frame_idx < 0) ? 0 : ((frame_idx > LOAD_FRAMES) ? LOAD_FRAMES : frame_idx);
+    int max_f = (total_frames < 1) ? 1 : total_frames;
+    int clamped = (frame_idx < 0) ? 0 : ((frame_idx > max_f) ? max_f : frame_idx);
     int inner_x = LOAD_BAR_X + 2;
     int inner_y = LOAD_BAR_Y + 2;
     int inner_w = LOAD_BAR_W - 4;
     int inner_h = LOAD_BAR_H - 4;
-    int fill_w = (clamped * inner_w) / LOAD_FRAMES;
+    int fill_w = (clamped * inner_w) / max_f;
 
     fill_rect(inner_x, inner_y, inner_w, inner_h, box_bg);
     if (fill_w > 0) {
@@ -439,7 +445,7 @@ static void draw_loading_bar_step_ex(int frame_idx, int reversing, int *prev_fil
 }
 
 static void draw_loading_bar_step(int frame_idx, int *prev_fill_w) {
-    draw_loading_bar_step_ex(frame_idx, 0, prev_fill_w);
+    draw_loading_bar_step_ex(frame_idx, LOAD_MAX_FRAMES, 0, prev_fill_w);
 }
 
 static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phase) {
@@ -1096,7 +1102,7 @@ static void redraw_hand_row_smooth(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
-    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 3, SCREEN_W, CARD_H + ELEVATE_PX + 6, bg_color);
+    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 3, SCREEN_W, CARD_H + ELEVATE_PX + 7, bg_color);
     for (int i = 0; i < new_count; i++) {
         int sel = (focus_row == FOCUS_HAND && i == hand_sel);
         draw_hand_card(
@@ -1196,7 +1202,7 @@ static void draw_board_inplace_after_ai(
         );
     }
 
-    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 3, SCREEN_W, CARD_H + ELEVATE_PX + 6, bg_color);
+    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 3, SCREEN_W, CARD_H + ELEVATE_PX + 7, bg_color);
     for (int i = 0; i < hand_count; i++) {
         draw_hand_card(
             i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel),
@@ -1296,7 +1302,7 @@ static void animate_deal_opening_hand(
         }
         /* Land cleanly without selection glow flicker, then apply final focus state once */
         vsync();
-        fill_rect(target_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4, bg_color);
+        fill_rect(target_x - 3, target_y - 3, CARD_W + 6, CARD_H + 6, bg_color);
         draw_hand_card_at(
             target_x, target_y,
             (focus_row == FOCUS_HAND && i == hand_sel),
@@ -1723,6 +1729,7 @@ reset_duel:
     int title_blink_timer = 0;
     int title_blink_on = 1;
     int load_frame = 0;
+    int active_load_frames = LOAD_MIN_FRAMES;
     int load_prev_fill_w = 0;
 
     vsync();
@@ -1744,13 +1751,14 @@ reset_duel:
         int need_hand_redraw = 0;
 
         if (duel_phase == PHASE_TITLE) {
-            if (pressed & KEY_START) {
+            if (pressed & (KEY_START | KEY_A)) {
                 duel_phase = PHASE_LOADING;
+                active_load_frames = roll_load_frames(&rng_seed);
                 load_frame = 0;
                 load_prev_fill_w = 0;
                 vsync();
                 draw_loading_bar_init(0);
-                draw_loading_bar_step_ex(0, 0, &load_prev_fill_w);
+                draw_loading_bar_step_ex(0, active_load_frames, 0, &load_prev_fill_w);
             } else {
                 vsync();
                 title_blink_timer++;
@@ -1767,8 +1775,8 @@ reset_duel:
         if (duel_phase == PHASE_LOADING) {
             load_frame++;
             vsync();
-            draw_loading_bar_step_ex(load_frame, 0, &load_prev_fill_w);
-            if (load_frame >= LOAD_FRAMES) {
+            draw_loading_bar_step_ex(load_frame, active_load_frames, 0, &load_prev_fill_w);
+            if (load_frame >= active_load_frames) {
                 duel_phase = PHASE_D20_ROLL;
                 skip_title = 1;
                 vsync();
@@ -1782,7 +1790,7 @@ reset_duel:
             load_frame--;
             if (load_frame < 0) load_frame = 0;
             vsync();
-            draw_loading_bar_step_ex(load_frame, 1, &load_prev_fill_w);
+            draw_loading_bar_step_ex(load_frame, active_load_frames, 1, &load_prev_fill_w);
             if (load_frame <= 0) {
                 duel_phase = PHASE_TITLE;
                 skip_title = 0;
@@ -1808,11 +1816,12 @@ reset_duel:
         if (duel_phase == PHASE_D20_ROLL) {
             if (pressed & KEY_B) {
                 duel_phase = PHASE_UNLOADING;
-                load_frame = LOAD_FRAMES;
+                active_load_frames = roll_load_frames(&rng_seed);
+                load_frame = active_load_frames;
                 load_prev_fill_w = 0;
                 vsync();
                 draw_loading_bar_init(1);
-                draw_loading_bar_step_ex(load_frame, 1, &load_prev_fill_w);
+                draw_loading_bar_step_ex(load_frame, active_load_frames, 1, &load_prev_fill_w);
                 prev_keys = keys;
                 continue;
             }
@@ -1837,6 +1846,10 @@ reset_duel:
                     }
                 }
                 plr_first_turn_skip_draw = 0;
+                for (int i = 0; i < MAX_HAND; i++) {
+                    lift[i] = (i < hand_count && focus_row == FOCUS_HAND && i == hand_sel)
+                              ? ELEVATE_PX : 0;
+                }
                 vsync();
                 draw_full_board_screen(
                     focus_row, 0, hand_sel, lift, hand,
