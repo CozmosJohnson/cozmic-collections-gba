@@ -206,7 +206,8 @@ static void copy_card(struct Card *dst, const struct Card *src) {
     uint8_t *d = (uint8_t *)dst;
     for (unsigned int i = 0; i < sizeof(struct Card); i++) d[i] = s[i];
 }
-static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} }
+static void bgs_tick(void);
+static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} bgs_tick(); }
 static void clear_vram_fast(uint16_t color) {
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
     for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
@@ -367,6 +368,72 @@ static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
 static int d20_skip_shell_redraw = 0; /* set when the dice shell is already on screen */
 
+/* ---- Background stars: the same prismatic starfield, drawn BEHIND every screen ----
+   A star pixel is only drawn on a pixel that is currently the screen's plain background
+   colour, and it is only erased if that pixel is still the star's colour. Anything the
+   game draws over a star (or redraws underneath it) is never touched. Runs once per
+   vsync(). The title screen and the load-screen starfield use their own full starfield,
+   so this stays off there. */
+#define BGS_MAX_PX 6
+#define BGS_Z_MAX  340
+static int bgs_on = 0;
+static uint16_t bgs_bg = 0;
+static uint8_t bgs_cnt[TITLE_STAR_COUNT];
+static uint16_t bgs_idx[TITLE_STAR_COUNT][BGS_MAX_PX];
+static uint16_t bgs_col[TITLE_STAR_COUNT][BGS_MAX_PX];
+static uint16_t bgs_under[TITLE_STAR_COUNT][BGS_MAX_PX];
+static uint16_t bgs_recip[BGS_Z_MAX + 1];
+static uint16_t bgs_lut[7][3];
+static uint8_t bgs_mod7[TITLE_STAR_COUNT + 8];
+
+static void bgs_set(uint16_t bg) { bgs_bg = bg; bgs_on = 1; }
+static void bgs_off(void) {
+    bgs_on = 0;
+    for (int i = 0; i < TITLE_STAR_COUNT; i++) bgs_cnt[i] = 0;
+}
+static void bgs_put(int i, int x, int y, uint16_t col) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    int n = bgs_cnt[i];
+    if (n >= BGS_MAX_PX) return;
+    int idx = y * SCREEN_W + x;
+    if (VRAM[idx] != bgs_bg) return;
+    bgs_idx[i][n] = (uint16_t)idx; bgs_col[i][n] = col; bgs_under[i][n] = bgs_bg;
+    bgs_cnt[i] = (uint8_t)(n + 1);
+    VRAM[idx] = col;
+}
+static void bgs_tick(void) {
+    static int ready = 0;
+    static uint32_t seed = 0x9E3779B9u;
+    if (!bgs_on) return;
+    struct Star3D *stars = get_starfield_3d();
+    if (!ready) {
+        for (int z = 0; z <= BGS_Z_MAX; z++) bgs_recip[z] = (uint16_t)udiv_u32(90u << 10, (uint32_t)(z < 9 ? 9 : z));
+        for (int k = 0; k < 7; k++) for (int t = 0; t < 3; t++) bgs_lut[k][t] = prismatic_star_color((uint32_t)k, t);
+        { int m = 0; for (int i = 0; i < TITLE_STAR_COUNT + 8; i++) { bgs_mod7[i] = (uint8_t)m; m = (m == 6) ? 0 : (m + 1); } }
+        ready = 1;
+    }
+    for (int i = 0; i < TITLE_STAR_COUNT; i++) {
+        int n = bgs_cnt[i];
+        for (int k = 0; k < n; k++) { uint16_t ix = bgs_idx[i][k]; if (VRAM[ix] == bgs_col[i][k]) VRAM[ix] = bgs_under[i][k]; }
+        bgs_cnt[i] = 0;
+    }
+    for (int i = 0; i < TITLE_STAR_COUNT; i++) {
+        struct Star3D *st = &stars[i];
+        st->z -= st->speed;
+        if (st->z <= 8) respawn_star_3d(st, &seed, (uint32_t)i);
+        int z = st->z; if (z > BGS_Z_MAX) z = BGS_Z_MAX;
+        int ax = (st->x < 0) ? -st->x : st->x, ay = (st->y < 0) ? -st->y : st->y;
+        int ox = (ax * (int)bgs_recip[z]) >> 10, oy = (ay * (int)bgs_recip[z]) >> 10;
+        int sx = SCREEN_W / 2 + ((st->x < 0) ? -ox : ox), sy = SCREEN_H / 2 + ((st->y < 0) ? -oy : oy);
+        if (sx < 0 || sx >= SCREEN_W || sy < 0 || sy >= SCREEN_H) { respawn_star_3d(st, &seed, (uint32_t)i); continue; }
+        int tier = (z < 105) ? 2 : ((z < 225) ? 1 : 0), sz = (z < 65) ? 2 : 1;
+        uint16_t col = bgs_lut[bgs_mod7[i]][tier];
+        for (int dy = 0; dy < sz; dy++) for (int dx = 0; dx < sz; dx++) bgs_put(i, sx + dx, sy + dy, col);
+        if (tier >= 1 && sx > 1) bgs_put(i, sx - 1, sy, bgs_lut[bgs_mod7[i + 2]][1]);
+        if (tier == 2 && sy > 1) bgs_put(i, sx, sy - 1, bgs_lut[bgs_mod7[i + 4]][2]);
+    }
+}
+
 static void title_mask_set(int x, int y) {
     if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
     int idx = y * SCREEN_W + x;
@@ -450,6 +517,7 @@ static void draw_title_banner_solid(void) {
 
 static void step_and_draw_starfield_3d_title(uint32_t *seed) {
     struct Star3D *stars = get_starfield_3d();
+    bgs_off();
     static int prev_sx[TITLE_STAR_COUNT], prev_sy[TITLE_STAR_COUNT], prev_sz[TITLE_STAR_COUNT];
     if (!title_screensaver_mode && !title_mask_ready) build_title_text_mask();
     if (!title_star_prev_valid) {
@@ -491,6 +559,7 @@ static void draw_title_frame(uint32_t *seed) { step_and_draw_starfield_3d_title(
 static void draw_main_menu_shell(void) {
     uint16_t bg_col = RGB15(0,0,1), frame_col = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
+    bgs_set(bg_col);
     clear_vram_fast(bg_col);
     draw_rect_outline(16, 10, SCREEN_W - 32, SCREEN_H - 20, frame_col);
     draw_text_5x7((SCREEN_W - (9 * 6 * 2 - 2)) / 2, 16, "MAIN MENU", 2, gold);
@@ -712,6 +781,7 @@ static void draw_sub_menu_stub(enum SubMenuKind kind) {
     else if (kind == SUB_OPT) { title = "OPT"; note = "OPTIONS STUB"; accent = RGB15(18,22,31); }
 
     title_star_prev_valid = 0;
+    bgs_set(RGB15(0,0,1));
     clear_vram_fast(RGB15(0,0,1));
     draw_rect_outline(18, 16, SCREEN_W - 36, SCREEN_H - 32, accent);
     draw_rect_outline(20, 18, SCREEN_W - 40, SCREEN_H - 36, RGB15(10,14,22));
@@ -727,6 +797,7 @@ static void draw_sub_menu_stub(enum SubMenuKind kind) {
 
 static void draw_loading_bar_init(int reversing, const struct LoadBarPalette *pal) {
     title_star_prev_valid = 0;
+    bgs_set(pal->bg);
     clear_vram_fast(pal->bg);
     draw_rect_outline(54, 24, 132, 68, pal->rim);
     fill_rect(56, 26, 128, 64, pal->tube_dark);
@@ -777,6 +848,7 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
 
 static void draw_d20_static_shell(enum DuelPhase next_phase) {
     uint16_t bg_black = RGB15(0,0,1), box_black = RGB15(0,0,0), neon_cyan = RGB15(4,30,31), neon_mag = RGB15(31,8,28), neon_gold = RGB15(31,26,6);
+    bgs_set(bg_black); /* stars show in the outer border only; the dice boxes stay clean */
     clear_vram_fast(bg_black);
     int bx = 18, by = 18, bw = SCREEN_W - 36, bh = SCREEN_H - 36;
     fill_rect(bx, by, bw, bh, box_black);
@@ -949,6 +1021,7 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
     uint16_t bg_dim = RGB15(0,0,2), box_bg = RGB15(2,3,7), gold_col = RGB15(31,26,6);
     uint16_t win_col = RGB15(8,31,18), lose_col = RGB15(31,8,16), txt_col = RGB15(30,31,31);
+    bgs_set(bg_dim);
     clear_vram_fast(bg_dim);
     int bx = 26, by = 30, bw = SCREEN_W - 52, bh = SCREEN_H - 60;
     fill_rect(bx, by, bw, bh, box_bg);
@@ -1147,7 +1220,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             fill_rect(art_x + 1, art_y + 1, art_w - 2, 2, (selected || armed) ? glow_inner : frame_col);
             int badge_x = art_x + (art_w - 11) / 2, badge_y = art_y + 4;
             if (badge_y + 7 <= art_y + art_h) {
-                fill_rect(badge_x - 1, badge_y - 1, 13, 8, RGB15(0,0,1));
+                fill_rect(badge_x - 1, badge_y - 1, 13, 8, RGB15(0,0,0));
                 draw_text_5x7(badge_x, badge_y, card_type_badge(card), 1, card->exhausted ? tapped_rim : frame_col);
             }
             if (is_creature_zone) {
@@ -1212,6 +1285,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
                                    uint16_t bg_color, uint16_t creature_col, uint16_t cre_occ_fill,
                                    uint16_t trap_col, uint16_t trap_occ_fill, uint16_t mid_col,
                                    uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
+    bgs_set(bg_color);
     clear_vram_fast(bg_color);
     draw_board_inplace_after_ai(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                  plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, phase,
@@ -1297,6 +1371,7 @@ static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, ui
 }
 static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     uint16_t panel_bg = RGB15(1,2,4);
+    bgs_set(bg_color);
     clear_vram_fast(bg_color); draw_inspection_tabs_only(mode, bar_color, glow_outer);
     if (mode == VIEW_FULL_ART) { int art_w = 72, art_h = 96, art_x = (SCREEN_W - art_w) / 2, art_y = 28; draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer); draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner); }
     draw_inspection_card_body(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner);
