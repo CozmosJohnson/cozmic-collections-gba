@@ -223,7 +223,9 @@ struct LoadBarPalette {
 
 struct BGMState {
     uint8_t active;
+    uint8_t muted;
     uint8_t step;
+    uint8_t pad;
     uint16_t tick;
     uint16_t step_frames;
 };
@@ -250,7 +252,8 @@ static uint16_t gba_tone_freq(uint32_t hz) {
     return (uint16_t)(2048u - div);
 }
 
-static struct BGMState g_bgm = { 0, 0, 0, 26 };
+/* Slower tempo (44 frames/step) for a relaxed, extended loop */
+static struct BGMState g_bgm = { 0, 0, 0, 0, 0, 44 };
 
 static void bgm_init_hardware(void) {
     REG_SOUNDCNT_X = 0x0080u;
@@ -266,10 +269,8 @@ static void bgm_init_hardware(void) {
     REG_SOUND3CNT_L = 0x0000u;
 }
 
-static void bgm_stop(void) {
-    g_bgm.active = 0;
-    g_bgm.step = 0;
-    g_bgm.tick = 0;
+static void bgm_mute_channels(void) {
+    g_bgm.muted = 1;
     REG_SOUND1CNT_L = 0;
     REG_SOUND1CNT_H = 0;
     REG_SOUND1CNT_X = 0;
@@ -281,79 +282,104 @@ static void bgm_stop(void) {
     REG_SOUND4CNT_H = 0;
 }
 
-static void bgm_start_title_theme(void) {
-    if (g_bgm.active) return;
-    bgm_init_hardware();
-    g_bgm.active = 1;
-    g_bgm.step = 0;
+static void bgm_unmute_channels(void) {
+    g_bgm.muted = 0;
     g_bgm.tick = g_bgm.step_frames;
 }
 
+static void bgm_stop(void) {
+    g_bgm.active = 0;
+    g_bgm.muted = 0;
+    g_bgm.step = 0;
+    g_bgm.tick = 0;
+    bgm_mute_channels();
+}
+
+static void bgm_start_title_theme(void) {
+    if (!g_bgm.active) {
+        bgm_init_hardware();
+        g_bgm.active = 1;
+        g_bgm.muted = 0;
+        g_bgm.step = 0;
+        g_bgm.tick = g_bgm.step_frames;
+    } else if (g_bgm.muted) {
+        bgm_unmute_channels();
+    }
+}
+
 static void bgm_step_frame(void) {
-    if (!g_bgm.active) return;
+    if (!g_bgm.active || g_bgm.muted) return;
 
     if (g_bgm.tick < g_bgm.step_frames) {
         g_bgm.tick++;
-        /* Decay ch1/ch2/ch4 envelopes cleanly between steps so notes never roar */
-        if (g_bgm.tick == 8) {
+        /* Cut channels cleanly after the note body so nothing sustains or blares */
+        if (g_bgm.tick == 16) {
             REG_SOUND1CNT_H = 0;
             REG_SOUND2CNT_L = 0;
+            REG_SOUND3CNT_L = 0;
             REG_SOUND4CNT_L = 0;
         }
         return;
     }
     g_bgm.tick = 0;
 
-    static const uint16_t lead_hz[64] = {
+    /* Extended 128-step theme */
+    static const uint16_t lead_hz[128] = {
         294, 0,   349, 440, 523, 0,   466, 440, 392, 0,   349, 330, 294, 0,   220, 294,
         349, 0,   440, 523, 587, 0,   523, 440, 392, 440, 349, 0,   294, 330, 294, 0,
         440, 0,   523, 587, 659, 0,   587, 523, 466, 0,   440, 392, 349, 0,   392, 440,
-        523, 466, 440, 0,   392, 349, 330, 0,   294, 0,   220, 262, 294, 0,   0,   0
+        523, 466, 440, 0,   392, 349, 330, 0,   294, 0,   220, 262, 294, 0,   0,   0,
+        294, 330, 349, 0,   440, 0,   392, 349, 330, 0,   294, 262, 294, 0,   349, 440,
+        587, 0,   523, 440, 392, 0,   349, 392, 440, 0,   523, 587, 659, 0,   587, 0,
+        523, 0,   440, 392, 349, 0,   330, 349, 392, 0,   349, 330, 294, 0,   262, 294,
+        349, 0,   330, 0,   294, 0,   220, 0,   294, 0,   0,   0,   0,   0,   0,   0
     };
-    static const uint16_t bass_hz[16] = {
+    static const uint16_t bass_hz[32] = {
         147, 147, 147, 147, 110, 110, 110, 110,
-        131, 131, 131, 131, 147, 147, 98,  110
+        131, 131, 131, 131, 147, 147, 98,  110,
+        147, 147, 131, 131, 110, 110, 98,  98,
+        131, 131, 110, 110, 147, 147, 110, 147
     };
-    static const uint16_t pad_hz[16] = {
+    static const uint16_t pad_hz[32] = {
         294, 294, 294, 294, 220, 220, 220, 220,
-        262, 262, 262, 262, 294, 294, 196, 220
+        262, 262, 262, 262, 294, 294, 196, 220,
+        294, 294, 262, 262, 220, 220, 196, 196,
+        262, 262, 220, 220, 294, 294, 220, 294
     };
 
-    uint8_t s64 = g_bgm.step & 63u;
-    uint8_t s16 = s64 & 15u;
-    uint8_t bar = (s64 >> 4) & 3u;
+    uint8_t s128 = g_bgm.step & 127u;
+    uint8_t s32  = (s128 >> 2) & 31u;
+    uint8_t bar  = (s128 >> 5) & 3u;
 
-    if (lead_hz[s64] != 0) {
-        uint16_t f1 = gba_tone_freq(lead_hz[s64]);
+    if (lead_hz[s128] != 0) {
+        uint16_t f1 = gba_tone_freq(lead_hz[s128]);
         uint16_t duty = (bar == 2u) ? (3u << 6) : (2u << 6);
-        uint16_t env  = (bar == 3u) ? (4u << 8) : (5u << 8);
+        uint16_t env  = (bar == 3u) ? (3u << 8) : (4u << 8);
         REG_SOUND1CNT_L = 0;
-        REG_SOUND1CNT_H = duty | env | (1u << 11) | (4u << 12);
+        REG_SOUND1CNT_H = duty | env | (1u << 11) | (3u << 12);
         REG_SOUND1CNT_X = 0x8000u | (f1 & 0x07FFu);
     } else {
         REG_SOUND1CNT_H = 0;
     }
 
-    if ((s16 & 3u) == 0) {
-        uint32_t b_hz = bass_hz[s16];
-        if (bar == 2u && (s16 & 4u)) b_hz *= 2u;
-        uint16_t f2 = gba_tone_freq(b_hz);
-        REG_SOUND2CNT_L = (1u << 6) | (5u << 8) | (1u << 11) | (3u << 12);
+    if ((s128 & 15u) == 0) {
+        uint16_t f2 = gba_tone_freq(bass_hz[s32]);
+        REG_SOUND2CNT_L = (1u << 6) | (3u << 8) | (1u << 11) | (2u << 12);
         REG_SOUND2CNT_H = 0x8000u | (f2 & 0x07FFu);
     }
 
     {
-        uint16_t f3 = gba_tone_freq(pad_hz[s16]);
+        uint16_t f3 = gba_tone_freq(pad_hz[s32]);
         REG_SOUND3CNT_L = 0x0080u;
         REG_SOUND3CNT_X = 0x8000u | (f3 & 0x07FFu);
     }
 
-    if ((s64 & 7u) == 0) {
-        REG_SOUND4CNT_L = (4u << 8) | (1u << 11) | (1u << 12);
-        REG_SOUND4CNT_H = 0x8000u | ((bar == 2u ? 5u : 6u) << 4) | 3u;
+    if ((s128 & 15u) == 8u) {
+        REG_SOUND4CNT_L = (2u << 8) | (1u << 11) | (1u << 12);
+        REG_SOUND4CNT_H = 0x8000u | (7u << 4) | 3u;
     }
 
-    g_bgm.step = (uint8_t)((g_bgm.step + 1u) & 63u);
+    g_bgm.step = (uint8_t)((g_bgm.step + 1u) & 127u);
 }
 
 static void copy_card(struct Card *dst, const struct Card *src) {
@@ -602,8 +628,7 @@ static void draw_glyph_flat_solid(
     uint16_t rim_col, uint16_t top_col, uint16_t mid_col, uint16_t bot_col
 ) {
     const uint8_t *rows = glyph_5x7(ch);
-    /* Solid black backing plate for each glyph so stars can never bleed */
-    fill_rect(x0 - 2, y0 - 2, 5 * scale + 5, 7 * scale + 5, RGB15(0, 0, 0));
+    fill_rect(x0 - 3, y0 - 3, 5 * scale + 6, 7 * scale + 6, RGB15(0, 0, 0));
 
     for (int r = 0; r < 7; r++) {
         uint8_t bits = rows[r];
@@ -626,28 +651,37 @@ static void draw_glyph_flat_solid(
     }
 }
 
-/* Evenly spaced straight horizontal title across screen */
-#define TITLE_STR       "COZMIC COLLECTIONS!"
-#define TITLE_LEN       19
-#define TITLE_SCALE     1
-#define TITLE_ADVANCE   12
-#define TITLE_START_X   ((SCREEN_W - (TITLE_LEN * TITLE_ADVANCE)) / 2)
-#define TITLE_Y         64
+/* Stacked large title: "COZMIC" on top, "COLLECTIONS" below */
+#define TITLE_LINE1       "COZMIC"
+#define TITLE_LINE1_LEN   6
+#define TITLE_LINE2       "COLLECTIONS"
+#define TITLE_LINE2_LEN   11
+#define TITLE_SCALE       3
+#define TITLE_ADVANCE_1   36
+#define TITLE_ADVANCE_2   21
+#define TITLE_START_X_1   ((SCREEN_W - (TITLE_LINE1_LEN * TITLE_ADVANCE_1)) / 2)
+#define TITLE_START_X_2   ((SCREEN_W - (TITLE_LINE2_LEN * TITLE_ADVANCE_2)) / 2)
+#define TITLE_Y_1         26
+#define TITLE_Y_2         64
 
 #define PROMPT_STR      "PRESS START"
 #define PROMPT_SCALE    2
 #define PROMPT_W        (11 * 6 * PROMPT_SCALE - 2)
 #define PROMPT_X        ((SCREEN_W - PROMPT_W) / 2)
-#define PROMPT_Y        116
+#define PROMPT_Y        124
 
 static void build_title_text_mask(void) {
     for (int i = 0; i < (int)sizeof(title_fg_mask); i++) title_fg_mask[i] = 0;
 
-    for (int i = 0; i < TITLE_LEN; i++) {
-        int gx = TITLE_START_X + i * TITLE_ADVANCE + (TITLE_ADVANCE - 5 * TITLE_SCALE) / 2;
-        title_mask_fill_rect(gx - 3, TITLE_Y - 3, 5 * TITLE_SCALE + 6, 7 * TITLE_SCALE + 6);
+    for (int i = 0; i < TITLE_LINE1_LEN; i++) {
+        int gx = TITLE_START_X_1 + i * TITLE_ADVANCE_1 + (TITLE_ADVANCE_1 - 5 * TITLE_SCALE) / 2;
+        title_mask_fill_rect(gx - 4, TITLE_Y_1 - 4, 5 * TITLE_SCALE + 8, 7 * TITLE_SCALE + 8);
     }
-    title_mask_fill_rect(PROMPT_X - 3, PROMPT_Y - 3, PROMPT_W + 6, 7 * PROMPT_SCALE + 6);
+    for (int i = 0; i < TITLE_LINE2_LEN; i++) {
+        int gx = TITLE_START_X_2 + i * TITLE_ADVANCE_2 + (TITLE_ADVANCE_2 - 5 * TITLE_SCALE) / 2;
+        title_mask_fill_rect(gx - 4, TITLE_Y_2 - 4, 5 * TITLE_SCALE + 8, 7 * TITLE_SCALE + 8);
+    }
+    title_mask_fill_rect(PROMPT_X - 4, PROMPT_Y - 4, PROMPT_W + 8, 7 * PROMPT_SCALE + 8);
     title_mask_ready = 1;
 }
 
@@ -656,13 +690,19 @@ static void draw_title_banner_solid(void) {
         RGB15(4, 31, 31), RGB15(31, 6, 31), RGB15(31, 26, 4),
         RGB15(6, 31, 14), RGB15(20, 10, 31), RGB15(10, 24, 31)
     };
-    for (int i = 0; i < TITLE_LEN; i++) {
-        int gx = TITLE_START_X + i * TITLE_ADVANCE + (TITLE_ADVANCE - 5 * TITLE_SCALE) / 2;
+    for (int i = 0; i < TITLE_LINE1_LEN; i++) {
+        int gx = TITLE_START_X_1 + i * TITLE_ADVANCE_1 + (TITLE_ADVANCE_1 - 5 * TITLE_SCALE) / 2;
         uint16_t rim = rims[umod_u32((uint32_t)i, 6u)];
-        draw_glyph_flat_solid(gx, TITLE_Y, TITLE_STR[i], TITLE_SCALE,
+        draw_glyph_flat_solid(gx, TITLE_Y_1, TITLE_LINE1[i], TITLE_SCALE,
                               rim, RGB15(31, 31, 24), RGB15(18, 31, 31), RGB15(28, 22, 31));
     }
-    fill_rect(PROMPT_X - 3, PROMPT_Y - 3, PROMPT_W + 6, 7 * PROMPT_SCALE + 6, RGB15(0, 0, 0));
+    for (int i = 0; i < TITLE_LINE2_LEN; i++) {
+        int gx = TITLE_START_X_2 + i * TITLE_ADVANCE_2 + (TITLE_ADVANCE_2 - 5 * TITLE_SCALE) / 2;
+        uint16_t rim = rims[umod_u32((uint32_t)(i + 2), 6u)];
+        draw_glyph_flat_solid(gx, TITLE_Y_2, TITLE_LINE2[i], TITLE_SCALE,
+                              rim, RGB15(31, 31, 24), RGB15(18, 31, 31), RGB15(28, 22, 31));
+    }
+    fill_rect(PROMPT_X - 4, PROMPT_Y - 4, PROMPT_W + 8, 7 * PROMPT_SCALE + 8, RGB15(0, 0, 0));
     draw_text_5x7(PROMPT_X, PROMPT_Y, PROMPT_STR, PROMPT_SCALE, RGB15(31, 28, 10));
 }
 
@@ -884,8 +924,10 @@ static void draw_d20_dynamic_only(
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     int target_y = 84, start_y = 66, frames = 36, prev_y = start_y;
 
+    /* Silence BGM during dice roll and keep silent once settled until A is pressed */
+    bgm_mute_channels();
+
     vsync();
-    bgm_step_frame();
     draw_d20_static_shell(next_phase);
 
     for (int f = 0; f <= frames; f++) {
@@ -901,10 +943,10 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
         }
 
         vsync();
-        bgm_step_frame();
         draw_d20_dynamic_only(p_show, a_show, cur_y, cur_y, prev_y, prev_y, f, f >= 34, next_phase);
         prev_y = cur_y;
     }
+    bgm_mute_channels();
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
@@ -1407,7 +1449,7 @@ reset_duel:
     if (duel_phase == PHASE_TITLE) {
         bgm_start_title_theme(); bgm_step_frame(); title_mask_ready = 0; draw_title_frame(&rng_seed);
     } else {
-        bgm_start_title_theme(); animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
+        animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
     }
 
     while (1) {
@@ -1415,8 +1457,10 @@ reset_duel:
         uint16_t keys = ~REG_KEYINPUT, pressed = keys & ~prev_keys;
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
 
-        if (duel_phase == PHASE_TITLE || duel_phase == PHASE_LOADING || duel_phase == PHASE_D20_ROLL || duel_phase == PHASE_UNLOADING) {
+        if (duel_phase == PHASE_TITLE || duel_phase == PHASE_LOADING || duel_phase == PHASE_UNLOADING) {
             bgm_start_title_theme(); bgm_step_frame();
+        } else if (duel_phase == PHASE_D20_ROLL) {
+            bgm_mute_channels();
         }
 
         if (duel_phase == PHASE_TITLE) {
