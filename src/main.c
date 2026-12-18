@@ -1173,7 +1173,7 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
    No fade in or out: the dice UI cuts straight to the same stars that were
    behind it, and the duel board then cuts in over those same stars. */
 static void play_prismatic_portal_load(uint32_t *seed) {
-    const int total_frames = 90;      /* 90 frames = about 1.5 seconds */
+    const int total_frames = 75;      /* 75 frames = 1.25 seconds */
     int saved_ss = title_screensaver_mode;
 
     bgs_off(); /* title starfield takes over the same stars; stop the background
