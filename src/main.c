@@ -177,8 +177,6 @@ static int current_focus_center_x(
     return trap_center_x(opp_trap_sel);
 }
 
-/* Pick filled slot on target row nearest `target_x`, lightly weighting `memory_idx` so
- * going back and forth between two rows feels steady without big horizontal jumps. */
 static int pick_aligned_hand(const uint8_t *hand_occ, int hand_count, int target_x, int memory_idx) {
     int best_idx = -1;
     int best_score = 999999;
@@ -227,13 +225,23 @@ static int pick_aligned_trap(const uint8_t *occ, int target_x, int memory_idx) {
     return best_idx;
 }
 
-static int step_filled_horizontal(const uint8_t *occ, int count, int cur_idx, int dir) {
-    int idx = cur_idx + dir;
-    while (idx >= 0 && idx < count) {
+/* Step left/right across filled slots with universal wrap-around to the opposite end */
+static int step_filled_horizontal_wrap(const uint8_t *occ, int count, int cur_idx, int dir) {
+    if (count <= 0) return cur_idx;
+    for (int step = 1; step <= count; step++) {
+        int idx = (cur_idx + dir * step) % count;
+        if (idx < 0) idx += count;
         if (occ[idx]) return idx;
-        idx += dir;
     }
     return cur_idx;
+}
+
+/* Step hand index left/right with wrap-around across 0..hand_count-1 */
+static int step_hand_horizontal_wrap(int hand_count, int cur_idx, int dir) {
+    if (hand_count <= 0) return 0;
+    int next = (cur_idx + dir) % hand_count;
+    if (next < 0) next += hand_count;
+    return next;
 }
 
 static void draw_creature_slot_at(
@@ -386,16 +394,13 @@ static void draw_inspection_overlay(
         VRAM[i] = bg_color;
     }
 
-    /* Top mode header bar: highlights R (Art) vs L (Details) mode */
     fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg);
     draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
 
-    /* Left tab = R: Full Art, Right tab = L: Details & Stats */
     fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : rgb15(8, 10, 16));
     fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : rgb15(8, 10, 16));
 
     if (mode == VIEW_FULL_ART) {
-        /* Centered vertical 3:4 full-art frame on 240x160 screen (72x96 at x=84, y=28) */
         int art_x = 84;
         int art_y = 28;
         int art_w = 72;
@@ -411,7 +416,6 @@ static void draw_inspection_overlay(
         fill_rect(art_x + 12, art_y + 24, art_w - 24, art_h - 40,
                   (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(24, 10, 14) : rgb15(14, 22, 30));
     } else {
-        /* Key Details & Stats panel */
         int px = 16;
         int py = 26;
         int pw = SCREEN_W - 32;
@@ -477,12 +481,13 @@ int main(void) {
     int focus_row = FOCUS_HAND;
     int prev_focus_row = FOCUS_HAND;
 
-    /* Current selected index and remembered last index per row */
     int hand_sel = 0;
     int mem_hand_sel = 0;
     int prev_hand_sel = 0;
     int lift[MAX_HAND] = { ELEVATE_PX, 0, 0, 0, 0, 0, 0 };
     int prev_lift[MAX_HAND] = { ELEVATE_PX, 0, 0, 0, 0, 0, 0 };
+
+    int trap_origin_hand[TRAP_COUNT] = { -1, -1, -1 };
 
     int plr_trap_sel = 0;
     int mem_plr_trap_sel = 0;
@@ -532,6 +537,7 @@ int main(void) {
                 if (focus_row == FOCUS_HAND) {
                     int idx = pick_aligned_trap(plr_trap_occ, cur_x, mem_plr_trap_sel);
                     if (idx >= 0) {
+                        trap_origin_hand[idx] = hand_sel;
                         plr_trap_sel = idx;
                         mem_plr_trap_sel = idx;
                         focus_row = FOCUS_PLR_TRAP;
@@ -632,7 +638,10 @@ int main(void) {
                     }
                 } else if (focus_row == FOCUS_PLR_TRAP) {
                     if (hand_count > 0) {
-                        int h_idx = pick_aligned_hand(0, hand_count, cur_x, mem_hand_sel);
+                        int origin_h = trap_origin_hand[plr_trap_sel];
+                        int h_idx = (origin_h >= 0 && origin_h < hand_count)
+                                    ? origin_h
+                                    : pick_aligned_hand(0, hand_count, cur_x, mem_hand_sel);
                         if (h_idx >= 0) {
                             hand_sel = h_idx;
                             mem_hand_sel = h_idx;
@@ -642,35 +651,79 @@ int main(void) {
                 }
                 repeat_timer = 14;
             } else if (pressed & KEY_RIGHT) {
-                if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) { hand_sel++; mem_hand_sel = hand_sel; }
-                else if (focus_row == FOCUS_PLR_TRAP) { plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1); mem_plr_trap_sel = plr_trap_sel; }
-                else if (focus_row == FOCUS_PLR_CREATURE) { plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1); mem_plr_cre_sel = plr_cre_sel; }
-                else if (focus_row == FOCUS_OPP_CREATURE) { opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1); mem_opp_cre_sel = opp_cre_sel; }
-                else if (focus_row == FOCUS_OPP_TRAP) { opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1); mem_opp_trap_sel = opp_trap_sel; }
+                if (focus_row == FOCUS_HAND) {
+                    hand_sel = step_hand_horizontal_wrap(hand_count, hand_sel, +1);
+                    mem_hand_sel = hand_sel;
+                } else if (focus_row == FOCUS_PLR_TRAP) {
+                    plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1);
+                    mem_plr_trap_sel = plr_trap_sel;
+                } else if (focus_row == FOCUS_PLR_CREATURE) {
+                    plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1);
+                    mem_plr_cre_sel = plr_cre_sel;
+                } else if (focus_row == FOCUS_OPP_CREATURE) {
+                    opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1);
+                    mem_opp_cre_sel = opp_cre_sel;
+                } else if (focus_row == FOCUS_OPP_TRAP) {
+                    opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1);
+                    mem_opp_trap_sel = opp_trap_sel;
+                }
                 repeat_timer = 14;
             } else if (pressed & KEY_LEFT) {
-                if (focus_row == FOCUS_HAND && hand_sel > 0) { hand_sel--; mem_hand_sel = hand_sel; }
-                else if (focus_row == FOCUS_PLR_TRAP) { plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1); mem_plr_trap_sel = plr_trap_sel; }
-                else if (focus_row == FOCUS_PLR_CREATURE) { plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1); mem_plr_cre_sel = plr_cre_sel; }
-                else if (focus_row == FOCUS_OPP_CREATURE) { opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1); mem_opp_cre_sel = opp_cre_sel; }
-                else if (focus_row == FOCUS_OPP_TRAP) { opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1); mem_opp_trap_sel = opp_trap_sel; }
+                if (focus_row == FOCUS_HAND) {
+                    hand_sel = step_hand_horizontal_wrap(hand_count, hand_sel, -1);
+                    mem_hand_sel = hand_sel;
+                } else if (focus_row == FOCUS_PLR_TRAP) {
+                    plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1);
+                    mem_plr_trap_sel = plr_trap_sel;
+                } else if (focus_row == FOCUS_PLR_CREATURE) {
+                    plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1);
+                    mem_plr_cre_sel = plr_cre_sel;
+                } else if (focus_row == FOCUS_OPP_CREATURE) {
+                    opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1);
+                    mem_opp_cre_sel = opp_cre_sel;
+                } else if (focus_row == FOCUS_OPP_TRAP) {
+                    opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1);
+                    mem_opp_trap_sel = opp_trap_sel;
+                }
                 repeat_timer = 14;
             } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
                 if (repeat_timer > 0) {
                     repeat_timer--;
                 } else {
                     if (keys & KEY_RIGHT) {
-                        if (focus_row == FOCUS_HAND && hand_sel < hand_count - 1) { hand_sel++; mem_hand_sel = hand_sel; }
-                        else if (focus_row == FOCUS_PLR_TRAP) { plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1); mem_plr_trap_sel = plr_trap_sel; }
-                        else if (focus_row == FOCUS_PLR_CREATURE) { plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1); mem_plr_cre_sel = plr_cre_sel; }
-                        else if (focus_row == FOCUS_OPP_CREATURE) { opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1); mem_opp_cre_sel = opp_cre_sel; }
-                        else if (focus_row == FOCUS_OPP_TRAP) { opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1); mem_opp_trap_sel = opp_trap_sel; }
+                        if (focus_row == FOCUS_HAND) {
+                            hand_sel = step_hand_horizontal_wrap(hand_count, hand_sel, +1);
+                            mem_hand_sel = hand_sel;
+                        } else if (focus_row == FOCUS_PLR_TRAP) {
+                            plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1);
+                            mem_plr_trap_sel = plr_trap_sel;
+                        } else if (focus_row == FOCUS_PLR_CREATURE) {
+                            plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1);
+                            mem_plr_cre_sel = plr_cre_sel;
+                        } else if (focus_row == FOCUS_OPP_CREATURE) {
+                            opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1);
+                            mem_opp_cre_sel = opp_cre_sel;
+                        } else if (focus_row == FOCUS_OPP_TRAP) {
+                            opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1);
+                            mem_opp_trap_sel = opp_trap_sel;
+                        }
                     } else if (keys & KEY_LEFT) {
-                        if (focus_row == FOCUS_HAND && hand_sel > 0) { hand_sel--; mem_hand_sel = hand_sel; }
-                        else if (focus_row == FOCUS_PLR_TRAP) { plr_trap_sel = step_filled_horizontal(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1); mem_plr_trap_sel = plr_trap_sel; }
-                        else if (focus_row == FOCUS_PLR_CREATURE) { plr_cre_sel = step_filled_horizontal(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1); mem_plr_cre_sel = plr_cre_sel; }
-                        else if (focus_row == FOCUS_OPP_CREATURE) { opp_cre_sel = step_filled_horizontal(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1); mem_opp_cre_sel = opp_cre_sel; }
-                        else if (focus_row == FOCUS_OPP_TRAP) { opp_trap_sel = step_filled_horizontal(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1); mem_opp_trap_sel = opp_trap_sel; }
+                        if (focus_row == FOCUS_HAND) {
+                            hand_sel = step_hand_horizontal_wrap(hand_count, hand_sel, -1);
+                            mem_hand_sel = hand_sel;
+                        } else if (focus_row == FOCUS_PLR_TRAP) {
+                            plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1);
+                            mem_plr_trap_sel = plr_trap_sel;
+                        } else if (focus_row == FOCUS_PLR_CREATURE) {
+                            plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1);
+                            mem_plr_cre_sel = plr_cre_sel;
+                        } else if (focus_row == FOCUS_OPP_CREATURE) {
+                            opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1);
+                            mem_opp_cre_sel = opp_cre_sel;
+                        } else if (focus_row == FOCUS_OPP_TRAP) {
+                            opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1);
+                            mem_opp_trap_sel = opp_trap_sel;
+                        }
                     }
                     repeat_timer = 8;
                 }
