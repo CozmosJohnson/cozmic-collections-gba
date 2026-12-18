@@ -57,6 +57,26 @@ const uint8_t gba_header[0xC0] = {
 #define MODE_3      0x0003
 #define BG2_ENABLE  0x0400
 
+/* GBA Sound Registers (PSG Channels 1-4) */
+#define REG_SOUNDCNT_L   (*(volatile uint16_t *)0x04000080)
+#define REG_SOUNDCNT_H   (*(volatile uint16_t *)0x04000082)
+#define REG_SOUNDCNT_X   (*(volatile uint16_t *)0x04000084)
+
+#define REG_SOUND1CNT_L  (*(volatile uint16_t *)0x04000060)
+#define REG_SOUND1CNT_H  (*(volatile uint16_t *)0x04000062)
+#define REG_SOUND1CNT_X  (*(volatile uint16_t *)0x04000064)
+
+#define REG_SOUND2CNT_L  (*(volatile uint16_t *)0x04000068)
+#define REG_SOUND2CNT_H  (*(volatile uint16_t *)0x0400006C)
+
+#define REG_SOUND3CNT_L  (*(volatile uint16_t *)0x04000070)
+#define REG_SOUND3CNT_H  (*(volatile uint16_t *)0x04000072)
+#define REG_SOUND3CNT_X  (*(volatile uint16_t *)0x04000074)
+#define WAVE_RAM         ((volatile uint32_t *)0x04000090)
+
+#define REG_SOUND4CNT_L  (*(volatile uint16_t *)0x04000078)
+#define REG_SOUND4CNT_H  (*(volatile uint16_t *)0x0400007C)
+
 /* GBA KEYINPUT bits (active low) */
 #define KEY_A       (1 << 0)
 #define KEY_B       (1 << 1)
@@ -201,6 +221,13 @@ struct LoadBarPalette {
     uint16_t spark;
 };
 
+struct BGMState {
+    uint8_t active;
+    uint8_t step;
+    uint16_t tick;
+    uint16_t step_frames;
+};
+
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
     uint32_t q = 0;
@@ -219,6 +246,100 @@ static uint32_t umod_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
     uint32_t q = udiv_u32(num, den);
     return num - q * den;
+}
+
+static uint16_t gba_tone_freq(uint32_t hz) {
+    if (hz == 0) return 0;
+    uint32_t div = udiv_u32(131072u, hz);
+    if (div >= 2047u) div = 2047u;
+    return (uint16_t)(2048u - div);
+}
+
+static struct BGMState g_bgm = { 0, 0, 0, 26 };
+
+static void bgm_init_hardware(void) {
+    REG_SOUNDCNT_X = 0x0080u;
+    REG_SOUNDCNT_L = 0xFF77u;
+    REG_SOUNDCNT_H = (REG_SOUNDCNT_H & ~0x0003u) | 0x0002u;
+
+    REG_SOUND3CNT_L = 0x0000u;
+    WAVE_RAM[0] = 0x468A9864u;
+    WAVE_RAM[1] = 0x35798753u;
+    WAVE_RAM[2] = 0x468A9864u;
+    WAVE_RAM[3] = 0x35798753u;
+    REG_SOUND3CNT_H = (3u << 13);
+    REG_SOUND3CNT_L = 0x0080u;
+}
+
+static void bgm_stop(void) {
+    g_bgm.active = 0;
+    g_bgm.step = 0;
+    g_bgm.tick = 0;
+    REG_SOUND1CNT_H = 0;
+    REG_SOUND1CNT_X = 0x8000u;
+    REG_SOUND2CNT_L = 0;
+    REG_SOUND2CNT_H = 0x8000u;
+    REG_SOUND3CNT_L = 0;
+    REG_SOUND4CNT_L = 0;
+}
+
+static void bgm_start_title_theme(void) {
+    if (g_bgm.active) return;
+    bgm_init_hardware();
+    g_bgm.active = 1;
+    g_bgm.step = 0;
+    g_bgm.tick = g_bgm.step_frames;
+}
+
+static void bgm_step_frame(void) {
+    if (!g_bgm.active) return;
+
+    if (g_bgm.tick < g_bgm.step_frames) {
+        g_bgm.tick++;
+        return;
+    }
+    g_bgm.tick = 0;
+
+    static const uint16_t lead_hz[16] = {
+        294, 0,   349, 440, 523, 0,   466, 440,
+        392, 0,   349, 330, 294, 0,   220, 294
+    };
+    static const uint16_t bass_hz[16] = {
+        147, 147, 147, 147, 110, 110, 110, 110,
+        131, 131, 131, 131, 147, 147, 98,  110
+    };
+    static const uint16_t pad_hz[16] = {
+        294, 294, 294, 294, 220, 220, 220, 220,
+        262, 262, 262, 262, 294, 294, 196, 220
+    };
+
+    uint8_t s = g_bgm.step & 15u;
+
+    if (lead_hz[s] != 0) {
+        uint16_t f1 = gba_tone_freq(lead_hz[s]);
+        REG_SOUND1CNT_L = 0x0000u;
+        REG_SOUND1CNT_H = (2u << 6) | (6u << 8) | (1u << 11) | (7u << 12);
+        REG_SOUND1CNT_X = 0x8000u | (f1 & 0x07FFu);
+    }
+
+    if ((s & 3u) == 0) {
+        uint16_t f2 = gba_tone_freq(bass_hz[s]);
+        REG_SOUND2CNT_L = (1u << 6) | (7u << 8) | (1u << 11) | (4u << 12);
+        REG_SOUND2CNT_H = 0x8000u | (f2 & 0x07FFu);
+    }
+
+    {
+        uint16_t f3 = gba_tone_freq(pad_hz[s]);
+        REG_SOUND3CNT_L = 0x0080u;
+        REG_SOUND3CNT_X = 0x8000u | (f3 & 0x07FFu);
+    }
+
+    if ((s & 7u) == 0) {
+        REG_SOUND4CNT_L = (7u << 8) | (1u << 11) | (1u << 12);
+        REG_SOUND4CNT_H = 0x8000u | (6u << 4) | 3u;
+    }
+
+    g_bgm.step = (uint8_t)((g_bgm.step + 1u) & 15u);
 }
 
 static void copy_card(struct Card *dst, const struct Card *src) {
@@ -258,6 +379,26 @@ static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
     fill_rect(x, y + h - 1, w, 1, color);
     fill_rect(x, y, 1, h, color);
     fill_rect(x + w - 1, y, 1, h, color);
+}
+
+static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
+    int dx = x1 - x0;
+    int dy = y1 - y0;
+    int sx = (dx < 0) ? -1 : 1;
+    int sy = (dy < 0) ? -1 : 1;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    int err = dx - dy;
+
+    while (1) {
+        if (x0 >= 0 && x0 < SCREEN_W && y0 >= 0 && y0 < SCREEN_H) {
+            VRAM[y0 * SCREEN_W + x0] = col;
+        }
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = err * 2;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 < dx)  { err += dx; y0 += sy; }
+    }
 }
 
 static uint16_t dim_rgb15(uint16_t c, int shift) {
@@ -487,70 +628,31 @@ static struct Star3D *get_starfield_3d(void) {
     return stars;
 }
 
-static void step_and_draw_starfield_3d_title(uint32_t *seed) {
-    struct Star3D *stars = get_starfield_3d();
-    static int prev_sx[TITLE_STAR_COUNT];
-    static int prev_sy[TITLE_STAR_COUNT];
-    static int prev_sz[TITLE_STAR_COUNT];
-    static int prev_valid = 0;
+static uint8_t title_fg_mask[(SCREEN_W * SCREEN_H) / 8];
+static int title_mask_ready = 0;
 
-    if (!prev_valid) {
-        clear_vram_fast(RGB15(0, 0, 0));
-        for (int i = 0; i < TITLE_STAR_COUNT; i++) {
-            prev_sx[i] = -1;
-            prev_sy[i] = -1;
-            prev_sz[i] = 1;
-        }
-        prev_valid = 1;
-    } else {
-        for (int i = 0; i < TITLE_STAR_COUNT; i++) {
-            int px = prev_sx[i];
-            int py = prev_sy[i];
-            int psz = prev_sz[i];
-            if (px >= 0 && py >= 0) {
-                fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
-                if (px > 1) VRAM[py * SCREEN_W + (px - 1)] = RGB15(0, 0, 0);
-                if (py > 1) VRAM[(py - 1) * SCREEN_W + px] = RGB15(0, 0, 0);
+static void title_mask_set(int x, int y) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    int idx = y * SCREEN_W + x;
+    title_fg_mask[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+}
+
+static int title_mask_test(int x, int y) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return 0;
+    int idx = y * SCREEN_W + x;
+    return (title_fg_mask[idx >> 3] >> (idx & 7)) & 1;
+}
+
+static void fill_rect_masked_erase(int x, int y, int w, int h, uint16_t color) {
+    for (int py = y; py < y + h; py++) {
+        if (py < 0 || py >= SCREEN_H) continue;
+        int row = py * SCREEN_W;
+        for (int px = x; px < x + w; px++) {
+            if (px < 0 || px >= SCREEN_W) continue;
+            if (!title_mask_test(px, py)) {
+                VRAM[row + px] = color;
             }
         }
-    }
-
-    for (int i = 0; i < TITLE_STAR_COUNT; i++) {
-        struct Star3D *st = &stars[i];
-        st->z -= st->speed;
-        if (st->z <= 8) {
-            respawn_star_3d(st, seed, (uint32_t)i);
-        }
-
-        int z = st->z;
-        int sx = (SCREEN_W / 2) + (int)udiv_u32((uint32_t)(st->x < 0 ? -st->x : st->x) * 90u, (uint32_t)z);
-        if (st->x < 0) sx = (SCREEN_W / 2) - (sx - SCREEN_W / 2);
-        int sy = (SCREEN_H / 2) + (int)udiv_u32((uint32_t)(st->y < 0 ? -st->y : st->y) * 90u, (uint32_t)z);
-        if (st->y < 0) sy = (SCREEN_H / 2) - (sy - SCREEN_H / 2);
-
-        if (sx < 0 || sx >= SCREEN_W || sy < 0 || sy >= SCREEN_H) {
-            respawn_star_3d(st, seed, (uint32_t)i);
-            prev_sx[i] = -1;
-            prev_sy[i] = -1;
-            continue;
-        }
-
-        int tier = (z < 75) ? 2 : ((z < 185) ? 1 : 0);
-        uint16_t col = prismatic_star_color((uint32_t)i, tier);
-        int sz = (z < 55) ? 2 : 1;
-        fill_rect(sx, sy, sz, sz, col);
-
-        if (tier >= 1) {
-            uint16_t speck = prismatic_star_color((uint32_t)i + 2u, 1);
-            if (sx > 1) VRAM[sy * SCREEN_W + (sx - 1)] = speck;
-            if (tier == 2 && sy > 1) {
-                VRAM[(sy - 1) * SCREEN_W + sx] = prismatic_star_color((uint32_t)i + 4u, 2);
-            }
-        }
-
-        prev_sx[i] = sx;
-        prev_sy[i] = sy;
-        prev_sz[i] = sz;
     }
 }
 
@@ -643,10 +745,133 @@ static void draw_title_prompt(void) {
     draw_text_5x7(px, py, msg, 2, RGB15(31, 28, 10));
 }
 
+static void build_title_text_mask(void) {
+    for (int i = 0; i < (int)sizeof(title_fg_mask); i++) title_fg_mask[i] = 0;
+
+    static const char title[] = "COZMIC COLLECTIONS!";
+    const int len = 19, scale = 2, glyph_w = 5 * scale, advance = 11;
+    const int total_w = (len - 1) * advance + glyph_w;
+    const int start_x = (SCREEN_W - total_w) / 2;
+    const int base_y = 66, arch_lift = 14;
+
+    for (int i = 0; i < len; i++) {
+        int cx = start_x + i * advance + glyph_w / 2;
+        int t_num = (i * 2) - (len - 1);
+        int deg = (t_num * 85) / (len - 1);
+        int lift = (int)udiv_u32((uint32_t)(arch_lift * cos_q15_deg(deg)), 32767u);
+        int x0 = cx - (5 * scale) / 2;
+        int y0 = (base_y - lift) - (7 * scale) / 2;
+        const uint8_t *rows = glyph_5x7(title[i]);
+        for (int r = 0; r < 7; r++) {
+            for (int c = 0; c < 5; c++) {
+                if (rows[r] & (1 << (4 - c))) {
+                    for (int dy = -1; dy <= scale + 2; dy++) {
+                        for (int dx = -1; dx <= scale + 2; dx++) {
+                            title_mask_set(x0 + c * scale + dx, y0 + r * scale + dy);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const char *msg = "PRESS START";
+    int msg_w = 11 * 6 * 2 - 2;
+    int px = (SCREEN_W - msg_w) / 2;
+    int py = 122;
+    for (int i = 0; msg[i] != '\0'; i++) {
+        const uint8_t *rows = glyph_5x7(msg[i]);
+        int gx = px + i * 12;
+        for (int r = 0; r < 7; r++) {
+            for (int c = 0; c < 5; c++) {
+                if (rows[r] & (1 << (4 - c))) {
+                    for (int dy = 0; dy < 4; dy++) {
+                        for (int dx = 0; dx < 4; dx++) {
+                            title_mask_set(gx + c * 2 + dx, py + r * 2 + dy);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    title_mask_ready = 1;
+}
+
+static void step_and_draw_starfield_3d_title(uint32_t *seed) {
+    struct Star3D *stars = get_starfield_3d();
+    static int prev_sx[TITLE_STAR_COUNT];
+    static int prev_sy[TITLE_STAR_COUNT];
+    static int prev_sz[TITLE_STAR_COUNT];
+    static int prev_valid = 0;
+    int text_touched = 0;
+
+    if (!title_mask_ready) build_title_text_mask();
+
+    if (!prev_valid) {
+        clear_vram_fast(RGB15(0, 0, 0));
+        for (int i = 0; i < TITLE_STAR_COUNT; i++) {
+            prev_sx[i] = -1; prev_sy[i] = -1; prev_sz[i] = 1;
+        }
+        prev_valid = 1;
+    } else {
+        for (int i = 0; i < TITLE_STAR_COUNT; i++) {
+            int px = prev_sx[i], py = prev_sy[i], psz = prev_sz[i];
+            if (px >= 0 && py >= 0) {
+                fill_rect_masked_erase(px, py, psz, psz, RGB15(0, 0, 0));
+                if (px > 1 && !title_mask_test(px - 1, py)) VRAM[py * SCREEN_W + (px - 1)] = RGB15(0, 0, 0);
+                if (py > 1 && !title_mask_test(px, py - 1)) VRAM[(py - 1) * SCREEN_W + px] = RGB15(0, 0, 0);
+            }
+        }
+    }
+
+    for (int i = 0; i < TITLE_STAR_COUNT; i++) {
+        struct Star3D *st = &stars[i];
+        st->z -= st->speed;
+        if (st->z <= 8) respawn_star_3d(st, seed, (uint32_t)i);
+
+        int z = st->z;
+        int sx = (SCREEN_W / 2) + (int)udiv_u32((uint32_t)(st->x < 0 ? -st->x : st->x) * 90u, (uint32_t)z);
+        if (st->x < 0) sx = (SCREEN_W / 2) - (sx - SCREEN_W / 2);
+        int sy = (SCREEN_H / 2) + (int)udiv_u32((uint32_t)(st->y < 0 ? -st->y : st->y) * 90u, (uint32_t)z);
+        if (st->y < 0) sy = (SCREEN_H / 2) - (sy - SCREEN_H / 2);
+
+        if (sx < 0 || sx >= SCREEN_W || sy < 0 || sy >= SCREEN_H) {
+            respawn_star_3d(st, seed, (uint32_t)i);
+            prev_sx[i] = -1; prev_sy[i] = -1;
+            continue;
+        }
+
+        int tier = (z < 75) ? 2 : ((z < 185) ? 1 : 0);
+        uint16_t col = prismatic_star_color((uint32_t)i, tier);
+        int sz = (z < 55) ? 2 : 1;
+        fill_rect(sx, sy, sz, sz, col);
+
+        if (tier >= 1) {
+            uint16_t speck = prismatic_star_color((uint32_t)i + 2u, 1);
+            if (sx > 1) VRAM[sy * SCREEN_W + (sx - 1)] = speck;
+            if (tier == 2 && sy > 1) VRAM[(sy - 1) * SCREEN_W + sx] = prismatic_star_color((uint32_t)i + 4u, 2);
+        }
+
+        if (title_mask_test(sx, sy) || title_mask_test(sx + sz - 1, sy + sz - 1)) {
+            text_touched = 1;
+        }
+
+        prev_sx[i] = sx; prev_sy[i] = sy; prev_sz[i] = sz;
+    }
+
+    if (text_touched) {
+        draw_title_arch_banner();
+        draw_title_prompt();
+    }
+}
+
 static void draw_title_frame(uint32_t *seed) {
+    int first = !title_mask_ready;
     step_and_draw_starfield_3d_title(seed);
-    draw_title_arch_banner();
-    draw_title_prompt();
+    if (first) {
+        draw_title_arch_banner();
+        draw_title_prompt();
+    }
 }
 
 static void draw_loading_bar_init(int reversing, const struct LoadBarPalette *pal) {
@@ -702,53 +927,68 @@ static void draw_d20_die(
     int cx, int cy, int spin_phase,
     uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col
 ) {
-    static const int8_t half_w[15] = { 3, 6, 9, 11, 13, 14, 14, 14, 14, 13, 11, 9, 6, 3, 0 };
-    int r_max = 7;
+    const int r = 13;
+    const int r_inner = 7;
+    const int vx[6] = { cx, cx + 11, cx + 11, cx, cx - 11, cx - 11 };
+    const int vy[6] = { cy - r, cy - 7, cy + 7, cy + r, cy + 7, cy - 7 };
 
-    fill_rect(cx - 14, cy - 7, 29, 15, RGB15(0, 0, 1));
-    for (int dy = -r_max; dy <= r_max; dy++) {
-        int hw = half_w[dy + r_max];
-        if (hw <= 0) continue;
+    uint16_t top_face = dim_rgb15(face_col, 0);
+    uint16_t mid_face = dim_rgb15(RGB15(
+        (face_col & 31) + 2,
+        ((face_col >> 5) & 31) + 2,
+        ((face_col >> 10) & 31) + 2
+    ), 1);
+    uint16_t bot_face = dim_rgb15(face_col, 1);
+
+    for (int dy = -r; dy <= r; dy++) {
         int py = cy + dy;
-        fill_rect(cx - hw, py, hw * 2 + 1, 1, face_col);
-
-        int crease_x = ((spin_phase % 7) - 3) * 2;
-        if (dy == -3 || dy == 3) {
-            fill_rect(cx - hw + 2, py, hw * 2 - 3, 1, rim_col);
-        }
-        if (dy >= -4 && dy <= 4) {
-            int vx = cx + crease_x;
-            if (vx > cx - hw && vx < cx + hw) {
-                VRAM[py * SCREEN_W + vx] = rim_col;
-            }
-        }
+        if (py < 0 || py >= SCREEN_H) continue;
+        int ady = (dy < 0) ? -dy : dy;
+        int span = (ady <= 7) ? 11 : (11 - ((ady - 7) * 11) / 6);
+        uint16_t row_col = (dy < -3) ? top_face : ((dy <= 4) ? mid_face : bot_face);
+        fill_rect(cx - span, py, span * 2 + 1, 1, row_col);
     }
 
-    draw_rect_outline(cx - 10, cy - 6, 21, 13, rim_col);
+    for (int i = 0; i < 6; i++) {
+        int ni = (i + 1 == 6) ? 0 : (i + 1);
+        draw_line_15(vx[i], vy[i], vx[ni], vy[ni], rim_col);
+    }
+
+    int rot = (spin_phase / 2) % 6;
+    for (int i = 0; i < 6; i++) {
+        int idx = (i + rot) % 6;
+        draw_line_15(cx, cy, vx[idx], vy[idx], dim_rgb15(rim_col, 1));
+    }
+
+    int t0 = rot % 6;
+    int t2 = (rot + 2) % 6;
+    int t4 = (rot + 4) % 6;
+    int ix0 = cx + (vx[t0] - cx) * r_inner / r;
+    int iy0 = cy + (vy[t0] - cy) * r_inner / r;
+    int ix2 = cx + (vx[t2] - cx) * r_inner / r;
+    int iy2 = cy + (vy[t2] - cy) * r_inner / r;
+    int ix4 = cx + (vx[t4] - cx) * r_inner / r;
+    int iy4 = cy + (vy[t4] - cy) * r_inner / r;
+    draw_line_15(ix0, iy0, ix2, iy2, rim_col);
+    draw_line_15(ix2, iy2, ix4, iy4, rim_col);
+    draw_line_15(ix4, iy4, ix0, iy0, rim_col);
+
+    fill_rect(cx - 7, cy - 4, 15, 9, RGB15(0, 0, 1));
     draw_two_digits(cx - 6, cy - 3, val, 1, num_col);
 }
 
-static void draw_d20_frame(
-    int plr_roll, int ai_roll, int plr_y, int ai_y,
-    int spin, int settled, enum DuelPhase next_phase
-) {
+static void draw_d20_static_shell(enum DuelPhase next_phase) {
     uint16_t bg_black  = RGB15(0, 0, 1);
     uint16_t box_black = RGB15(0, 0, 0);
     uint16_t neon_cyan = RGB15(4, 30, 31);
     uint16_t neon_mag  = RGB15(31, 8, 28);
     uint16_t neon_gold = RGB15(31, 26, 6);
-    uint16_t neon_mint = RGB15(8, 31, 18);
     uint16_t scan_cyan = RGB15(0, 3, 4);
     uint16_t scan_mag  = RGB15(3, 0, 3);
-    uint16_t txt_white = RGB15(30, 31, 31);
 
     clear_vram_fast(bg_black);
 
-    int bx = 18;
-    int by = 18;
-    int bw = SCREEN_W - 36;
-    int bh = SCREEN_H - 36;
-
+    int bx = 18, by = 18, bw = SCREEN_W - 36, bh = SCREEN_H - 36;
     fill_rect(bx, by, bw, bh, box_black);
     for (int sy = by + 2; sy < by + bh - 2; sy += 2) {
         uint16_t sc = ((sy >> 1) & 1) ? scan_cyan : scan_mag;
@@ -762,38 +1002,69 @@ static void draw_d20_frame(
     int hdr_w = 8 * 6 * 2 - 2;
     draw_text_5x7((SCREEN_W - hdr_w) / 2, by + 10, "D20 ROLL", 2, neon_gold);
 
-    int col_w = 82;
-    int gap = 16;
+    int col_w = 82, gap = 16;
     int left_x = (SCREEN_W - (col_w * 2 + gap)) / 2;
     int right_x = left_x + col_w + gap;
-    int card_y = by + 32;
-    int card_h = 56;
+    int card_y = by + 32, card_h = 56;
 
     fill_rect(left_x, card_y, col_w, card_h, box_black);
     draw_rect_outline(left_x, card_y, col_w, card_h, neon_cyan);
     draw_text_5x7(left_x + 8, card_y + 6, "PLR", 1, neon_cyan);
-    draw_two_digits(left_x + col_w - 28, card_y + 5, plr_roll, 2, txt_white);
 
     fill_rect(right_x, card_y, col_w, card_h, box_black);
     draw_rect_outline(right_x, card_y, col_w, card_h, neon_mag);
     draw_text_5x7(right_x + 8, card_y + 6, "AI", 1, neon_mag);
+
+    draw_text_5x7((SCREEN_W - 16 * 6) / 2, by + 108, "A DUEL  B TITLE", 1, neon_gold);
+    (void)next_phase;
+}
+
+static void draw_d20_dynamic_only(
+    int plr_roll, int ai_roll, int plr_y, int ai_y,
+    int prev_plr_y, int prev_ai_y, int spin, int settled, enum DuelPhase next_phase
+) {
+    uint16_t box_black = RGB15(0, 0, 0);
+    uint16_t neon_cyan = RGB15(4, 30, 31);
+    uint16_t neon_mag  = RGB15(31, 8, 28);
+    uint16_t neon_gold = RGB15(31, 26, 6);
+    uint16_t neon_mint = RGB15(8, 31, 18);
+    uint16_t txt_white = RGB15(30, 31, 31);
+
+    int by = 18, col_w = 82, gap = 16;
+    int left_x = (SCREEN_W - (col_w * 2 + gap)) / 2;
+    int right_x = left_x + col_w + gap;
+    int card_y = by + 32;
+
+    fill_rect(left_x + (col_w / 2) - 16, prev_plr_y - 16, 33, 33, box_black);
+    fill_rect(right_x + (col_w / 2) - 16, prev_ai_y - 16, 33, 33, box_black);
+
+    fill_rect(left_x + col_w - 30, card_y + 4, 26, 16, box_black);
+    draw_two_digits(left_x + col_w - 28, card_y + 5, plr_roll, 2, txt_white);
+
+    fill_rect(right_x + col_w - 30, card_y + 4, 26, 16, box_black);
     draw_two_digits(right_x + col_w - 28, card_y + 5, ai_roll, 2, txt_white);
 
     draw_d20_die(left_x + col_w / 2, plr_y, spin, neon_cyan, RGB15(1, 7, 10), plr_roll, neon_gold);
     draw_d20_die(right_x + col_w / 2, ai_y, spin + 3, neon_mag, RGB15(9, 1, 7), ai_roll, neon_gold);
 
+    fill_rect(24, by + 92, SCREEN_W - 48, 12, box_black);
     if (settled) {
         const char *turn_msg = (next_phase == PHASE_PLR_TURN) ? "PLAYER GOES FIRST!" : "AI GOES FIRST!";
         int tm_w = (next_phase == PHASE_PLR_TURN ? 19 : 14) * 6 - 1;
         draw_text_5x7((SCREEN_W - tm_w) / 2, by + 94, turn_msg, 1,
                       (next_phase == PHASE_PLR_TURN) ? neon_mint : neon_mag);
     }
-    draw_text_5x7((SCREEN_W - 16 * 6) / 2, by + 108, "A DUEL  B TITLE", 1, neon_gold);
 }
 
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     int target_y = 82;
     int frames = 36;
+    int prev_y = -24;
+
+    vsync();
+    bgm_step_frame();
+    draw_d20_static_shell(next_phase);
+
     for (int f = 0; f <= frames; f++) {
         int drop_y = -18 + ((target_y + 18) * f) / frames;
         int cur_y = (f < 26) ? drop_y : (target_y + ((f & 2) ? -2 : 0));
@@ -808,12 +1079,15 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
         }
 
         vsync();
-        draw_d20_frame(p_show, a_show, cur_y, cur_y, f, f >= 34, next_phase);
+        bgm_step_frame();
+        draw_d20_dynamic_only(p_show, a_show, cur_y, cur_y, prev_y, prev_y, f, f >= 34, next_phase);
+        prev_y = cur_y;
     }
 }
 
 static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phase) {
-    draw_d20_frame(plr_roll, ai_roll, 82, 82, 0, 1, next_phase);
+    draw_d20_static_shell(next_phase);
+    draw_d20_dynamic_only(plr_roll, ai_roll, 82, 82, 82, 82, 0, 1, next_phase);
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
@@ -826,10 +1100,7 @@ static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
 
     clear_vram_fast(bg_dim);
 
-    int bx = 26;
-    int by = 30;
-    int bw = SCREEN_W - 52;
-    int bh = SCREEN_H - 60;
+    int bx = 26, by = 30, bw = SCREEN_W - 52, bh = SCREEN_H - 60;
     fill_rect(bx, by, bw, bh, box_bg);
     draw_rect_outline(bx, by, bw, bh, gold_col);
     draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, player_won ? win_col : lose_col);
@@ -843,9 +1114,7 @@ static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
     draw_text_5x7(bx + 30, by + 82, "PRESS START TO RETRY", 1, gold_col);
 }
 
-static int hand_gap_for_count(int hand_count) {
-    return (hand_count >= 6) ? 2 : 4;
-}
+static int hand_gap_for_count(int hand_count) { return (hand_count >= 6) ? 2 : 4; }
 
 static int hand_card_x(int index, int hand_count) {
     if (hand_count <= 0) return (SCREEN_W - CARD_W) / 2;
@@ -1144,11 +1413,7 @@ static void draw_mini_full_card_frame(
     draw_rect_outline(x, y, w, h, frame_col);
 
     if (h >= 16) {
-        int art_x = x + 3;
-        int art_y = y + 3;
-        int art_w = w - 6;
-        int art_h = h - 10;
-
+        int art_x = x + 3, art_y = y + 3, art_w = w - 6, art_h = h - 10;
         fill_rect(art_x, art_y, art_w, art_h, art_well);
         draw_rect_outline(art_x, art_y, art_w, art_h,
                           (card && card->active) ? frame_col : RGB15(6, 8, 12));
@@ -1601,8 +1866,15 @@ reset_duel:
     struct LoadBarPalette load_pal = roll_load_palette(&rng_seed);
 
     vsync();
-    if (duel_phase == PHASE_TITLE) draw_title_frame(&rng_seed);
-    else animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
+    if (duel_phase == PHASE_TITLE) {
+        bgm_start_title_theme();
+        bgm_step_frame();
+        title_mask_ready = 0;
+        draw_title_frame(&rng_seed);
+    } else {
+        bgm_start_title_theme();
+        animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
+    }
 
     while (1) {
         rng_seed += 0x01010101u;
@@ -1610,6 +1882,12 @@ reset_duel:
         uint16_t pressed = keys & ~prev_keys;
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0;
         int need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
+
+        if (duel_phase == PHASE_TITLE || duel_phase == PHASE_LOADING ||
+            duel_phase == PHASE_D20_ROLL || duel_phase == PHASE_UNLOADING) {
+            bgm_start_title_theme();
+            bgm_step_frame();
+        }
 
         if (duel_phase == PHASE_TITLE) {
             if (pressed & (KEY_START | KEY_A)) {
@@ -1645,6 +1923,7 @@ reset_duel:
             draw_loading_bar_step_ex(load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
             if (load_frame <= 0) {
                 duel_phase = PHASE_TITLE; skip_title = 0;
+                title_mask_ready = 0;
                 vsync(); draw_title_frame(&rng_seed);
             }
             prev_keys = keys; continue;
@@ -1665,6 +1944,7 @@ reset_duel:
                 prev_keys = keys; continue;
             }
             if (pressed & KEY_A) {
+                bgm_stop();
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
