@@ -452,6 +452,16 @@ static int find_open_slot(const struct Card *slots, int count) {
     return -1;
 }
 
+/* Explicit field copy avoids freestanding GCC emitting memcpy calls */
+static void copy_card(struct Card *dst, const struct Card *src) {
+    dst->active = src->active;
+    dst->kind = src->kind;
+    dst->atk = src->atk;
+    dst->def = src->def;
+    dst->hp = src->hp;
+    dst->origin_hand = src->origin_hand;
+}
+
 static void init_starter_cards(
     struct Card hand[MAX_HAND],
     int *hand_count,
@@ -460,18 +470,22 @@ static void init_starter_cards(
     struct Card opp_cre[ZONE_COUNT],
     struct Card opp_trap[TRAP_COUNT]
 ) {
-    static const struct Card starter_hand[MAX_HAND] = {
-        { 1, CARD_CREATURE, 6, 4, 5, -1 },
-        { 1, CARD_TRAP,     0, 3, 2, -1 },
-        { 1, CARD_CREATURE, 4, 5, 6, -1 },
-        { 1, CARD_CREATURE, 8, 2, 4, -1 },
-        { 1, CARD_TRAP,     0, 4, 3, -1 },
-        { 1, CARD_CREATURE, 5, 3, 5, -1 },
-        { 1, CARD_CREATURE, 7, 3, 4, -1 }
+    static const int8_t hand_kind[MAX_HAND] = {
+        CARD_CREATURE, CARD_TRAP, CARD_CREATURE, CARD_CREATURE,
+        CARD_TRAP, CARD_CREATURE, CARD_CREATURE
     };
+    static const int8_t hand_atk[MAX_HAND] = { 6, 0, 4, 8, 0, 5, 7 };
+    static const int8_t hand_def[MAX_HAND] = { 4, 3, 5, 2, 4, 3, 3 };
+    static const int8_t hand_hp[MAX_HAND]  = { 5, 2, 6, 4, 3, 5, 4 };
+
     *hand_count = MAX_HAND;
     for (int i = 0; i < MAX_HAND; i++) {
-        hand[i] = starter_hand[i];
+        hand[i].active = 1;
+        hand[i].kind = (uint8_t)hand_kind[i];
+        hand[i].atk = hand_atk[i];
+        hand[i].def = hand_def[i];
+        hand[i].hp = hand_hp[i];
+        hand[i].origin_hand = -1;
     }
 
     for (int i = 0; i < ZONE_COUNT; i++) {
@@ -1106,13 +1120,14 @@ reset_duel:
 
             if (pressed & KEY_A) {
                 if (focus_row == FOCUS_HAND && hand_count > 0) {
-                    struct Card played = hand[hand_sel];
+                    struct Card played;
+                    copy_card(&played, &hand[hand_sel]);
                     int placed = 0;
                     if (played.kind == CARD_CREATURE) {
                         int slot = find_open_slot(plr_cre, ZONE_COUNT);
                         if (slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel;
-                            plr_cre[slot] = played;
+                            copy_card(&plr_cre[slot], &played);
                             plr_cre_sel = slot;
                             mem_plr_cre_sel = slot;
                             placed = 1;
@@ -1121,7 +1136,7 @@ reset_duel:
                         int slot = find_open_slot(plr_trap, TRAP_COUNT);
                         if (slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel;
-                            plr_trap[slot] = played;
+                            copy_card(&plr_trap[slot], &played);
                             plr_trap_sel = slot;
                             mem_plr_trap_sel = slot;
                             placed = 1;
@@ -1129,7 +1144,7 @@ reset_duel:
                     }
                     if (placed) {
                         for (int i = hand_sel; i < hand_count - 1; i++) {
-                            hand[i] = hand[i + 1];
+                            copy_card(&hand[i], &hand[i + 1]);
                         }
                         hand_count--;
                         if (hand_sel >= hand_count && hand_count > 0) hand_sel = hand_count - 1;
