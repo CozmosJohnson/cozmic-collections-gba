@@ -107,11 +107,6 @@ const uint8_t gba_header[0xC0] = {
 
 #define TITLE_STAR_COUNT     72
 
-/* Original spooky-Western title loop: 8 seconds at ~60 FPS */
-#define BGM_LOOP_FRAMES      480u
-#define BGM_CHORD_FRAMES     120u   /* 4 chords * 2 seconds = 8s */
-#define BGM_ARP_STEP_FRAMES  15u    /* ~0.25s per lead note */
-
 #define LOAD_BAR_X           26
 #define LOAD_BAR_Y           108
 #define LOAD_BAR_W           (SCREEN_W - 52)
@@ -162,12 +157,6 @@ struct Card {
 };
 struct Star3D { int16_t x, y, z; uint8_t speed, pad; uint16_t color; };
 struct LoadBarPalette { uint16_t bg, tube_dark, glass, rim, gas_core, gas_glow, plasma, spark; };
-struct SpaceBgmState {
-    uint8_t active;
-    uint8_t last_chord;
-    int8_t last_arp_note;
-    uint16_t frame;
-};
 struct SandGrain { int16_t x, y, vx, vy, prev_x, prev_y; uint8_t life, prev_active; uint16_t col; };
 struct MenuSparkPt { int16_t x, y, prev_x, prev_y; uint16_t col; uint8_t active, prev_active; };
 
@@ -182,161 +171,30 @@ static uint32_t umod_u32(uint32_t num, uint32_t den) {
     return num - udiv_u32(num, den) * den;
 }
 
-static struct SpaceBgmState g_space_bgm = { 0, 0xFFu, -1, 0 };
-
-/* Smooth warm synth pad waveform for Channel 3 (4-bit samples packed into 32-bit words) */
-static const uint32_t g_space_pad_wave[8] = {
-    0x79BDEFEDu, 0xCB975321u, 0x12358BDFu, 0xFEDCB975u,
-    0x68ACDFEEu, 0xDCBA8642u, 0x2468ACDFu, 0xFEDCA864u
-};
-
-/* Mass Effect 1-inspired 11-bit GBA PSG frequency table (2048 - 131072/freq) */
-static uint16_t bgm_note_rate(int note_idx) {
-    static const uint16_t rates[16] = {
-        /* 0: D2 (73.4Hz)  */ 260,
-        /* 1: A2 (110Hz)   */ 956,
-        /* 2: C3 (130.8Hz) */ 1136,
-        /* 3: D3 (146.8Hz) */ 1256,
-        /* 4: E3 (164.8Hz) */ 1363,
-        /* 5: F3 (174.6Hz) */ 1412,
-        /* 6: G3 (196.0Hz) */ 1498,
-        /* 7: A3 (220.0Hz) */ 1566,
-        /* 8: C4 (261.6Hz) */ 1646,
-        /* 9: D4 (293.7Hz) */ 1694,
-        /* 10: E4 (329.6Hz)*/ 1736,
-        /* 11: F4 (349.2Hz)*/ 1754,
-        /* 12: G4 (392.0Hz)*/ 1785,
-        /* 13: A4 (440.0Hz)*/ 1813,
-        /* 14: C5 (523.3Hz)*/ 1851,
-        /* 15: D5 (587.3Hz)*/ 1871
-    };
-    if (note_idx < 0) note_idx = 0;
-    if (note_idx > 15) note_idx = 15;
-    return rates[note_idx];
-}
-
-/* Constrain ambient space music strictly to the title/screensaver screen */
-static int phase_allows_space_bgm(enum DuelPhase phase) {
-    return (phase == PHASE_TITLE);
-}
-
+/*
+ * Audio is intentionally disabled throughout Cozmic Collections.
+ * Clear every GBA PSG channel and leave the master sound circuit disabled.
+ * This function is safe to call repeatedly during any game phase.
+ */
 static void bgm_silence_all(void) {
-    REG_SOUND1CNT_H = 0x0000u;
-    REG_SOUND1CNT_X = 0x0000u;
-    REG_SOUND2CNT_H = 0x0000u;
-    REG_SOUND3CNT_X = 0x0000u;
-    REG_SOUND3CNT_H = 0x0000u;
-    REG_SOUND3CNT_L = 0x0000u;
-    REG_SOUND4CNT_H = 0x0000u;
-    REG_SOUND4CNT_L = 0x0000u;
-    REG_SOUNDCNT_L  = 0x0000u;
-    REG_SOUNDCNT_X  = 0x0000u;
-    g_space_bgm.active = 0;
-    g_space_bgm.last_chord = 0xFFu;
-    g_space_bgm.last_arp_note = -1;
-    g_space_bgm.frame = 0;
-}
-
-static void bgm_init_hardware(void) {
-    REG_SOUNDCNT_X = 0x0080u;
-    REG_SOUNDCNT_L = 0xFF77u; /* L/R enable all 4 channels, full master volume */
-    REG_SOUNDCNT_H = 0x0002u; /* PSG 100% */
-
     REG_SOUND1CNT_L = 0x0000u;
     REG_SOUND1CNT_H = 0x0000u;
     REG_SOUND1CNT_X = 0x0000u;
+    REG_SOUND2CNT_L = 0x0000u;
     REG_SOUND2CNT_H = 0x0000u;
-    REG_SOUND4CNT_H = 0x0000u;
-    REG_SOUND4CNT_L = 0x0000u;
-
     REG_SOUND3CNT_L = 0x0000u;
-    for (int i = 0; i < 8; i++) WAVE_RAM32[i] = g_space_pad_wave[i];
-    REG_SOUND3CNT_L = 0x00C0u; /* Bank 0/1 play, 32-sample wave */
+    REG_SOUND3CNT_H = 0x0000u;
+    REG_SOUND3CNT_X = 0x0000u;
+    REG_SOUND4CNT_L = 0x0000u;
+    REG_SOUND4CNT_H = 0x0000u;
+    REG_SOUNDCNT_L  = 0x0000u;
+    REG_SOUNDCNT_H  = 0x0000u;
+    REG_SOUNDCNT_X  = 0x0000u;
 }
 
-static void bgm_start_title_theme(void) {
-    if (g_space_bgm.active) return;
-    bgm_init_hardware();
-    g_space_bgm.active = 1;
-    g_space_bgm.last_chord = 0xFFu;
-    g_space_bgm.last_arp_note = -1;
-    g_space_bgm.frame = 0;
-}
-
-static void bgm_play_load_blip(enum DuelPhase phase, int reversing, int frame_idx) {
-    (void)phase; (void)reversing; (void)frame_idx;
-}
-
-static void bgm_step_space_theme_30s(enum DuelPhase phase) {
-    /* Original spooky-Western loop: minor-key lead, low bass pulse, and a
-       restrained hoofbeat-like noise rhythm. It evokes a frontier ghost story
-       without reproducing the melody of any existing song. */
-    static const int8_t melody[32] = {
-         9, 11, 12, 11,  9,  7,  9, -1,
-         9, 11, 12, 14, 12, 11,  9, -1,
-        12, 14, 15, 14, 12, 11,  9,  7,
-         9, 11, 12, 11,  9,  7,  9, -1
-    };
-    static const uint8_t chord_roots[4] = { 1, 6, 1, 7 };
-    static const uint8_t bass_notes[4] = { 1, 6, 1, 7 };
-
-    if (!phase_allows_space_bgm(phase)) {
-        bgm_silence_all();
-        return;
-    }
-    if (!g_space_bgm.active || (REG_SOUNDCNT_X & 0x0080u) == 0u) {
-        g_space_bgm.active = 0;
-        bgm_start_title_theme();
-    }
-
-    uint16_t f = g_space_bgm.frame;
-    uint8_t chord_idx = (uint8_t)udiv_u32(f, BGM_CHORD_FRAMES);
-    if (chord_idx > 3u) chord_idx = 3u;
-
-    /* Sustained low chord tone on the wave channel. */
-    if (chord_idx != g_space_bgm.last_chord) {
-        g_space_bgm.last_chord = chord_idx;
-        REG_SOUND3CNT_H = (uint16_t)(2u << 13);
-        REG_SOUND3CNT_X = (uint16_t)(0x8000u |
-            (bgm_note_rate((int)chord_roots[chord_idx]) & 0x07FFu));
-    }
-
-    /* A clear, original lead phrase with short rests. */
-    if ((f % BGM_ARP_STEP_FRAMES) == 0u) {
-        uint8_t idx = (uint8_t)((f / BGM_ARP_STEP_FRAMES) & 31u);
-        int note = melody[idx];
-        if (note >= 0) {
-            REG_SOUND1CNT_L = 0u;
-            REG_SOUND1CNT_H = (uint16_t)((2u << 6) | (5u << 12) | (1u << 11) | (7u << 8));
-            REG_SOUND1CNT_X = (uint16_t)(0x8000u |
-                (bgm_note_rate(note) & 0x07FFu));
-            g_space_bgm.last_arp_note = (int8_t)note;
-        } else {
-            REG_SOUND1CNT_H = 0u;
-            REG_SOUND1CNT_X = 0u;
-        }
-    }
-
-    /* Slow bass pulse and a quiet, alternating hoofbeat-like noise hit. */
-    if ((f % 30u) == 0u) {
-        REG_SOUND2CNT_L = (uint16_t)((2u << 6) | (3u << 12) | (1u << 11) | (7u << 8));
-        REG_SOUND2CNT_H = (uint16_t)(0x8000u |
-            (bgm_note_rate((int)bass_notes[chord_idx]) & 0x07FFu));
-
-        if ((f % 60u) == 0u) {
-            REG_SOUND4CNT_L = (uint16_t)((2u << 12) | (1u << 11) | (5u << 8));
-            REG_SOUND4CNT_H = (uint16_t)(0x8000u | (3u << 4) | 0x0003u);
-        }
-    }
-
-    g_space_bgm.frame++;
-    if (g_space_bgm.frame >= BGM_LOOP_FRAMES) {
-        g_space_bgm.frame = 0u;
-        g_space_bgm.last_chord = 0xFFu;
-    }
-}
 static void bgm_step_scene(enum DuelPhase phase) {
-    bgm_step_space_theme_30s(phase);
+    (void)phase;
+    bgm_silence_all();
 }
 
 static void zero_card(struct Card *c) {
@@ -645,25 +503,31 @@ static int menu_fill_width_px(int fill_val) {
 
 static void erase_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
                                  struct SandGrain sand[MENU_BTN_COUNT][MENU_SAND_GRAINS]) {
-    uint16_t bg_col = RGB15(0, 0, 1);
-    int bw = 148, bh = 18, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 38;
-    int band_bottom = start_y + MENU_BTN_COUNT * (bh + gap);
+    const uint16_t bg_col = RGB15(0, 0, 1);
+
     for (int i = 0; i < MENU_BTN_COUNT; i++) {
         for (int p = 0; p < 3; p++) {
             struct MenuSparkPt *pt = &sparks[i][p];
             if (pt->prev_active) {
-                int x = pt->prev_x, y = pt->prev_y;
-                int inside_rows = (x >= bx - 5 && x <= bx + bw + 5 && y >= start_y && y <= band_bottom);
-                if (!inside_rows && x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11) VRAM[y * SCREEN_W + x] = bg_col;
+                int x = pt->prev_x;
+                int y = pt->prev_y;
+                if (x >= 17 && x < SCREEN_W - 17 &&
+                    y >= 11 && y < SCREEN_H - 11) {
+                    VRAM[y * SCREEN_W + x] = bg_col;
+                }
                 pt->prev_active = 0;
             }
         }
+
         for (int g = 0; g < MENU_SAND_GRAINS; g++) {
             struct SandGrain *gr = &sand[i][g];
             if (gr->prev_active) {
-                int x = gr->prev_x, y = gr->prev_y;
-                int inside_rows = (x >= bx - 5 && x <= bx + bw + 5 && y >= start_y && y <= band_bottom);
-                if (!inside_rows && x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11) VRAM[y * SCREEN_W + x] = bg_col;
+                int x = gr->prev_x;
+                int y = gr->prev_y;
+                if (x >= 17 && x < SCREEN_W - 17 &&
+                    y >= 11 && y < SCREEN_H - 11) {
+                    VRAM[y * SCREEN_W + x] = bg_col;
+                }
                 gr->prev_active = 0;
             }
         }
@@ -707,6 +571,58 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     const char *lbl = labels[i];
     int len = 0; while (lbl[len] != '\0') len++;
     draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, lbl, 1, is_sel ? spark_hot : RGB15(24,26,30));
+}
+
+/*
+ * Change only the part of a menu bar whose fill width changed.
+ * This avoids repainting the complete row on every animation frame.
+ */
+static void update_main_menu_row_fill(int i, int selected_idx,
+                                      int old_w, int new_w, int fill_val) {
+    static const char *labels[MENU_BTN_COUNT] = {
+        "DUEL", "DECK", "CARDS", "RULES", "OPT"
+    };
+    static const uint16_t neon_cols[MENU_BTN_COUNT] = {
+        RGB15(4,30,31), RGB15(8,31,18), RGB15(31,8,28),
+        RGB15(31,26,6), RGB15(18,22,31)
+    };
+
+    const int bw = 148;
+    const int bh = 18;
+    const int gap = 4;
+    const int bx = (SCREEN_W - bw) / 2;
+    const int by = 38 + i * (bh + gap);
+    const int inner_x = bx + 2;
+    const int inner_y = by + 2;
+    const int inner_h = bh - 4;
+    const int is_sel = (i == selected_idx);
+    const uint16_t neon = neon_cols[i];
+    const uint16_t tube_bg = RGB15(1,2,4);
+    const uint16_t sludge_dark = dim_rgb15(neon, is_sel ? 1 : 2);
+    const uint16_t sludge_mid = is_sel ? neon : dim_rgb15(neon, 1);
+
+    if (new_w > old_w) {
+        const int x = inner_x + old_w;
+        const int w = new_w - old_w;
+        fill_rect(x, inner_y, w, inner_h, sludge_dark);
+        if (inner_h > 4) {
+            fill_rect(x, inner_y + 2, w, inner_h - 4, sludge_mid);
+        }
+    } else if (new_w < old_w) {
+        fill_rect(inner_x + new_w, inner_y, old_w - new_w,
+                  inner_h, tube_bg);
+    }
+
+    if (is_sel && fill_val >= MENU_FILL_MAX && new_w > 0) {
+        const int tip_w = (new_w < 2) ? new_w : 2;
+        fill_rect(inner_x + new_w - tip_w, inner_y + 1,
+                  tip_w, inner_h - 2, RGB15(31,31,26));
+    }
+
+    int len = 0;
+    while (labels[i][len] != '\0') len++;
+    draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, labels[i], 1,
+                 is_sel ? RGB15(31,31,26) : RGB15(24,26,30));
 }
 
 static void draw_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
@@ -834,7 +750,6 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
         int tip_w = (fill_w < 6) ? fill_w : 6;
         fill_rect(fill_x + (reversing ? 0 : fill_w - tip_w), inner_y + 1, tip_w, inner_h - 2, pulse ? pal->spark : pal->plasma);
     }
-    bgm_play_load_blip(phase, reversing, frame_idx);
     *prev_fill_w = fill_w;
 }
 
@@ -1391,7 +1306,6 @@ reset_duel:
     int menu_fill_acc[MENU_BTN_COUNT] = { 0 };
     int menu_drain_acc[MENU_BTN_COUNT] = { 0 };
     int menu_draining[MENU_BTN_COUNT] = { 0 };
-    int prev_menu_draining[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1 };
     int menu_spark[MENU_BTN_COUNT] = { 0 };
     struct MenuSparkPt menu_sparks[MENU_BTN_COUNT][3];
     struct SandGrain menu_sand[MENU_BTN_COUNT][MENU_SAND_GRAINS];
@@ -1436,7 +1350,7 @@ reset_duel:
                 menu_sel = 0; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) {
                     menu_fill[i] = 0; prev_menu_fill_w[i] = -1; menu_fill_acc[i] = 0;
-                    menu_drain_acc[i] = 0; menu_draining[i] = 0; prev_menu_draining[i] = -1; menu_spark[i] = 0;
+                    menu_drain_acc[i] = 0; menu_draining[i] = 0; menu_spark[i] = 0;
                     for (int p = 0; p < 3; p++) { menu_sparks[i][p].active = 0; menu_sparks[i][p].prev_active = 0; }
                     for (int g = 0; g < MENU_SAND_GRAINS; g++) { menu_sand[i][g].life = 0; menu_sand[i][g].prev_active = 0; }
                 }
@@ -1444,7 +1358,6 @@ reset_duel:
                 for (int i = 0; i < MENU_BTN_COUNT; i++) {
                     draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
                     prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
-                    prev_menu_draining[i] = menu_draining[i];
                 }
                 prev_menu_sel = menu_sel;
             }
@@ -1516,12 +1429,18 @@ reset_duel:
             erase_menu_particles(menu_sparks, menu_sand);
             for (int i = 0; i < MENU_BTN_COUNT; i++) {
                 int fw = menu_fill_width_px(menu_fill[i]);
-                if ((menu_sel != prev_menu_sel && (i == menu_sel || i == prev_menu_sel)) ||
-                    fw != prev_menu_fill_w[i] || menu_draining[i] != prev_menu_draining[i]) {
+                int selection_changed = (menu_sel != prev_menu_sel &&
+                                         (i == menu_sel || i == prev_menu_sel));
+
+                if (selection_changed || prev_menu_fill_w[i] < 0) {
                     draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
-                    prev_menu_fill_w[i] = fw;
-                    prev_menu_draining[i] = menu_draining[i];
+                } else if (fw != prev_menu_fill_w[i]) {
+                    update_main_menu_row_fill(i, menu_sel,
+                                              prev_menu_fill_w[i], fw,
+                                              menu_fill[i]);
                 }
+
+                prev_menu_fill_w[i] = fw;
             }
             prev_menu_sel = menu_sel;
             draw_menu_particles(menu_sparks, menu_sand);
@@ -1532,12 +1451,11 @@ reset_duel:
             if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU;
                 prev_menu_sel = -1;
-                for (int i = 0; i < MENU_BTN_COUNT; i++) { prev_menu_fill_w[i] = -1; prev_menu_draining[i] = -1; }
+                for (int i = 0; i < MENU_BTN_COUNT; i++) { prev_menu_fill_w[i] = -1; }
                 vsync(); draw_main_menu_shell();
                 for (int i = 0; i < MENU_BTN_COUNT; i++) {
                     draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
                     prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
-                    prev_menu_draining[i] = menu_draining[i];
                 }
                 prev_menu_sel = menu_sel;
                 draw_menu_particles(menu_sparks, menu_sand);
@@ -1569,7 +1487,7 @@ reset_duel:
                 menu_sel = 0; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) {
                     menu_fill[i] = 0; prev_menu_fill_w[i] = -1; menu_fill_acc[i] = 0;
-                    menu_drain_acc[i] = 0; menu_draining[i] = 0; prev_menu_draining[i] = -1; menu_spark[i] = 0;
+                    menu_drain_acc[i] = 0; menu_draining[i] = 0; menu_spark[i] = 0;
                     for (int p = 0; p < 3; p++) { menu_sparks[i][p].active = 0; menu_sparks[i][p].prev_active = 0; }
                     for (int g = 0; g < MENU_SAND_GRAINS; g++) { menu_sand[i][g].life = 0; menu_sand[i][g].prev_active = 0; }
                 }
@@ -1577,7 +1495,6 @@ reset_duel:
                 for (int i = 0; i < MENU_BTN_COUNT; i++) {
                     draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
                     prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
-                    prev_menu_draining[i] = menu_draining[i];
                 }
                 prev_menu_sel = menu_sel;
                 prev_keys = keys; continue;
