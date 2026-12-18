@@ -149,7 +149,7 @@ enum CardKind {
 enum SpellEffect {
     SPELL_NONE      = 0,
     SPELL_FIREBOLT  = 1, /* single-target enemy creature damage */
-    SPELL_HEAL      = 2, /* heal an ally creature */
+    SPELL_HEAL      = 2, /* small AoE heal across all ally creatures */
     SPELL_DIRECT    = 3, /* bypass creatures, hit AI HP */
     SPELL_BLACKHOLE = 4  /* wipe all creatures on both boards */
 };
@@ -330,7 +330,17 @@ static int roll_d20_1_to_20(uint32_t seed) {
     return (int)r0_19 + 1;
 }
 
-static void draw_title_screen_base(void) {
+static void draw_title_prompt(int blink_on) {
+    uint16_t bg_col   = rgb15(3, 4, 10);
+    uint16_t gold_col = rgb15(31, 24, 6);
+    /* 11 chars * 12px = 132px wide, 7 * 2 = 14px tall */
+    fill_rect(54, 108, 132, 14, bg_col);
+    if (blink_on) {
+        draw_text_5x7(54, 108, "PRESS START", 2, gold_col);
+    }
+}
+
+static void draw_title_screen_base(int initial_blink_on) {
     uint16_t bg_col   = rgb15(3, 4, 10);
     uint16_t box_bg   = rgb15(6, 9, 17);
     uint16_t gold_col = rgb15(31, 24, 6);
@@ -345,16 +355,8 @@ static void draw_title_screen_base(void) {
     draw_text_5x7(84, 38, "COZMIC", 2, cyan_col);
     draw_text_5x7(54, 58, "COLLECTIONS", 1, gold_col);
     draw_text_5x7(92, 68, "DUEL", 1, txt_col);
-}
 
-static void draw_title_prompt(int blink_on) {
-    uint16_t bg_col   = rgb15(3, 4, 10);
-    uint16_t gold_col = rgb15(31, 24, 6);
-    /* 11 chars * 12px = 132px wide, 7 * 2 = 14px tall */
-    fill_rect(54, 108, 132, 14, bg_col);
-    if (blink_on) {
-        draw_text_5x7(54, 108, "PRESS START", 2, gold_col);
-    }
+    draw_title_prompt(initial_blink_on);
 }
 
 static void draw_loading_bar_init(void) {
@@ -638,7 +640,7 @@ static int can_play_spell(
         case SPELL_FIREBOLT:
             return count_active_creatures(opp_cre) > 0;
         case SPELL_HEAL:
-            return pick_wounded_creature(plr_cre, SCREEN_W / 2, -1) >= 0;
+            return count_active_creatures(plr_cre) > 0;
         case SPELL_DIRECT:
             return spell->atk > 0;
         case SPELL_BLACKHOLE:
@@ -664,18 +666,14 @@ static int pick_aligned_trap(const struct Card slots[TRAP_COUNT], int target_x, 
     return best_idx;
 }
 
-static int pick_corresponding_open_creature_slot(const struct Card slots[ZONE_COUNT], int src_x) {
-    int best_idx = -1;
-    int best_dist = 999999;
+/* Prefer center (2), then outward (1, 3, 0, 4) for smooth board placement */
+static int pick_center_outward_creature_slot(const struct Card slots[ZONE_COUNT]) {
+    static const int order[ZONE_COUNT] = { 2, 1, 3, 0, 4 };
     for (int i = 0; i < ZONE_COUNT; i++) {
-        if (slots[i].active) continue;
-        int dist = abs_i(creature_center_x(i) - src_x);
-        if (dist < best_dist) {
-            best_dist = dist;
-            best_idx = i;
-        }
+        int s = order[i];
+        if (!slots[s].active) return s;
     }
-    return best_idx;
+    return -1;
 }
 
 static int pick_corresponding_open_trap_slot(const struct Card slots[TRAP_COUNT], int src_x) {
@@ -758,20 +756,20 @@ static uint16_t card_fill_color(uint8_t kind, uint16_t creature_fill) {
 /* Bible baseline: 30-card deck, max 2 copies per card_id (name), opening hand 5, hand cap 7. */
 static void build_legal_30_card_deck(struct Card deck[DECK_SIZE], uint32_t *seed) {
     static const struct Card pool[POOL_SIZE] = {
-        { 1, CARD_CREATURE,  1, 6, 4, 5, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  2, 5, 3, 4, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  3, 8, 2, 4, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  4, 7, 3, 4, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  5, 4, 5, 6, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  6, 3, 4, 5, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  7, 6, 2, 3, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  8, 5, 4, 5, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  9, 7, 2, 3, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 10, 4, 3, 4, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_GEAR,     11, 0, 3, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_GEAR,     12, 0, 4, 3, -1, 0, 0, -1, SPELL_NONE },
+        { 1, CARD_CREATURE,  1, 1, 1, 1, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
+        { 1, CARD_CREATURE,  2, 2, 2, 2, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
+        { 1, CARD_CREATURE,  3, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE },
+        { 1, CARD_CREATURE,  4, 4, 4, 4, -1, 0, 0, -1, SPELL_NONE },
+        { 1, CARD_CREATURE,  5, 5, 5, 5, -1, 0, 0, -1, SPELL_NONE },
+        { 1, CARD_CREATURE,  6, 6, 4, 5, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
+        { 1, CARD_CREATURE,  7, 2, 3, 3, -1, 0, 0, -1, SPELL_NONE },
+        { 1, CARD_CREATURE,  8, 3, 2, 2, -1, 0, 0, -1, SPELL_NONE },
+        { 1, CARD_CREATURE,  9, 4, 5, 6, -1, 0, 0, -1, SPELL_NONE },
+        { 1, CARD_CREATURE, 10, 1, 2, 2, -1, 0, 0, -1, SPELL_NONE },
+        { 1, CARD_GEAR,     11, 2, 2, 2, -1, 0, 0, -1, SPELL_NONE },
+        { 1, CARD_GEAR,     12, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE },
         { 1, CARD_SPELL,    13, 4, 1, 1, -1, 0, 0, -1, SPELL_FIREBOLT },
-        { 1, CARD_SPELL,    14, 0, 1, 4, -1, 0, 0, -1, SPELL_HEAL },
+        { 1, CARD_SPELL,    14, 0, 1, 2, -1, 0, 0, -1, SPELL_HEAL },
         { 1, CARD_SPELL,    15, 3, 1, 1, -1, 0, 0, -1, SPELL_DIRECT },
         { 1, CARD_SPELL,    16, 0, 1, 1, -1, 0, 0, -1, SPELL_BLACKHOLE },
         { 1, CARD_TRAP,     17, 0, 4, 2, -1, 0, 0, -1, SPELL_NONE },
@@ -853,9 +851,9 @@ static void init_starter_cards(
     static const int8_t ai_kind[AI_DECK_MAX] = {
         CARD_CREATURE, CARD_SPELL, CARD_GEAR, CARD_CREATURE, CARD_TRAP, CARD_CREATURE
     };
-    static const int8_t ai_atk[AI_DECK_MAX] = { 4, 3, 1, 5, 0, 4 };
-    static const int8_t ai_def[AI_DECK_MAX] = { 2, 1, 3, 3, 2, 2 };
-    static const int8_t ai_hp[AI_DECK_MAX]  = { 4, 1, 2, 4, 2, 3 };
+    static const int8_t ai_atk[AI_DECK_MAX] = { 2, 3, 2, 3, 0, 2 };
+    static const int8_t ai_def[AI_DECK_MAX] = { 2, 1, 2, 3, 2, 2 };
+    static const int8_t ai_hp[AI_DECK_MAX]  = { 2, 1, 2, 3, 2, 2 };
     *ai_deck_idx = 0;
     for (int i = 0; i < AI_DECK_MAX; i++) {
         ai_deck[i].active = 1;
@@ -981,6 +979,38 @@ static void draw_trap_slot_at(
     }
 }
 
+static void draw_hand_card_at(
+    int x,
+    int y,
+    int selected,
+    const struct Card *card,
+    uint16_t card_fill,
+    uint16_t card_border,
+    uint16_t glow_outer,
+    uint16_t glow_inner
+) {
+    uint16_t fill = card_fill_color(card->kind, card_fill);
+
+    fill_rect(x, y, CARD_W, CARD_H, fill);
+    draw_rect_outline(x, y, CARD_W, CARD_H, card_border);
+    if (card->kind == CARD_TRAP) {
+        draw_two_digits(x + 7, y + 8, card->def, 1, rgb15(31, 24, 16));
+    } else if (card->kind == CARD_GEAR) {
+        draw_two_digits(x + 7, y + 8, card->atk, 1, rgb15(31, 26, 12));
+    } else if (card->spell_effect == SPELL_HEAL) {
+        draw_two_digits(x + 7, y + 8, card->hp, 1, rgb15(14, 31, 18));
+    } else if (card->spell_effect == SPELL_BLACKHOLE) {
+        draw_text_5x7(x + 9, y + 8, "BH", 1, rgb15(28, 22, 31));
+    } else {
+        draw_two_digits(x + 7, y + 8, card->atk, 1, rgb15(31, 25, 10));
+    }
+
+    if (selected) {
+        draw_rect_outline(x - 2, y - 2, CARD_W + 4, CARD_H + 4, glow_outer);
+        draw_rect_outline(x - 1, y - 1, CARD_W + 2, CARD_H + 2, glow_inner);
+    }
+}
+
 static void draw_hand_card(
     int index,
     int hand_count,
@@ -994,24 +1024,7 @@ static void draw_hand_card(
 ) {
     int x = hand_card_x(index, hand_count);
     int y = HAND_BASE_Y - lift_px;
-    uint16_t fill = card_fill_color(card->kind, card_fill);
-
-    fill_rect(x, y, CARD_W, CARD_H, fill);
-    draw_rect_outline(x, y, CARD_W, CARD_H, card_border);
-    if (card->kind == CARD_TRAP || card->kind == CARD_GEAR) {
-        draw_two_digits(x + 7, y + 8, card->def, 1, rgb15(31, 24, 16));
-    } else if (card->spell_effect == SPELL_HEAL) {
-        draw_two_digits(x + 7, y + 8, card->hp, 1, rgb15(14, 31, 18));
-    } else if (card->spell_effect == SPELL_BLACKHOLE) {
-        draw_text_5x7(x + 9, y + 8, "BH", 1, rgb15(28, 22, 31));
-    } else {
-        draw_two_digits(x + 7, y + 8, card->atk, 1, rgb15(31, 25, 10));
-    }
-
-    if (selected) {
-        draw_rect_outline(x - 2, y - 2, CARD_W + 4, CARD_H + 4, glow_outer);
-        draw_rect_outline(x - 1, y - 1, CARD_W + 2, CARD_H + 2, glow_inner);
-    }
+    draw_hand_card_at(x, y, selected, card, card_fill, card_border, glow_outer, glow_inner);
 }
 
 static void erase_card_only_bbox(int index, int hand_count, int lift_px, uint16_t bg_color) {
@@ -1179,6 +1192,46 @@ static void draw_full_board_screen(
     );
 }
 
+/* Deal opening hand cards sliding in from left to right one at a time */
+static void animate_deal_opening_hand(
+    int hand_count,
+    int hand_sel,
+    int focus_row,
+    const int lift[MAX_HAND],
+    const struct Card hand[MAX_HAND],
+    uint16_t bg_color,
+    uint16_t card_fill,
+    uint16_t card_border,
+    uint16_t glow_outer,
+    uint16_t glow_inner
+) {
+    for (int i = 0; i < hand_count; i++) {
+        int target_x = hand_card_x(i, hand_count);
+        int target_y = HAND_BASE_Y - ((focus_row == FOCUS_HAND && i == hand_sel) ? lift[i] : 0);
+        int start_x = -CARD_W - 4;
+        int steps = 10;
+
+        for (int s = 1; s <= steps; s++) {
+            int cur_x = start_x + ((target_x - start_x) * s) / steps;
+            vsync();
+            fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 3, SCREEN_W, CARD_H + ELEVATE_PX + 6, bg_color);
+            for (int prev = 0; prev < i; prev++) {
+                int p_lift = (focus_row == FOCUS_HAND && prev == hand_sel) ? lift[prev] : 0;
+                draw_hand_card(
+                    prev, hand_count, p_lift,
+                    (focus_row == FOCUS_HAND && prev == hand_sel),
+                    &hand[prev], card_fill, card_border, glow_outer, glow_inner
+                );
+            }
+            draw_hand_card_at(
+                cur_x, target_y,
+                (s == steps && focus_row == FOCUS_HAND && i == hand_sel),
+                &hand[i], card_fill, card_border, glow_outer, glow_inner
+            );
+        }
+    }
+}
+
 static void ai_take_turn(
     struct Card ai_deck[AI_DECK_MAX],
     int *ai_deck_idx,
@@ -1196,7 +1249,7 @@ static void ai_take_turn(
     if (*ai_deck_idx >= AI_DECK_MAX) *ai_deck_idx = 0;
 
     if (c.kind == CARD_CREATURE) {
-        int slot = pick_corresponding_open_creature_slot(opp_cre, SCREEN_W / 2);
+        int slot = pick_center_outward_creature_slot(opp_cre);
         if (slot >= 0) {
             c.active = 1;
             c.exhausted = (c.flags & FLAG_RUSH) ? 0 : 1;
@@ -1212,8 +1265,10 @@ static void ai_take_turn(
             c.gear_slot = (int8_t)ally;
             copy_card(&opp_trap[tslot], &c);
             opp_cre[ally].gear_slot = (int8_t)tslot;
+            opp_cre[ally].atk = (int8_t)(opp_cre[ally].atk + c.atk);
             opp_cre[ally].def = (int8_t)(opp_cre[ally].def + c.def);
             opp_cre[ally].hp  = (int8_t)(opp_cre[ally].hp + c.hp);
+            if (opp_cre[ally].atk > 99) opp_cre[ally].atk = 99;
             if (opp_cre[ally].hp > 99) opp_cre[ally].hp = 99;
         }
     } else if (c.kind == CARD_SPELL) {
@@ -1236,9 +1291,15 @@ static void ai_take_turn(
         if (!opp_cre[i].active || opp_cre[i].exhausted) continue;
         int target = pick_aligned_creature(plr_cre, creature_center_x(i), -1);
         if (target >= 0) {
-            plr_cre[target].hp = (int8_t)(plr_cre[target].hp - opp_cre[i].atk);
+            int opp_dmg = opp_cre[i].atk;
+            int plr_dmg = plr_cre[target].atk;
+            plr_cre[target].hp = (int8_t)(plr_cre[target].hp - opp_dmg);
+            opp_cre[i].hp = (int8_t)(opp_cre[i].hp - plr_dmg);
             if (plr_cre[target].hp <= 0) {
                 destroy_creature_and_gear(plr_cre, target, plr_trap, graveyard_count);
+            }
+            if (opp_cre[i].hp <= 0) {
+                destroy_creature_and_gear(opp_cre, i, opp_trap, graveyard_count);
             }
         } else {
             *plr_hp -= opp_cre[i].atk;
@@ -1268,7 +1329,7 @@ static void update_inspection_slot_only(
         int max_w = art_w - 12;
         int stat_val = 1;
         if (card && card->active) {
-            stat_val = (card->kind == CARD_TRAP || card->kind == CARD_GEAR) ? card->def : card->atk;
+            stat_val = (card->kind == CARD_TRAP) ? card->def : card->atk;
         }
         int badge_w = 12 + (stat_val * 6);
         if (badge_w > max_w) badge_w = max_w;
@@ -1576,8 +1637,7 @@ reset_duel:
 
     vsync();
     if (duel_phase == PHASE_TITLE) {
-        draw_title_screen_base();
-        draw_title_prompt(1);
+        draw_title_screen_base(title_blink_on);
     } else {
         draw_d20_overlay(plr_d20, ai_d20, first_turn_phase);
     }
@@ -1602,11 +1662,11 @@ reset_duel:
                 draw_loading_bar_init();
                 draw_loading_bar_step(0, &load_prev_fill_w);
             } else {
+                vsync();
                 title_blink_timer++;
                 if (title_blink_timer >= 44) {
                     title_blink_timer = 0;
                     title_blink_on = !title_blink_on;
-                    vsync();
                     draw_title_prompt(title_blink_on);
                 }
             }
@@ -1662,13 +1722,17 @@ reset_duel:
                 plr_first_turn_skip_draw = 0;
                 vsync();
                 draw_full_board_screen(
-                    focus_row, hand_count, hand_sel, lift, hand,
+                    focus_row, 0, hand_sel, lift, hand,
                     plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                     plr_cre, plr_trap, opp_cre, opp_trap,
                     plr_hp, ai_hp, graveyard_count, duel_phase,
                     bg_color, creature_color, cre_occ_fill,
                     trap_color, trap_occ_fill, mid_color,
                     card_fill, card_border, glow_outer, glow_inner
+                );
+                animate_deal_opening_hand(
+                    hand_count, hand_sel, focus_row, lift, hand,
+                    bg_color, card_fill, card_border, glow_outer, glow_inner
                 );
                 for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
                 prev_view_mode = VIEW_BOARD;
@@ -1819,10 +1883,11 @@ reset_duel:
                     int touched_opp_cre = -1;
                     int touched_plr_cre = -1;
                     int touched_plr_trap = -1;
+                    int healed_all_plr = 0;
 
                     if (played.kind == CARD_CREATURE) {
                         if (creatures_summoned_this_turn < 1) {
-                            int slot = pick_corresponding_open_creature_slot(plr_cre, src_x);
+                            int slot = pick_center_outward_creature_slot(plr_cre);
                             if (slot >= 0) {
                                 played.origin_hand = (int8_t)hand_sel;
                                 played.exhausted = (played.flags & FLAG_RUSH) ? 0 : 1;
@@ -1845,8 +1910,10 @@ reset_duel:
                             played.gear_slot = (int8_t)ally;
                             copy_card(&plr_trap[slot], &played);
                             plr_cre[ally].gear_slot = (int8_t)slot;
+                            plr_cre[ally].atk = (int8_t)(plr_cre[ally].atk + played.atk);
                             plr_cre[ally].def = (int8_t)(plr_cre[ally].def + played.def);
                             plr_cre[ally].hp  = (int8_t)(plr_cre[ally].hp + played.hp);
+                            if (plr_cre[ally].atk > 99) plr_cre[ally].atk = 99;
                             if (plr_cre[ally].hp > 99) plr_cre[ally].hp = 99;
                             plr_trap_sel = slot;
                             mem_plr_trap_sel = slot;
@@ -1870,16 +1937,15 @@ reset_duel:
                                     touched_opp_cre = target;
                                 }
                             } else if (played.spell_effect == SPELL_HEAL) {
-                                int ally = pick_wounded_creature(plr_cre, src_x, mem_plr_cre_sel);
-                                if (ally >= 0) {
-                                    int healed = plr_cre[ally].hp + played.hp;
+                                int heal_amt = (played.hp > 0) ? played.hp : 2;
+                                for (int z = 0; z < ZONE_COUNT; z++) {
+                                    if (!plr_cre[z].active) continue;
+                                    int healed = plr_cre[z].hp + heal_amt;
                                     if (healed > MAX_HP) healed = MAX_HP;
-                                    plr_cre[ally].hp = (int8_t)healed;
-                                    plr_cre_sel = ally;
-                                    mem_plr_cre_sel = ally;
-                                    next_row_on_empty = FOCUS_PLR_CREATURE;
-                                    touched_plr_cre = ally;
+                                    plr_cre[z].hp = (int8_t)healed;
                                 }
+                                healed_all_plr = 1;
+                                next_row_on_empty = FOCUS_PLR_CREATURE;
                             } else if (played.spell_effect == SPELL_DIRECT) {
                                 ai_hp -= played.atk;
                                 if (ai_hp < 0) ai_hp = 0;
@@ -1945,6 +2011,17 @@ reset_duel:
                                 draw_trap_slot_at(tx, PLR_TRAP_Y, 0, &plr_trap[t],
                                                   bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner);
                             }
+                        } else if (healed_all_plr) {
+                            for (int z = 0; z < ZONE_COUNT; z++) {
+                                int x = C_START_X + z * (C_W + C_GAP);
+                                draw_creature_slot_at(
+                                    x, PLR_CREATURE_Y,
+                                    (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == z),
+                                    (armed_cre_idx == z),
+                                    &plr_cre[z], bg_color, creature_color, cre_occ_fill,
+                                    glow_outer, glow_inner
+                                );
+                            }
                         } else {
                             if (touched_opp_cre >= 0) {
                                 draw_creature_slot_at(
@@ -1988,9 +2065,15 @@ reset_duel:
 
                         vsync();
                         if (target >= 0) {
+                            int opp_dmg = opp_cre[target].atk;
                             opp_cre[target].hp = (int8_t)(opp_cre[target].hp - atk_dmg);
+                            plr_cre[attacker_idx].hp = (int8_t)(plr_cre[attacker_idx].hp - opp_dmg);
                             if (opp_cre[target].hp <= 0) {
                                 destroy_creature_and_gear(opp_cre, target, opp_trap, &graveyard_count);
+                                need_hud_refresh = 1;
+                            }
+                            if (plr_cre[attacker_idx].hp <= 0) {
+                                destroy_creature_and_gear(plr_cre, attacker_idx, plr_trap, &graveyard_count);
                                 need_hud_refresh = 1;
                             }
                             draw_creature_slot_at(
