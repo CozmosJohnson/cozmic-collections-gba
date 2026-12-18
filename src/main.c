@@ -637,6 +637,7 @@ static void update_inspection_slot_only(
     }
 }
 
+/* Interior-only flip update to keep writes minimal inside VBlank */
 static void draw_inspection_card_body(
     enum ViewMode mode,
     enum ArtSide art_side,
@@ -655,17 +656,11 @@ static void draw_inspection_card_body(
     uint16_t gold_txt = rgb15(31, 25, 8);
     uint16_t soft_txt = rgb15(24, 26, 31);
 
-    /* Clear only the center inspection band so switching L <-> R never wipes the whole screen */
-    fill_rect(12, 22, SCREEN_W - 24, 114, bg_color);
-
     if (mode == VIEW_FULL_ART) {
         int art_w = 72;
         int art_h = 96;
         int art_x = (SCREEN_W - art_w) / 2;
         int art_y = 28;
-
-        draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer);
-        draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner);
 
         if (art_side == ART_FRONT) {
             fill_rect(art_x, art_y, art_w, art_h, art_bg);
@@ -674,10 +669,7 @@ static void draw_inspection_card_body(
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, glow_outer);
         } else {
             fill_rect(art_x, art_y, art_w, art_h, back_bg);
-            draw_rect_outline(art_x + 5, art_y + 5, art_w - 10, art_h - 10, glow_outer);
-            draw_rect_outline(art_x + 10, art_y + 10, art_w - 20, art_h - 20, glow_inner);
-            fill_rect(art_x + 18, art_y + 22, art_w - 36, art_h - 44, rgb15(28, 16, 6));
-            draw_rect_outline(art_x + 22, art_y + 26, art_w - 44, art_h - 52, gold_txt);
+            draw_rect_outline(art_x + 8, art_y + 8, art_w - 16, art_h - 16, gold_txt);
         }
     } else {
         int px = 16;
@@ -685,9 +677,8 @@ static void draw_inspection_card_body(
         int pw = SCREEN_W - 32;
         int ph = 104;
 
-        fill_rect(px, py, pw, ph, panel_bg);
+        fill_rect(px + 2, py + 2, pw - 4, ph - 4, panel_bg);
         draw_rect_outline(px, py, pw, ph, (detail_side == DETAIL_DESC) ? glow_outer : accent_b);
-        draw_rect_outline(px + 1, py + 1, pw - 2, ph - 2, glow_inner);
 
         if (detail_side == DETAIL_STATS) {
             fill_rect(px + 8, py + 10, pw - 16, 12,
@@ -701,9 +692,10 @@ static void draw_inspection_card_body(
             fill_rect(px + 8, py + 10, pw - 16, 12, rgb15(26, 16, 6));
             draw_text_5x7(px + 18, py + 36, "THE ONE RING", 1, gold_txt);
             draw_text_5x7(px + 18, py + 52, "TO RULE THEM ALL!", 1, soft_txt);
-            fill_rect(px + 18, py + 72, pw - 36, 2, glow_outer);
         }
     }
+    (void)bg_color;
+    (void)glow_inner;
 }
 
 static void draw_inspection_tabs_only(
@@ -736,6 +728,15 @@ static void draw_inspection_overlay_full(
 
     clear_vram_fast(bg_color);
     draw_inspection_tabs_only(mode, bar_color, glow_outer);
+
+    if (mode == VIEW_FULL_ART) {
+        int art_w = 72;
+        int art_h = 96;
+        int art_x = (SCREEN_W - art_w) / 2;
+        int art_y = 28;
+        draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer);
+        draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner);
+    }
 
     draw_inspection_card_body(
         mode, art_side, detail_side, focus_row, slot_index,
