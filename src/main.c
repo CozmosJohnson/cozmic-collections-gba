@@ -176,33 +176,33 @@ static uint16_t gba_tone_freq(uint32_t hz) {
     if (div >= 2047u) div = 2047u;
     return (uint16_t)(2048u - div);
 }
+static uint16_t gba_wave_freq(uint32_t hz) {
+    if (hz == 0) return 0;
+    uint32_t div = udiv_u32(2097152u, hz);
+    if (div >= 2047u) div = 2047u;
+    return (uint16_t)(2048u - div);
+}
 
-/* Chill, clean chiptune motif (no roar/noise/wave-mix gargle) */
-static struct BGMState g_bgm = { 0, 0, 0, 14 };
+/* Slow, eerie space drift across ALL scenes (Channel 3 soft sine wave + Channel 2 airy fifth) */
+static struct BGMState g_bgm = { 0, 0, 0, 38 };
 
 static void bgm_init_hardware(void) {
     REG_SOUNDCNT_X = 0x0080u;
-    REG_SOUNDCNT_L = 0x3377u;
+    REG_SOUNDCNT_L = 0x2266u;
     REG_SOUNDCNT_H = (REG_SOUNDCNT_H & ~0x0003u) | 0x0002u;
-    REG_SOUND3CNT_L = 0x0000u;
-    REG_SOUND4CNT_L = 0x0000u;
-}
 
-static void bgm_stop(void) {
-    g_bgm.active = 0;
-    g_bgm.step = 0;
-    g_bgm.tick = 0;
-    /* Mute envelopes + clear frequency/length triggers before powering PSG down */
-    REG_SOUND1CNT_H = 0x0000u;
-    REG_SOUND1CNT_X = 0x0000u;
-    REG_SOUND2CNT_L = 0x0000u;
-    REG_SOUND2CNT_H = 0x0000u;
+    /* Load a smooth 32-sample sine-ish wave into WAVE_RAM */
+    static const uint32_t wave_sine[8] = {
+        0x89ABCDEFl, 0xFFEEDDCCl, 0xBA987654u, 0x32100123u,
+        0x456789ABu, 0xCDFFEEDDu, 0xCCBBAA98u, 0x76543210u
+    };
     REG_SOUND3CNT_L = 0x0000u;
-    REG_SOUND3CNT_X = 0x0000u;
+    for (int i = 0; i < 8; i++) WAVE_RAM[i] = wave_sine[i];
+    REG_SOUND3CNT_L = 0x0080u; /* Ch3 DAC on, bank 0 */
+    REG_SOUND3CNT_H = (1u << 13); /* 100% of Ch3's own soft volume (kept quiet in SOUNDCNT_L) */
+
+    REG_SOUND1CNT_L = 0x0000u;
     REG_SOUND4CNT_L = 0x0000u;
-    REG_SOUND4CNT_H = 0x0000u;
-    REG_SOUNDCNT_L  = 0x0000u;
-    REG_SOUNDCNT_X  = 0x0000u;
 }
 
 static void bgm_start_title_theme(void) {
@@ -213,29 +213,37 @@ static void bgm_start_title_theme(void) {
     g_bgm.tick = g_bgm.step_frames;
 }
 
+static void bgm_play_load_blip(int reversing, int frame_idx) {
+    if (!g_bgm.active) bgm_start_title_theme();
+    if ((frame_idx & 3) != 0) return;
+    uint32_t base = reversing ? 620u : 380u;
+    int delta = (frame_idx & 15) * 18;
+    uint32_t hz = reversing ? (base - (uint32_t)delta) : (base + (uint32_t)delta);
+    uint16_t f1 = gba_tone_freq(hz);
+    REG_SOUND1CNT_L = 0;
+    REG_SOUND1CNT_H = (2u << 6) | (2u << 8) | (1u << 11) | (1u << 12);
+    REG_SOUND1CNT_X = 0x8000u | (f1 & 0x07FFu);
+}
+
 static void bgm_step_frame(void) {
-    if (!g_bgm.active) return;
+    if (!g_bgm.active) bgm_start_title_theme();
     if (g_bgm.tick < g_bgm.step_frames) { g_bgm.tick++; return; }
     g_bgm.tick = 0;
 
-    /* Soft 16-step nocturnal arpeggio (D minor / Bb / F / C) */
-    static const uint16_t arp_hz[16] = {
-        294, 349, 440, 587, 440, 349, 294, 220,
-        262, 349, 440, 523, 440, 349, 262, 220
+    /* Eerie minor/tritone/sus space drift (Hz) */
+    static const uint16_t space_hz[16] = {
+        147, 175, 208, 220, 175, 147, 131, 147,
+        117, 147, 175, 208, 175, 147, 131, 110
     };
-    static const uint16_t bass_hz[4] = { 147, 117, 175, 131 };
+    static const uint16_t pad_hz[4] = { 147, 131, 117, 110 };
 
     uint8_t s = g_bgm.step & 15u;
-    uint16_t n = arp_hz[s];
-    if (n != 0) {
-        uint16_t f1 = gba_tone_freq(n);
-        REG_SOUND1CNT_L = 0;
-        REG_SOUND1CNT_H = (1u << 6) | (3u << 8) | (1u << 11) | (3u << 12);
-        REG_SOUND1CNT_X = 0x8000u | (f1 & 0x07FFu);
-    }
+    uint16_t f3 = gba_wave_freq(space_hz[s]);
+    REG_SOUND3CNT_X = 0x8000u | (f3 & 0x07FFu);
+
     if ((s & 3u) == 0) {
-        uint16_t f2 = gba_tone_freq(bass_hz[(s >> 2) & 3u]);
-        REG_SOUND2CNT_L = (2u << 6) | (5u << 8) | (1u << 11) | (2u << 12);
+        uint16_t f2 = gba_tone_freq(pad_hz[(s >> 2) & 3u]);
+        REG_SOUND2CNT_L = (3u << 6) | (7u << 8) | (1u << 11) | (1u << 12);
         REG_SOUND2CNT_H = 0x8000u | (f2 & 0x07FFu);
     }
     g_bgm.step = (uint8_t)((g_bgm.step + 1u) & 15u);
@@ -547,6 +555,7 @@ static void draw_loading_bar_step_ex(int frame_idx, int total_frames, int revers
         int tip_w = (fill_w < 6) ? fill_w : 6;
         fill_rect(fill_x + (reversing ? 0 : fill_w - tip_w), inner_y + 1, tip_w, inner_h - 2, pulse ? pal->spark : pal->plasma);
     }
+    bgm_play_load_blip(reversing, frame_idx);
     *prev_fill_w = fill_w;
 }
 
@@ -597,7 +606,6 @@ static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, i
     int by = 18, col_w = 82, gap = 16, left_x = (SCREEN_W - (col_w * 2 + gap)) / 2, right_x = left_x + col_w + gap;
     int card_y = by + 32, card_h = 56;
 
-    /* Full interior wipe below PLR/AI labels so spokes/numbers never drag */
     fill_rect(left_x + 2, card_y + 22, col_w - 4, card_h - 24, box_black);
     fill_rect(right_x + 2, card_y + 22, col_w - 4, card_h - 24, box_black);
 
@@ -910,7 +918,8 @@ static void animate_deal_opening_hand(int hand_count, int hand_sel, int focus_ro
         int target_x = hand_card_x(i, hand_count), target_y = HAND_BASE_Y - ((focus_row == FOCUS_HAND && i == hand_sel) ? lift[i] : 0), start_x = -CARD_W - 4, prev_x = start_x;
         for (int s = 1; s <= 10; s++) {
             int cur_x = start_x + ((target_x - start_x) * s) / 10;
-            vsync(); fill_rect(prev_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4, bg_color);
+            vsync(); bgm_step_frame();
+            fill_rect(prev_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4, bg_color);
             for (int prev = 0; prev < i; prev++) {
                 int px = hand_card_x(prev, hand_count), p_lift = (focus_row == FOCUS_HAND && prev == hand_sel) ? lift[prev] : 0, py = HAND_BASE_Y - p_lift;
                 if (rects_overlap(prev_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4, px - 2, py - 2, CARD_W + 4, CARD_H + 4) ||
@@ -920,7 +929,8 @@ static void animate_deal_opening_hand(int hand_count, int hand_sel, int focus_ro
             draw_hand_card_at(cur_x, target_y, 0, &hand[i], card_fill, card_border, glow_outer, glow_inner);
             prev_x = cur_x;
         }
-        vsync(); fill_rect(target_x - 3, target_y - 3, CARD_W + 6, CARD_H + 6, bg_color);
+        vsync(); bgm_step_frame();
+        fill_rect(target_x - 3, target_y - 3, CARD_W + 6, CARD_H + 6, bg_color);
         draw_hand_card_at(target_x, target_y, (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner);
     }
 }
@@ -1041,8 +1051,9 @@ reset_duel:
     struct LoadBarPalette load_pal = roll_load_palette(&rng_seed);
 
     vsync();
+    bgm_start_title_theme(); bgm_step_frame();
     if (duel_phase == PHASE_TITLE) {
-        title_screensaver_mode = 0; bgm_start_title_theme(); bgm_step_frame();
+        title_screensaver_mode = 0;
         title_mask_ready = 0; title_star_prev_valid = 0; draw_title_frame(&rng_seed);
     } else {
         animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
@@ -1053,9 +1064,7 @@ reset_duel:
         uint16_t keys = ~REG_KEYINPUT, pressed = keys & ~prev_keys;
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
 
-        if (duel_phase == PHASE_TITLE || duel_phase == PHASE_LOADING || duel_phase == PHASE_D20_ROLL || duel_phase == PHASE_UNLOADING) {
-            bgm_start_title_theme(); bgm_step_frame();
-        }
+        bgm_step_frame();
 
         if (duel_phase == PHASE_TITLE) {
             if (pressed & (KEY_START | KEY_A)) {
@@ -1093,7 +1102,6 @@ reset_duel:
                 prev_keys = keys; continue;
             }
             if (pressed & KEY_A) {
-                bgm_stop();
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
