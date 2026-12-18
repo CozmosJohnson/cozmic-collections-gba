@@ -876,9 +876,9 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
     bgm_silence_all();
     title_star_prev_valid = 0;
 
-    /* Mode 2 is GBA brightness decrease. In bitmap mode 3 the image is BG2,
-       so target BG2 explicitly; mode 3 in BLDCNT is invalid/reserved. */
-    REG_BLDCNT = 0x00C4u; /* BG2 brightness decrease: fade toward black */
+    /* BLDCNT effect 3 darkens selected pixels. Target bitmap BG2 and
+       the backdrop so the whole Mode 3 screen is covered. */
+    REG_BLDCNT = 0x00E4u; /* BG2 + backdrop brightness decrease */
     for (int frame = 0; frame < menu_fade_frames; frame++) {
         int darkness = (frame * 16) / (menu_fade_frames - 1);
         vsync();
@@ -893,7 +893,7 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
 
     /* Brightness increase is the correct inverse operation for fading the
        dice windows up from black. */
-    REG_BLDCNT = 0x0084u; /* BG2 brightness increase: reveal from black */
+    REG_BLDCNT = 0x00A4u; /* BG2 + backdrop brightness increase */
     for (int frame = 0; frame < dice_fade_frames; frame++) {
         int brightness = 16 - ((frame * 16) / (dice_fade_frames - 1));
         vsync();
@@ -1500,7 +1500,7 @@ reset_duel:
             if (pressed & KEY_B) {
                 /* Fade the dice screen to black, redraw the menu underneath,
                    then fade the menu back in. */
-                REG_BLDCNT = 0x00C4u; /* BG2 brightness decrease: fade dice to black */
+                REG_BLDCNT = 0x00E4u; /* BG2 + backdrop brightness decrease */
                 for (int frame = 0; frame < 60; frame++) {
                     int darkness = (frame * 16) / 59;
                     vsync();
@@ -1525,7 +1525,7 @@ reset_duel:
                 prev_menu_sel = menu_sel;
 
                 /* Brightness increase reveals the newly drawn menu smoothly. */
-                REG_BLDCNT = 0x0084u; /* BG2 brightness increase: reveal menu */
+                REG_BLDCNT = 0x00A4u; /* BG2 + backdrop brightness increase */
                 for (int frame = 0; frame < 60; frame++) {
                     int brightness = 16 - ((frame * 16) / 59);
                     vsync();
