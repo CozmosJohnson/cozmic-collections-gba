@@ -74,15 +74,19 @@ const uint8_t gba_header[0xC0] = {
 #define SCREEN_W    240
 #define SCREEN_H    160
 
-#define MAX_HP      20
-#define MAX_HAND    7
-#define AI_DECK_MAX 6
-#define ZONE_COUNT  5
-#define TRAP_COUNT  3
-#define CARD_W      26
-#define CARD_H      24
-#define HAND_BASE_Y 124
-#define ELEVATE_PX  5
+#define MAX_HP               20
+#define OPENING_HAND         5
+#define MAX_HAND             7
+#define DECK_SIZE            30
+#define MAX_COPIES_PER_CARD  2
+#define POOL_SIZE            18
+#define AI_DECK_MAX          6
+#define ZONE_COUNT           5
+#define TRAP_COUNT           3
+#define CARD_W               26
+#define CARD_H               24
+#define HAND_BASE_Y          124
+#define ELEVATE_PX           5
 
 #define C_START_X      22
 #define C_W            36
@@ -140,6 +144,7 @@ enum CardKind {
 struct Card {
     uint8_t active;
     uint8_t kind;
+    uint8_t card_id;
     int8_t atk;
     int8_t def;
     int8_t hp;
@@ -290,6 +295,11 @@ static void draw_two_digits(int x, int y, int val, int scale, uint16_t color) {
     buf[1] = (char)('0' + v);
     buf[2] = '\0';
     draw_text_5x7(x, y, buf, scale, color);
+}
+
+static uint32_t lcg_next(uint32_t *state) {
+    *state = (*state * 1664525u) + 1013904223u;
+    return *state;
 }
 
 static int roll_d20_1_to_20(uint32_t seed) {
@@ -563,6 +573,7 @@ static int step_hand_horizontal_wrap(int hand_count, int cur_idx, int dir) {
 static void copy_card(struct Card *dst, const struct Card *src) {
     dst->active = src->active;
     dst->kind = src->kind;
+    dst->card_id = src->card_id;
     dst->atk = src->atk;
     dst->def = src->def;
     dst->hp = src->hp;
@@ -577,7 +588,70 @@ static uint16_t card_fill_color(uint8_t kind, uint16_t creature_fill) {
     return creature_fill;
 }
 
+/* Bible baseline: 30-card deck, max 2 copies per card_id (name), opening hand 5, hand cap 7. */
+static void build_legal_30_card_deck(struct Card deck[DECK_SIZE], uint32_t *seed) {
+    static const struct Card pool[POOL_SIZE] = {
+        { 1, CARD_CREATURE,  1, 6, 4, 5, -1, 0 },
+        { 1, CARD_CREATURE,  2, 5, 3, 4, -1, 0 },
+        { 1, CARD_CREATURE,  3, 8, 2, 4, -1, 0 },
+        { 1, CARD_CREATURE,  4, 7, 3, 4, -1, 0 },
+        { 1, CARD_CREATURE,  5, 4, 5, 6, -1, 0 },
+        { 1, CARD_CREATURE,  6, 3, 4, 5, -1, 0 },
+        { 1, CARD_CREATURE,  7, 6, 2, 3, -1, 0 },
+        { 1, CARD_CREATURE,  8, 5, 4, 5, -1, 0 },
+        { 1, CARD_CREATURE,  9, 7, 2, 3, -1, 0 },
+        { 1, CARD_CREATURE, 10, 4, 3, 4, -1, 0 },
+        { 1, CARD_GEAR,     11, 0, 3, 2, -1, 0 },
+        { 1, CARD_GEAR,     12, 0, 4, 3, -1, 0 },
+        { 1, CARD_GEAR,     13, 0, 2, 2, -1, 0 },
+        { 1, CARD_SPELL,    14, 4, 1, 1, -1, 0 },
+        { 1, CARD_SPELL,    15, 5, 1, 1, -1, 0 },
+        { 1, CARD_TRAP,     16, 0, 3, 2, -1, 0 },
+        { 1, CARD_TRAP,     17, 0, 4, 2, -1, 0 },
+        { 1, CARD_TRAP,     18, 0, 2, 3, -1, 0 }
+    };
+    uint8_t copies_used[POOL_SIZE];
+    for (int i = 0; i < POOL_SIZE; i++) copies_used[i] = 0;
+
+    int filled = 0;
+    for (int i = 0; i < POOL_SIZE && filled < DECK_SIZE; i++) {
+        for (int c = 0; c < MAX_COPIES_PER_CARD && filled < DECK_SIZE; c++) {
+            copy_card(&deck[filled], &pool[i]);
+            copies_used[i]++;
+            filled++;
+        }
+    }
+
+    /* Deterministic Fisher-Yates shuffle */
+    for (int i = DECK_SIZE - 1; i > 0; i--) {
+        uint32_t r = lcg_next(seed);
+        int j = (int)(r % (uint32_t)(i + 1));
+        struct Card tmp;
+        copy_card(&tmp, &deck[i]);
+        copy_card(&deck[i], &deck[j]);
+        copy_card(&deck[j], &tmp);
+    }
+}
+
+static int draw_one_from_deck(
+    struct Card deck[DECK_SIZE],
+    int *deck_pos,
+    struct Card hand[MAX_HAND],
+    int *hand_count
+) {
+    if (*deck_pos >= DECK_SIZE) return 0;
+    if (*hand_count >= MAX_HAND) return 0;
+    copy_card(&hand[*hand_count], &deck[*deck_pos]);
+    hand[*hand_count].origin_hand = -1;
+    hand[*hand_count].exhausted = 0;
+    (*deck_pos)++;
+    (*hand_count)++;
+    return 1;
+}
+
 static void init_starter_cards(
+    struct Card plr_deck[DECK_SIZE],
+    int *plr_deck_pos,
     struct Card hand[MAX_HAND],
     int *hand_count,
     struct Card ai_deck[AI_DECK_MAX],
@@ -585,25 +659,24 @@ static void init_starter_cards(
     struct Card plr_cre[ZONE_COUNT],
     struct Card plr_trap[TRAP_COUNT],
     struct Card opp_cre[ZONE_COUNT],
-    struct Card opp_trap[TRAP_COUNT]
+    struct Card opp_trap[TRAP_COUNT],
+    uint32_t *rng_seed
 ) {
-    static const int8_t hand_kind[MAX_HAND] = {
-        CARD_CREATURE, CARD_GEAR, CARD_SPELL, CARD_CREATURE,
-        CARD_TRAP, CARD_GEAR, CARD_CREATURE
-    };
-    static const int8_t hand_atk[MAX_HAND] = { 6, 3, 5, 8, 0, 2, 7 };
-    static const int8_t hand_def[MAX_HAND] = { 4, 4, 1, 2, 3, 5, 3 };
-    static const int8_t hand_hp[MAX_HAND]  = { 5, 2, 1, 4, 2, 3, 4 };
-
-    *hand_count = MAX_HAND;
+    build_legal_30_card_deck(plr_deck, rng_seed);
+    *plr_deck_pos = 0;
+    *hand_count = 0;
     for (int i = 0; i < MAX_HAND; i++) {
-        hand[i].active = 1;
-        hand[i].kind = (uint8_t)hand_kind[i];
-        hand[i].atk = hand_atk[i];
-        hand[i].def = hand_def[i];
-        hand[i].hp = hand_hp[i];
+        hand[i].active = 0;
+        hand[i].kind = CARD_NONE;
+        hand[i].card_id = 0;
+        hand[i].atk = 0;
+        hand[i].def = 0;
+        hand[i].hp = 0;
         hand[i].origin_hand = -1;
         hand[i].exhausted = 0;
+    }
+    for (int i = 0; i < OPENING_HAND; i++) {
+        draw_one_from_deck(plr_deck, plr_deck_pos, hand, hand_count);
     }
 
     static const int8_t ai_kind[AI_DECK_MAX] = {
@@ -616,6 +689,7 @@ static void init_starter_cards(
     for (int i = 0; i < AI_DECK_MAX; i++) {
         ai_deck[i].active = 1;
         ai_deck[i].kind = (uint8_t)ai_kind[i];
+        ai_deck[i].card_id = (uint8_t)(100 + i);
         ai_deck[i].atk = ai_atk[i];
         ai_deck[i].def = ai_def[i];
         ai_deck[i].hp = ai_hp[i];
@@ -626,6 +700,7 @@ static void init_starter_cards(
     for (int i = 0; i < ZONE_COUNT; i++) {
         plr_cre[i].active = 0;
         plr_cre[i].kind = CARD_NONE;
+        plr_cre[i].card_id = 0;
         plr_cre[i].atk = 0;
         plr_cre[i].def = 0;
         plr_cre[i].hp = 0;
@@ -634,6 +709,7 @@ static void init_starter_cards(
 
         opp_cre[i].active = 1;
         opp_cre[i].kind = CARD_CREATURE;
+        opp_cre[i].card_id = (uint8_t)(200 + i);
         opp_cre[i].atk = (int8_t)(3 + (i % 3));
         opp_cre[i].def = 3;
         opp_cre[i].hp = 4;
@@ -644,6 +720,7 @@ static void init_starter_cards(
     for (int t = 0; t < TRAP_COUNT; t++) {
         plr_trap[t].active = 0;
         plr_trap[t].kind = CARD_NONE;
+        plr_trap[t].card_id = 0;
         plr_trap[t].atk = 0;
         plr_trap[t].def = 0;
         plr_trap[t].hp = 0;
@@ -652,6 +729,7 @@ static void init_starter_cards(
 
         opp_trap[t].active = 1;
         opp_trap[t].kind = CARD_TRAP;
+        opp_trap[t].card_id = (uint8_t)(220 + t);
         opp_trap[t].atk = 0;
         opp_trap[t].def = 3;
         opp_trap[t].hp = 2;
@@ -1163,7 +1241,7 @@ static const struct Card *resolve_focused_card(
     const struct Card opp_trap[TRAP_COUNT],
     int opp_trap_sel
 ) {
-    static const struct Card empty_card = { 0, CARD_NONE, 0, 0, 0, -1, 0 };
+    static const struct Card empty_card = { 0, CARD_NONE, 0, 0, 0, 0, -1, 0 };
     if (focus_row == FOCUS_HAND && hand_count > 0 && hand_sel < hand_count) return &hand[hand_sel];
     if (focus_row == FOCUS_PLR_TRAP) return &plr_trap[plr_trap_sel];
     if (focus_row == FOCUS_PLR_CREATURE) return &plr_cre[plr_cre_sel];
@@ -1198,17 +1276,21 @@ reset_duel:
     int ai_d20  = roll_d20_1_to_20(rng_seed ^ 0x9E3779B9u);
     enum DuelPhase duel_phase = PHASE_D20_ROLL;
     enum DuelPhase first_turn_phase = (plr_d20 >= ai_d20) ? PHASE_PLR_TURN : PHASE_AI_TURN;
+    int plr_first_turn_skip_draw = (first_turn_phase == PHASE_PLR_TURN) ? 1 : 0;
 
-    int hand_count = MAX_HAND;
+    int hand_count = 0;
+    int plr_deck_pos = 0;
     int ai_deck_idx = 0;
+    struct Card plr_deck[DECK_SIZE];
     struct Card hand[MAX_HAND];
     struct Card ai_deck[AI_DECK_MAX];
     struct Card plr_cre[ZONE_COUNT];
     struct Card plr_trap[TRAP_COUNT];
     struct Card opp_cre[ZONE_COUNT];
     struct Card opp_trap[TRAP_COUNT];
-    init_starter_cards(hand, &hand_count, ai_deck, &ai_deck_idx,
-                       plr_cre, plr_trap, opp_cre, opp_trap);
+    init_starter_cards(plr_deck, &plr_deck_pos, hand, &hand_count,
+                       ai_deck, &ai_deck_idx, plr_cre, plr_trap, opp_cre, opp_trap,
+                       &rng_seed);
 
     enum ViewMode view_mode = VIEW_BOARD;
     enum ViewMode prev_view_mode = VIEW_BOARD;
@@ -1284,7 +1366,11 @@ reset_duel:
                         continue;
                     }
                     duel_phase = PHASE_PLR_TURN;
+                    if (!plr_first_turn_skip_draw) {
+                        draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count);
+                    }
                 }
+                plr_first_turn_skip_draw = 0;
                 vsync();
                 draw_full_board_screen(
                     focus_row, hand_count, hand_sel, lift, hand,
@@ -1326,6 +1412,11 @@ reset_duel:
                 continue;
             }
             duel_phase = PHASE_PLR_TURN;
+            if (plr_first_turn_skip_draw) {
+                plr_first_turn_skip_draw = 0;
+            } else {
+                draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count);
+            }
             need_ai_board_redraw = 1;
         } else if (pressed & KEY_R) {
             if (view_mode == VIEW_FULL_ART) {
