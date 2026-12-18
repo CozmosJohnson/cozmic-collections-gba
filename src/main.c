@@ -106,6 +106,16 @@ enum ViewMode {
     VIEW_DETAILS = 2
 };
 
+enum ArtSide {
+    ART_FRONT = 0,
+    ART_BACK = 1
+};
+
+enum DetailSide {
+    DETAIL_STATS = 0,
+    DETAIL_DESC = 1
+};
+
 static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
     return (r & 31) | ((g & 31) << 5) | ((b & 31) << 10);
 }
@@ -131,6 +141,61 @@ static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
     fill_rect(x, y + h - 1, w, 1, color);
     fill_rect(x, y, 1, h, color);
     fill_rect(x + w - 1, y, 1, h, color);
+}
+
+/* 5x7 uppercase/symbol bitmap glyph lookup (no division/modulo) */
+static const uint8_t *glyph_5x7(char ch) {
+    static const uint8_t g_space[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    static const uint8_t g_bang[7]  = { 4, 4, 4, 4, 4, 0, 4 };
+    static const uint8_t g_a[7]     = { 14, 17, 17, 31, 17, 17, 17 };
+    static const uint8_t g_d[7]     = { 30, 17, 17, 17, 17, 17, 30 };
+    static const uint8_t g_e[7]     = { 31, 16, 16, 30, 16, 16, 31 };
+    static const uint8_t g_g[7]     = { 14, 17, 16, 23, 17, 17, 15 };
+    static const uint8_t g_h[7]     = { 17, 17, 17, 31, 17, 17, 17 };
+    static const uint8_t g_i[7]     = { 14, 4, 4, 4, 4, 4, 14 };
+    static const uint8_t g_l[7]     = { 16, 16, 16, 16, 16, 16, 31 };
+    static const uint8_t g_m[7]     = { 17, 27, 21, 21, 17, 17, 17 };
+    static const uint8_t g_n[7]     = { 17, 25, 21, 19, 17, 17, 17 };
+    static const uint8_t g_o[7]     = { 14, 17, 17, 17, 17, 17, 14 };
+    static const uint8_t g_r[7]     = { 30, 17, 17, 30, 20, 18, 17 };
+    static const uint8_t g_s[7]     = { 15, 16, 16, 14, 1, 1, 30 };
+    static const uint8_t g_t[7]     = { 31, 4, 4, 4, 4, 4, 4 };
+    static const uint8_t g_u[7]     = { 17, 17, 17, 17, 17, 17, 14 };
+
+    switch (ch) {
+        case '!': return g_bang;
+        case 'A': return g_a;
+        case 'D': return g_d;
+        case 'E': return g_e;
+        case 'G': return g_g;
+        case 'H': return g_h;
+        case 'I': return g_i;
+        case 'L': return g_l;
+        case 'M': return g_m;
+        case 'N': return g_n;
+        case 'O': return g_o;
+        case 'R': return g_r;
+        case 'S': return g_s;
+        case 'T': return g_t;
+        case 'U': return g_u;
+        default:  return g_space;
+    }
+}
+
+static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
+    int cx = x;
+    for (int i = 0; str[i] != '\0'; i++) {
+        const uint8_t *rows = glyph_5x7(str[i]);
+        for (int r = 0; r < 7; r++) {
+            uint8_t bits = rows[r];
+            for (int c = 0; c < 5; c++) {
+                if (bits & (1 << (4 - c))) {
+                    fill_rect(cx + c * scale, y + r * scale, scale, scale, color);
+                }
+            }
+        }
+        cx += 6 * scale;
+    }
 }
 
 static int hand_gap_for_count(int hand_count) {
@@ -225,7 +290,6 @@ static int pick_aligned_trap(const uint8_t *occ, int target_x, int memory_idx) {
     return best_idx;
 }
 
-/* Step left/right across filled slots with wrap-around, avoiding signed div/mod */
 static int step_filled_horizontal_wrap(const uint8_t *occ, int count, int cur_idx, int dir) {
     if (count <= 0) return cur_idx;
     int idx = cur_idx;
@@ -242,7 +306,6 @@ static int step_filled_horizontal_wrap(const uint8_t *occ, int count, int cur_id
     return cur_idx;
 }
 
-/* Step hand index left/right with wrap-around across 0..hand_count-1 */
 static int step_hand_horizontal_wrap(int hand_count, int cur_idx, int dir) {
     if (hand_count <= 0) return 0;
     if (dir > 0) {
@@ -387,8 +450,24 @@ static void draw_full_board_screen(
     }
 }
 
+/* Brief horizontal foreshortening spin animation for mid-match card/menu flip */
+static void play_spin_flip_anim(int center_x, int y, int full_w, int h, uint16_t bg_color, uint16_t edge_col) {
+    int widths[5] = { full_w, (full_w * 3) / 4, full_w / 2, (full_w * 3) / 4, full_w };
+    for (int step = 0; step < 5; step++) {
+        vsync();
+        fill_rect(center_x - full_w / 2 - 4, y - 2, full_w + 8, h + 4, bg_color);
+        int w = widths[step];
+        if (w < 8) w = 8;
+        int x = center_x - w / 2;
+        fill_rect(x, y, w, h, rgb15(10, 14, 24));
+        draw_rect_outline(x, y, w, h, edge_col);
+    }
+}
+
 static void draw_inspection_overlay(
     enum ViewMode mode,
+    enum ArtSide art_side,
+    enum DetailSide detail_side,
     int focus_row,
     int slot_index,
     uint16_t bg_color,
@@ -398,7 +477,10 @@ static void draw_inspection_overlay(
 ) {
     uint16_t panel_bg = rgb15(5, 7, 14);
     uint16_t art_bg   = rgb15(12, 18, 28);
+    uint16_t back_bg  = rgb15(18, 9, 26);
     uint16_t accent_b = rgb15(10, 24, 28);
+    uint16_t gold_txt = rgb15(31, 25, 8);
+    uint16_t soft_txt = rgb15(24, 26, 31);
 
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
         VRAM[i] = bg_color;
@@ -411,20 +493,29 @@ static void draw_inspection_overlay(
     fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : rgb15(8, 10, 16));
 
     if (mode == VIEW_FULL_ART) {
-        int art_x = 84;
-        int art_y = 28;
         int art_w = 72;
         int art_h = 96;
+        int art_x = (SCREEN_W - art_w) / 2;
+        int art_y = 28;
 
         draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer);
         draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner);
-        fill_rect(art_x, art_y, art_w, art_h, art_bg);
 
-        int badge_w = 12 + ((slot_index + 1) * 8);
-        if (badge_w > art_w - 12) badge_w = art_w - 12;
-        fill_rect(art_x + 6, art_y + 8, badge_w, 8, glow_outer);
-        fill_rect(art_x + 12, art_y + 24, art_w - 24, art_h - 40,
-                  (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(24, 10, 14) : rgb15(14, 22, 30));
+        if (art_side == ART_FRONT) {
+            fill_rect(art_x, art_y, art_w, art_h, art_bg);
+            int badge_w = 14 + (slot_index * 8);
+            if (badge_w > art_w - 12) badge_w = art_w - 12;
+            fill_rect(art_x + 6, art_y + 8, badge_w, 8, glow_outer);
+            fill_rect(art_x + 12, art_y + 24, art_w - 24, art_h - 40,
+                      (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(24, 10, 14) : rgb15(14, 22, 30));
+        } else {
+            /* Ornamental themed card back */
+            fill_rect(art_x, art_y, art_w, art_h, back_bg);
+            draw_rect_outline(art_x + 5, art_y + 5, art_w - 10, art_h - 10, glow_outer);
+            draw_rect_outline(art_x + 10, art_y + 10, art_w - 20, art_h - 20, glow_inner);
+            fill_rect(art_x + 18, art_y + 22, art_w - 36, art_h - 44, rgb15(28, 16, 6));
+            draw_rect_outline(art_x + 22, art_y + 26, art_w - 44, art_h - 52, gold_txt);
+        }
     } else {
         int px = 16;
         int py = 26;
@@ -432,37 +523,89 @@ static void draw_inspection_overlay(
         int ph = 104;
 
         fill_rect(px, py, pw, ph, panel_bg);
-        draw_rect_outline(px, py, pw, ph, accent_b);
+        draw_rect_outline(px, py, pw, ph, (detail_side == DETAIL_DESC) ? glow_outer : accent_b);
         draw_rect_outline(px + 1, py + 1, pw - 2, ph - 2, glow_inner);
 
-        fill_rect(px + 8, py + 10, pw - 16, 12,
-                  (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(26, 9, 12) : bar_color);
+        if (detail_side == DETAIL_STATS) {
+            fill_rect(px + 8, py + 10, pw - 16, 12,
+                      (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(26, 9, 12) : bar_color);
 
-        unsigned int u_slot = (slot_index > 0) ? (unsigned int)slot_index : 0u;
-        unsigned int u_row  = (focus_row > 0) ? (unsigned int)focus_row : 0u;
-        int stat_base_y = py + 32;
-        int widths[3] = {
-            24 + (int)((u_slot + 1u) * 18u),
-            36 + (int)((u_row + 1u) * 20u),
-            42 + (int)(((u_slot + u_row) % 5u) * 18u)
-        };
-        uint16_t stat_cols[3] = {
-            rgb15(10, 22, 31),
-            rgb15(31, 14, 8),
-            rgb15(10, 28, 14)
-        };
+            unsigned int u_slot = (slot_index > 0) ? (unsigned int)slot_index : 0u;
+            unsigned int u_row  = (focus_row > 0) ? (unsigned int)focus_row : 0u;
+            int stat_base_y = py + 32;
+            int widths[3] = {
+                24 + (int)((u_slot + 1u) * 18u),
+                36 + (int)((u_row + 1u) * 20u),
+                42 + (int)(((u_slot + u_row) % 5u) * 18u)
+            };
+            uint16_t stat_cols[3] = {
+                rgb15(10, 22, 31),
+                rgb15(31, 14, 8),
+                rgb15(10, 28, 14)
+            };
 
-        for (int s = 0; s < 3; s++) {
-            int sy = stat_base_y + s * 20;
-            draw_rect_outline(px + 12, sy, pw - 24, 12, rgb15(16, 20, 28));
-            int bw = widths[s];
-            if (bw > pw - 28) bw = pw - 28;
-            fill_rect(px + 14, sy + 2, bw, 8, stat_cols[s]);
+            for (int s = 0; s < 3; s++) {
+                int sy = stat_base_y + s * 20;
+                draw_rect_outline(px + 12, sy, pw - 24, 12, rgb15(16, 20, 28));
+                int bw = widths[s];
+                if (bw > pw - 28) bw = pw - 28;
+                fill_rect(px + 14, sy + 2, bw, 8, stat_cols[s]);
+            }
+        } else {
+            /* Word description / quote card view */
+            fill_rect(px + 8, py + 10, pw - 16, 12, rgb15(26, 16, 6));
+            draw_text_5x7(px + 20, py + 34, "THE ONE RING", 2, gold_txt);
+            draw_text_5x7(px + 20, py + 54, "TO RULE THEM ALL!", 2, soft_txt);
+            fill_rect(px + 20, py + 76, pw - 40, 2, glow_outer);
         }
     }
 
     fill_rect(12, SCREEN_H - 18, SCREEN_W - 24, 10, panel_bg);
     draw_rect_outline(12, SCREEN_H - 18, SCREEN_W - 24, 10, rgb15(20, 22, 28));
+}
+
+static int step_active_row_wrap(
+    int focus_row,
+    int hand_count,
+    int dir,
+    int *hand_sel,
+    int *mem_hand_sel,
+    int *plr_trap_sel,
+    int *mem_plr_trap_sel,
+    int *plr_cre_sel,
+    int *mem_plr_cre_sel,
+    int *opp_cre_sel,
+    int *mem_opp_cre_sel,
+    int *opp_trap_sel,
+    int *mem_opp_trap_sel,
+    const uint8_t plr_cre_occ[ZONE_COUNT],
+    const uint8_t plr_trap_occ[TRAP_COUNT],
+    const uint8_t opp_cre_occ[ZONE_COUNT],
+    const uint8_t opp_trap_occ[TRAP_COUNT]
+) {
+    if (focus_row == FOCUS_HAND) {
+        *hand_sel = step_hand_horizontal_wrap(hand_count, *hand_sel, dir);
+        *mem_hand_sel = *hand_sel;
+        return *hand_sel;
+    }
+    if (focus_row == FOCUS_PLR_TRAP) {
+        *plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, *plr_trap_sel, dir);
+        *mem_plr_trap_sel = *plr_trap_sel;
+        return *plr_trap_sel;
+    }
+    if (focus_row == FOCUS_PLR_CREATURE) {
+        *plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, *plr_cre_sel, dir);
+        *mem_plr_cre_sel = *plr_cre_sel;
+        return *plr_cre_sel;
+    }
+    if (focus_row == FOCUS_OPP_CREATURE) {
+        *opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, *opp_cre_sel, dir);
+        *mem_opp_cre_sel = *opp_cre_sel;
+        return *opp_cre_sel;
+    }
+    *opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, *opp_trap_sel, dir);
+    *mem_opp_trap_sel = *opp_trap_sel;
+    return *opp_trap_sel;
 }
 
 int main(void) {
@@ -489,6 +632,12 @@ int main(void) {
 
     enum ViewMode view_mode = VIEW_BOARD;
     enum ViewMode prev_view_mode = VIEW_BOARD;
+
+    enum ArtSide art_side = ART_FRONT;
+    enum ArtSide prev_art_side = ART_FRONT;
+
+    enum DetailSide detail_side = DETAIL_STATS;
+    enum DetailSide prev_detail_side = DETAIL_STATS;
 
     int focus_row = FOCUS_HAND;
     int prev_focus_row = FOCUS_HAND;
@@ -532,13 +681,79 @@ int main(void) {
     while (1) {
         uint16_t keys = ~REG_KEYINPUT;
         uint16_t pressed = keys & ~prev_keys;
+        int need_overlay_redraw = 0;
 
         if (pressed & KEY_R) {
-            view_mode = VIEW_FULL_ART;
+            if (view_mode == VIEW_FULL_ART) {
+                art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
+                play_spin_flip_anim(SCREEN_W / 2, 28, 72, 96, bg_color, glow_outer);
+                need_overlay_redraw = 1;
+            } else {
+                view_mode = VIEW_FULL_ART;
+                art_side = ART_FRONT;
+            }
         } else if (pressed & KEY_L) {
-            view_mode = VIEW_DETAILS;
+            if (view_mode == VIEW_DETAILS) {
+                detail_side = (detail_side == DETAIL_STATS) ? DETAIL_DESC : DETAIL_STATS;
+                play_spin_flip_anim(SCREEN_W / 2, 26, SCREEN_W - 32, 104, bg_color, glow_inner);
+                need_overlay_redraw = 1;
+            } else {
+                view_mode = VIEW_DETAILS;
+                detail_side = DETAIL_STATS;
+            }
         } else if ((pressed & KEY_B) && view_mode != VIEW_BOARD) {
             view_mode = VIEW_BOARD;
+            art_side = ART_FRONT;
+            detail_side = DETAIL_STATS;
+        } else if (view_mode != VIEW_BOARD) {
+            int in_reversed_state =
+                (view_mode == VIEW_FULL_ART && art_side == ART_BACK) ||
+                (view_mode == VIEW_DETAILS && detail_side == DETAIL_DESC);
+
+            if (pressed & KEY_RIGHT) {
+                step_active_row_wrap(
+                    focus_row, hand_count, +1,
+                    &hand_sel, &mem_hand_sel,
+                    &plr_trap_sel, &mem_plr_trap_sel,
+                    &plr_cre_sel, &mem_plr_cre_sel,
+                    &opp_cre_sel, &mem_opp_cre_sel,
+                    &opp_trap_sel, &mem_opp_trap_sel,
+                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                );
+                if (in_reversed_state) need_overlay_redraw = 1;
+                repeat_timer = 14;
+            } else if (pressed & KEY_LEFT) {
+                step_active_row_wrap(
+                    focus_row, hand_count, -1,
+                    &hand_sel, &mem_hand_sel,
+                    &plr_trap_sel, &mem_plr_trap_sel,
+                    &plr_cre_sel, &mem_plr_cre_sel,
+                    &opp_cre_sel, &mem_opp_cre_sel,
+                    &opp_trap_sel, &mem_opp_trap_sel,
+                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                );
+                if (in_reversed_state) need_overlay_redraw = 1;
+                repeat_timer = 14;
+            } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
+                if (repeat_timer > 0) {
+                    repeat_timer--;
+                } else {
+                    int dir = (keys & KEY_RIGHT) ? +1 : -1;
+                    step_active_row_wrap(
+                        focus_row, hand_count, dir,
+                        &hand_sel, &mem_hand_sel,
+                        &plr_trap_sel, &mem_plr_trap_sel,
+                        &plr_cre_sel, &mem_plr_cre_sel,
+                        &opp_cre_sel, &mem_opp_cre_sel,
+                        &opp_trap_sel, &mem_opp_trap_sel,
+                        plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                    );
+                    if (in_reversed_state) need_overlay_redraw = 1;
+                    repeat_timer = 8;
+                }
+            } else {
+                repeat_timer = 0;
+            }
         } else if (view_mode == VIEW_BOARD) {
             int cur_x = current_focus_center_x(
                 focus_row, hand_count, hand_sel,
@@ -663,80 +878,41 @@ int main(void) {
                 }
                 repeat_timer = 14;
             } else if (pressed & KEY_RIGHT) {
-                if (focus_row == FOCUS_HAND) {
-                    hand_sel = step_hand_horizontal_wrap(hand_count, hand_sel, +1);
-                    mem_hand_sel = hand_sel;
-                } else if (focus_row == FOCUS_PLR_TRAP) {
-                    plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1);
-                    mem_plr_trap_sel = plr_trap_sel;
-                } else if (focus_row == FOCUS_PLR_CREATURE) {
-                    plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1);
-                    mem_plr_cre_sel = plr_cre_sel;
-                } else if (focus_row == FOCUS_OPP_CREATURE) {
-                    opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1);
-                    mem_opp_cre_sel = opp_cre_sel;
-                } else if (focus_row == FOCUS_OPP_TRAP) {
-                    opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1);
-                    mem_opp_trap_sel = opp_trap_sel;
-                }
+                step_active_row_wrap(
+                    focus_row, hand_count, +1,
+                    &hand_sel, &mem_hand_sel,
+                    &plr_trap_sel, &mem_plr_trap_sel,
+                    &plr_cre_sel, &mem_plr_cre_sel,
+                    &opp_cre_sel, &mem_opp_cre_sel,
+                    &opp_trap_sel, &mem_opp_trap_sel,
+                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                );
                 repeat_timer = 14;
             } else if (pressed & KEY_LEFT) {
-                if (focus_row == FOCUS_HAND) {
-                    hand_sel = step_hand_horizontal_wrap(hand_count, hand_sel, -1);
-                    mem_hand_sel = hand_sel;
-                } else if (focus_row == FOCUS_PLR_TRAP) {
-                    plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1);
-                    mem_plr_trap_sel = plr_trap_sel;
-                } else if (focus_row == FOCUS_PLR_CREATURE) {
-                    plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1);
-                    mem_plr_cre_sel = plr_cre_sel;
-                } else if (focus_row == FOCUS_OPP_CREATURE) {
-                    opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1);
-                    mem_opp_cre_sel = opp_cre_sel;
-                } else if (focus_row == FOCUS_OPP_TRAP) {
-                    opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1);
-                    mem_opp_trap_sel = opp_trap_sel;
-                }
+                step_active_row_wrap(
+                    focus_row, hand_count, -1,
+                    &hand_sel, &mem_hand_sel,
+                    &plr_trap_sel, &mem_plr_trap_sel,
+                    &plr_cre_sel, &mem_plr_cre_sel,
+                    &opp_cre_sel, &mem_opp_cre_sel,
+                    &opp_trap_sel, &mem_opp_trap_sel,
+                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                );
                 repeat_timer = 14;
             } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
                 if (repeat_timer > 0) {
                     repeat_timer--;
                 } else {
-                    if (keys & KEY_RIGHT) {
-                        if (focus_row == FOCUS_HAND) {
-                            hand_sel = step_hand_horizontal_wrap(hand_count, hand_sel, +1);
-                            mem_hand_sel = hand_sel;
-                        } else if (focus_row == FOCUS_PLR_TRAP) {
-                            plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, plr_trap_sel, +1);
-                            mem_plr_trap_sel = plr_trap_sel;
-                        } else if (focus_row == FOCUS_PLR_CREATURE) {
-                            plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, plr_cre_sel, +1);
-                            mem_plr_cre_sel = plr_cre_sel;
-                        } else if (focus_row == FOCUS_OPP_CREATURE) {
-                            opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, opp_cre_sel, +1);
-                            mem_opp_cre_sel = opp_cre_sel;
-                        } else if (focus_row == FOCUS_OPP_TRAP) {
-                            opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, opp_trap_sel, +1);
-                            mem_opp_trap_sel = opp_trap_sel;
-                        }
-                    } else if (keys & KEY_LEFT) {
-                        if (focus_row == FOCUS_HAND) {
-                            hand_sel = step_hand_horizontal_wrap(hand_count, hand_sel, -1);
-                            mem_hand_sel = hand_sel;
-                        } else if (focus_row == FOCUS_PLR_TRAP) {
-                            plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, plr_trap_sel, -1);
-                            mem_plr_trap_sel = plr_trap_sel;
-                        } else if (focus_row == FOCUS_PLR_CREATURE) {
-                            plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, plr_cre_sel, -1);
-                            mem_plr_cre_sel = plr_cre_sel;
-                        } else if (focus_row == FOCUS_OPP_CREATURE) {
-                            opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, opp_cre_sel, -1);
-                            mem_opp_cre_sel = opp_cre_sel;
-                        } else if (focus_row == FOCUS_OPP_TRAP) {
-                            opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, opp_trap_sel, -1);
-                            mem_opp_trap_sel = opp_trap_sel;
-                        }
-                    }
+                    int dir = (keys & KEY_RIGHT) ? +1 : -1;
+                    step_active_row_wrap(
+                        focus_row, hand_count, dir,
+                        &hand_sel, &mem_hand_sel,
+                        &plr_trap_sel, &mem_plr_trap_sel,
+                        &plr_cre_sel, &mem_plr_cre_sel,
+                        &opp_cre_sel, &mem_opp_cre_sel,
+                        &opp_trap_sel, &mem_opp_trap_sel,
+                        plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                    );
                     repeat_timer = 8;
                 }
             } else {
@@ -761,9 +937,12 @@ int main(void) {
         vsync();
 
         if (view_mode != VIEW_BOARD) {
-            if (view_mode != prev_view_mode) {
+            if (view_mode != prev_view_mode ||
+                art_side != prev_art_side ||
+                detail_side != prev_detail_side ||
+                need_overlay_redraw) {
                 draw_inspection_overlay(
-                    view_mode, focus_row, active_slot,
+                    view_mode, art_side, detail_side, focus_row, active_slot,
                     bg_color, bar_color, glow_outer, glow_inner
                 );
             }
@@ -853,6 +1032,8 @@ int main(void) {
         }
 
         prev_view_mode = view_mode;
+        prev_art_side = art_side;
+        prev_detail_side = detail_side;
         prev_focus_row = focus_row;
         prev_hand_sel = hand_sel;
         prev_plr_trap_sel = plr_trap_sel;
