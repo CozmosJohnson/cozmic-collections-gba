@@ -868,27 +868,42 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
 }
 
 static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
+    /* GBA runs at approximately 60 frames per second:
+       120 frames = 2 seconds, 60 frames = 1 second. */
+    const int menu_fade_frames = 120;
+    const int dice_fade_frames = 60;
+
     bgm_silence_all();
     title_star_prev_valid = 0;
 
-    /* Hardware fade-out using LCD blend-to-black (zero RAM overhead) */
-    REG_BLDCNT = 0x00BFu;
-    for (int y = 0; y <= 16; y += 2) {
+    /* Mode 2 is GBA brightness decrease. In bitmap mode 3 the image is BG2,
+       so target BG2 explicitly; mode 3 in BLDCNT is invalid/reserved. */
+    REG_BLDCNT = 0x00C4u; /* BG2 brightness decrease: fade toward black */
+    for (int frame = 0; frame < menu_fade_frames; frame++) {
+        int darkness = (frame * 16) / (menu_fade_frames - 1);
         vsync();
-        REG_BLDY = (uint16_t)y;
+        REG_BLDY = (uint16_t)darkness;
     }
 
+    /* Replace the menu while the screen is fully black, then fade in the
+       stationary dice windows over 1 second. The roll starts only afterward. */
     REG_BLDY = 16u;
     draw_d20_static_shell(next_phase);
     draw_d20_dynamic_only(plr_final, ai_final, 83, 0, 0, 1, next_phase);
 
-    for (int y = 16; y >= 0; y -= 2) {
+    /* Brightness increase is the correct inverse operation for fading the
+       dice windows up from black. */
+    REG_BLDCNT = 0x0084u; /* BG2 brightness increase: reveal from black */
+    for (int frame = 0; frame < dice_fade_frames; frame++) {
+        int brightness = 16 - ((frame * 16) / (dice_fade_frames - 1));
         vsync();
-        REG_BLDY = (uint16_t)y;
+        REG_BLDY = (uint16_t)brightness;
     }
+
     REG_BLDCNT = 0x0000u;
     REG_BLDY   = 0x0000u;
 
+    /* Begin the existing dice drop and roll after the windows are visible. */
     animate_d20_drop_and_roll(plr_final, ai_final, next_phase, seed);
 }
 
@@ -1483,6 +1498,17 @@ reset_duel:
         if (duel_phase == PHASE_D20_ROLL) {
             bgm_silence_all();
             if (pressed & KEY_B) {
+                /* Fade the dice screen to black, redraw the menu underneath,
+                   then fade the menu back in. */
+                REG_BLDCNT = 0x00C4u; /* BG2 brightness decrease: fade dice to black */
+                for (int frame = 0; frame < 60; frame++) {
+                    int darkness = (frame * 16) / 59;
+                    vsync();
+                    REG_BLDY = (uint16_t)darkness;
+                }
+
+                REG_BLDY = 16u;
+                REG_BLDCNT = 0x0000u;
                 duel_phase = PHASE_MAIN_MENU;
                 menu_sel = 0; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) {
@@ -1497,6 +1523,16 @@ reset_duel:
                     prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
                 }
                 prev_menu_sel = menu_sel;
+
+                /* Brightness increase reveals the newly drawn menu smoothly. */
+                REG_BLDCNT = 0x0084u; /* BG2 brightness increase: reveal menu */
+                for (int frame = 0; frame < 60; frame++) {
+                    int brightness = 16 - ((frame * 16) / 59);
+                    vsync();
+                    REG_BLDY = (uint16_t)brightness;
+                }
+                REG_BLDCNT = 0x0000u;
+                REG_BLDY = 0u;
                 prev_keys = keys; continue;
             }
             if (pressed & KEY_A) {
