@@ -350,6 +350,7 @@ static void draw_title_screen_base(void) {
 static void draw_title_prompt(int blink_on) {
     uint16_t bg_col   = rgb15(3, 4, 10);
     uint16_t gold_col = rgb15(31, 24, 6);
+    /* 11 chars * 12px = 132px wide, 7 * 2 = 14px tall */
     fill_rect(54, 108, 132, 14, bg_col);
     if (blink_on) {
         draw_text_5x7(54, 108, "PRESS START", 2, gold_col);
@@ -1069,6 +1070,73 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int graveyard_count, enum DuelPha
     draw_two_digits(210, 151, p_hp, 1, rgb15(20, 31, 22));
 }
 
+static void draw_board_inplace_after_ai(
+    int focus_row,
+    int hand_count,
+    int hand_sel,
+    const int lift[MAX_HAND],
+    const struct Card hand[MAX_HAND],
+    int plr_trap_sel,
+    int plr_cre_sel,
+    int opp_cre_sel,
+    int opp_trap_sel,
+    int armed_cre_idx,
+    const struct Card plr_cre[ZONE_COUNT],
+    const struct Card plr_trap[TRAP_COUNT],
+    const struct Card opp_cre[ZONE_COUNT],
+    const struct Card opp_trap[TRAP_COUNT],
+    int plr_hp,
+    int ai_hp,
+    int graveyard_count,
+    enum DuelPhase phase,
+    uint16_t bg_color,
+    uint16_t creature_col,
+    uint16_t cre_occ_fill,
+    uint16_t trap_col,
+    uint16_t trap_occ_fill,
+    uint16_t mid_col,
+    uint16_t card_fill,
+    uint16_t card_border,
+    uint16_t glow_outer,
+    uint16_t glow_inner
+) {
+    draw_hp_hud(plr_hp, ai_hp, graveyard_count, phase, bg_color);
+    fill_rect(14, 68, SCREEN_W - 28, 2, mid_col);
+
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        int x = C_START_X + i * (C_W + C_GAP);
+        draw_creature_slot_at(
+            x, OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && i == opp_cre_sel), 0,
+            &opp_cre[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
+        );
+        draw_creature_slot_at(
+            x, PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && i == plr_cre_sel),
+            (armed_cre_idx == i),
+            &plr_cre[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
+        );
+    }
+
+    for (int t = 0; t < TRAP_COUNT; t++) {
+        int tx = T_START_X + t * (T_W + T_GAP);
+        draw_trap_slot_at(
+            tx, OPP_TRAP_Y, (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel),
+            &opp_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
+        );
+        draw_trap_slot_at(
+            tx, PLR_TRAP_Y, (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel),
+            &plr_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
+        );
+    }
+
+    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 3, SCREEN_W, CARD_H + ELEVATE_PX + 6, bg_color);
+    for (int i = 0; i < hand_count; i++) {
+        draw_hand_card(
+            i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel),
+            &hand[i], card_fill, card_border, glow_outer, glow_inner
+        );
+    }
+}
+
 static void draw_full_board_screen(
     int focus_row,
     int hand_count,
@@ -1100,41 +1168,15 @@ static void draw_full_board_screen(
     uint16_t glow_inner
 ) {
     clear_vram_fast(bg_color);
-
-    draw_hp_hud(plr_hp, ai_hp, graveyard_count, phase, bg_color);
-    fill_rect(14, 68, SCREEN_W - 28, 2, mid_col);
-
-    for (int i = 0; i < ZONE_COUNT; i++) {
-        int x = C_START_X + i * (C_W + C_GAP);
-        draw_creature_slot_at(
-            x, OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && i == opp_cre_sel), 0,
-            &opp_cre[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
-        );
-        draw_creature_slot_at(
-            x, PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && i == plr_cre_sel),
-            (armed_cre_idx == i),
-            &plr_cre[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
-        );
-    }
-
-    for (int t = 0; t < TRAP_COUNT; t++) {
-        int tx = T_START_X + t * (T_W + T_GAP);
-        draw_trap_slot_at(
-            tx, OPP_TRAP_Y, (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel),
-            &opp_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
-        );
-        draw_trap_slot_at(
-            tx, PLR_TRAP_Y, (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel),
-            &plr_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
-        );
-    }
-
-    for (int i = 0; i < hand_count; i++) {
-        draw_hand_card(
-            i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel),
-            &hand[i], card_fill, card_border, glow_outer, glow_inner
-        );
-    }
+    draw_board_inplace_after_ai(
+        focus_row, hand_count, hand_sel, lift, hand,
+        plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+        plr_cre, plr_trap, opp_cre, opp_trap,
+        plr_hp, ai_hp, graveyard_count, phase,
+        bg_color, creature_col, cre_occ_fill,
+        trap_color, trap_occ_fill, mid_col,
+        card_fill, card_border, glow_outer, glow_inner
+    );
 }
 
 static void ai_take_turn(
@@ -1550,7 +1592,6 @@ reset_duel:
         int need_body_flip = 0;
         int need_hud_refresh = 0;
         int need_hand_redraw = 0;
-        int need_ai_board_redraw = 0;
 
         if (duel_phase == PHASE_TITLE) {
             if (pressed & KEY_START) {
@@ -1562,7 +1603,7 @@ reset_duel:
                 draw_loading_bar_step(0, &load_prev_fill_w);
             } else {
                 title_blink_timer++;
-                if (title_blink_timer >= 38) {
+                if (title_blink_timer >= 44) {
                     title_blink_timer = 0;
                     title_blink_on = !title_blink_on;
                     vsync();
@@ -1666,7 +1707,21 @@ reset_duel:
             } else {
                 draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count);
             }
-            need_ai_board_redraw = 1;
+            for (int i = 0; i < MAX_HAND; i++) {
+                lift[i] = (i < hand_count && focus_row == FOCUS_HAND && i == hand_sel)
+                          ? ELEVATE_PX : 0;
+                prev_lift[i] = lift[i];
+            }
+            vsync();
+            draw_board_inplace_after_ai(
+                focus_row, hand_count, hand_sel, lift, hand,
+                plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                plr_cre, plr_trap, opp_cre, opp_trap,
+                plr_hp, ai_hp, graveyard_count, duel_phase,
+                bg_color, creature_color, cre_occ_fill,
+                trap_color, trap_occ_fill, mid_color,
+                card_fill, card_border, glow_outer, glow_inner
+            );
         } else if (pressed & KEY_R) {
             if (view_mode == VIEW_FULL_ART) {
                 art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
@@ -2181,7 +2236,7 @@ reset_duel:
                 );
             }
         } else {
-            if (prev_view_mode != VIEW_BOARD || need_ai_board_redraw) {
+            if (prev_view_mode != VIEW_BOARD) {
                 draw_full_board_screen(
                     focus_row, hand_count, hand_sel, lift, hand,
                     plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
