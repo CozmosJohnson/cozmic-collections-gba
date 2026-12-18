@@ -622,10 +622,11 @@ static void build_legal_30_card_deck(struct Card deck[DECK_SIZE], uint32_t *seed
         }
     }
 
-    /* Deterministic Fisher-Yates shuffle */
+    /* Deterministic Fisher-Yates shuffle without ARM EABI division helper */
     for (int i = DECK_SIZE - 1; i > 0; i--) {
         uint32_t r = lcg_next(seed);
-        int j = (int)(r % (uint32_t)(i + 1));
+        int j = (int)(((r >> 16) * (uint32_t)(i + 1)) >> 16);
+        if (j > i) j = i;
         struct Card tmp;
         copy_card(&tmp, &deck[i]);
         copy_card(&deck[i], &deck[j]);
@@ -952,8 +953,10 @@ static void ai_take_turn(
     int *plr_hp,
     int *ai_hp
 ) {
-    struct Card c = ai_deck[*ai_deck_idx % AI_DECK_MAX];
+    if (*ai_deck_idx >= AI_DECK_MAX) *ai_deck_idx = 0;
+    struct Card c = ai_deck[*ai_deck_idx];
     (*ai_deck_idx)++;
+    if (*ai_deck_idx >= AI_DECK_MAX) *ai_deck_idx = 0;
 
     if (c.kind == CARD_CREATURE) {
         int slot = pick_corresponding_open_creature_slot(opp_cre, SCREEN_W / 2);
