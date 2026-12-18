@@ -194,10 +194,12 @@ static void bgm_init_hardware(void) {
     REG_SOUNDCNT_X = 0x0080u;
     REG_SOUNDCNT_L = 0x7777u;
     REG_SOUNDCNT_H = (REG_SOUNDCNT_H & ~0x0003u) | 0x0002u;
-    bgm_silence_all();
-    REG_SOUND1CNT_L = 0x0000u;
-    REG_SOUND2CNT_L = 0x0000u;
+
+    REG_SOUND1CNT_H = 0x0000u;
+    REG_SOUND2CNT_H = 0x0000u;
+    REG_SOUND3CNT_H = 0x0000u;
     REG_SOUND3CNT_L = 0x0000u;
+    REG_SOUND4CNT_H = 0x0000u;
     REG_SOUND4CNT_L = 0x0000u;
 }
 
@@ -205,6 +207,8 @@ static void bgm_start_title_theme(void) {
     if (g_heartbeat.active) return;
     bgm_init_hardware();
     g_heartbeat.active = 1;
+    g_heartbeat.phase = 0;
+    g_heartbeat.tick = 0;
 }
 
 static void bgm_play_load_blip(enum DuelPhase phase, int reversing, int frame_idx) {
@@ -220,16 +224,21 @@ static void bgm_step_heartbeat_scene(enum DuelPhase phase) {
         bgm_start_title_theme();
     }
 
+    /* Keep master/PSG routing active every frame in case a core resets it */
+    REG_SOUNDCNT_X = 0x0080u;
+    REG_SOUNDCNT_L = 0x7777u;
+    REG_SOUNDCNT_H = (REG_SOUNDCNT_H & ~0x0003u) | 0x0002u;
+
     /* ~1.25s per beat at 60Hz: deep "lub" at tick 0, softer "dub" at tick 16 */
     if (g_heartbeat.tick == 0u) {
-        REG_SOUND4CNT_L = (5u << 8) | (1u << 3) | 6u;
-        REG_SOUND4CNT_H = 0x8000u | (12u << 4);
-    } else if (g_heartbeat.tick == 11u) {
+        REG_SOUND4CNT_L = (12u << 8) | (1u << 3) | 5u;
+        REG_SOUND4CNT_H = 0x8000u | (10u << 4) | 5u;
+    } else if (g_heartbeat.tick == 12u) {
         REG_SOUND4CNT_H = 0x0000u;
     } else if (g_heartbeat.tick == 16u) {
-        REG_SOUND4CNT_L = (3u << 8) | (1u << 3) | 6u;
-        REG_SOUND4CNT_H = 0x8000u | (12u << 4);
-    } else if (g_heartbeat.tick == 24u) {
+        REG_SOUND4CNT_L = (8u << 8) | (1u << 3) | 5u;
+        REG_SOUND4CNT_H = 0x8000u | (10u << 4) | 5u;
+    } else if (g_heartbeat.tick == 25u) {
         REG_SOUND4CNT_H = 0x0000u;
     }
 
@@ -563,7 +572,7 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
     *prev_fill_w = fill_w;
 }
 
-static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col) {
+static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col, uint16_t center_bg) {
     const int r = 9, r_inner = 4;
     const int vx[6] = { cx, cx + 7, cx + 7, cx, cx - 7, cx - 7 };
     const int vy[6] = { cy - r, cy - 4, cy + 4, cy + r, cy + 4, cy - 4 };
@@ -580,7 +589,7 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
     draw_line_15(cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, rim_col);
-    fill_rect(cx - 7, cy - 4, 15, 9, RGB15(0, 0, 1));
+    fill_rect(cx - 7, cy - 4, 15, 9, center_bg);
     draw_two_digits(cx - 6, cy - 3, val, 1, num_col);
 }
 
@@ -607,19 +616,44 @@ static void draw_d20_static_shell(enum DuelPhase next_phase) {
 static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, int settled, enum DuelPhase next_phase) {
     uint16_t box_black = RGB15(0,0,0), neon_cyan = RGB15(4,30,31), neon_mag = RGB15(31,8,28);
     uint16_t neon_gold = RGB15(31,26,6), neon_mint = RGB15(8,31,18), txt_white = RGB15(30,31,31);
+    uint16_t loser_bg = RGB15(2,2,3), loser_rim = RGB15(9,9,11), loser_face = RGB15(4,4,5), loser_txt = RGB15(12,12,14);
     int by = 18, col_w = 82, gap = 16, left_x = (SCREEN_W - (col_w * 2 + gap)) / 2, right_x = left_x + col_w + gap;
     int card_y = by + 32, card_h = 56;
 
-    fill_rect(left_x + 2, card_y + 22, col_w - 4, card_h - 24, box_black);
-    fill_rect(right_x + 2, card_y + 22, col_w - 4, card_h - 24, box_black);
+    int plr_lost = settled && (next_phase == PHASE_AI_TURN);
+    int ai_lost  = settled && (next_phase != PHASE_AI_TURN);
 
-    fill_rect(left_x + col_w - 30, card_y + 4, 26, 16, box_black);
-    draw_two_digits(left_x + col_w - 28, card_y + 5, plr_roll, 2, txt_white);
-    fill_rect(right_x + col_w - 30, card_y + 4, 26, 16, box_black);
-    draw_two_digits(right_x + col_w - 28, card_y + 5, ai_roll, 2, txt_white);
+    uint16_t l_box = plr_lost ? loser_bg : box_black;
+    uint16_t l_rim = plr_lost ? loser_rim : neon_cyan;
+    uint16_t l_lbl = plr_lost ? loser_txt : neon_cyan;
+    uint16_t l_num = plr_lost ? loser_txt : txt_white;
+    uint16_t l_die_rim = plr_lost ? loser_rim : neon_cyan;
+    uint16_t l_die_face = plr_lost ? loser_face : RGB15(1, 7, 10);
+    uint16_t l_die_val = plr_lost ? loser_txt : neon_gold;
 
-    draw_d20_die(left_x + col_w / 2, cy, spin, neon_cyan, RGB15(1, 7, 10), plr_roll, neon_gold);
-    draw_d20_die(right_x + col_w / 2, cy, spin + 3, neon_mag, RGB15(9, 1, 7), ai_roll, neon_gold);
+    uint16_t r_box = ai_lost ? loser_bg : box_black;
+    uint16_t r_rim = ai_lost ? loser_rim : neon_mag;
+    uint16_t r_lbl = ai_lost ? loser_txt : neon_mag;
+    uint16_t r_num = ai_lost ? loser_txt : txt_white;
+    uint16_t r_die_rim = ai_lost ? loser_rim : neon_mag;
+    uint16_t r_die_face = ai_lost ? loser_face : RGB15(9, 1, 7);
+    uint16_t r_die_val = ai_lost ? loser_txt : neon_gold;
+
+    fill_rect(left_x, card_y, col_w, card_h, l_box);
+    draw_rect_outline(left_x, card_y, col_w, card_h, l_rim);
+    draw_text_5x7(left_x + 8, card_y + 6, "PLR", 1, l_lbl);
+
+    fill_rect(right_x, card_y, col_w, card_h, r_box);
+    draw_rect_outline(right_x, card_y, col_w, card_h, r_rim);
+    draw_text_5x7(right_x + 8, card_y + 6, "AI", 1, r_lbl);
+
+    fill_rect(left_x + col_w - 30, card_y + 4, 26, 16, l_box);
+    draw_two_digits(left_x + col_w - 28, card_y + 5, plr_roll, 2, l_num);
+    fill_rect(right_x + col_w - 30, card_y + 4, 26, 16, r_box);
+    draw_two_digits(right_x + col_w - 28, card_y + 5, ai_roll, 2, r_num);
+
+    draw_d20_die(left_x + col_w / 2, cy, spin, l_die_rim, l_die_face, plr_roll, l_die_val, l_box);
+    draw_d20_die(right_x + col_w / 2, cy, spin + 3, r_die_rim, r_die_face, ai_roll, r_die_val, r_box);
 
     fill_rect(24, by + 92, SCREEN_W - 48, 12, box_black);
     if (settled) {
