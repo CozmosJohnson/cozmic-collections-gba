@@ -404,7 +404,7 @@ static uint16_t prismatic_star_color(uint32_t idx, uint8_t tier) {
 }
 
 static void build_title_starfield(struct TitleStar stars[TITLE_STAR_COUNT]) {
-    uint32_t s = 0xC02M1C05u ^ 0x9E3779B9u;
+    uint32_t s = 0xC021C05Bu ^ 0x9E3779B9u;
     for (int i = 0; i < TITLE_STAR_COUNT; i++) {
         s = s * 1664525u + 1013904223u;
         int x = 4 + (int)(((s >> 16) * (SCREEN_W - 8u)) >> 16);
