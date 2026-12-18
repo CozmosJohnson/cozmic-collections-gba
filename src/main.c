@@ -98,14 +98,19 @@ const uint8_t gba_header[0xC0] = {
 
 #define MENU_BTN_COUNT       5
 #define MENU_FILL_MAX        120
-#define MENU_FILL_ACC_ADD    3
-#define MENU_FILL_ACC_MOD    2
+#define MENU_FILL_ACC_ADD    9
+#define MENU_FILL_ACC_MOD    4
 #define MENU_DRAIN_ACC_ADD   1
 #define MENU_DRAIN_ACC_MOD   2
 #define MENU_SPARK_FRAMES    6
 #define MENU_SAND_GRAINS     8
 
 #define TITLE_STAR_COUNT     72
+
+/* 30-second ambient loop at ~60 FPS */
+#define BGM_LOOP_FRAMES      1800u
+#define BGM_CHORD_FRAMES     450u   /* 4 chords * 7.5s = 30s */
+#define BGM_ARP_STEP_FRAMES  30u    /* ~0.5s per arpeggio note */
 
 #define LOAD_BAR_X           26
 #define LOAD_BAR_Y           108
@@ -157,7 +162,12 @@ struct Card {
 };
 struct Star3D { int16_t x, y, z; uint8_t speed, pad; uint16_t color; };
 struct LoadBarPalette { uint16_t bg, tube_dark, glass, rim, gas_core, gas_glow, plasma, spark; };
-struct HeartbeatState { uint8_t active, phase; uint16_t tick; };
+struct SpaceBgmState {
+    uint8_t active;
+    uint8_t last_chord;
+    int8_t last_arp_note;
+    uint16_t frame;
+};
 struct SandGrain { int16_t x, y, vx, vy, prev_x, prev_y; uint8_t life, prev_active; uint16_t col; };
 struct MenuSparkPt { int16_t x, y, prev_x, prev_y; uint16_t col; uint8_t active, prev_active; };
 
@@ -172,15 +182,41 @@ static uint32_t umod_u32(uint32_t num, uint32_t den) {
     return num - udiv_u32(num, den) * den;
 }
 
-static struct HeartbeatState g_heartbeat = { 0, 0, 0 };
+static struct SpaceBgmState g_space_bgm = { 0, 0xFFu, -1, 0 };
 
-static const uint32_t g_heartbeat_wave[8] = {
-    0x0149EFFFu, 0xFFE94100u, 0x00137BEFu, 0xFE731000u,
-    0x0149EFFFu, 0xFFE94100u, 0x00137BEFu, 0xFE731000u
+/* Smooth warm synth pad waveform for Channel 3 (4-bit samples packed into 32-bit words) */
+static const uint32_t g_space_pad_wave[8] = {
+    0x79BDEFEDu, 0xCB975321u, 0x12358BDFu, 0xFEDCB975u,
+    0x68ACDFEEu, 0xDCBA8642u, 0x2468ACDFu, 0xFEDCA864u
 };
 
-/* Constrain heartbeat strictly to start screen and screensaver (PHASE_TITLE) */
-static int phase_allows_heartbeat(enum DuelPhase phase) {
+/* Mass Effect 1-inspired 11-bit GBA PSG frequency table (2048 - 131072/freq) */
+static uint16_t bgm_note_rate(int note_idx) {
+    static const uint16_t rates[16] = {
+        /* 0: D2 (73.4Hz)  */ 260,
+        /* 1: A2 (110Hz)   */ 956,
+        /* 2: C3 (130.8Hz) */ 1136,
+        /* 3: D3 (146.8Hz) */ 1256,
+        /* 4: E3 (164.8Hz) */ 1363,
+        /* 5: F3 (174.6Hz) */ 1412,
+        /* 6: G3 (196.0Hz) */ 1498,
+        /* 7: A3 (220.0Hz) */ 1566,
+        /* 8: C4 (261.6Hz) */ 1646,
+        /* 9: D4 (293.7Hz) */ 1694,
+        /* 10: E4 (329.6Hz)*/ 1736,
+        /* 11: F4 (349.2Hz)*/ 1754,
+        /* 12: G4 (392.0Hz)*/ 1785,
+        /* 13: A4 (440.0Hz)*/ 1813,
+        /* 14: C5 (523.3Hz)*/ 1851,
+        /* 15: D5 (587.3Hz)*/ 1871
+    };
+    if (note_idx < 0) note_idx = 0;
+    if (note_idx > 15) note_idx = 15;
+    return rates[note_idx];
+}
+
+/* Constrain ambient space music strictly to the title/screensaver screen */
+static int phase_allows_space_bgm(enum DuelPhase phase) {
     return (phase == PHASE_TITLE);
 }
 
@@ -195,15 +231,16 @@ static void bgm_silence_all(void) {
     REG_SOUND4CNT_L = 0x0000u;
     REG_SOUNDCNT_L  = 0x0000u;
     REG_SOUNDCNT_X  = 0x0000u;
-    g_heartbeat.active = 0;
-    g_heartbeat.phase = 0;
-    g_heartbeat.tick = 0;
+    g_space_bgm.active = 0;
+    g_space_bgm.last_chord = 0xFFu;
+    g_space_bgm.last_arp_note = -1;
+    g_space_bgm.frame = 0;
 }
 
 static void bgm_init_hardware(void) {
     REG_SOUNDCNT_X = 0x0080u;
-    REG_SOUNDCNT_L = 0xFF77u;
-    REG_SOUNDCNT_H = 0x0002u;
+    REG_SOUNDCNT_L = 0xFF77u; /* L/R enable all 4 channels, full master volume */
+    REG_SOUNDCNT_H = 0x0002u; /* PSG 100% */
 
     REG_SOUND1CNT_L = 0x0000u;
     REG_SOUND1CNT_H = 0x0000u;
@@ -213,62 +250,94 @@ static void bgm_init_hardware(void) {
     REG_SOUND4CNT_L = 0x0000u;
 
     REG_SOUND3CNT_L = 0x0000u;
-    for (int i = 0; i < 8; i++) WAVE_RAM32[i] = g_heartbeat_wave[i];
-    REG_SOUND3CNT_L = 0x00C0u;
+    for (int i = 0; i < 8; i++) WAVE_RAM32[i] = g_space_pad_wave[i];
+    REG_SOUND3CNT_L = 0x00C0u; /* Bank 0/1 play, 32-sample wave */
 }
 
 static void bgm_start_title_theme(void) {
-    if (g_heartbeat.active) return;
+    if (g_space_bgm.active) return;
     bgm_init_hardware();
-    g_heartbeat.active = 1;
-    g_heartbeat.phase = 0;
-    g_heartbeat.tick = 0;
+    g_space_bgm.active = 1;
+    g_space_bgm.last_chord = 0xFFu;
+    g_space_bgm.last_arp_note = -1;
+    g_space_bgm.frame = 0;
 }
 
 static void bgm_play_load_blip(enum DuelPhase phase, int reversing, int frame_idx) {
     (void)phase; (void)reversing; (void)frame_idx;
 }
 
-static void bgm_trigger_thump(uint16_t vol_code, uint16_t rate_11bit, uint8_t len_byte) {
-    (void)len_byte;
-    REG_SOUNDCNT_X = 0x0080u;
-    REG_SOUNDCNT_L = 0xFF77u;
-    REG_SOUND3CNT_H = 0x0000u;
-    REG_SOUND3CNT_X = 0x0000u;
-    REG_SOUND3CNT_L = 0x00C0u;
-    REG_SOUND3CNT_H = (uint16_t)(vol_code << 13);
-    REG_SOUND3CNT_X = (uint16_t)(0x8000u | (rate_11bit & 0x07FFu));
-}
+static void bgm_step_space_theme_30s(enum DuelPhase phase) {
+    /* 4 chords * 7.5s = 30s ambient progression (Dm9 -> Bbmaj7 -> Gm7 -> Asus4/A) */
+    static const uint8_t chord_roots[4] = { 1, 5, 6, 7 };
+    static const int8_t arp_pattern[15][2] = {
+        { 7,  3 }, { 10, 4 }, { 13, 5 }, { 10, 4 }, { 8,  3 },
+        { 7,  3 }, { 12, 4 }, { 14, 5 }, { 12, 4 }, { 9,  3 },
+        { 7,  3 }, { 10, 4 }, { 13, 5 }, { 15, 6 }, { 12, 4 }
+    };
 
-static void bgm_step_heartbeat_scene(enum DuelPhase phase) {
-    if (!phase_allows_heartbeat(phase)) {
+    if (!phase_allows_space_bgm(phase)) {
         bgm_silence_all();
         return;
     }
-    if (!g_heartbeat.active || (REG_SOUNDCNT_X & 0x0080u) == 0u) {
-        g_heartbeat.active = 0;
+    if (!g_space_bgm.active || (REG_SOUNDCNT_X & 0x0080u) == 0u) {
+        g_space_bgm.active = 0;
         bgm_start_title_theme();
     }
 
-    if (g_heartbeat.tick == 0u) {
-        bgm_trigger_thump(1u, 0x0490u, 8u);
-    } else if (g_heartbeat.tick == 8u) {
-        REG_SOUND3CNT_H = 0x0000u;
-    } else if (g_heartbeat.tick == 11u) {
-        bgm_trigger_thump(2u, 0x0560u, 7u);
-    } else if (g_heartbeat.tick == 18u) {
-        REG_SOUND3CNT_H = 0x0000u;
+    uint16_t f = g_space_bgm.frame;
+    uint8_t chord_idx = (uint8_t)udiv_u32(f, BGM_CHORD_FRAMES);
+    if (chord_idx > 3u) chord_idx = 3u;
+    uint16_t chord_pos = (uint16_t)umod_u32(f, BGM_CHORD_FRAMES);
+
+    /* Warm low pad on Channel 3 with slow swell at each chord change */
+    if (chord_idx != g_space_bgm.last_chord) {
+        g_space_bgm.last_chord = chord_idx;
+        uint16_t pad_rate = bgm_note_rate((int)chord_roots[chord_idx]);
+        REG_SOUND3CNT_H = (uint16_t)(2u << 13); /* ~50% volume */
+        REG_SOUND3CNT_X = (uint16_t)(0x8000u | (pad_rate & 0x07FFu));
+    } else if (chord_pos == 120u) {
+        REG_SOUND3CNT_H = (uint16_t)(1u << 13); /* gentle swell settle */
     }
 
-    g_heartbeat.tick++;
-    if (g_heartbeat.tick >= 74u) {
-        g_heartbeat.tick = 0u;
-        g_heartbeat.phase = (uint8_t)((g_heartbeat.phase + 1u) & 3u);
+    /* Soft pulsing arpeggio on Channel 1 + airy fifth shimmer on Channel 2 */
+    uint16_t arp_step = (uint16_t)udiv_u32(f, BGM_ARP_STEP_FRAMES);
+    uint16_t arp_pos  = (uint16_t)umod_u32(f, BGM_ARP_STEP_FRAMES);
+    if (arp_pos == 0u) {
+        int pat_idx = (int)umod_u32(arp_step, 15u);
+        int chord_shift = ((int)chord_idx == 1) ? -1 : (((int)chord_idx == 2) ? 0 : 1);
+        int lead_note = (int)arp_pattern[pat_idx][0] + chord_shift;
+        int shim_note = (int)arp_pattern[pat_idx][1] + chord_shift;
+        if (lead_note < 3) lead_note = 3;
+        if (lead_note > 15) lead_note = 15;
+        if (shim_note < 1) shim_note = 1;
+        if (shim_note > 13) shim_note = 13;
+
+        if ((int8_t)lead_note != g_space_bgm.last_arp_note) {
+            g_space_bgm.last_arp_note = (int8_t)lead_note;
+        }
+
+        /* Channel 1: 12.5% duty square, slow envelope decay, quiet space level */
+        REG_SOUND1CNT_L = 0x0000u;
+        REG_SOUND1CNT_H = (uint16_t)((4u << 12) | (7u << 8)); /* vol 4, sweep/decay 7 */
+        REG_SOUND1CNT_X = (uint16_t)(0x8000u | (bgm_note_rate(lead_note) & 0x07FFu));
+
+        /* Channel 2: 25% duty shimmer every other step */
+        if ((arp_step & 1u) == 0u) {
+            REG_SOUND2CNT_L = (uint16_t)((1u << 6) | (2u << 12) | (7u << 8));
+            REG_SOUND2CNT_H = (uint16_t)(0x8000u | (bgm_note_rate(shim_note) & 0x07FFu));
+        }
+    }
+
+    g_space_bgm.frame++;
+    if (g_space_bgm.frame >= BGM_LOOP_FRAMES) {
+        g_space_bgm.frame = 0u;
+        g_space_bgm.last_chord = 0xFFu;
     }
 }
 
 static void bgm_step_scene(enum DuelPhase phase) {
-    bgm_step_heartbeat_scene(phase);
+    bgm_step_space_theme_30s(phase);
 }
 
 static void zero_card(struct Card *c) {
@@ -578,12 +647,15 @@ static int menu_fill_width_px(int fill_val) {
 static void erase_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
                                  struct SandGrain sand[MENU_BTN_COUNT][MENU_SAND_GRAINS]) {
     uint16_t bg_col = RGB15(0, 0, 1);
+    int bw = 148, bh = 18, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 38;
+    int band_bottom = start_y + MENU_BTN_COUNT * (bh + gap);
     for (int i = 0; i < MENU_BTN_COUNT; i++) {
         for (int p = 0; p < 3; p++) {
             struct MenuSparkPt *pt = &sparks[i][p];
             if (pt->prev_active) {
                 int x = pt->prev_x, y = pt->prev_y;
-                if (x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11) VRAM[y * SCREEN_W + x] = bg_col;
+                int inside_rows = (x >= bx - 5 && x <= bx + bw + 5 && y >= start_y && y <= band_bottom);
+                if (!inside_rows && x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11) VRAM[y * SCREEN_W + x] = bg_col;
                 pt->prev_active = 0;
             }
         }
@@ -591,7 +663,8 @@ static void erase_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
             struct SandGrain *gr = &sand[i][g];
             if (gr->prev_active) {
                 int x = gr->prev_x, y = gr->prev_y;
-                if (x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11) VRAM[y * SCREEN_W + x] = bg_col;
+                int inside_rows = (x >= bx - 5 && x <= bx + bw + 5 && y >= start_y && y <= band_bottom);
+                if (!inside_rows && x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11) VRAM[y * SCREEN_W + x] = bg_col;
                 gr->prev_active = 0;
             }
         }
@@ -624,21 +697,11 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     if (fill_w > 0) {
         uint16_t sludge_dark = dim_rgb15(neon, is_sel ? 1 : 2);
         uint16_t sludge_mid  = is_sel ? neon : dim_rgb15(neon, 1);
-        int slope_w = (fill_w < 10) ? fill_w : 10;
-        int body_w = fill_w - slope_w;
-
-        if (body_w > 0) {
-            fill_rect(inner_x, inner_y, body_w, inner_h, sludge_dark);
-            fill_rect(inner_x, inner_y + 2, body_w, inner_h - 4, sludge_mid);
-        }
-        for (int s = 0; s < slope_w; s++) {
-            int sx = inner_x + body_w + s;
-            int crest_drop = s / 2;
-            int sy = inner_y + crest_drop;
-            int sh = inner_h - crest_drop;
-            if (sh < 1) sh = 1;
-            fill_rect(sx, sy, 1, sh, sludge_mid);
-            if (is_sel && s == slope_w - 1) fill_rect(sx, sy + 1, 1, (sh > 2) ? (sh - 2) : 1, spark_hot);
+        fill_rect(inner_x, inner_y, fill_w, inner_h, sludge_dark);
+        if (inner_h > 4) fill_rect(inner_x, inner_y + 2, fill_w, inner_h - 4, sludge_mid);
+        if (is_sel && fill_val >= MENU_FILL_MAX) {
+            int tip_w = (fill_w < 2) ? fill_w : 2;
+            fill_rect(inner_x + fill_w - tip_w, inner_y + 1, tip_w, inner_h - 2, spark_hot);
         }
     }
 
