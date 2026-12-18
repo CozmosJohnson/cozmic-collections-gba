@@ -76,6 +76,8 @@ const uint8_t gba_header[0xC0] = {
 #define REG_SOUND4CNT_L  (*(volatile uint16_t *)0x04000078)
 #define REG_SOUND4CNT_H  (*(volatile uint16_t *)0x0400007C)
 
+#define WAVE_RAM32       ((volatile uint32_t *)0x04000090)
+
 /* GBA KEYINPUT bits (active low) */
 #define KEY_A       (1 << 0)
 #define KEY_B       (1 << 1)
@@ -110,6 +112,9 @@ const uint8_t gba_header[0xC0] = {
 #define UNLOAD_FRAMES        48
 
 #define MENU_BTN_COUNT       5
+#define MENU_FILL_MAX        120
+#define MENU_SPARK_FRAMES    14
+#define MENU_DRAIN_DIV       3
 
 #define TITLE_STAR_COUNT     72
 
@@ -179,6 +184,12 @@ static uint32_t umod_u32(uint32_t num, uint32_t den) {
 /* Persistent slow cosmic heartbeat across TITLE, LOADING, MAIN_MENU, SUB_MENU, UNLOADING only */
 static struct HeartbeatState g_heartbeat = { 0, 0, 0 };
 
+/* Soft 32-sample (4-bit packed) low-end thump wave for Channel 3 */
+static const uint32_t g_heartbeat_wave[8] = {
+    0x8ABCEFFEu, 0xFFECCB98u, 0x76543211u, 0x12356789u,
+    0x8ABCEFFEu, 0xFFECCB98u, 0x76543211u, 0x12356789u
+};
+
 static int phase_allows_heartbeat(enum DuelPhase phase) {
     return (phase == PHASE_TITLE || phase == PHASE_LOADING ||
             phase == PHASE_MAIN_MENU || phase == PHASE_SUB_MENU ||
@@ -189,10 +200,13 @@ static void bgm_silence_all(void) {
     REG_SOUND1CNT_H = 0x0000u;
     REG_SOUND1CNT_X = 0x0000u;
     REG_SOUND2CNT_H = 0x0000u;
+    REG_SOUND3CNT_X = 0x0000u;
     REG_SOUND3CNT_H = 0x0000u;
     REG_SOUND3CNT_L = 0x0000u;
     REG_SOUND4CNT_H = 0x0000u;
     REG_SOUND4CNT_L = 0x0000u;
+    REG_SOUNDCNT_L  = 0x0000u;
+    REG_SOUNDCNT_X  = 0x0000u;
     g_heartbeat.active = 0;
     g_heartbeat.phase = 0;
     g_heartbeat.tick = 0;
@@ -200,17 +214,19 @@ static void bgm_silence_all(void) {
 
 static void bgm_init_hardware(void) {
     REG_SOUNDCNT_X = 0x0080u;
-    REG_SOUNDCNT_L = 0x1111u;
+    REG_SOUNDCNT_L = 0x4444u;
     REG_SOUNDCNT_H = 0x0002u;
 
     REG_SOUND1CNT_L = 0x0000u;
     REG_SOUND1CNT_H = 0x0000u;
     REG_SOUND1CNT_X = 0x0000u;
     REG_SOUND2CNT_H = 0x0000u;
-    REG_SOUND3CNT_H = 0x0000u;
-    REG_SOUND3CNT_L = 0x0000u;
     REG_SOUND4CNT_H = 0x0000u;
     REG_SOUND4CNT_L = 0x0000u;
+
+    REG_SOUND3CNT_L = 0x0000u;
+    for (int i = 0; i < 8; i++) WAVE_RAM32[i] = g_heartbeat_wave[i];
+    REG_SOUND3CNT_L = 0x0080u;
 }
 
 static void bgm_start_title_theme(void) {
@@ -225,10 +241,11 @@ static void bgm_play_load_blip(enum DuelPhase phase, int reversing, int frame_id
     (void)phase; (void)reversing; (void)frame_idx;
 }
 
-static void bgm_trigger_pulse(uint16_t env_vol, uint16_t freq_rate) {
-    REG_SOUND1CNT_L = 0x007Du;
-    REG_SOUND1CNT_H = (uint16_t)((env_vol << 12) | (3u << 8));
-    REG_SOUND1CNT_X = (uint16_t)(0x8000u | (freq_rate & 0x07FFu));
+static void bgm_trigger_thump(uint16_t vol_code, uint16_t rate_11bit, uint8_t len_byte) {
+    REG_SOUND3CNT_L = 0x0000u;
+    REG_SOUND3CNT_L = 0x0080u;
+    REG_SOUND3CNT_H = (uint16_t)((vol_code << 13) | (uint8_t)(256u - len_byte));
+    REG_SOUND3CNT_X = (uint16_t)(0x8000u | 0x4000u | (rate_11bit & 0x07FFu));
 }
 
 static void bgm_step_heartbeat_scene(enum DuelPhase phase) {
@@ -241,13 +258,15 @@ static void bgm_step_heartbeat_scene(enum DuelPhase phase) {
     }
 
     if (g_heartbeat.tick == 0u) {
-        bgm_trigger_pulse(15u, 0x0380u);
-    } else if (g_heartbeat.tick == 16u) {
-        bgm_trigger_pulse(10u, 0x0460u);
+        bgm_trigger_thump(1u, 0x0560u, 14u);
+    } else if (g_heartbeat.tick == 15u) {
+        bgm_trigger_thump(2u, 0x0610u, 10u);
+    } else if (g_heartbeat.tick == 28u) {
+        REG_SOUND3CNT_H = 0x0000u;
     }
 
     g_heartbeat.tick++;
-    if (g_heartbeat.tick >= 76u) {
+    if (g_heartbeat.tick >= 92u) {
         g_heartbeat.tick = 0u;
         g_heartbeat.phase = (uint8_t)((g_heartbeat.phase + 1u) & 3u);
     }
@@ -546,10 +565,18 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
 }
 static void draw_title_frame(uint32_t *seed) { step_and_draw_starfield_3d_title(seed); }
 
-static void draw_main_menu(int selected_idx) {
+static void draw_main_menu_frame(int selected_idx, const int fill[MENU_BTN_COUNT], const int spark[MENU_BTN_COUNT], uint32_t *seed) {
     static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "RULES", "OPT" };
+    static const uint16_t neon_cols[MENU_BTN_COUNT] = {
+        RGB15(4,30,31),
+        RGB15(8,31,18),
+        RGB15(31,8,28),
+        RGB15(31,26,6),
+        RGB15(18,22,31)
+    };
     uint16_t bg_col = RGB15(0,0,1), frame_col = RGB15(4,30,31), gold = RGB15(31,26,6);
-    uint16_t sel_bg = RGB15(4,16,24), sel_rim = RGB15(31,31,24), idle_bg = RGB15(1,2,5), idle_rim = RGB15(10,14,22);
+    uint16_t tube_bg = RGB15(1,2,4), cap_col = RGB15(16,18,24), spark_hot = RGB15(31,31,26);
+
     title_star_prev_valid = 0;
     clear_vram_fast(bg_col);
     draw_rect_outline(16, 10, SCREEN_W - 32, SCREEN_H - 20, frame_col);
@@ -559,12 +586,51 @@ static void draw_main_menu(int selected_idx) {
     for (int i = 0; i < MENU_BTN_COUNT; i++) {
         int by = start_y + i * (bh + gap);
         int is_sel = (i == selected_idx);
-        fill_rect(bx, by, bw, bh, is_sel ? sel_bg : idle_bg);
-        draw_rect_outline(bx, by, bw, bh, is_sel ? sel_rim : idle_rim);
-        if (is_sel) draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, gold);
+        uint16_t neon = neon_cols[i];
+        uint16_t rim = is_sel ? RGB15(31,31,24) : dim_rgb15(neon, 1);
+
+        /* End-cap electrodes */
+        fill_rect(bx - 4, by + 4, 4, bh - 8, cap_col);
+        fill_rect(bx + bw, by + 4, 4, bh - 8, cap_col);
+
+        /* Hollow neon bulb body */
+        fill_rect(bx, by, bw, bh, tube_bg);
+        draw_rect_outline(bx, by, bw, bh, rim);
+        if (is_sel) draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, neon);
+
+        /* Progressive fill (bright charge on selected, dim capacitor bleed on unselected) */
+        int f = fill[i];
+        if (f < 0) f = 0;
+        if (f > MENU_FILL_MAX) f = MENU_FILL_MAX;
+        int inner_x = bx + 2, inner_y = by + 2, inner_w = bw - 4, inner_h = bh - 4;
+        int fill_w = (int)udiv_u32((uint32_t)(f * inner_w), (uint32_t)MENU_FILL_MAX);
+        if (fill_w > 0) {
+            if (is_sel) {
+                fill_rect(inner_x, inner_y, fill_w, inner_h, dim_rgb15(neon, 1));
+                fill_rect(inner_x, inner_y + 2, fill_w, inner_h - 4, neon);
+                int tip_w = (fill_w < 5) ? fill_w : 5;
+                fill_rect(inner_x + fill_w - tip_w, inner_y + 1, tip_w, inner_h - 2, spark_hot);
+            } else {
+                uint16_t bleed_outer = dim_rgb15(neon, 2);
+                uint16_t bleed_core = dim_rgb15(neon, 1);
+                fill_rect(inner_x, inner_y + 2, fill_w, inner_h - 4, bleed_outer);
+                if (inner_h >= 8) fill_rect(inner_x, inner_y + 4, fill_w, inner_h - 8, bleed_core);
+            }
+        }
+
         const char *lbl = labels[i];
         int len = 0; while (lbl[len] != '\0') len++;
-        draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, lbl, 1, is_sel ? gold : RGB15(20,22,28));
+        draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, lbl, 1, is_sel ? spark_hot : RGB15(24,26,30));
+
+        if (spark[i] > 0) {
+            int life = MENU_SPARK_FRAMES - spark[i] + 1;
+            int sx = bx + bw + 5 + life * 2;
+            int sy = by + bh / 2;
+            uint32_t r = lcg_next(seed);
+            int dy = (int)((r & 3u)) - 1;
+            fill_rect(sx, sy + dy, 4, 2, spark_hot);
+            if (sx + 4 < SCREEN_W - 18) fill_rect(sx + 4, sy - dy, 2, 2, neon);
+        }
     }
 }
 
@@ -1144,6 +1210,9 @@ reset_duel:
     uint16_t prev_keys = ~REG_KEYINPUT;
     int repeat_timer = 0, load_frame = 0, active_load_frames = LOAD_MIN_FRAMES, load_prev_fill_w = 0;
     int menu_sel = 0;
+    int menu_fill[MENU_BTN_COUNT] = { 0 };
+    int menu_drain_acc[MENU_BTN_COUNT] = { 0 };
+    int menu_spark[MENU_BTN_COUNT] = { 0 };
     enum SubMenuKind sub_menu_kind = SUB_DECK;
     struct LoadBarPalette load_pal = roll_load_palette(&rng_seed);
 
@@ -1162,8 +1231,6 @@ reset_duel:
         uint16_t keys = ~REG_KEYINPUT, pressed = keys & ~prev_keys;
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
 
-        bgm_step_scene(duel_phase);
-
         if (duel_phase == PHASE_TITLE) {
             if (pressed & (KEY_START | KEY_A)) {
                 title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
@@ -1171,29 +1238,33 @@ reset_duel:
                 load_frame = 0; load_prev_fill_w = 0; vsync(); draw_loading_bar_init(0, &load_pal);
                 draw_loading_bar_step_ex(duel_phase, 0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             } else { vsync(); draw_title_frame(&rng_seed); }
+            bgm_step_scene(duel_phase);
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_LOADING) {
             load_frame++; vsync(); draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
+            bgm_step_scene(duel_phase);
             if (load_frame >= active_load_frames) {
                 duel_phase = PHASE_MAIN_MENU;
                 menu_sel = 0;
-                vsync(); draw_main_menu(menu_sel);
+                for (int i = 0; i < MENU_BTN_COUNT; i++) { menu_fill[i] = 0; menu_drain_acc[i] = 0; menu_spark[i] = 0; }
+                vsync(); draw_main_menu_frame(menu_sel, menu_fill, menu_spark, &rng_seed);
+                bgm_step_scene(duel_phase);
             }
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_MAIN_MENU) {
             if (pressed & KEY_DOWN) {
                 menu_sel = (menu_sel + 1 >= MENU_BTN_COUNT) ? 0 : menu_sel + 1;
-                vsync(); draw_main_menu(menu_sel);
             } else if (pressed & KEY_UP) {
                 menu_sel = (menu_sel - 1 < 0) ? (MENU_BTN_COUNT - 1) : menu_sel - 1;
-                vsync(); draw_main_menu(menu_sel);
             } else if (pressed & KEY_B) {
                 duel_phase = PHASE_UNLOADING; load_pal = roll_load_palette(&rng_seed);
                 active_load_frames = UNLOAD_FRAMES; load_frame = active_load_frames; load_prev_fill_w = 0;
                 vsync(); draw_loading_bar_init(1, &load_pal);
                 draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
+                bgm_step_scene(duel_phase);
+                prev_keys = keys; continue;
             } else if (pressed & (KEY_A | KEY_START)) {
                 if (menu_sel == 0) {
                     duel_phase = PHASE_D20_ROLL; skip_title = 1;
@@ -1203,21 +1274,52 @@ reset_duel:
                     sub_menu_kind = (enum SubMenuKind)menu_sel;
                     duel_phase = PHASE_SUB_MENU;
                     vsync(); draw_sub_menu_stub(sub_menu_kind);
+                    bgm_step_scene(duel_phase);
+                }
+                prev_keys = keys; continue;
+            }
+
+            for (int i = 0; i < MENU_BTN_COUNT; i++) {
+                if (menu_spark[i] > 0) menu_spark[i]--;
+                if (i == menu_sel) {
+                    menu_drain_acc[i] = 0;
+                    if (menu_fill[i] < MENU_FILL_MAX) {
+                        menu_fill[i]++;
+                        if (menu_fill[i] == MENU_FILL_MAX) {
+                            menu_spark[i] = MENU_SPARK_FRAMES;
+                        }
+                    }
+                } else {
+                    menu_spark[i] = 0;
+                    if (menu_fill[i] > 0) {
+                        menu_drain_acc[i]++;
+                        if (menu_drain_acc[i] >= MENU_DRAIN_DIV) {
+                            menu_drain_acc[i] = 0;
+                            menu_fill[i]--;
+                        }
+                    }
                 }
             }
+            vsync();
+            draw_main_menu_frame(menu_sel, menu_fill, menu_spark, &rng_seed);
+            bgm_step_scene(duel_phase);
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_SUB_MENU) {
             if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU;
-                vsync(); draw_main_menu(menu_sel);
+                vsync(); draw_main_menu_frame(menu_sel, menu_fill, menu_spark, &rng_seed);
+            } else {
+                vsync();
             }
+            bgm_step_scene(duel_phase);
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_UNLOADING) {
             title_star_prev_valid = 0;
             load_frame--; if (load_frame < 0) load_frame = 0;
             vsync(); draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
+            bgm_step_scene(duel_phase);
             if (load_frame <= 0) {
                 title_screensaver_mode = 1; duel_phase = PHASE_TITLE; skip_title = 0;
                 title_mask_ready = 0; title_star_prev_valid = 0; vsync(); draw_title_frame(&rng_seed);
@@ -1226,14 +1328,16 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (pressed & KEY_START) { skip_title = 1; goto reset_duel; }
-        if (duel_phase == PHASE_GAME_OVER) { prev_keys = keys; continue; }
+        if (duel_phase == PHASE_GAME_OVER) { bgm_silence_all(); prev_keys = keys; continue; }
 
         if (duel_phase == PHASE_D20_ROLL) {
             bgm_silence_all();
             if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU;
                 menu_sel = 0;
-                vsync(); draw_main_menu(menu_sel);
+                for (int i = 0; i < MENU_BTN_COUNT; i++) { menu_fill[i] = 0; menu_drain_acc[i] = 0; menu_spark[i] = 0; }
+                vsync(); draw_main_menu_frame(menu_sel, menu_fill, menu_spark, &rng_seed);
+                bgm_step_scene(duel_phase);
                 prev_keys = keys; continue;
             }
             if (pressed & KEY_A) {
@@ -1242,7 +1346,7 @@ reset_duel:
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
                     ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy);
-                    if (plr_hp <= 0 || ai_hp <= 0) { duel_phase = PHASE_GAME_OVER; vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); prev_keys = keys; continue; }
+                    if (plr_hp <= 0 || ai_hp <= 0) { duel_phase = PHASE_GAME_OVER; bgm_silence_all(); vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); prev_keys = keys; continue; }
                     duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
                     if (!plr_first_turn_skip_draw) draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
                 }
@@ -1259,6 +1363,8 @@ reset_duel:
             }
             prev_keys = keys; continue;
         }
+
+        bgm_silence_all();
 
         if (view_mode == VIEW_BOARD && (pressed & KEY_SELECT)) {
             armed_cre_idx = -1; reset_creature_exhaustion(plr_cre); duel_phase = PHASE_AI_TURN;
@@ -1355,7 +1461,7 @@ reset_duel:
             }
         }
 
-        if (ai_hp <= 0 || plr_hp <= 0) { duel_phase = PHASE_GAME_OVER; vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); prev_keys = keys; continue; }
+        if (ai_hp <= 0 || plr_hp <= 0) { duel_phase = PHASE_GAME_OVER; bgm_silence_all(); vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); prev_keys = keys; continue; }
         prev_keys = keys;
 
         for (int i = 0; i < MAX_HAND; i++) { int target = (i < hand_count && view_mode == VIEW_BOARD && focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0; if (lift[i] < target) lift[i]++; else if (lift[i] > target) lift[i]--; }
