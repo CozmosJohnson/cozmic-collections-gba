@@ -111,7 +111,6 @@ const uint8_t gba_header[0xC0] = {
 #define UNLOAD_FRAMES        48
 
 #define TITLE_STAR_COUNT     72
-#define BGM_LEN              64u
 
 #define LOAD_BAR_X           26
 #define LOAD_BAR_Y           108
@@ -159,7 +158,6 @@ struct Card {
 };
 struct Star3D { int16_t x, y, z; uint8_t speed, pad; uint16_t color; };
 struct LoadBarPalette { uint16_t bg, tube_dark, glass, rim, gas_core, gas_glow, plasma, spark; };
-struct BGMState { uint8_t active, step; uint16_t tick, step_frames; };
 struct HeartbeatState { uint8_t active, phase; uint16_t tick; };
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
@@ -172,150 +170,78 @@ static uint32_t umod_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
     return num - udiv_u32(num, den) * den;
 }
-static uint16_t gba_tone_freq(uint32_t hz) {
-    if (hz == 0) return 0;
-    uint32_t div = udiv_u32(131072u, hz);
-    if (div >= 2047u) div = 2047u;
-    return (uint16_t)(2048u - div);
-}
-static uint16_t gba_wave_freq(uint32_t hz) {
-    if (hz == 0) return 0;
-    uint32_t div = udiv_u32(2097152u, hz);
-    if (div >= 2047u) div = 2047u;
-    return (uint16_t)(2048u - div);
-}
 
-/* 64-step (~23.5s at ~60 Hz) eerie space drift across ALL scenes */
-static struct BGMState g_bgm = { 0, 0, 0, 22 };
-
-/* Separate Channel 4 cosmic heartbeat layer: title & screensaver only */
+/* Slow, deep cosmic heartbeat: TITLE (incl. screensaver), LOADING, UNLOADING only */
 static struct HeartbeatState g_heartbeat = { 0, 0, 0 };
 
-static void bgm_stop_heartbeat(void) {
-    g_heartbeat.active = 0;
-    g_heartbeat.phase = 0;
-    g_heartbeat.tick = 0;
-    REG_SOUND4CNT_H = 0x0000u;
-    REG_SOUND4CNT_L = 0x0000u;
+static int phase_allows_heartbeat(enum DuelPhase phase) {
+    return (phase == PHASE_TITLE || phase == PHASE_LOADING || phase == PHASE_UNLOADING);
 }
 
-static void bgm_step_heartbeat_title(int is_title_or_screensaver) {
-    if (!is_title_or_screensaver) {
-        if (g_heartbeat.active) bgm_stop_heartbeat();
-        return;
-    }
-    if (!g_heartbeat.active) {
-        REG_SOUNDCNT_X = 0x0080u;
-        REG_SOUND4CNT_L = 0x0000u;
-        REG_SOUND4CNT_H = 0x0000u;
-        g_heartbeat.active = 1;
-        g_heartbeat.phase = 0;
-        g_heartbeat.tick = 0;
-    }
-    if (g_heartbeat.tick == 0u) {
-        REG_SOUND4CNT_L = (2u << 8) | (1u << 3) | 4u;
-        REG_SOUND4CNT_H = 0x8000u | (11u << 4);
-    } else if (g_heartbeat.tick == 11u) {
-        REG_SOUND4CNT_L = (1u << 8) | (1u << 3) | 5u;
-        REG_SOUND4CNT_H = 0x8000u | (11u << 4);
-    } else if (g_heartbeat.tick == 20u) {
-        REG_SOUND4CNT_H = 0x0000u;
-    }
-    g_heartbeat.tick++;
-    if (g_heartbeat.tick >= 54u) {
-        g_heartbeat.tick = 0u;
-        g_heartbeat.phase = (uint8_t)((g_heartbeat.phase + 1u) & 3u);
-    }
-}
-
-static void bgm_silence_channels(void) {
+static void bgm_silence_all(void) {
     REG_SOUND1CNT_H = 0x0000u;
     REG_SOUND2CNT_H = 0x0000u;
     REG_SOUND3CNT_H = 0x0000u;
     REG_SOUND3CNT_L = 0x0000u;
     REG_SOUND4CNT_H = 0x0000u;
+    REG_SOUND4CNT_L = 0x0000u;
+    g_heartbeat.active = 0;
+    g_heartbeat.phase = 0;
+    g_heartbeat.tick = 0;
 }
 
 static void bgm_init_hardware(void) {
     REG_SOUNDCNT_X = 0x0080u;
-    REG_SOUNDCNT_L = 0x2266u;
+    REG_SOUNDCNT_L = 0x7777u;
     REG_SOUNDCNT_H = (REG_SOUNDCNT_H & ~0x0003u) | 0x0002u;
-
-    /* Smooth 32-sample sine wave in WAVE_RAM */
-    static const uint32_t wave_sine[8] = {
-        0x89ABCDEFl, 0xFFEEDDCCl, 0xBA987654u, 0x32100123u,
-        0x456789ABu, 0xCDFFEEDDu, 0xCCBBAA98u, 0x76543210u
-    };
-    bgm_silence_channels();
-    for (int i = 0; i < 8; i++) WAVE_RAM[i] = wave_sine[i];
-    REG_SOUND3CNT_L = 0x0080u;
-    REG_SOUND3CNT_H = 0x0000u;
-
+    bgm_silence_all();
     REG_SOUND1CNT_L = 0x0000u;
     REG_SOUND2CNT_L = 0x0000u;
+    REG_SOUND3CNT_L = 0x0000u;
     REG_SOUND4CNT_L = 0x0000u;
 }
 
 static void bgm_start_title_theme(void) {
-    if (g_bgm.active) return;
+    if (g_heartbeat.active) return;
     bgm_init_hardware();
-    g_bgm.active = 1;
-    g_bgm.tick = g_bgm.step_frames;
+    g_heartbeat.active = 1;
 }
 
-static void bgm_play_load_blip(int reversing, int frame_idx) {
-    if (!g_bgm.active) bgm_start_title_theme();
-    if ((frame_idx & 7) != 0) return;
-    uint32_t base = reversing ? 540u : 340u;
-    int delta = (frame_idx & 15) * 12;
-    uint32_t hz = reversing ? (base - (uint32_t)delta) : (base + (uint32_t)delta);
-    uint16_t f1 = gba_tone_freq(hz);
-    REG_SOUND1CNT_L = 0x0000u;
-    REG_SOUND1CNT_H = (1u << 6) | (1u << 8) | (1u << 11) | (1u << 12);
-    REG_SOUND1CNT_X = 0x8000u | (f1 & 0x07FFu);
+static void bgm_play_load_blip(enum DuelPhase phase, int reversing, int frame_idx) {
+    (void)phase; (void)reversing; (void)frame_idx;
 }
 
-static void bgm_step_frame(void) {
-    if (!g_bgm.active) bgm_start_title_theme();
-    if (g_bgm.tick < g_bgm.step_frames) {
-        g_bgm.tick++;
-        if (g_bgm.tick == (g_bgm.step_frames - 5u)) REG_SOUND3CNT_H = 0x0000u;
+static void bgm_step_heartbeat_scene(enum DuelPhase phase) {
+    if (!phase_allows_heartbeat(phase)) {
+        bgm_silence_all();
         return;
     }
-    g_bgm.tick = 0;
-
-    static const uint16_t lead_hz[BGM_LEN] = {
-        147, 0,   220, 0,   262, 0,   294, 0,   262, 0,   220, 0,   196, 0,   175, 0,
-        147, 0,   233, 0,   294, 0,   349, 0,   330, 0,   294, 0,   220, 0,   196, 0,
-        131, 0,   196, 0,   233, 0,   262, 0,   294, 0,   262, 0,   220, 0,   175, 0,
-        147, 0,   175, 0,   220, 0,   247, 0,   220, 0,   196, 0,   165, 0,   147, 0
-    };
-    static const uint16_t pad_hz[8] = { 147, 147, 117, 117, 131, 131, 110, 147 };
-
-    uint8_t s = (uint8_t)(g_bgm.step % BGM_LEN);
-    uint16_t n = lead_hz[s];
-    if (n != 0u) {
-        uint16_t f3 = gba_wave_freq(n);
-        REG_SOUND3CNT_L = 0x0080u;
-        REG_SOUND3CNT_H = (1u << 13);
-        REG_SOUND3CNT_X = 0x8000u | (f3 & 0x07FFu);
-    } else {
-        REG_SOUND3CNT_H = 0x0000u;
+    if (!g_heartbeat.active) {
+        bgm_start_title_theme();
     }
-    if ((s & 7u) == 0u) {
-        uint16_t f2 = gba_tone_freq(pad_hz[(s >> 3) & 7u]);
-        REG_SOUND2CNT_L = (1u << 6) | (5u << 8) | (1u << 11) | (1u << 12);
-        REG_SOUND2CNT_H = 0x8000u | (f2 & 0x07FFu);
+
+    /* ~1.25s per beat at 60Hz: deep "lub" at tick 0, softer "dub" at tick 16 */
+    if (g_heartbeat.tick == 0u) {
+        REG_SOUND4CNT_L = (5u << 8) | (1u << 3) | 6u;
+        REG_SOUND4CNT_H = 0x8000u | (12u << 4);
+    } else if (g_heartbeat.tick == 11u) {
+        REG_SOUND4CNT_H = 0x0000u;
+    } else if (g_heartbeat.tick == 16u) {
+        REG_SOUND4CNT_L = (3u << 8) | (1u << 3) | 6u;
+        REG_SOUND4CNT_H = 0x8000u | (12u << 4);
+    } else if (g_heartbeat.tick == 24u) {
+        REG_SOUND4CNT_H = 0x0000u;
     }
-    g_bgm.step = (uint8_t)((s + 1u) % BGM_LEN);
+
+    g_heartbeat.tick++;
+    if (g_heartbeat.tick >= 76u) {
+        g_heartbeat.tick = 0u;
+        g_heartbeat.phase = (uint8_t)((g_heartbeat.phase + 1u) & 3u);
+    }
 }
 
-static void bgm_resume_after_d20(void) {
-    bgm_stop_heartbeat();
-    REG_SOUND3CNT_H = 0x0000u;
-    REG_SOUND1CNT_H = 0x0000u;
-    g_bgm.active = 1;
-    g_bgm.tick = g_bgm.step_frames - 1u;
+static void bgm_step_scene(enum DuelPhase phase) {
+    bgm_step_heartbeat_scene(phase);
 }
 
 static void zero_card(struct Card *c) {
@@ -619,7 +545,7 @@ static void draw_loading_bar_init(int reversing, const struct LoadBarPalette *pa
     fill_rect(LOAD_BAR_X - 3, LOAD_BAR_Y + 2, 3, LOAD_BAR_H - 4, pal->glass);
     fill_rect(LOAD_BAR_X + LOAD_BAR_W, LOAD_BAR_Y + 2, 3, LOAD_BAR_H - 4, pal->glass);
 }
-static void draw_loading_bar_step_ex(int frame_idx, int total_frames, int reversing, const struct LoadBarPalette *pal, int *prev_fill_w) {
+static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int total_frames, int reversing, const struct LoadBarPalette *pal, int *prev_fill_w) {
     int max_f = (total_frames < 1) ? 1 : total_frames;
     int clamped = (frame_idx < 0) ? 0 : ((frame_idx > max_f) ? max_f : frame_idx);
     int inner_x = LOAD_BAR_X + 2, inner_y = LOAD_BAR_Y + 2, inner_w = LOAD_BAR_W - 4, inner_h = LOAD_BAR_H - 4;
@@ -633,7 +559,7 @@ static void draw_loading_bar_step_ex(int frame_idx, int total_frames, int revers
         int tip_w = (fill_w < 6) ? fill_w : 6;
         fill_rect(fill_x + (reversing ? 0 : fill_w - tip_w), inner_y + 1, tip_w, inner_h - 2, pulse ? pal->spark : pal->plasma);
     }
-    bgm_play_load_blip(reversing, frame_idx);
+    bgm_play_load_blip(phase, reversing, frame_idx);
     *prev_fill_w = fill_w;
 }
 
@@ -706,18 +632,17 @@ static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, i
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     int frames = 36, die_cy = 83;
     title_star_prev_valid = 0;
-    bgm_stop_heartbeat();
-    bgm_start_title_theme();
-    vsync(); bgm_step_frame(); draw_d20_static_shell(next_phase);
+    bgm_silence_all();
+    vsync(); draw_d20_static_shell(next_phase);
 
     for (int f = 0; f <= frames; f++) {
         int p_show = plr_final, a_show = ai_final;
         if (f < 28) { p_show = (int)umod_u32(lcg_next(seed), 20u) + 1; a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
         else if (f < 33) { a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
-        vsync(); bgm_step_frame();
+        vsync();
         draw_d20_dynamic_only(p_show, a_show, die_cy, f, f >= 34, next_phase);
     }
-    bgm_resume_after_d20();
+    bgm_silence_all();
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
@@ -998,7 +923,7 @@ static void animate_deal_opening_hand(int hand_count, int hand_sel, int focus_ro
         int target_x = hand_card_x(i, hand_count), target_y = HAND_BASE_Y - ((focus_row == FOCUS_HAND && i == hand_sel) ? lift[i] : 0), start_x = -CARD_W - 4, prev_x = start_x;
         for (int s = 1; s <= 10; s++) {
             int cur_x = start_x + ((target_x - start_x) * s) / 10;
-            vsync(); bgm_step_frame();
+            vsync();
             fill_rect(prev_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4, bg_color);
             for (int prev = 0; prev < i; prev++) {
                 int px = hand_card_x(prev, hand_count), p_lift = (focus_row == FOCUS_HAND && prev == hand_sel) ? lift[prev] : 0, py = HAND_BASE_Y - p_lift;
@@ -1009,7 +934,7 @@ static void animate_deal_opening_hand(int hand_count, int hand_sel, int focus_ro
             draw_hand_card_at(cur_x, target_y, 0, &hand[i], card_fill, card_border, glow_outer, glow_inner);
             prev_x = cur_x;
         }
-        vsync(); bgm_step_frame();
+        vsync();
         fill_rect(target_x - 3, target_y - 3, CARD_W + 6, CARD_H + 6, bg_color);
         draw_hand_card_at(target_x, target_y, (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner);
     }
@@ -1131,13 +1056,12 @@ reset_duel:
     struct LoadBarPalette load_pal = roll_load_palette(&rng_seed);
 
     vsync();
-    bgm_start_title_theme(); bgm_step_frame();
     if (duel_phase == PHASE_TITLE) {
         title_screensaver_mode = 0;
         title_mask_ready = 0; title_star_prev_valid = 0; draw_title_frame(&rng_seed);
-        bgm_step_heartbeat_title(1);
+        bgm_step_scene(PHASE_TITLE);
     } else {
-        bgm_stop_heartbeat();
+        bgm_silence_all();
         animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
     }
 
@@ -1146,23 +1070,22 @@ reset_duel:
         uint16_t keys = ~REG_KEYINPUT, pressed = keys & ~prev_keys;
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
 
-        bgm_step_frame();
-        bgm_step_heartbeat_title(duel_phase == PHASE_TITLE);
+        bgm_step_scene(duel_phase);
 
         if (duel_phase == PHASE_TITLE) {
             if (pressed & (KEY_START | KEY_A)) {
-                bgm_stop_heartbeat();
                 title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
                 load_pal = roll_load_palette(&rng_seed); active_load_frames = roll_load_frames(&rng_seed);
                 load_frame = 0; load_prev_fill_w = 0; vsync(); draw_loading_bar_init(0, &load_pal);
-                draw_loading_bar_step_ex(0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
+                draw_loading_bar_step_ex(duel_phase, 0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             } else { vsync(); draw_title_frame(&rng_seed); }
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_LOADING) {
-            load_frame++; vsync(); draw_loading_bar_step_ex(load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
+            load_frame++; vsync(); draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             if (load_frame >= active_load_frames) {
                 duel_phase = PHASE_D20_ROLL; skip_title = 1;
+                bgm_silence_all();
                 animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
             }
             prev_keys = keys; continue;
@@ -1170,11 +1093,11 @@ reset_duel:
         if (duel_phase == PHASE_UNLOADING) {
             title_star_prev_valid = 0;
             load_frame--; if (load_frame < 0) load_frame = 0;
-            vsync(); draw_loading_bar_step_ex(load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
+            vsync(); draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
             if (load_frame <= 0) {
                 title_screensaver_mode = 1; duel_phase = PHASE_TITLE; skip_title = 0;
                 title_mask_ready = 0; title_star_prev_valid = 0; vsync(); draw_title_frame(&rng_seed);
-                bgm_step_heartbeat_title(1);
+                bgm_step_scene(PHASE_TITLE);
             }
             prev_keys = keys; continue;
         }
@@ -1182,14 +1105,16 @@ reset_duel:
         if (duel_phase == PHASE_GAME_OVER) { prev_keys = keys; continue; }
 
         if (duel_phase == PHASE_D20_ROLL) {
+            bgm_silence_all();
             if (pressed & KEY_B) {
                 duel_phase = PHASE_UNLOADING; load_pal = roll_load_palette(&rng_seed);
                 active_load_frames = UNLOAD_FRAMES; load_frame = active_load_frames; load_prev_fill_w = 0;
                 vsync(); draw_loading_bar_init(1, &load_pal);
-                draw_loading_bar_step_ex(load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
+                draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
                 prev_keys = keys; continue;
             }
             if (pressed & KEY_A) {
+                bgm_silence_all();
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
