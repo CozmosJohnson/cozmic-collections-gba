@@ -241,6 +241,10 @@ static void bgm_step_frame(void) {
     g_bgm.step = (uint8_t)((g_bgm.step + 1u) & 15u);
 }
 
+static void zero_card(struct Card *c) {
+    uint8_t *p = (uint8_t *)c;
+    for (unsigned int i = 0; i < sizeof(struct Card); i++) p[i] = 0;
+}
 static void copy_card(struct Card *dst, const struct Card *src) {
     const uint8_t *s = (const uint8_t *)src;
     uint8_t *d = (uint8_t *)dst;
@@ -264,7 +268,8 @@ static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
 }
 static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
     int dx = x1 - x0, dy = y1 - y0, sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
-    if (dx < 0) dx = -dx; if (dy < 0) dy = -dy;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
     int err = dx - dy;
     while (1) {
         if (x0 >= 0 && x0 < SCREEN_W && y0 >= 0 && y0 < SCREEN_H) VRAM[y0 * SCREEN_W + x0] = col;
@@ -690,12 +695,18 @@ static int pick_next_ready_creature(const struct Card slots[ZONE_COUNT], int cur
 static void reset_creature_exhaustion(struct Card slots[ZONE_COUNT]) { for (int i = 0; i < ZONE_COUNT; i++) slots[i].exhausted = 0; }
 static void send_trap_to_graveyard(struct Card traps[TRAP_COUNT], int slot, int *gy_count) {
     if (slot < 0 || slot >= TRAP_COUNT || !traps[slot].active) return;
-    traps[slot] = (struct Card){0}; traps[slot].origin_hand = -1; traps[slot].gear_slot = -1; (*gy_count)++;
+    zero_card(&traps[slot]);
+    traps[slot].origin_hand = -1;
+    traps[slot].gear_slot = -1;
+    (*gy_count)++;
 }
 static void destroy_creature_and_gear(struct Card cre[ZONE_COUNT], int cre_slot, struct Card traps[TRAP_COUNT], int *gy_count) {
     if (cre_slot < 0 || cre_slot >= ZONE_COUNT || !cre[cre_slot].active) return;
     if (cre[cre_slot].gear_slot >= 0) send_trap_to_graveyard(traps, cre[cre_slot].gear_slot, gy_count);
-    cre[cre_slot] = (struct Card){0}; cre[cre_slot].origin_hand = -1; cre[cre_slot].gear_slot = -1; (*gy_count)++;
+    zero_card(&cre[cre_slot]);
+    cre[cre_slot].origin_hand = -1;
+    cre[cre_slot].gear_slot = -1;
+    (*gy_count)++;
 }
 static int can_play_spell(const struct Card *spell, const struct Card plr_cre[ZONE_COUNT], const struct Card opp_cre[ZONE_COUNT]) {
     if (!spell || spell->kind != CARD_SPELL) return 0;
@@ -740,13 +751,16 @@ static int step_hand_horizontal_wrap(int hand_count, int cur_idx, int dir) {
     return (dir > 0) ? ((cur_idx + 1 >= hand_count) ? 0 : cur_idx + 1) : ((cur_idx - 1 < 0) ? hand_count - 1 : cur_idx - 1);
 }
 static uint16_t card_neon_color(uint8_t kind, uint16_t fallback) {
-    if (kind == CARD_TRAP) return RGB15(31,8,28); if (kind == CARD_GEAR) return RGB15(31,22,4);
-    if (kind == CARD_SPELL) return RGB15(4,30,31); if (kind == CARD_CREATURE) return RGB15(8,31,18);
+    if (kind == CARD_TRAP) return RGB15(31,8,28);
+    if (kind == CARD_GEAR) return RGB15(31,22,4);
+    if (kind == CARD_SPELL) return RGB15(4,30,31);
+    if (kind == CARD_CREATURE) return RGB15(8,31,18);
     return fallback;
 }
 static const char *card_type_badge(const struct Card *card) {
     if (!card || !card->active) return "--";
-    if (card->kind == CARD_CREATURE) return "CR"; if (card->kind == CARD_TRAP) return "TR";
+    if (card->kind == CARD_CREATURE) return "CR";
+    if (card->kind == CARD_TRAP) return "TR";
     if (card->kind == CARD_GEAR) return "GR";
     if (card->kind == CARD_SPELL) return (card->spell_effect == SPELL_BLACKHOLE) ? "BH" : "SP";
     return "--";
