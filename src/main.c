@@ -60,6 +60,7 @@ const uint8_t gba_header[0xC0] = {
 /* GBA KEYINPUT bits (active low) */
 #define KEY_A       (1 << 0)
 #define KEY_B       (1 << 1)
+#define KEY_SELECT  (1 << 2)
 #define KEY_START   (1 << 3)
 #define KEY_RIGHT   (1 << 4)
 #define KEY_LEFT    (1 << 5)
@@ -75,6 +76,7 @@ const uint8_t gba_header[0xC0] = {
 
 #define MAX_HP      20
 #define MAX_HAND    7
+#define AI_DECK_MAX 6
 #define ZONE_COUNT  5
 #define TRAP_COUNT  3
 #define CARD_W      26
@@ -121,9 +123,10 @@ enum DetailSide {
 };
 
 enum DuelPhase {
-    PHASE_D20_ROLL = 0,
-    PHASE_PLR_TURN = 1,
-    PHASE_AI_TURN  = 2
+    PHASE_D20_ROLL  = 0,
+    PHASE_PLR_TURN  = 1,
+    PHASE_AI_TURN   = 2,
+    PHASE_GAME_OVER = 3
 };
 
 enum CardKind {
@@ -198,6 +201,7 @@ static const uint8_t *glyph_5x7(char ch) {
     static const uint8_t g_s[7]     = { 15, 16, 16, 14, 1, 1, 30 };
     static const uint8_t g_t[7]     = { 31, 4, 4, 4, 4, 4, 4 };
     static const uint8_t g_u[7]     = { 17, 17, 17, 17, 17, 17, 14 };
+    static const uint8_t g_v[7]     = { 17, 17, 17, 17, 17, 10, 4 };
     static const uint8_t g_w[7]     = { 17, 17, 17, 21, 21, 27, 17 };
     static const uint8_t g_y[7]     = { 17, 17, 17, 14, 4, 4, 4 };
     static const uint8_t g_0[7]     = { 14, 17, 19, 21, 25, 17, 14 };
@@ -230,6 +234,7 @@ static const uint8_t *glyph_5x7(char ch) {
         case 'S': return g_s;
         case 'T': return g_t;
         case 'U': return g_u;
+        case 'V': return g_v;
         case 'W': return g_w;
         case 'Y': return g_y;
         case '0': return g_0;
@@ -327,6 +332,36 @@ static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phas
     }
 
     draw_text_5x7(bx + 40, by + 88, "PRESS A TO DUEL", 1, gold_col);
+}
+
+static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
+    uint16_t bg_dim   = rgb15(4, 5, 11);
+    uint16_t box_bg   = rgb15(7, 10, 18);
+    uint16_t gold_col = rgb15(31, 24, 6);
+    uint16_t win_col  = rgb15(12, 31, 18);
+    uint16_t lose_col = rgb15(31, 11, 12);
+    uint16_t txt_col  = rgb15(28, 30, 31);
+
+    clear_vram_fast(bg_dim);
+
+    int bx = 26;
+    int by = 30;
+    int bw = SCREEN_W - 52;
+    int bh = SCREEN_H - 60;
+    fill_rect(bx, by, bw, bh, box_bg);
+    draw_rect_outline(bx, by, bw, bh, gold_col);
+    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, player_won ? win_col : lose_col);
+
+    draw_text_5x7(bx + 38, by + 14, player_won ? "VICTORY!" : "DEFEAT!", 2,
+                  player_won ? win_col : lose_col);
+
+    draw_text_5x7(bx + 24, by + 48, "PLR", 1, win_col);
+    draw_two_digits(bx + 50, by + 46, plr_hp, 2, txt_col);
+
+    draw_text_5x7(bx + 114, by + 48, "AI", 1, lose_col);
+    draw_two_digits(bx + 134, by + 46, ai_hp, 2, txt_col);
+
+    draw_text_5x7(bx + 30, by + 82, "PRESS START TO RETRY", 1, gold_col);
 }
 
 static int hand_gap_for_count(int hand_count) {
@@ -501,6 +536,8 @@ static uint16_t card_fill_color(uint8_t kind, uint16_t creature_fill) {
 static void init_starter_cards(
     struct Card hand[MAX_HAND],
     int *hand_count,
+    struct Card ai_deck[AI_DECK_MAX],
+    int *ai_deck_idx,
     struct Card plr_cre[ZONE_COUNT],
     struct Card plr_trap[TRAP_COUNT],
     struct Card opp_cre[ZONE_COUNT],
@@ -522,6 +559,22 @@ static void init_starter_cards(
         hand[i].def = hand_def[i];
         hand[i].hp = hand_hp[i];
         hand[i].origin_hand = -1;
+    }
+
+    static const int8_t ai_kind[AI_DECK_MAX] = {
+        CARD_CREATURE, CARD_SPELL, CARD_GEAR, CARD_CREATURE, CARD_TRAP, CARD_CREATURE
+    };
+    static const int8_t ai_atk[AI_DECK_MAX] = { 4, 3, 1, 5, 0, 4 };
+    static const int8_t ai_def[AI_DECK_MAX] = { 2, 1, 3, 3, 2, 2 };
+    static const int8_t ai_hp[AI_DECK_MAX]  = { 4, 1, 2, 4, 2, 3 };
+    *ai_deck_idx = 0;
+    for (int i = 0; i < AI_DECK_MAX; i++) {
+        ai_deck[i].active = 1;
+        ai_deck[i].kind = (uint8_t)ai_kind[i];
+        ai_deck[i].atk = ai_atk[i];
+        ai_deck[i].def = ai_def[i];
+        ai_deck[i].hp = ai_hp[i];
+        ai_deck[i].origin_hand = -1;
     }
 
     for (int i = 0; i < ZONE_COUNT; i++) {
@@ -753,6 +806,72 @@ static void draw_full_board_screen(
             i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel),
             &hand[i], card_fill, card_border, glow_outer, glow_inner
         );
+    }
+}
+
+static void ai_take_turn(
+    struct Card ai_deck[AI_DECK_MAX],
+    int *ai_deck_idx,
+    struct Card opp_cre[ZONE_COUNT],
+    struct Card opp_trap[TRAP_COUNT],
+    struct Card plr_cre[ZONE_COUNT],
+    int *plr_hp,
+    int *ai_hp
+) {
+    /* 1. Summon at most 1 card from AI reserve deck */
+    struct Card c = ai_deck[*ai_deck_idx % AI_DECK_MAX];
+    (*ai_deck_idx)++;
+
+    if (c.kind == CARD_CREATURE) {
+        int slot = pick_corresponding_open_creature_slot(opp_cre, SCREEN_W / 2);
+        if (slot >= 0) {
+            c.active = 1;
+            copy_card(&opp_cre[slot], &c);
+        }
+    } else if (c.kind == CARD_GEAR) {
+        int ally = pick_aligned_creature(opp_cre, SCREEN_W / 2, -1);
+        if (ally >= 0) {
+            opp_cre[ally].def = (int8_t)(opp_cre[ally].def + c.def);
+            opp_cre[ally].hp  = (int8_t)(opp_cre[ally].hp + c.hp);
+            if (opp_cre[ally].hp > 99) opp_cre[ally].hp = 99;
+        }
+    } else if (c.kind == CARD_SPELL) {
+        int target = pick_aligned_creature(plr_cre, SCREEN_W / 2, -1);
+        if (target >= 0) {
+            plr_cre[target].hp = (int8_t)(plr_cre[target].hp - c.atk);
+            if (plr_cre[target].hp <= 0) {
+                plr_cre[target].hp = 0;
+                plr_cre[target].active = 0;
+            }
+        } else {
+            *plr_hp -= c.atk;
+            if (*plr_hp < 0) *plr_hp = 0;
+        }
+    } else {
+        int tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
+        if (tslot >= 0) {
+            c.active = 1;
+            copy_card(&opp_trap[tslot], &c);
+        }
+    }
+
+    if (*plr_hp <= 0 || *ai_hp <= 0) return;
+
+    /* 2. Swing active enemy creatures */
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        if (!opp_cre[i].active) continue;
+        int target = pick_aligned_creature(plr_cre, creature_center_x(i), -1);
+        if (target >= 0) {
+            plr_cre[target].hp = (int8_t)(plr_cre[target].hp - opp_cre[i].atk);
+            if (plr_cre[target].hp <= 0) {
+                plr_cre[target].hp = 0;
+                plr_cre[target].active = 0;
+            }
+        } else {
+            *plr_hp -= opp_cre[i].atk;
+            if (*plr_hp < 0) *plr_hp = 0;
+            if (*plr_hp <= 0) break;
+        }
     }
 }
 
@@ -1025,12 +1144,15 @@ reset_duel:
     enum DuelPhase first_turn_phase = (plr_d20 >= ai_d20) ? PHASE_PLR_TURN : PHASE_AI_TURN;
 
     int hand_count = MAX_HAND;
+    int ai_deck_idx = 0;
     struct Card hand[MAX_HAND];
+    struct Card ai_deck[AI_DECK_MAX];
     struct Card plr_cre[ZONE_COUNT];
     struct Card plr_trap[TRAP_COUNT];
     struct Card opp_cre[ZONE_COUNT];
     struct Card opp_trap[TRAP_COUNT];
-    init_starter_cards(hand, &hand_count, plr_cre, plr_trap, opp_cre, opp_trap);
+    init_starter_cards(hand, &hand_count, ai_deck, &ai_deck_idx,
+                       plr_cre, plr_trap, opp_cre, opp_trap);
 
     enum ViewMode view_mode = VIEW_BOARD;
     enum ViewMode prev_view_mode = VIEW_BOARD;
@@ -1080,14 +1202,32 @@ reset_duel:
         int need_body_flip = 0;
         int need_hud_refresh = 0;
         int need_hand_redraw = 0;
+        int need_ai_board_redraw = 0;
 
         if (pressed & KEY_START) {
             goto reset_duel;
         }
 
+        if (duel_phase == PHASE_GAME_OVER) {
+            prev_keys = keys;
+            continue;
+        }
+
         if (duel_phase == PHASE_D20_ROLL) {
             if (pressed & KEY_A) {
                 duel_phase = first_turn_phase;
+                if (duel_phase == PHASE_AI_TURN) {
+                    ai_take_turn(ai_deck, &ai_deck_idx, opp_cre, opp_trap,
+                                 plr_cre, &plr_hp, &ai_hp);
+                    if (plr_hp <= 0 || ai_hp <= 0) {
+                        duel_phase = PHASE_GAME_OVER;
+                        vsync();
+                        draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp);
+                        prev_keys = keys;
+                        continue;
+                    }
+                    duel_phase = PHASE_PLR_TURN;
+                }
                 vsync();
                 draw_full_board_screen(
                     focus_row, hand_count, hand_sel, lift, hand,
@@ -1111,7 +1251,25 @@ reset_duel:
             continue;
         }
 
-        if (pressed & KEY_R) {
+        /* End turn: SELECT or L+R chord while on board */
+        if (view_mode == VIEW_BOARD &&
+            ((pressed & KEY_SELECT) || ((keys & KEY_L) && (keys & KEY_R) && (pressed & (KEY_L | KEY_R))))) {
+            armed_cre_idx = -1;
+            duel_phase = PHASE_AI_TURN;
+            vsync();
+            draw_hp_hud(plr_hp, ai_hp, duel_phase, bg_color);
+            ai_take_turn(ai_deck, &ai_deck_idx, opp_cre, opp_trap,
+                         plr_cre, &plr_hp, &ai_hp);
+            if (plr_hp <= 0 || ai_hp <= 0) {
+                duel_phase = PHASE_GAME_OVER;
+                vsync();
+                draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp);
+                prev_keys = keys;
+                continue;
+            }
+            duel_phase = PHASE_PLR_TURN;
+            need_ai_board_redraw = 1;
+        } else if (pressed & KEY_R) {
             if (view_mode == VIEW_FULL_ART) {
                 art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
                 need_body_flip = 1;
@@ -1527,6 +1685,14 @@ reset_duel:
             }
         }
 
+        if (ai_hp <= 0 || plr_hp <= 0) {
+            duel_phase = PHASE_GAME_OVER;
+            vsync();
+            draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp);
+            prev_keys = keys;
+            continue;
+        }
+
         prev_keys = keys;
 
         for (int i = 0; i < MAX_HAND; i++) {
@@ -1574,7 +1740,7 @@ reset_duel:
                 );
             }
         } else {
-            if (prev_view_mode != VIEW_BOARD) {
+            if (prev_view_mode != VIEW_BOARD || need_ai_board_redraw) {
                 draw_full_board_screen(
                     focus_row, hand_count, hand_sel, lift, hand,
                     plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
