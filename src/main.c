@@ -487,9 +487,33 @@ static struct Star3D *get_starfield_3d(void) {
     return stars;
 }
 
-static void step_and_draw_starfield_3d(uint32_t *seed) {
+static void step_and_draw_starfield_3d_title(uint32_t *seed) {
     struct Star3D *stars = get_starfield_3d();
-    clear_vram_fast(RGB15(0, 0, 0));
+    static int prev_sx[TITLE_STAR_COUNT];
+    static int prev_sy[TITLE_STAR_COUNT];
+    static int prev_sz[TITLE_STAR_COUNT];
+    static int prev_valid = 0;
+
+    if (!prev_valid) {
+        clear_vram_fast(RGB15(0, 0, 0));
+        for (int i = 0; i < TITLE_STAR_COUNT; i++) {
+            prev_sx[i] = -1;
+            prev_sy[i] = -1;
+            prev_sz[i] = 1;
+        }
+        prev_valid = 1;
+    } else {
+        for (int i = 0; i < TITLE_STAR_COUNT; i++) {
+            int px = prev_sx[i];
+            int py = prev_sy[i];
+            int psz = prev_sz[i];
+            if (px >= 0 && py >= 0) {
+                fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+                if (px > 1) VRAM[py * SCREEN_W + (px - 1)] = RGB15(0, 0, 0);
+                if (py > 1) VRAM[(py - 1) * SCREEN_W + px] = RGB15(0, 0, 0);
+            }
+        }
+    }
 
     for (int i = 0; i < TITLE_STAR_COUNT; i++) {
         struct Star3D *st = &stars[i];
@@ -506,6 +530,8 @@ static void step_and_draw_starfield_3d(uint32_t *seed) {
 
         if (sx < 0 || sx >= SCREEN_W || sy < 0 || sy >= SCREEN_H) {
             respawn_star_3d(st, seed, (uint32_t)i);
+            prev_sx[i] = -1;
+            prev_sy[i] = -1;
             continue;
         }
 
@@ -521,6 +547,10 @@ static void step_and_draw_starfield_3d(uint32_t *seed) {
                 VRAM[(sy - 1) * SCREEN_W + sx] = prismatic_star_color((uint32_t)i + 4u, 2);
             }
         }
+
+        prev_sx[i] = sx;
+        prev_sy[i] = sy;
+        prev_sz[i] = sz;
     }
 }
 
@@ -614,7 +644,7 @@ static void draw_title_prompt(void) {
 }
 
 static void draw_title_frame(uint32_t *seed) {
-    step_and_draw_starfield_3d(seed);
+    step_and_draw_starfield_3d_title(seed);
     draw_title_arch_banner();
     draw_title_prompt();
 }
@@ -668,7 +698,40 @@ static void draw_loading_bar_step_ex(
     *prev_fill_w = fill_w;
 }
 
-static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phase) {
+static void draw_d20_die(
+    int cx, int cy, int spin_phase,
+    uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col
+) {
+    static const int8_t half_w[15] = { 3, 6, 9, 11, 13, 14, 14, 14, 14, 13, 11, 9, 6, 3, 0 };
+    int r_max = 7;
+
+    fill_rect(cx - 14, cy - 7, 29, 15, RGB15(0, 0, 1));
+    for (int dy = -r_max; dy <= r_max; dy++) {
+        int hw = half_w[dy + r_max];
+        if (hw <= 0) continue;
+        int py = cy + dy;
+        fill_rect(cx - hw, py, hw * 2 + 1, 1, face_col);
+
+        int crease_x = ((spin_phase % 7) - 3) * 2;
+        if (dy == -3 || dy == 3) {
+            fill_rect(cx - hw + 2, py, hw * 2 - 3, 1, rim_col);
+        }
+        if (dy >= -4 && dy <= 4) {
+            int vx = cx + crease_x;
+            if (vx > cx - hw && vx < cx + hw) {
+                VRAM[py * SCREEN_W + vx] = rim_col;
+            }
+        }
+    }
+
+    draw_rect_outline(cx - 10, cy - 6, 21, 13, rim_col);
+    draw_two_digits(cx - 6, cy - 3, val, 1, num_col);
+}
+
+static void draw_d20_frame(
+    int plr_roll, int ai_roll, int plr_y, int ai_y,
+    int spin, int settled, enum DuelPhase next_phase
+) {
     uint16_t bg_black  = RGB15(0, 0, 1);
     uint16_t box_black = RGB15(0, 0, 0);
     uint16_t neon_cyan = RGB15(4, 30, 31);
@@ -681,13 +744,12 @@ static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phas
 
     clear_vram_fast(bg_black);
 
-    int bx = 26;
-    int by = 26;
-    int bw = SCREEN_W - 52;
-    int bh = SCREEN_H - 52;
+    int bx = 18;
+    int by = 18;
+    int bw = SCREEN_W - 36;
+    int bh = SCREEN_H - 36;
 
     fill_rect(bx, by, bw, bh, box_black);
-
     for (int sy = by + 2; sy < by + bh - 2; sy += 2) {
         uint16_t sc = ((sy >> 1) & 1) ? scan_cyan : scan_mag;
         fill_rect(bx + 2, sy, bw - 4, 1, sc);
@@ -697,27 +759,61 @@ static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phas
     draw_rect_outline(bx, by, bw, bh, neon_cyan);
     draw_rect_outline(bx + 3, by + 3, bw - 6, bh - 6, neon_mag);
 
-    fill_rect(bx + 8, by + 8, bw - 16, 20, box_black);
-    draw_rect_outline(bx + 8, by + 8, bw - 16, 20, neon_gold);
-    draw_text_5x7(bx + 46, by + 14, "D20 ROLL", 2, neon_gold);
+    int hdr_w = 8 * 6 * 2 - 2;
+    draw_text_5x7((SCREEN_W - hdr_w) / 2, by + 10, "D20 ROLL", 2, neon_gold);
 
-    fill_rect(bx + 16, by + 34, 72, 24, box_black);
-    draw_rect_outline(bx + 16, by + 34, 72, 24, neon_cyan);
-    draw_text_5x7(bx + 22, by + 43, "PLR", 1, neon_cyan);
-    draw_two_digits(bx + 52, by + 41, plr_roll, 2, txt_white);
+    int col_w = 82;
+    int gap = 16;
+    int left_x = (SCREEN_W - (col_w * 2 + gap)) / 2;
+    int right_x = left_x + col_w + gap;
+    int card_y = by + 32;
+    int card_h = 56;
 
-    fill_rect(bx + 100, by + 34, 72, 24, box_black);
-    draw_rect_outline(bx + 100, by + 34, 72, 24, neon_mag);
-    draw_text_5x7(bx + 108, by + 43, "AI", 1, neon_mag);
-    draw_two_digits(bx + 136, by + 41, ai_roll, 2, txt_white);
+    fill_rect(left_x, card_y, col_w, card_h, box_black);
+    draw_rect_outline(left_x, card_y, col_w, card_h, neon_cyan);
+    draw_text_5x7(left_x + 8, card_y + 6, "PLR", 1, neon_cyan);
+    draw_two_digits(left_x + col_w - 28, card_y + 5, plr_roll, 2, txt_white);
 
-    if (next_phase == PHASE_PLR_TURN) {
-        draw_text_5x7(bx + 26, by + 67, "PLAYER GOES FIRST!", 1, neon_mint);
-    } else {
-        draw_text_5x7(bx + 36, by + 67, "AI GOES FIRST!", 1, neon_mag);
+    fill_rect(right_x, card_y, col_w, card_h, box_black);
+    draw_rect_outline(right_x, card_y, col_w, card_h, neon_mag);
+    draw_text_5x7(right_x + 8, card_y + 6, "AI", 1, neon_mag);
+    draw_two_digits(right_x + col_w - 28, card_y + 5, ai_roll, 2, txt_white);
+
+    draw_d20_die(left_x + col_w / 2, plr_y, spin, neon_cyan, RGB15(1, 7, 10), plr_roll, neon_gold);
+    draw_d20_die(right_x + col_w / 2, ai_y, spin + 3, neon_mag, RGB15(9, 1, 7), ai_roll, neon_gold);
+
+    if (settled) {
+        const char *turn_msg = (next_phase == PHASE_PLR_TURN) ? "PLAYER GOES FIRST!" : "AI GOES FIRST!";
+        int tm_w = (next_phase == PHASE_PLR_TURN ? 19 : 14) * 6 - 1;
+        draw_text_5x7((SCREEN_W - tm_w) / 2, by + 94, turn_msg, 1,
+                      (next_phase == PHASE_PLR_TURN) ? neon_mint : neon_mag);
     }
+    draw_text_5x7((SCREEN_W - 16 * 6) / 2, by + 108, "A DUEL  B TITLE", 1, neon_gold);
+}
 
-    draw_text_5x7(bx + 30, by + 88, "A DUEL   B TITLE", 1, neon_gold);
+static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
+    int target_y = 82;
+    int frames = 36;
+    for (int f = 0; f <= frames; f++) {
+        int drop_y = -18 + ((target_y + 18) * f) / frames;
+        int cur_y = (f < 26) ? drop_y : (target_y + ((f & 2) ? -2 : 0));
+
+        int p_show = plr_final;
+        int a_show = ai_final;
+        if (f < 28) {
+            p_show = (int)umod_u32(lcg_next(seed), 20u) + 1;
+            a_show = (int)umod_u32(lcg_next(seed), 20u) + 1;
+        } else if (f < 33) {
+            a_show = (int)umod_u32(lcg_next(seed), 20u) + 1;
+        }
+
+        vsync();
+        draw_d20_frame(p_show, a_show, cur_y, cur_y, f, f >= 34, next_phase);
+    }
+}
+
+static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phase) {
+    draw_d20_frame(plr_roll, ai_roll, 82, 82, 0, 1, next_phase);
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
@@ -1020,7 +1116,6 @@ static void init_starter_cards(
     for (int t = 0; t < TRAP_COUNT; t++) { plr_trap[t].active = 0; opp_trap[t].active = 0; }
 }
 
-/* Universal miniature full-card frame + card-type badge + subtle scanline glow */
 static void draw_mini_full_card_frame(
     int x, int y, int w, int h,
     int selected, int armed,
@@ -1507,7 +1602,7 @@ reset_duel:
 
     vsync();
     if (duel_phase == PHASE_TITLE) draw_title_frame(&rng_seed);
-    else draw_d20_overlay(plr_d20, ai_d20, first_turn_phase);
+    else animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
 
     while (1) {
         rng_seed += 0x01010101u;
@@ -1539,7 +1634,7 @@ reset_duel:
             draw_loading_bar_step_ex(load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             if (load_frame >= active_load_frames) {
                 duel_phase = PHASE_D20_ROLL; skip_title = 1;
-                vsync(); draw_d20_overlay(plr_d20, ai_d20, first_turn_phase);
+                animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
             }
             prev_keys = keys; continue;
         }
