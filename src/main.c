@@ -224,20 +224,19 @@ static void bgm_step_heartbeat_scene(enum DuelPhase phase) {
         bgm_start_title_theme();
     }
 
-    /* Keep master/PSG routing active every frame in case a core resets it */
     REG_SOUNDCNT_X = 0x0080u;
     REG_SOUNDCNT_L = 0x7777u;
     REG_SOUNDCNT_H = (REG_SOUNDCNT_H & ~0x0003u) | 0x0002u;
 
     /* ~1.25s per beat at 60Hz: deep "lub" at tick 0, softer "dub" at tick 16 */
     if (g_heartbeat.tick == 0u) {
-        REG_SOUND4CNT_L = (12u << 8) | (1u << 3) | 5u;
-        REG_SOUND4CNT_H = 0x8000u | (10u << 4) | 5u;
+        REG_SOUND4CNT_L = (15u << 12) | (2u << 8);
+        REG_SOUND4CNT_H = 0x8000u | (9u << 4) | (1u << 3) | 4u;
     } else if (g_heartbeat.tick == 12u) {
         REG_SOUND4CNT_H = 0x0000u;
     } else if (g_heartbeat.tick == 16u) {
-        REG_SOUND4CNT_L = (8u << 8) | (1u << 3) | 5u;
-        REG_SOUND4CNT_H = 0x8000u | (10u << 4) | 5u;
+        REG_SOUND4CNT_L = (10u << 12) | (2u << 8);
+        REG_SOUND4CNT_H = 0x8000u | (9u << 4) | (1u << 3) | 4u;
     } else if (g_heartbeat.tick == 25u) {
         REG_SOUND4CNT_H = 0x0000u;
     }
@@ -613,7 +612,7 @@ static void draw_d20_static_shell(enum DuelPhase next_phase) {
     (void)next_phase;
 }
 
-static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, int settled, enum DuelPhase next_phase) {
+static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, int settled, int apply_outcome_style, enum DuelPhase next_phase) {
     uint16_t box_black = RGB15(0,0,0), neon_cyan = RGB15(4,30,31), neon_mag = RGB15(31,8,28);
     uint16_t neon_gold = RGB15(31,26,6), neon_mint = RGB15(8,31,18), txt_white = RGB15(30,31,31);
     uint16_t loser_bg = RGB15(2,2,3), loser_rim = RGB15(9,9,11), loser_face = RGB15(4,4,5), loser_txt = RGB15(12,12,14);
@@ -639,13 +638,18 @@ static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, i
     uint16_t r_die_face = ai_lost ? loser_face : RGB15(9, 1, 7);
     uint16_t r_die_val = ai_lost ? loser_txt : neon_gold;
 
-    fill_rect(left_x, card_y, col_w, card_h, l_box);
-    draw_rect_outline(left_x, card_y, col_w, card_h, l_rim);
-    draw_text_5x7(left_x + 8, card_y + 6, "PLR", 1, l_lbl);
+    if (apply_outcome_style) {
+        fill_rect(left_x, card_y, col_w, card_h, l_box);
+        draw_rect_outline(left_x, card_y, col_w, card_h, l_rim);
+        draw_text_5x7(left_x + 8, card_y + 6, "PLR", 1, l_lbl);
 
-    fill_rect(right_x, card_y, col_w, card_h, r_box);
-    draw_rect_outline(right_x, card_y, col_w, card_h, r_rim);
-    draw_text_5x7(right_x + 8, card_y + 6, "AI", 1, r_lbl);
+        fill_rect(right_x, card_y, col_w, card_h, r_box);
+        draw_rect_outline(right_x, card_y, col_w, card_h, r_rim);
+        draw_text_5x7(right_x + 8, card_y + 6, "AI", 1, r_lbl);
+    } else {
+        fill_rect(left_x + 2, card_y + 22, col_w - 4, card_h - 24, l_box);
+        fill_rect(right_x + 2, card_y + 22, col_w - 4, card_h - 24, r_box);
+    }
 
     fill_rect(left_x + col_w - 30, card_y + 4, 26, 16, l_box);
     draw_two_digits(left_x + col_w - 28, card_y + 5, plr_roll, 2, l_num);
@@ -673,8 +677,10 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
         int p_show = plr_final, a_show = ai_final;
         if (f < 28) { p_show = (int)umod_u32(lcg_next(seed), 20u) + 1; a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
         else if (f < 33) { a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
+        int settled = (f >= 34) ? 1 : 0;
+        int apply_style = (f == 0 || f == 34) ? 1 : 0;
         vsync();
-        draw_d20_dynamic_only(p_show, a_show, die_cy, f, f >= 34, next_phase);
+        draw_d20_dynamic_only(p_show, a_show, die_cy, f, settled, apply_style, next_phase);
     }
     bgm_silence_all();
 }
