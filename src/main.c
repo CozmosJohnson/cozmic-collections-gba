@@ -143,7 +143,6 @@ static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
     fill_rect(x + w - 1, y, 1, h, color);
 }
 
-/* 5x7 uppercase/symbol bitmap glyph lookup (no division/modulo) */
 static const uint8_t *glyph_5x7(char ch) {
     static const uint8_t g_space[7] = { 0, 0, 0, 0, 0, 0, 0 };
     static const uint8_t g_bang[7]  = { 4, 4, 4, 4, 4, 0, 4 };
@@ -450,27 +449,12 @@ static void draw_full_board_screen(
     }
 }
 
-/* Brief horizontal foreshortening spin animation for mid-match card/menu flip */
-static void play_spin_flip_anim(int center_x, int y, int full_w, int h, uint16_t bg_color, uint16_t edge_col) {
-    int widths[5] = { full_w, (full_w * 3) / 4, full_w / 2, (full_w * 3) / 4, full_w };
-    for (int step = 0; step < 5; step++) {
-        vsync();
-        fill_rect(center_x - full_w / 2 - 4, y - 2, full_w + 8, h + 4, bg_color);
-        int w = widths[step];
-        if (w < 8) w = 8;
-        int x = center_x - w / 2;
-        fill_rect(x, y, w, h, rgb15(10, 14, 24));
-        draw_rect_outline(x, y, w, h, edge_col);
-    }
-}
-
-static void draw_inspection_overlay(
+static void draw_inspection_card_body(
     enum ViewMode mode,
     enum ArtSide art_side,
     enum DetailSide detail_side,
     int focus_row,
     int slot_index,
-    uint16_t bg_color,
     uint16_t bar_color,
     uint16_t glow_outer,
     uint16_t glow_inner
@@ -481,16 +465,6 @@ static void draw_inspection_overlay(
     uint16_t accent_b = rgb15(10, 24, 28);
     uint16_t gold_txt = rgb15(31, 25, 8);
     uint16_t soft_txt = rgb15(24, 26, 31);
-
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        VRAM[i] = bg_color;
-    }
-
-    fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg);
-    draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
-
-    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : rgb15(8, 10, 16));
-    fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : rgb15(8, 10, 16));
 
     if (mode == VIEW_FULL_ART) {
         int art_w = 72;
@@ -509,7 +483,6 @@ static void draw_inspection_overlay(
             fill_rect(art_x + 12, art_y + 24, art_w - 24, art_h - 40,
                       (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(24, 10, 14) : rgb15(14, 22, 30));
         } else {
-            /* Ornamental themed card back */
             fill_rect(art_x, art_y, art_w, art_h, back_bg);
             draw_rect_outline(art_x + 5, art_y + 5, art_w - 10, art_h - 10, glow_outer);
             draw_rect_outline(art_x + 10, art_y + 10, art_w - 20, art_h - 20, glow_inner);
@@ -552,13 +525,49 @@ static void draw_inspection_overlay(
                 fill_rect(px + 14, sy + 2, bw, 8, stat_cols[s]);
             }
         } else {
-            /* Word description / quote card view */
             fill_rect(px + 8, py + 10, pw - 16, 12, rgb15(26, 16, 6));
-            draw_text_5x7(px + 20, py + 34, "THE ONE RING", 2, gold_txt);
-            draw_text_5x7(px + 20, py + 54, "TO RULE THEM ALL!", 2, soft_txt);
-            fill_rect(px + 20, py + 76, pw - 40, 2, glow_outer);
+            /* 18 chars * 6px = 108px at scale 1 -> fits cleanly inside pw=208 box */
+            draw_text_5x7(px + 18, py + 36, "THE ONE RING", 1, gold_txt);
+            draw_text_5x7(px + 18, py + 52, "TO RULE THEM ALL!", 1, soft_txt);
+            fill_rect(px + 18, py + 72, pw - 36, 2, glow_outer);
         }
     }
+}
+
+static void draw_pinch_step(int center_x, int y, int w, int h, uint16_t edge_col) {
+    int x = center_x - w / 2;
+    fill_rect(x, y, w, h, rgb15(10, 14, 24));
+    draw_rect_outline(x, y, w, h, edge_col);
+}
+
+static void draw_inspection_overlay_full(
+    enum ViewMode mode,
+    enum ArtSide art_side,
+    enum DetailSide detail_side,
+    int focus_row,
+    int slot_index,
+    uint16_t bg_color,
+    uint16_t bar_color,
+    uint16_t glow_outer,
+    uint16_t glow_inner
+) {
+    uint16_t panel_bg = rgb15(5, 7, 14);
+    uint16_t accent_b = rgb15(10, 24, 28);
+
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+        VRAM[i] = bg_color;
+    }
+
+    fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg);
+    draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
+
+    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : rgb15(8, 10, 16));
+    fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : rgb15(8, 10, 16));
+
+    draw_inspection_card_body(
+        mode, art_side, detail_side, focus_row, slot_index,
+        bar_color, glow_outer, glow_inner
+    );
 
     fill_rect(12, SCREEN_H - 18, SCREEN_W - 24, 10, panel_bg);
     draw_rect_outline(12, SCREEN_H - 18, SCREEN_W - 24, 10, rgb15(20, 22, 28));
@@ -681,35 +690,44 @@ int main(void) {
     while (1) {
         uint16_t keys = ~REG_KEYINPUT;
         uint16_t pressed = keys & ~prev_keys;
-        int need_overlay_redraw = 0;
+        int need_full_overlay = 0;
+        int need_body_only = 0;
 
         if (pressed & KEY_R) {
             if (view_mode == VIEW_FULL_ART) {
                 art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
-                play_spin_flip_anim(SCREEN_W / 2, 28, 72, 96, bg_color, glow_outer);
-                need_overlay_redraw = 1;
+                vsync();
+                draw_pinch_step(SCREEN_W / 2, 28, 36, 96, glow_outer);
+                vsync();
+                draw_inspection_card_body(
+                    VIEW_FULL_ART, art_side, detail_side, focus_row, hand_sel,
+                    bar_color, glow_outer, glow_inner
+                );
             } else {
                 view_mode = VIEW_FULL_ART;
                 art_side = ART_FRONT;
+                need_full_overlay = 1;
             }
         } else if (pressed & KEY_L) {
             if (view_mode == VIEW_DETAILS) {
                 detail_side = (detail_side == DETAIL_STATS) ? DETAIL_DESC : DETAIL_STATS;
-                play_spin_flip_anim(SCREEN_W / 2, 26, SCREEN_W - 32, 104, bg_color, glow_inner);
-                need_overlay_redraw = 1;
+                vsync();
+                draw_pinch_step(SCREEN_W / 2, 26, (SCREEN_W - 32) / 2, 104, glow_inner);
+                vsync();
+                draw_inspection_card_body(
+                    VIEW_DETAILS, art_side, detail_side, focus_row, hand_sel,
+                    bar_color, glow_outer, glow_inner
+                );
             } else {
                 view_mode = VIEW_DETAILS;
                 detail_side = DETAIL_STATS;
+                need_full_overlay = 1;
             }
         } else if ((pressed & KEY_B) && view_mode != VIEW_BOARD) {
             view_mode = VIEW_BOARD;
             art_side = ART_FRONT;
             detail_side = DETAIL_STATS;
         } else if (view_mode != VIEW_BOARD) {
-            int in_reversed_state =
-                (view_mode == VIEW_FULL_ART && art_side == ART_BACK) ||
-                (view_mode == VIEW_DETAILS && detail_side == DETAIL_DESC);
-
             if (pressed & KEY_RIGHT) {
                 step_active_row_wrap(
                     focus_row, hand_count, +1,
@@ -720,7 +738,7 @@ int main(void) {
                     &opp_trap_sel, &mem_opp_trap_sel,
                     plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
                 );
-                if (in_reversed_state) need_overlay_redraw = 1;
+                need_body_only = 1;
                 repeat_timer = 14;
             } else if (pressed & KEY_LEFT) {
                 step_active_row_wrap(
@@ -732,7 +750,7 @@ int main(void) {
                     &opp_trap_sel, &mem_opp_trap_sel,
                     plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
                 );
-                if (in_reversed_state) need_overlay_redraw = 1;
+                need_body_only = 1;
                 repeat_timer = 14;
             } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
                 if (repeat_timer > 0) {
@@ -748,7 +766,7 @@ int main(void) {
                         &opp_trap_sel, &mem_opp_trap_sel,
                         plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
                     );
-                    if (in_reversed_state) need_overlay_redraw = 1;
+                    need_body_only = 1;
                     repeat_timer = 8;
                 }
             } else {
@@ -937,13 +955,15 @@ int main(void) {
         vsync();
 
         if (view_mode != VIEW_BOARD) {
-            if (view_mode != prev_view_mode ||
-                art_side != prev_art_side ||
-                detail_side != prev_detail_side ||
-                need_overlay_redraw) {
-                draw_inspection_overlay(
+            if (need_full_overlay) {
+                draw_inspection_overlay_full(
                     view_mode, art_side, detail_side, focus_row, active_slot,
                     bg_color, bar_color, glow_outer, glow_inner
+                );
+            } else if (need_body_only) {
+                draw_inspection_card_body(
+                    view_mode, art_side, detail_side, focus_row, active_slot,
+                    bar_color, glow_outer, glow_inner
                 );
             }
         } else {
