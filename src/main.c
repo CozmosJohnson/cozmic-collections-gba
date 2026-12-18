@@ -107,10 +107,10 @@ const uint8_t gba_header[0xC0] = {
 
 #define TITLE_STAR_COUNT     72
 
-/* 30-second ambient loop at ~60 FPS */
-#define BGM_LOOP_FRAMES      1800u
-#define BGM_CHORD_FRAMES     450u   /* 4 chords * 7.5s = 30s */
-#define BGM_ARP_STEP_FRAMES  30u    /* ~0.5s per arpeggio note */
+/* Original spooky-Western title loop: 8 seconds at ~60 FPS */
+#define BGM_LOOP_FRAMES      480u
+#define BGM_CHORD_FRAMES     120u   /* 4 chords * 2 seconds = 8s */
+#define BGM_ARP_STEP_FRAMES  15u    /* ~0.25s per lead note */
 
 #define LOAD_BAR_X           26
 #define LOAD_BAR_Y           108
@@ -268,13 +268,17 @@ static void bgm_play_load_blip(enum DuelPhase phase, int reversing, int frame_id
 }
 
 static void bgm_step_space_theme_30s(enum DuelPhase phase) {
-    /* 4 chords * 7.5s = 30s ambient progression (Dm9 -> Bbmaj7 -> Gm7 -> Asus4/A) */
-    static const uint8_t chord_roots[4] = { 1, 5, 6, 7 };
-    static const int8_t arp_pattern[15][2] = {
-        { 7,  3 }, { 10, 4 }, { 13, 5 }, { 10, 4 }, { 8,  3 },
-        { 7,  3 }, { 12, 4 }, { 14, 5 }, { 12, 4 }, { 9,  3 },
-        { 7,  3 }, { 10, 4 }, { 13, 5 }, { 15, 6 }, { 12, 4 }
+    /* Original spooky-Western loop: minor-key lead, low bass pulse, and a
+       restrained hoofbeat-like noise rhythm. It evokes a frontier ghost story
+       without reproducing the melody of any existing song. */
+    static const int8_t melody[32] = {
+         9, 11, 12, 11,  9,  7,  9, -1,
+         9, 11, 12, 14, 12, 11,  9, -1,
+        12, 14, 15, 14, 12, 11,  9,  7,
+         9, 11, 12, 11,  9,  7,  9, -1
     };
+    static const uint8_t chord_roots[4] = { 1, 6, 1, 7 };
+    static const uint8_t bass_notes[4] = { 1, 6, 1, 7 };
 
     if (!phase_allows_space_bgm(phase)) {
         bgm_silence_all();
@@ -288,44 +292,40 @@ static void bgm_step_space_theme_30s(enum DuelPhase phase) {
     uint16_t f = g_space_bgm.frame;
     uint8_t chord_idx = (uint8_t)udiv_u32(f, BGM_CHORD_FRAMES);
     if (chord_idx > 3u) chord_idx = 3u;
-    uint16_t chord_pos = (uint16_t)umod_u32(f, BGM_CHORD_FRAMES);
 
-    /* Warm low pad on Channel 3 with slow swell at each chord change */
+    /* Sustained low chord tone on the wave channel. */
     if (chord_idx != g_space_bgm.last_chord) {
         g_space_bgm.last_chord = chord_idx;
-        uint16_t pad_rate = bgm_note_rate((int)chord_roots[chord_idx]);
-        REG_SOUND3CNT_H = (uint16_t)(2u << 13); /* ~50% volume */
-        REG_SOUND3CNT_X = (uint16_t)(0x8000u | (pad_rate & 0x07FFu));
-    } else if (chord_pos == 120u) {
-        REG_SOUND3CNT_H = (uint16_t)(1u << 13); /* gentle swell settle */
+        REG_SOUND3CNT_H = (uint16_t)(2u << 13);
+        REG_SOUND3CNT_X = (uint16_t)(0x8000u |
+            (bgm_note_rate((int)chord_roots[chord_idx]) & 0x07FFu));
     }
 
-    /* Soft pulsing arpeggio on Channel 1 + airy fifth shimmer on Channel 2 */
-    uint16_t arp_step = (uint16_t)udiv_u32(f, BGM_ARP_STEP_FRAMES);
-    uint16_t arp_pos  = (uint16_t)umod_u32(f, BGM_ARP_STEP_FRAMES);
-    if (arp_pos == 0u) {
-        int pat_idx = (int)umod_u32(arp_step, 15u);
-        int chord_shift = ((int)chord_idx == 1) ? -1 : (((int)chord_idx == 2) ? 0 : 1);
-        int lead_note = (int)arp_pattern[pat_idx][0] + chord_shift;
-        int shim_note = (int)arp_pattern[pat_idx][1] + chord_shift;
-        if (lead_note < 3) lead_note = 3;
-        if (lead_note > 15) lead_note = 15;
-        if (shim_note < 1) shim_note = 1;
-        if (shim_note > 13) shim_note = 13;
-
-        if ((int8_t)lead_note != g_space_bgm.last_arp_note) {
-            g_space_bgm.last_arp_note = (int8_t)lead_note;
+    /* A clear, original lead phrase with short rests. */
+    if ((f % BGM_ARP_STEP_FRAMES) == 0u) {
+        uint8_t idx = (uint8_t)((f / BGM_ARP_STEP_FRAMES) & 31u);
+        int note = melody[idx];
+        if (note >= 0) {
+            REG_SOUND1CNT_L = 0u;
+            REG_SOUND1CNT_H = (uint16_t)((2u << 6) | (5u << 12) | (1u << 11) | (7u << 8));
+            REG_SOUND1CNT_X = (uint16_t)(0x8000u |
+                (bgm_note_rate(note) & 0x07FFu));
+            g_space_bgm.last_arp_note = (int8_t)note;
+        } else {
+            REG_SOUND1CNT_H = 0u;
+            REG_SOUND1CNT_X = 0u;
         }
+    }
 
-        /* Channel 1: 12.5% duty square, slow envelope decay, quiet space level */
-        REG_SOUND1CNT_L = 0x0000u;
-        REG_SOUND1CNT_H = (uint16_t)((4u << 12) | (7u << 8)); /* vol 4, sweep/decay 7 */
-        REG_SOUND1CNT_X = (uint16_t)(0x8000u | (bgm_note_rate(lead_note) & 0x07FFu));
+    /* Slow bass pulse and a quiet, alternating hoofbeat-like noise hit. */
+    if ((f % 30u) == 0u) {
+        REG_SOUND2CNT_L = (uint16_t)((2u << 6) | (3u << 12) | (1u << 11) | (7u << 8));
+        REG_SOUND2CNT_H = (uint16_t)(0x8000u |
+            (bgm_note_rate((int)bass_notes[chord_idx]) & 0x07FFu));
 
-        /* Channel 2: 25% duty shimmer every other step */
-        if ((arp_step & 1u) == 0u) {
-            REG_SOUND2CNT_L = (uint16_t)((1u << 6) | (2u << 12) | (7u << 8));
-            REG_SOUND2CNT_H = (uint16_t)(0x8000u | (bgm_note_rate(shim_note) & 0x07FFu));
+        if ((f % 60u) == 0u) {
+            REG_SOUND4CNT_L = (uint16_t)((2u << 12) | (1u << 11) | (5u << 8));
+            REG_SOUND4CNT_H = (uint16_t)(0x8000u | (3u << 4) | 0x0003u);
         }
     }
 
@@ -335,7 +335,6 @@ static void bgm_step_space_theme_30s(enum DuelPhase phase) {
         g_space_bgm.last_chord = 0xFFu;
     }
 }
-
 static void bgm_step_scene(enum DuelPhase phase) {
     bgm_step_space_theme_30s(phase);
 }
@@ -717,7 +716,8 @@ static void draw_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
             struct MenuSparkPt *pt = &sparks[i][p];
             if (pt->active) {
                 int x = pt->x, y = pt->y;
-                if (x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11) {
+                if (x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11 &&
+                    !(x >= 42 && x < 198 && y >= 38 && y < 144)) {
                     VRAM[y * SCREEN_W + x] = pt->col;
                     pt->prev_x = (int16_t)x;
                     pt->prev_y = (int16_t)y;
@@ -729,7 +729,8 @@ static void draw_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
             struct SandGrain *gr = &sand[i][g];
             if (gr->life > 0) {
                 int x = gr->x >> 4, y = gr->y >> 4;
-                if (x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11) {
+                if (x >= 17 && x < SCREEN_W - 17 && y >= 11 && y < SCREEN_H - 11 &&
+                    !(x >= 42 && x < 198 && y >= 38 && y < 144)) {
                     VRAM[y * SCREEN_W + x] = gr->col;
                     gr->prev_x = (int16_t)x;
                     gr->prev_y = (int16_t)y;
@@ -1515,7 +1516,8 @@ reset_duel:
             erase_menu_particles(menu_sparks, menu_sand);
             for (int i = 0; i < MENU_BTN_COUNT; i++) {
                 int fw = menu_fill_width_px(menu_fill[i]);
-                if (i == menu_sel || i == prev_menu_sel || fw != prev_menu_fill_w[i] || menu_draining[i] != prev_menu_draining[i]) {
+                if ((menu_sel != prev_menu_sel && (i == menu_sel || i == prev_menu_sel)) ||
+                    fw != prev_menu_fill_w[i] || menu_draining[i] != prev_menu_draining[i]) {
                     draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
                     prev_menu_fill_w[i] = fw;
                     prev_menu_draining[i] = menu_draining[i];
