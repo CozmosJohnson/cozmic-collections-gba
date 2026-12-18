@@ -225,12 +225,18 @@ static int pick_aligned_trap(const uint8_t *occ, int target_x, int memory_idx) {
     return best_idx;
 }
 
-/* Step left/right across filled slots with universal wrap-around to the opposite end */
+/* Step left/right across filled slots with wrap-around, avoiding signed div/mod */
 static int step_filled_horizontal_wrap(const uint8_t *occ, int count, int cur_idx, int dir) {
     if (count <= 0) return cur_idx;
-    for (int step = 1; step <= count; step++) {
-        int idx = (cur_idx + dir * step) % count;
-        if (idx < 0) idx += count;
+    int idx = cur_idx;
+    for (int step = 0; step < count; step++) {
+        if (dir > 0) {
+            idx++;
+            if (idx >= count) idx = 0;
+        } else {
+            idx--;
+            if (idx < 0) idx = count - 1;
+        }
         if (occ[idx]) return idx;
     }
     return cur_idx;
@@ -239,9 +245,13 @@ static int step_filled_horizontal_wrap(const uint8_t *occ, int count, int cur_id
 /* Step hand index left/right with wrap-around across 0..hand_count-1 */
 static int step_hand_horizontal_wrap(int hand_count, int cur_idx, int dir) {
     if (hand_count <= 0) return 0;
-    int next = (cur_idx + dir) % hand_count;
-    if (next < 0) next += hand_count;
-    return next;
+    if (dir > 0) {
+        int next = cur_idx + 1;
+        return (next >= hand_count) ? 0 : next;
+    } else {
+        int next = cur_idx - 1;
+        return (next < 0) ? (hand_count - 1) : next;
+    }
 }
 
 static void draw_creature_slot_at(
@@ -428,11 +438,13 @@ static void draw_inspection_overlay(
         fill_rect(px + 8, py + 10, pw - 16, 12,
                   (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(26, 9, 12) : bar_color);
 
+        unsigned int u_slot = (slot_index > 0) ? (unsigned int)slot_index : 0u;
+        unsigned int u_row  = (focus_row > 0) ? (unsigned int)focus_row : 0u;
         int stat_base_y = py + 32;
         int widths[3] = {
-            24 + ((slot_index + 1) * 18),
-            36 + ((focus_row + 1) * 20),
-            42 + (((slot_index + focus_row) % 5) * 18)
+            24 + (int)((u_slot + 1u) * 18u),
+            36 + (int)((u_row + 1u) * 20u),
+            42 + (int)(((u_slot + u_row) % 5u) * 18u)
         };
         uint16_t stat_cols[3] = {
             rgb15(10, 22, 31),
