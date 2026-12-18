@@ -92,7 +92,7 @@ const uint8_t gba_header[0xC0] = {
 #define TRAP_COUNT           3
 #define CARD_W               28
 #define CARD_H               28
-#define HAND_BASE_Y          118
+#define HAND_BASE_Y          115
 #define ELEVATE_PX           5
 #define LOAD_MIN_FRAMES      28
 #define LOAD_MAX_FRAMES      240
@@ -173,11 +173,6 @@ static uint32_t umod_u32(uint32_t num, uint32_t den) {
     return num - udiv_u32(num, den) * den;
 }
 
-/*
- * Audio is intentionally disabled throughout Cozmic Collections.
- * Clear every GBA PSG channel and leave the master sound circuit disabled.
- * This function is safe to call repeatedly during any game phase.
- */
 static void bgm_silence_all(void) {
     REG_SOUND1CNT_L = 0x0000u;
     REG_SOUND1CNT_H = 0x0000u;
@@ -368,36 +363,17 @@ static uint8_t title_fg_mask[(SCREEN_W * SCREEN_H) / 8];
 static int title_mask_ready = 0;
 static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
-static int d20_skip_shell_redraw = 0; /* set when the dice shell is already on screen */
+static int d20_skip_shell_redraw = 0;
 
-/* ---- Background stars: the same prismatic starfield, drawn BEHIND every screen ----
-   Same shared stars, speed, size, colours and projection as the title / screensaver
-   starfield (which is untouched below); only the compositing differs, because these
-   screens have UI in front of the stars. A star pixel is only drawn on a pixel that
-   is currently one of the screen's plain background / panel colours, and it is only
-   erased if that pixel is still the star's colour, restoring the exact colour that
-   was underneath. Anything the game draws over a star is never touched.
-   bgs_tick() is called by vsync(), but only erases, advances and draws
-   when the press-start star interval has elapsed (see star clock above);
-   on other VBlanks the stars simply stay where they are. UI updates drawn after
-   vsync() can repaint background over a star (load bar, dice cards, HUD, hand row),
-   so screens call bgs_draw_current() after their UI update to put the stars back on
-   any background pixel that was repainted, at the same position, without advancing.
-   Every bgs_set*() caller clears and redraws the whole screen right afterwards, so
-   setting the background colours also drops the old star records; the caller then
-   calls bgs_draw_current() once the new screen is drawn, so the stars are present
-   on the first frame of the new screen at the position they had on the old one.
-   The title screen and the screensaver use their own full starfield, so this stays
-   off there (step_and_draw_starfield_3d_title calls bgs_off()). */
 #define BGS_MAX_PX 6
 #define BGS_Z_MAX  340
 #define BGS_MAX_BG 4
 static int bgs_on = 0;
-static int bgs_clip_load_bar = 0; /* while set, stars stay off the load/unload tube */
+static int bgs_clip_load_bar = 0;
 static uint16_t bgs_bg[BGS_MAX_BG];
 static int bgs_bg_count = 0;
 static uint8_t bgs_cnt[TITLE_STAR_COUNT];
-static uint8_t bgs_skip[TITLE_STAR_COUNT]; /* respawned off-screen this frame: not drawn until next tick, as on the title */
+static uint8_t bgs_skip[TITLE_STAR_COUNT];
 static uint16_t bgs_idx[TITLE_STAR_COUNT][BGS_MAX_PX];
 static uint16_t bgs_col[TITLE_STAR_COUNT][BGS_MAX_PX];
 static uint16_t bgs_under[TITLE_STAR_COUNT][BGS_MAX_PX];
@@ -406,17 +382,6 @@ static uint16_t bgs_lut[7][3];
 static uint8_t bgs_mod7[TITLE_STAR_COUNT + 8];
 static int bgs_tables_ready = 0;
 
-/* ---- One star speed everywhere, matched to press start ----
-   The press-start loop steps the stars once per loop, but that loop is
-   heavy (software division per star), so it does not present on every
-   VBlank. Light screens (d20 idle, the duel fades) present every VBlank
-   and were stepping the same stars every VBlank, so they ran faster in
-   real time. Timer 0 (16.384 kHz, about 274 ticks per frame) measures
-   the actual interval between press-start star steps; every other
-   starfield (background stars, screensaver, duel portal) then steps
-   only when that same interval has elapsed, whatever its own loop
-   rate is. Press start itself is never gated, only measured, and the
-   star drawing code is untouched. Default 2 frames until measured. */
 #define STAR_FRAME_TICKS 274
 static int star_period_frames = 2;
 static uint16_t star_last_step_tick = 0;
@@ -427,7 +392,7 @@ static int star_clock_title_intervals = 0;
 static void star_clock_init(void) {
     REG_TM0CNT_H = 0;
     REG_TM0CNT_L = 0;
-    REG_TM0CNT_H = 0x0083u; /* start, prescaler 1024: 16384 ticks/sec */
+    REG_TM0CNT_H = 0x0083u;
     star_last_step_tick = 0;
     star_clock_have_step = 0;
     star_clock_have_title = 0;
@@ -446,18 +411,11 @@ static void star_clock_mark_step(void) {
 
 static void bgs_init_tables(void) {
     if (bgs_tables_ready) return;
-    /* 16-bit reciprocal of the title projection offset = |x| * 90 / z, rounded
-       up, which lands background stars on exactly the pixels the title stars
-       would land on. */
     for (int z = 0; z <= BGS_Z_MAX; z++) {
         uint32_t denom = (uint32_t)(z < 9 ? 9 : z);
         bgs_recip[z] = udiv_u32((90u << 16) + denom - 1u, denom);
     }
     for (int k = 0; k < 7; k++) for (int t = 0; t < 3; t++) bgs_lut[k][t] = prismatic_star_color((uint32_t)k, t);
-    /* Three title star colours are also used by UI elsewhere (white load spark,
-       RGB15(8,31,31) load text, RGB15(8,31,18) creature neon / HP text). Drop
-       those three by one blue step here only, invisible in practice, so a UI
-       pixel drawn over a star can never be mistaken for the star on erase. */
     bgs_lut[0][2] = RGB15(31, 31, 30);
     bgs_lut[1][2] = RGB15(8, 31, 30);
     bgs_lut[4][2] = RGB15(8, 31, 17);
@@ -472,10 +430,7 @@ static void bgs_set(uint16_t bg) { bgs_bg[0] = bg; bgs_bg_count = 1; bgs_on = 1;
 static void bgs_set2(uint16_t bg, uint16_t panel) { bgs_bg[0] = bg; bgs_bg[1] = panel; bgs_bg_count = 2; bgs_on = 1; bgs_clear_records(); }
 static void bgs_set3(uint16_t bg, uint16_t panel, uint16_t panel2) { bgs_bg[0] = bg; bgs_bg[1] = panel; bgs_bg[2] = panel2; bgs_bg_count = 3; bgs_on = 1; bgs_clear_records(); }
 static void bgs_set4(uint16_t bg, uint16_t panel, uint16_t panel2, uint16_t panel3) { bgs_bg[0] = bg; bgs_bg[1] = panel; bgs_bg[2] = panel2; bgs_bg[3] = panel3; bgs_bg_count = 4; bgs_on = 1; bgs_clear_records(); }
-static void bgs_off(void) {
-    bgs_on = 0;
-    bgs_clear_records();
-}
+static void bgs_off(void) { bgs_on = 0; bgs_clear_records(); }
 static int bgs_is_bg(uint16_t col) {
     for (int i = 0; i < bgs_bg_count; i++) if (col == bgs_bg[i]) return 1;
     return 0;
@@ -490,8 +445,6 @@ static void bgs_put(int i, int x, int y, uint16_t col) {
     int n = bgs_cnt[i];
     for (int k = 0; k < n; k++) {
         if (bgs_idx[i][k] != (uint16_t)idx) continue;
-        /* Already recorded this frame: restore it only if UI repainted a
-           background colour over it. Foreground over it stays foreground. */
         if (cur != col && bgs_is_bg(cur)) { bgs_under[i][k] = cur; bgs_col[i][k] = col; VRAM[idx] = col; }
         return;
     }
@@ -530,7 +483,7 @@ static void bgs_draw_current(void) {
 static void bgs_tick(void) {
     static uint32_t seed = 0x9E3779B9u;
     if (!bgs_on) return;
-    if (!star_clock_due()) return; /* hold: same speed as press start */
+    if (!star_clock_due()) return;
     star_clock_mark_step();
     bgs_init_tables();
     struct Star3D *stars = get_starfield_3d();
@@ -672,9 +625,6 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
 static void draw_title_frame(uint32_t *seed) {
     uint16_t now = star_clock_now();
     if (!title_screensaver_mode) {
-        /* Press start: never gated. Only measure its real step interval
-           (skipping the first interval, which includes the banner draw)
-           so every other screen can match it. */
         if (star_clock_have_title) {
             uint16_t elapsed = (uint16_t)(now - star_clock_last_title_tick);
             int frames = ((int)elapsed + STAR_FRAME_TICKS / 2) / STAR_FRAME_TICKS;
@@ -689,8 +639,6 @@ static void draw_title_frame(uint32_t *seed) {
         step_and_draw_starfield_3d_title(seed);
         return;
     }
-    /* Screensaver: same drawing code, stepped at the press-start rate.
-       If it already runs at that rate this is due every call. */
     star_clock_have_title = 0;
     star_clock_title_intervals = 0;
     if (!star_clock_due()) return;
@@ -698,11 +646,10 @@ static void draw_title_frame(uint32_t *seed) {
     step_and_draw_starfield_3d_title(seed);
 }
 
-/* Main menu static shell + flicker-free dirty-row renderer */
 static void draw_main_menu_shell(void) {
     uint16_t bg_col = RGB15(0,0,1), frame_col = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
-    bgs_set2(bg_col, RGB15(1,2,4)); /* screen bg + button tube interior */
+    bgs_set2(bg_col, RGB15(1,2,4));
     clear_vram_fast(bg_col);
     draw_rect_outline(16, 10, SCREEN_W - 32, SCREEN_H - 20, frame_col);
     draw_text_5x7((SCREEN_W - (9 * 6 * 2 - 2)) / 2, 16, "MAIN MENU", 2, gold);
@@ -786,10 +733,6 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, lbl, 1, is_sel ? spark_hot : RGB15(24,26,30));
 }
 
-/*
- * Change only the part of a menu bar whose fill width changed.
- * This avoids repainting the complete row on every animation frame.
- */
 static void update_main_menu_row_fill(int i, int selected_idx,
                                       int old_w, int new_w, int fill_val) {
     static const char *labels[MENU_BTN_COUNT] = {
@@ -941,8 +884,8 @@ static void draw_sub_menu_stub(enum SubMenuKind kind) {
 
 static void draw_loading_bar_init(int reversing, const struct LoadBarPalette *pal) {
     title_star_prev_valid = 0;
-    bgs_set2(pal->bg, pal->tube_dark); /* screen bg + centre box and bar tube interior */
-    bgs_clip_load_bar = 1; /* tube is a solid bar; stars here read as flicker */
+    bgs_set2(pal->bg, pal->tube_dark);
+    bgs_clip_load_bar = 1;
     clear_vram_fast(pal->bg);
     draw_rect_outline(54, 24, 132, 68, pal->rim);
     fill_rect(56, 26, 128, 64, pal->tube_dark);
@@ -953,10 +896,6 @@ static void draw_loading_bar_init(int reversing, const struct LoadBarPalette *pa
     fill_rect(LOAD_BAR_X - 3, LOAD_BAR_Y + 2, 3, LOAD_BAR_H - 4, pal->glass);
     fill_rect(LOAD_BAR_X + LOAD_BAR_W, LOAD_BAR_Y + 2, 3, LOAD_BAR_H - 4, pal->glass);
 }
-/* Paint one horizontal segment of the load tube. kind: 0 empty, 1 fill,
-   2 tip. Row layout is exactly the old full repaint: tube rows top and
-   bottom, glass line, gas core with glow band, steady plasma tip.
-   The tip no longer alternates white/plasma every two frames. */
 static void paint_load_bar_segment(int x, int w, int kind, const struct LoadBarPalette *pal) {
     int inner_x = LOAD_BAR_X + 2, inner_y = LOAD_BAR_Y + 2;
     int inner_w = LOAD_BAR_W - 4, inner_h = LOAD_BAR_H - 4;
@@ -980,11 +919,6 @@ static void paint_load_bar_segment(int x, int w, int kind, const struct LoadBarP
     }
     fill_rect(x, inner_y + inner_h - 1, w, 1, pal->tube_dark);
 }
-/* Flicker-free load/unload bar: repaint only the columns that changed
-   (the moving edge plus the old and new tip), never the whole tube.
-   *prev_fill_w is -1 on the first step after init, which paints the
-   whole tube once. Frames where the fill width does not change paint
-   nothing at all, so the bar cannot flash. */
 static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int total_frames, int reversing, const struct LoadBarPalette *pal, int *prev_fill_w) {
     int max_f = (total_frames < 1) ? 1 : total_frames;
     int clamped = (frame_idx < 0) ? 0 : ((frame_idx > max_f) ? max_f : frame_idx);
@@ -992,7 +926,7 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
     int fill_w = (int)udiv_u32((uint32_t)(clamped * inner_w), (uint32_t)max_f);
     int prev_w = *prev_fill_w;
     (void)phase;
-    if (prev_w == fill_w) return; /* nothing changed: do not repaint */
+    if (prev_w == fill_w) return;
     int fill_left = reversing ? (inner_x + inner_w - fill_w) : inner_x;
     int fill_right = fill_left + fill_w;
     int tip_w = (fill_w < 6) ? fill_w : 6;
@@ -1003,8 +937,6 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
         dirty_x0 = inner_x; dirty_x1 = inner_x + inner_w;
     } else {
         int prev_left = reversing ? (inner_x + inner_w - prev_w) : inner_x;
-        /* Only the edge area can differ; the unchanged fill/empty on
-           the far side of the old and new edges is already correct. */
         if (!reversing) {
             int edge = (prev_w < fill_w) ? prev_w : fill_w;
             dirty_x0 = inner_x + edge - 6;
@@ -1017,7 +949,6 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
             if (dirty_x1 > inner_x + inner_w) dirty_x1 = inner_x + inner_w;
         }
     }
-    /* Paint the dirty range as empty / fill / tip segments, in x order. */
     {
         int seg_x[3], seg_r[3], seg_kind[3];
         if (!reversing) {
@@ -1039,9 +970,6 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
     *prev_fill_w = fill_w;
 }
 
-/* Paint the tube at the start of VBlank, then step stars once.
-   vsync() steps stars first. That step runs past VBlank, so the tube
-   rewrite used to land while the LCD was scanning the bar and it flickered. */
 static void wait_vblank_only(void) {
     while (REG_VCOUNT >= 160) {}
     while (REG_VCOUNT < 160) {}
@@ -1076,7 +1004,7 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
 
 static void draw_d20_static_shell(enum DuelPhase next_phase) {
     uint16_t bg_black = RGB15(0,0,1), box_black = RGB15(0,0,0), neon_cyan = RGB15(4,30,31), neon_mag = RGB15(31,8,28), neon_gold = RGB15(31,26,6);
-    bgs_set3(bg_black, box_black, RGB15(2,2,3)); /* outer bg + big box and dice cards + loser card */
+    bgs_set3(bg_black, box_black, RGB15(2,2,3));
     clear_vram_fast(bg_black);
     int bx = 18, by = 18, bw = SCREEN_W - 36, bh = SCREEN_H - 36;
     fill_rect(bx, by, bw, bh, box_black);
@@ -1169,20 +1097,16 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
     bgm_silence_all();
 }
 
-/* ---- Starfield load screen (dice screen -> duel start) ----
-   No fade in or out: the dice UI cuts straight to the same stars that were
-   behind it, and the duel board then cuts in over those same stars. */
 static void play_prismatic_portal_load(uint32_t *seed) {
     const int total_frames = 75;      /* 75 frames = 1.25 seconds */
     int saved_ss = title_screensaver_mode;
 
-    bgs_off(); /* title starfield takes over the same stars; stop the background
-                  tick so they do not advance twice at the handoff */
+    bgs_off();
     title_screensaver_mode = 1;
     title_star_prev_valid = 0;
     for (int frame = 0; frame < total_frames; frame++) {
         vsync();
-        if (!star_clock_due()) continue; /* hold at press-start speed */
+        if (!star_clock_due()) continue;
         star_clock_mark_step();
         step_and_draw_starfield_3d_title(seed);
     }
@@ -1192,32 +1116,24 @@ static void play_prismatic_portal_load(uint32_t *seed) {
 }
 
 static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
-    /* GBA runs at approximately 60 frames per second:
-       120 frames = 2 seconds, 60 frames = 1 second. */
     const int menu_fade_frames = 120;
     const int dice_fade_frames = 60;
 
     bgm_silence_all();
     title_star_prev_valid = 0;
 
-    /* BLDCNT effect 3 darkens selected pixels. Target bitmap BG2 and
-       the backdrop so the whole Mode 3 screen is covered. */
-    REG_BLDCNT = 0x00E4u; /* BG2 + backdrop brightness decrease */
+    REG_BLDCNT = 0x00E4u;
     for (int frame = 0; frame < menu_fade_frames; frame++) {
         int darkness = (frame * 16) / (menu_fade_frames - 1);
         vsync();
         REG_BLDY = (uint16_t)darkness;
     }
 
-    /* Replace the menu while the screen is fully black, then fade in the
-       stationary dice windows over 1 second. The roll starts only afterward. */
     REG_BLDY = 16u;
     draw_d20_static_shell(next_phase);
     draw_d20_dynamic_only(plr_final, ai_final, 83, 0, 0, 1, next_phase);
 
-    /* Keep brightness-decrease enabled and reduce BLDY from 16 to 0;
-       this reveals the dice windows from black without a white flash. */
-    REG_BLDCNT = 0x00E4u; /* BG2 + backdrop brightness decrease: fade in from black */
+    REG_BLDCNT = 0x00E4u;
     for (int frame = 0; frame < dice_fade_frames; frame++) {
         int brightness = 16 - ((frame * 16) / (dice_fade_frames - 1));
         vsync();
@@ -1227,16 +1143,14 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
     REG_BLDCNT = 0x0000u;
     REG_BLDY   = 0x0000u;
 
-    /* The shell is already on screen: skip redrawing it so nothing flicks black. */
     d20_skip_shell_redraw = 1;
-    /* Begin the existing dice drop and roll after the windows are visible. */
     animate_d20_drop_and_roll(plr_final, ai_final, next_phase, seed);
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
     uint16_t bg_dim = RGB15(0,0,2), box_bg = RGB15(2,3,7), gold_col = RGB15(31,26,6);
     uint16_t win_col = RGB15(8,31,18), lose_col = RGB15(31,8,16), txt_col = RGB15(30,31,31);
-    bgs_set2(bg_dim, box_bg); /* screen bg + box interior */
+    bgs_set2(bg_dim, box_bg);
     clear_vram_fast(bg_dim);
     int bx = 26, by = 30, bw = SCREEN_W - 52, bh = SCREEN_H - 60;
     fill_rect(bx, by, bw, bh, box_bg);
@@ -1456,19 +1370,38 @@ static void draw_hand_card_at(int x, int y, int selected, const struct Card *car
 static void draw_hand_card(int index, int hand_count, int lift_px, int selected, const struct Card *card, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) { draw_hand_card_at(hand_card_x(index, hand_count), HAND_BASE_Y - lift_px, selected, card, card_fill, card_border, glow_outer, glow_inner); }
 static void erase_card_only_bbox(int index, int hand_count, int lift_px, uint16_t bg_color) { fill_rect(hand_card_x(index, hand_count) - 2, HAND_BASE_Y - lift_px - 2, CARD_W + 4, CARD_H + 4, bg_color); }
 static void redraw_hand_row_smooth(int new_count, int hand_sel, int focus_row, int lift[MAX_HAND], int prev_lift[MAX_HAND], const struct Card hand[MAX_HAND], uint16_t bg_color, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
-    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 3, SCREEN_W, CARD_H + ELEVATE_PX + 7, bg_color);
-    for (int i = 0; i < new_count; i++) { draw_hand_card(i, new_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner); prev_lift[i] = lift[i]; }
+    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 2, SCREEN_W, CARD_H + ELEVATE_PX + 5, bg_color);
+    for (int i = 0; i < new_count; i++) {
+        draw_hand_card(i, new_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner);
+        prev_lift[i] = lift[i];
+    }
 }
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
-    int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > MAX_HP) ? MAX_HP : plr_hp), a_hp = (ai_hp < 0) ? 0 : ((ai_hp > MAX_HP) ? MAX_HP : ai_hp);
-    fill_rect(8, 2, 82, 11, bg_color);
-    if (phase == PHASE_PLR_TURN) draw_text_5x7(10, 4, "PLR TURN", 1, RGB15(4,30,31));
-    else if (phase == PHASE_AI_TURN) draw_text_5x7(10, 4, "AI TURN", 1, RGB15(31,10,22));
-    else draw_text_5x7(10, 4, "D20", 1, RGB15(31,26,6));
-    fill_rect(134, 2, 48, 11, bg_color); draw_text_5x7(136, 4, "GY", 1, RGB15(26,12,28)); draw_two_digits(152, 4, ai_gy, 1, RGB15(31,18,30));
-    fill_rect(190, 2, 44, 11, bg_color); draw_text_5x7(192, 4, "HP", 1, RGB15(31,8,18)); draw_two_digits(210, 4, a_hp, 1, RGB15(31,20,22));
-    fill_rect(8, 146, 58, 12, bg_color); draw_text_5x7(10, 148, "GY", 1, RGB15(22,14,30)); draw_two_digits(26, 148, plr_gy, 1, RGB15(26,20,31));
-    fill_rect(190, 146, 44, 12, bg_color); draw_text_5x7(192, 148, "HP", 1, RGB15(8,31,18)); draw_two_digits(210, 148, p_hp, 1, RGB15(18,31,22));
+    int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > MAX_HP) ? MAX_HP : plr_hp);
+    int a_hp = (ai_hp < 0) ? 0 : ((ai_hp > MAX_HP) ? MAX_HP : ai_hp);
+
+    /* Top bar: Turn indicator, AI GY, AI HP */
+    fill_rect(4, 2, 74, 11, bg_color);
+    if (phase == PHASE_PLR_TURN) draw_text_5x7(6, 4, "PLR TURN", 1, RGB15(4,30,31));
+    else if (phase == PHASE_AI_TURN) draw_text_5x7(6, 4, "AI TURN", 1, RGB15(31,10,22));
+    else draw_text_5x7(6, 4, "D20", 1, RGB15(31,26,6));
+
+    fill_rect(134, 2, 44, 11, bg_color);
+    draw_text_5x7(136, 4, "GY", 1, RGB15(26,12,28));
+    draw_two_digits(152, 4, ai_gy, 1, RGB15(31,18,30));
+
+    fill_rect(188, 2, 46, 11, bg_color);
+    draw_text_5x7(190, 4, "HP", 1, RGB15(31,8,18));
+    draw_two_digits(208, 4, a_hp, 1, RGB15(31,20,22));
+
+    /* Bottom bar: PLR GY, PLR HP (pulled safely inside 240x160) */
+    fill_rect(4, 148, 46, 11, bg_color);
+    draw_text_5x7(6, 150, "GY", 1, RGB15(22,14,30));
+    draw_two_digits(22, 150, plr_gy, 1, RGB15(26,20,31));
+
+    fill_rect(188, 148, 46, 11, bg_color);
+    draw_text_5x7(190, 150, "HP", 1, RGB15(8,31,18));
+    draw_two_digits(208, 150, p_hp, 1, RGB15(18,31,22));
 }
 static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_sel, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
                                        int plr_trap_sel, int plr_cre_sel, int opp_cre_sel, int opp_trap_sel, int armed_cre_idx,
@@ -1501,7 +1434,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
                                    uint16_t bg_color, uint16_t creature_col, uint16_t cre_occ_fill,
                                    uint16_t trap_col, uint16_t trap_occ_fill, uint16_t mid_col,
                                    uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
-    bgs_set3(bg_color, RGB15(0,0,0), RGB15(2,3,6)); /* board bg + card body + card art well */
+    bgs_set3(bg_color, RGB15(0,0,0), RGB15(2,3,6));
     clear_vram_fast(bg_color);
     draw_board_inplace_after_ai(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                  plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, phase,
@@ -1590,7 +1523,7 @@ static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, ui
 }
 static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     uint16_t panel_bg = RGB15(1,2,4);
-    bgs_set4(bg_color, panel_bg, RGB15(2,4,8), RGB15(0,0,0)); /* bg + panel + art front + art back */
+    bgs_set4(bg_color, panel_bg, RGB15(2,4,8), RGB15(0,0,0));
     clear_vram_fast(bg_color); draw_inspection_tabs_only(mode, bar_color, glow_outer);
     if (mode == VIEW_FULL_ART) { int art_w = 72, art_h = 96, art_x = (SCREEN_W - art_w) / 2, art_y = 28; draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer); draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner); }
     draw_inspection_card_body(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner);
@@ -1618,9 +1551,37 @@ static const struct Card *resolve_focused_card(int focus_row, int hand_count, co
     return &empty_card;
 }
 
+static void draw_pause_menu_overlay(int pause_sel) {
+    static const char *opts[3] = { "RESUME", "RESTART", "MAIN MENU" };
+    uint16_t box_bg = RGB15(1,2,4);
+    uint16_t rim_outer = RGB15(4,30,31);
+    uint16_t rim_inner = RGB15(31,26,6);
+    int bw = 116, bh = 74;
+    int bx = (SCREEN_W - bw) / 2;
+    int by = (SCREEN_H - bh) / 2;
+
+    fill_rect(bx, by, bw, bh, box_bg);
+    draw_rect_outline(bx, by, bw, bh, rim_outer);
+    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(10,14,22));
+    draw_text_5x7(bx + (bw - 6 * 6) / 2, by + 8, "PAUSED", 1, rim_inner);
+
+    for (int i = 0; i < 3; i++) {
+        int oy = by + 24 + i * 14;
+        int is_sel = (i == pause_sel);
+        uint16_t bg = is_sel ? RGB15(4,16,20) : box_bg;
+        uint16_t fg = is_sel ? RGB15(31,31,24) : RGB15(20,24,28);
+        fill_rect(bx + 10, oy - 2, bw - 20, 11, bg);
+        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, rim_outer);
+
+        const char *lbl = opts[i];
+        int len = 0; while (lbl[len] != '\0') len++;
+        draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
+    }
+}
+
 int main(void) {
     star_clock_init();
-    bgs_init_tables(); /* one-time star tables here, not inside a VBlank */
+    bgs_init_tables();
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(8,31,18);
     uint16_t cre_occ_fill = RGB15(0,0,0), trap_color = RGB15(31,8,28), trap_occ_fill = RGB15(0,0,0), mid_color = RGB15(10,26,31);
@@ -1652,6 +1613,7 @@ reset_duel:
     uint16_t prev_keys = ~REG_KEYINPUT;
     int repeat_timer = 0, load_frame = 0, active_load_frames = LOAD_MIN_FRAMES, load_prev_fill_w = -1;
     int menu_sel = 0, prev_menu_sel = -1;
+    int duel_paused = 0, pause_sel = 0;
     int menu_fill[MENU_BTN_COUNT] = { 0 };
     int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1 };
     int menu_fill_acc[MENU_BTN_COUNT] = { 0 };
@@ -1829,28 +1791,91 @@ reset_duel:
             if (load_frame <= 0) {
                 title_screensaver_mode = 1; duel_phase = PHASE_TITLE; skip_title = 0;
                 title_mask_ready = 0; title_star_prev_valid = 0;
-                bgs_off(); /* screensaver takes over the same stars without a double step */
+                bgs_off();
                 vsync(); draw_title_frame(&rng_seed);
                 bgm_step_scene(PHASE_TITLE);
             }
             prev_keys = keys; continue;
         }
-        if (pressed & KEY_START) { skip_title = 1; goto reset_duel; }
+        if (duel_paused) {
+            bgm_silence_all();
+            if (pressed & KEY_UP) {
+                pause_sel = (pause_sel - 1 < 0) ? 2 : pause_sel - 1;
+                vsync();
+                draw_pause_menu_overlay(pause_sel);
+            } else if (pressed & KEY_DOWN) {
+                pause_sel = (pause_sel + 1 > 2) ? 0 : pause_sel + 1;
+                vsync();
+                draw_pause_menu_overlay(pause_sel);
+            } else if (pressed & (KEY_B | KEY_START)) {
+                duel_paused = 0;
+                vsync();
+                draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand,
+                                       plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                       plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
+                                       bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color,
+                                       card_fill, card_border, glow_outer, glow_inner);
+            } else if (pressed & KEY_A) {
+                duel_paused = 0;
+                if (pause_sel == 0) { /* RESUME */
+                    vsync();
+                    draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand,
+                                           plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                           plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
+                                           bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color,
+                                           card_fill, card_border, glow_outer, glow_inner);
+                } else if (pause_sel == 1) { /* RESTART */
+                    skip_title = 1;
+                    goto reset_duel;
+                } else { /* MAIN MENU */
+                    duel_phase = PHASE_MAIN_MENU;
+                    menu_sel = 0; prev_menu_sel = -1;
+                    for (int i = 0; i < MENU_BTN_COUNT; i++) {
+                        menu_fill[i] = 0; prev_menu_fill_w[i] = -1; menu_fill_acc[i] = 0;
+                        menu_drain_acc[i] = 0; menu_draining[i] = 0; menu_spark[i] = 0;
+                    }
+                    vsync();
+                    draw_main_menu_shell();
+                    for (int i = 0; i < MENU_BTN_COUNT; i++) {
+                        draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
+                        prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
+                    }
+                    prev_menu_sel = menu_sel;
+                    bgs_draw_current();
+                }
+            } else {
+                vsync();
+            }
+            prev_keys = keys;
+            continue;
+        }
+        if (pressed & KEY_START) {
+            if (duel_phase == PHASE_GAME_OVER) {
+                skip_title = 1;
+                goto reset_duel;
+            }
+            if (duel_phase == PHASE_PLR_TURN || duel_phase == PHASE_AI_TURN) {
+                duel_paused = 1;
+                pause_sel = 0;
+                vsync();
+                draw_pause_menu_overlay(pause_sel);
+                prev_keys = keys;
+                continue;
+            }
+        }
         if (duel_phase == PHASE_GAME_OVER) { bgm_silence_all(); vsync(); prev_keys = keys; continue; }
 
         if (duel_phase == PHASE_D20_ROLL) {
             bgm_silence_all();
             if (pressed & KEY_B) {
-                /* Fade the dice screen to black, redraw the menu underneath,
-                   then fade the menu back in. */
-                REG_BLDCNT = 0x00E4u; /* BG2 + backdrop brightness decrease */
+                REG_BLDCNT = 0x00E4u;
                 for (int frame = 0; frame < 60; frame++) {
                     int darkness = (frame * 16) / 59;
                     vsync();
                     REG_BLDY = (uint16_t)darkness;
                 }
 
-                REG_BLDY = 16u; /* stay fully black while the menu is redrawn */
+                REG_BLDY = 16u;
                 duel_phase = PHASE_MAIN_MENU;
                 menu_sel = 0; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) {
@@ -1867,8 +1892,7 @@ reset_duel:
                 prev_menu_sel = menu_sel;
                 bgs_draw_current();
 
-                /* Reducing brightness decrease reveals the menu smoothly from black. */
-                REG_BLDCNT = 0x00E4u; /* BG2 + backdrop brightness decrease: fade in from black */
+                REG_BLDCNT = 0x00E4u;
                 for (int frame = 0; frame < 60; frame++) {
                     int brightness = 16 - ((frame * 16) / 59);
                     vsync();
@@ -1895,14 +1919,13 @@ reset_duel:
                 draw_full_board_screen(focus_row, 0, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                        plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                        bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
-                /* No fade after the dice: the board is already over the same stars. */
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
                 animate_deal_opening_hand(hand_count, hand_sel, focus_row, lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
                 for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
                 prev_view_mode = VIEW_BOARD; prev_focus_row = focus_row; prev_hand_sel = hand_sel; prev_plr_trap_sel = plr_trap_sel;
                 prev_plr_cre_sel = plr_cre_sel; prev_opp_cre_sel = opp_cre_sel; prev_opp_trap_sel = opp_trap_sel;
             } else {
-                vsync(); /* idle on the dice screen: stars keep moving behind it */
+                vsync();
             }
             prev_keys = keys; continue;
         }
