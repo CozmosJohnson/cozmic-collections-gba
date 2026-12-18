@@ -80,7 +80,6 @@ const uint8_t gba_header[0xC0] = {
 #define DECK_SIZE            30
 #define MAX_COPIES_PER_CARD  2
 #define POOL_SIZE            18
-#define AI_DECK_MAX          6
 #define ZONE_COUNT           5
 #define TRAP_COUNT           3
 #define CARD_W               26
@@ -88,6 +87,11 @@ const uint8_t gba_header[0xC0] = {
 #define HAND_BASE_Y          124
 #define ELEVATE_PX           5
 #define LOAD_FRAMES          66 /* ~1.1s at ~59.7 Hz VBlank */
+
+#define LOAD_BAR_X           30
+#define LOAD_BAR_Y           112
+#define LOAD_BAR_W           (SCREEN_W - 60)
+#define LOAD_BAR_H           10
 
 #define C_START_X      22
 #define C_W            36
@@ -333,7 +337,6 @@ static int roll_d20_1_to_20(uint32_t seed) {
 static void draw_title_prompt(int blink_on) {
     uint16_t bg_col   = rgb15(3, 4, 10);
     uint16_t gold_col = rgb15(31, 24, 6);
-    /* 11 chars * 12px = 132px wide, 7 * 2 = 14px tall */
     fill_rect(54, 108, 132, 14, bg_col);
     if (blink_on) {
         draw_text_5x7(54, 108, "PRESS START", 2, gold_col);
@@ -360,34 +363,57 @@ static void draw_title_screen_base(int initial_blink_on) {
 }
 
 static void draw_loading_bar_init(void) {
-    uint16_t bg_col   = rgb15(3, 4, 10);
-    uint16_t box_bg   = rgb15(6, 9, 17);
-    uint16_t gold_col = rgb15(31, 24, 6);
+    uint16_t bg_col     = rgb15(3, 4, 10);
+    uint16_t box_bg     = rgb15(6, 8, 16);
+    uint16_t purple_rim = rgb15(22, 10, 31);
+    uint16_t cyan_col   = rgb15(8, 26, 31);
 
     clear_vram_fast(bg_col);
-    draw_text_5x7(72, 54, "LOADING", 2, gold_col);
 
-    int bx = 30;
-    int by = 82;
-    int bw = SCREEN_W - 60;
-    int bh = 18;
-    fill_rect(bx, by, bw, bh, box_bg);
-    draw_rect_outline(bx, by, bw, bh, gold_col);
+    /* Subtle art frame above the slim bar */
+    draw_rect_outline(74, 24, 92, 74, rgb15(12, 16, 28));
+    fill_rect(76, 26, 88, 70, rgb15(5, 7, 15));
+    draw_text_5x7(82, 54, "LOADING", 2, purple_rim);
+
+    fill_rect(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, box_bg);
+    draw_rect_outline(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, purple_rim);
+    draw_rect_outline(LOAD_BAR_X - 1, LOAD_BAR_Y + 1, LOAD_BAR_W + 2, LOAD_BAR_H - 2, cyan_col);
 }
 
 static void draw_loading_bar_step(int frame_idx, int *prev_fill_w) {
-    uint16_t bar_col = rgb15(12, 30, 20);
-    int bx = 30;
-    int by = 82;
-    int bw = SCREEN_W - 60;
-    int bh = 18;
+    uint16_t purple_fill = rgb15(20, 7, 30);
+    uint16_t purple_hi   = rgb15(27, 14, 31);
+    uint16_t blue_swirl  = rgb15(6, 16, 31);
+    uint16_t cyan_swirl  = rgb15(10, 29, 31);
+    uint16_t box_bg      = rgb15(6, 8, 16);
+
     int clamped = (frame_idx < 0) ? 0 : ((frame_idx > LOAD_FRAMES) ? LOAD_FRAMES : frame_idx);
-    int inner_max = bw - 4;
-    int fill_w = (clamped * inner_max) / LOAD_FRAMES;
-    if (fill_w > *prev_fill_w) {
-        fill_rect(bx + 2 + *prev_fill_w, by + 2, fill_w - *prev_fill_w, bh - 4, bar_col);
-        *prev_fill_w = fill_w;
+    int inner_x = LOAD_BAR_X + 2;
+    int inner_y = LOAD_BAR_Y + 2;
+    int inner_w = LOAD_BAR_W - 4;
+    int inner_h = LOAD_BAR_H - 4;
+    int fill_w = (clamped * inner_w) / LOAD_FRAMES;
+
+    fill_rect(inner_x, inner_y, inner_w, inner_h, box_bg);
+    if (fill_w > 0) {
+        fill_rect(inner_x, inner_y, fill_w, inner_h, purple_fill);
+        fill_rect(inner_x, inner_y, fill_w, 2, purple_hi);
+
+        /* Cyan/blue swirl ribbon following behind the purple front */
+        int swirl_len = 22;
+        int swirl_center = fill_w - 6 - ((frame_idx * 3) % 14);
+        int swirl_start = swirl_center - swirl_len;
+        if (swirl_start < 0) swirl_start = 0;
+        if (swirl_center > 0) {
+            for (int px = swirl_start; px < fill_w; px++) {
+                int phase = (px + frame_idx * 2) & 7;
+                int py = inner_y + ((phase < 4) ? 0 : (inner_h - 2));
+                uint16_t col = (phase & 1) ? cyan_swirl : blue_swirl;
+                fill_rect(inner_x + px, py, 2, 2, col);
+            }
+        }
     }
+    *prev_fill_w = fill_w;
 }
 
 static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phase) {
@@ -650,7 +676,6 @@ static int pick_aligned_trap(const struct Card slots[TRAP_COUNT], int target_x, 
     return best_idx;
 }
 
-/* Prefer center (2), then outward (1, 3, 0, 4) for smooth board placement */
 static int pick_center_outward_creature_slot(const struct Card slots[ZONE_COUNT]) {
     static const int order[ZONE_COUNT] = { 2, 1, 3, 0, 4 };
     for (int i = 0; i < ZONE_COUNT; i++) {
@@ -737,7 +762,6 @@ static uint16_t card_fill_color(uint8_t kind, uint16_t creature_fill) {
     return creature_fill;
 }
 
-/* Bible baseline: 30-card deck, max 2 copies per card_id (name), opening hand 5, hand cap 7. */
 static void build_deck_from_pool(
     const struct Card pool[POOL_SIZE],
     struct Card deck[DECK_SIZE],
@@ -821,7 +845,6 @@ static int draw_one_from_deck(
 ) {
     if (*deck_pos >= DECK_SIZE) return 0;
     if (*hand_count >= MAX_HAND) {
-        /* Hand is full: burn drawn card to graveyard */
         (*deck_pos)++;
         (*gy_count)++;
         return 0;
@@ -1199,7 +1222,7 @@ static void draw_full_board_screen(
     );
 }
 
-/* Deal opening hand cards sliding left-to-right with per-card bbox erase (no full-row flicker) */
+/* Deal opening hand left-to-right with per-card bbox erase + slight shimmer on final cards */
 static void animate_deal_opening_hand(
     int hand_count,
     int hand_sel,
@@ -1212,12 +1235,14 @@ static void animate_deal_opening_hand(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
+    uint16_t shimmer_cyan = rgb15(10, 29, 31);
     for (int i = 0; i < hand_count; i++) {
         int target_x = hand_card_x(i, hand_count);
         int target_y = HAND_BASE_Y - ((focus_row == FOCUS_HAND && i == hand_sel) ? lift[i] : 0);
         int start_x = -CARD_W - 4;
         int prev_x = start_x;
         int steps = 10;
+        int is_late_card = (i >= hand_count - 2);
 
         for (int s = 1; s <= steps; s++) {
             int cur_x = start_x + ((target_x - start_x) * s) / steps;
@@ -1236,6 +1261,10 @@ static void animate_deal_opening_hand(
                 (s == steps && focus_row == FOCUS_HAND && i == hand_sel),
                 &hand[i], card_fill, card_border, glow_outer, glow_inner
             );
+            if (is_late_card && s >= steps - 3) {
+                uint16_t sc = (s & 1) ? shimmer_cyan : glow_inner;
+                draw_rect_outline(cur_x - 1, target_y - 1, CARD_W + 2, CARD_H + 2, sc);
+            }
             prev_x = cur_x;
         }
     }
@@ -1773,7 +1802,6 @@ reset_duel:
             continue;
         }
 
-        /* End turn: SELECT or L+R chord while on board */
         if (view_mode == VIEW_BOARD &&
             ((pressed & KEY_SELECT) || ((keys & KEY_L) && (keys & KEY_R) && (pressed & (KEY_L | KEY_R))))) {
             armed_cre_idx = -1;
