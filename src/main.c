@@ -365,6 +365,7 @@ static uint8_t title_fg_mask[(SCREEN_W * SCREEN_H) / 8];
 static int title_mask_ready = 0;
 static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
+static int d20_skip_shell_redraw = 0; /* set when the dice shell is already on screen */
 
 static void title_mask_set(int x, int y) {
     if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
@@ -754,14 +755,14 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
 }
 
 static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col, uint16_t center_bg) {
-    const int r = 9, r_inner = 4;
-    const int vx[6] = { cx, cx + 7, cx + 7, cx, cx - 7, cx - 7 };
-    const int vy[6] = { cy - r, cy - 4, cy + 4, cy + r, cy + 4, cy - 4 };
+    const int r = 11, r_inner = 5;
+    const int vx[6] = { cx, cx + 9, cx + 9, cx, cx - 9, cx - 9 };
+    const int vy[6] = { cy - r, cy - 5, cy + 5, cy + r, cy + 5, cy - 5 };
     for (int dy = -r; dy <= r; dy++) {
         int py = cy + dy;
         if (py < 0 || py >= SCREEN_H) continue;
-        int ady = (dy < 0) ? -dy : dy, span = (ady <= 4) ? 7 : (7 - ((ady - 4) * 7) / 5);
-        fill_rect(cx - span, py, span * 2 + 1, 1, (dy < -2) ? face_col : dim_rgb15(face_col, 1));
+        int ady = (dy < 0) ? -dy : dy, span = (ady <= 5) ? 9 : (9 - ((ady - 5) * 9) / 6);
+        fill_rect(cx - span, py, span * 2 + 1, 1, (dy < -3) ? face_col : dim_rgb15(face_col, 1));
     }
     for (int i = 0; i < 6; i++) { int ni = (i + 1 == 6) ? 0 : (i + 1); draw_line_15(vx[i], vy[i], vx[ni], vy[ni], rim_col); }
     int rot = (spin_phase / 2) % 6;
@@ -770,7 +771,7 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
     draw_line_15(cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, rim_col);
-    fill_rect(cx - 7, cy - 4, 15, 9, center_bg);
+    fill_rect(cx - 9, cy - 5, 19, 11, center_bg);
     draw_two_digits(cx - 6, cy - 3, val, 1, num_col);
 }
 
@@ -833,10 +834,7 @@ static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, i
         fill_rect(right_x + 2, card_y + 22, col_w - 4, card_h - 24, r_box);
     }
 
-    fill_rect(left_x + col_w - 30, card_y + 4, 26, 16, l_box);
-    draw_two_digits(left_x + col_w - 28, card_y + 5, plr_roll, 2, l_num);
-    fill_rect(right_x + col_w - 30, card_y + 4, 26, 16, r_box);
-    draw_two_digits(right_x + col_w - 28, card_y + 5, ai_roll, 2, r_num);
+    (void)l_num; (void)r_num;
 
     draw_d20_die(left_x + col_w / 2, cy, spin, l_die_rim, l_die_face, plr_roll, l_die_val, l_box);
     draw_d20_die(right_x + col_w / 2, cy, spin + 3, r_die_rim, r_die_face, ai_roll, r_die_val, r_box);
@@ -853,7 +851,9 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
     int frames = 36, die_cy = 83;
     title_star_prev_valid = 0;
     bgm_silence_all();
-    vsync(); draw_d20_static_shell(next_phase);
+    vsync();
+    if (!d20_skip_shell_redraw) draw_d20_static_shell(next_phase);
+    d20_skip_shell_redraw = 0;
 
     for (int f = 0; f <= frames; f++) {
         int p_show = plr_final, a_show = ai_final;
@@ -867,36 +867,14 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
     bgm_silence_all();
 }
 
-/* ---- Prismatic portal load screen (dice screen -> duel start) ---- */
-#define PORTAL_RING_COUNT 6
-#define PORTAL_CX (SCREEN_W / 2)
-#define PORTAL_CY (SCREEN_H / 2)
-
-static void portal_plot(int x, int y, uint16_t col) {
-    if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) VRAM[y * SCREEN_W + x] = col;
-}
-static void portal_ring(int r, uint16_t col) {
-    if (r < 1) return;
-    int x = r, y = 0, d = 1 - r;
-    while (x >= y) {
-        portal_plot(PORTAL_CX + x, PORTAL_CY + y, col); portal_plot(PORTAL_CX - x, PORTAL_CY + y, col);
-        portal_plot(PORTAL_CX + x, PORTAL_CY - y, col); portal_plot(PORTAL_CX - x, PORTAL_CY - y, col);
-        portal_plot(PORTAL_CX + y, PORTAL_CY + x, col); portal_plot(PORTAL_CX - y, PORTAL_CY + x, col);
-        portal_plot(PORTAL_CX + y, PORTAL_CY - x, col); portal_plot(PORTAL_CX - y, PORTAL_CY - x, col);
-        y++;
-        if (d < 0) d += 2 * y + 1; else { x--; d += 2 * (y - x) + 1; }
-    }
-}
+/* ---- Starfield load screen (dice screen -> duel start) ---- */
 static void play_prismatic_portal_load(uint32_t *seed) {
     const int fade_out_frames = 10;   /* dice screen -> black, super fast */
-    const int fade_in_frames  = 10;   /* portal appears */
-    const int exit_fade_frames = 10;  /* portal -> black before the duel board */
-    const int total_frames = 180;     /* 180 frames = about 3 seconds */
-    int prev_r[PORTAL_RING_COUNT];
+    const int fade_in_frames  = 10;   /* stars appear */
+    const int exit_fade_frames = 10;  /* stars -> black */
+    const int total_frames = 90;      /* 90 frames = about 1.5 seconds */
     int saved_ss = title_screensaver_mode;
-    for (int k = 0; k < PORTAL_RING_COUNT; k++) prev_r[k] = -1;
 
-    /* 1. Fade the dice screen to black very quickly. */
     REG_BLDCNT = 0x00E4u;
     for (int f = 0; f < fade_out_frames; f++) {
         vsync();
@@ -904,13 +882,11 @@ static void play_prismatic_portal_load(uint32_t *seed) {
     }
     REG_BLDY = 16u;
 
-    /* 2. While black, start the screen saver stars (same prismatic stars). */
     title_screensaver_mode = 1;
     title_star_prev_valid = 0;
     vsync();
     step_and_draw_starfield_3d_title(seed);
 
-    /* 3. Portal loop: rings flow outward, stars fly past, fade in then out. */
     for (int frame = 0; frame < total_frames; frame++) {
         int bright;
         if (frame < fade_in_frames) bright = 16 - ((frame + 1) * 16) / fade_in_frames;
@@ -918,27 +894,12 @@ static void play_prismatic_portal_load(uint32_t *seed) {
         else bright = 0;
         vsync();
         REG_BLDY = (uint16_t)bright;
-
-        for (int k = 0; k < PORTAL_RING_COUNT; k++) if (prev_r[k] >= 0) portal_ring(prev_r[k], RGB15(0, 0, 0));
         step_and_draw_starfield_3d_title(seed);
-        for (int k = 0; k < PORTAL_RING_COUNT; k++) {
-            int pos = frame * 2 + k * 21;
-            int t = pos & 127;
-            int gen = pos >> 7;
-            int r = 3 + ((t * t * 142) >> 14);
-            int tier = (t < 40) ? 0 : ((t < 85) ? 1 : 2);
-            portal_ring(r, prismatic_star_color((uint32_t)(k * 3 + gen * 5), tier));
-            prev_r[k] = r;
-        }
-        /* glowing core */
-        uint16_t core = prismatic_star_color((uint32_t)(frame >> 2), 2);
-        for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++) if (dx * dx + dy * dy <= 9) portal_plot(PORTAL_CX + dx, PORTAL_CY + dy, core);
     }
 
-    /* 4. Screen is black: wipe VRAM, then turn the fade off so the duel board draws clean. */
+    /* Leave the screen black with the fade still on; the duel board fades in from here. */
     clear_vram_fast(RGB15(0, 0, 0));
-    REG_BLDCNT = 0x0000u;
-    REG_BLDY = 0x0000u;
+    REG_BLDY = 16u;
     title_screensaver_mode = saved_ss;
     title_star_prev_valid = 0;
 }
@@ -979,6 +940,8 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
     REG_BLDCNT = 0x0000u;
     REG_BLDY   = 0x0000u;
 
+    /* The shell is already on screen: skip redrawing it so nothing flicks black. */
+    d20_skip_shell_redraw = 1;
     /* Begin the existing dice drop and roll after the windows are visible. */
     animate_d20_drop_and_roll(plr_final, ai_final, next_phase, seed);
 }
@@ -1617,7 +1580,7 @@ reset_duel:
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
                     ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy);
-                    if (plr_hp <= 0 || ai_hp <= 0) { duel_phase = PHASE_GAME_OVER; bgm_silence_all(); vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); prev_keys = keys; continue; }
+                    if (plr_hp <= 0 || ai_hp <= 0) { REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u; duel_phase = PHASE_GAME_OVER; bgm_silence_all(); vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); prev_keys = keys; continue; }
                     duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
                     if (!plr_first_turn_skip_draw) draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
                 }
@@ -1627,6 +1590,9 @@ reset_duel:
                 draw_full_board_screen(focus_row, 0, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                        plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                        bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
+                /* Fade the duel scene in from black now that the starfield is done. */
+                for (int ff = 0; ff < 30; ff++) { vsync(); REG_BLDY = (uint16_t)(16 - ((ff + 1) * 16) / 30); }
+                REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
                 animate_deal_opening_hand(hand_count, hand_sel, focus_row, lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
                 for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
                 prev_view_mode = VIEW_BOARD; prev_focus_row = focus_row; prev_hand_sel = hand_sel; prev_plr_trap_sel = plr_trap_sel;
