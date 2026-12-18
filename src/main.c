@@ -69,6 +69,7 @@ const uint8_t gba_header[0xC0] = {
 #define KEY_L       (1 << 9)
 
 #define VRAM        ((volatile uint16_t *)0x06000000)
+#define VRAM32      ((volatile uint32_t *)0x06000000)
 #define SCREEN_W    240
 #define SCREEN_H    160
 
@@ -132,6 +133,14 @@ static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
 static void vsync(void) {
     while (REG_VCOUNT >= 160) {}
     while (REG_VCOUNT < 160) {}
+}
+
+static void clear_vram_fast(uint16_t color) {
+    uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
+    int total32 = (SCREEN_W * SCREEN_H) / 2;
+    for (int i = 0; i < total32; i++) {
+        VRAM32[i] = pair;
+    }
 }
 
 static void fill_rect(int x, int y, int w, int h, uint16_t color) {
@@ -236,7 +245,6 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
     }
 }
 
-/* Formats any non-negative integer 0..99 into 2 digits without division/modulo */
 static void draw_two_digits(int x, int y, int val, int scale, uint16_t color) {
     int v = (val < 0) ? 0 : ((val > 99) ? 99 : val);
     int tens = 0;
@@ -267,9 +275,7 @@ static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phas
     uint16_t ai_col   = rgb15(31, 11, 12);
     uint16_t txt_col  = rgb15(28, 30, 31);
 
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        VRAM[i] = bg_dim;
-    }
+    clear_vram_fast(bg_dim);
 
     int bx = 26;
     int by = 26;
@@ -483,7 +489,6 @@ static void erase_card_only_bbox(int index, int hand_count, int lift_px, uint16_
     fill_rect(x - 2, y - 2, CARD_W + 4, CARD_H + 4, bg_color);
 }
 
-/* Compact corner numeric health counters (AI top-right, PLR bottom-right) */
 static void draw_hp_hud(int plr_hp, int ai_hp, enum DuelPhase phase, uint16_t bg_color) {
     int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > MAX_HP) ? MAX_HP : plr_hp);
     int a_hp = (ai_hp < 0) ? 0 : ((ai_hp > MAX_HP) ? MAX_HP : ai_hp);
@@ -533,9 +538,7 @@ static void draw_full_board_screen(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        VRAM[i] = bg_color;
-    }
+    clear_vram_fast(bg_color);
 
     draw_hp_hud(plr_hp, ai_hp, phase, bg_color);
     fill_rect(14, 68, SCREEN_W - 28, 2, mid_col);
@@ -688,12 +691,6 @@ static void draw_inspection_card_body(
     }
 }
 
-static void draw_pinch_step(int center_x, int y, int w, int h, uint16_t edge_col) {
-    int x = center_x - w / 2;
-    fill_rect(x, y, w, h, rgb15(10, 14, 24));
-    draw_rect_outline(x, y, w, h, edge_col);
-}
-
 static void draw_inspection_overlay_full(
     enum ViewMode mode,
     enum ArtSide art_side,
@@ -708,9 +705,7 @@ static void draw_inspection_overlay_full(
     uint16_t panel_bg = rgb15(5, 7, 14);
     uint16_t accent_b = rgb15(10, 24, 28);
 
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
-        VRAM[i] = bg_color;
-    }
+    clear_vram_fast(bg_color);
 
     fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg);
     draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
@@ -808,10 +803,7 @@ reset_duel:
     enum ViewMode prev_view_mode = VIEW_BOARD;
 
     enum ArtSide art_side = ART_FRONT;
-    enum ArtSide prev_art_side = ART_FRONT;
-
     enum DetailSide detail_side = DETAIL_STATS;
-    enum DetailSide prev_detail_side = DETAIL_STATS;
 
     int focus_row = FOCUS_HAND;
     int prev_focus_row = FOCUS_HAND;
@@ -853,6 +845,7 @@ reset_duel:
         uint16_t pressed = keys & ~prev_keys;
         int need_full_overlay = 0;
         int need_slot_only = 0;
+        int need_body_flip = 0;
         int need_hud_refresh = 0;
 
         if (pressed & KEY_START) {
@@ -888,13 +881,7 @@ reset_duel:
         if (pressed & KEY_R) {
             if (view_mode == VIEW_FULL_ART) {
                 art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
-                vsync();
-                draw_pinch_step(SCREEN_W / 2, 28, 36, 96, glow_outer);
-                vsync();
-                draw_inspection_card_body(
-                    VIEW_FULL_ART, art_side, detail_side, focus_row, hand_sel,
-                    bar_color, glow_outer, glow_inner
-                );
+                need_body_flip = 1;
             } else {
                 view_mode = VIEW_FULL_ART;
                 art_side = ART_FRONT;
@@ -903,13 +890,7 @@ reset_duel:
         } else if (pressed & KEY_L) {
             if (view_mode == VIEW_DETAILS) {
                 detail_side = (detail_side == DETAIL_STATS) ? DETAIL_DESC : DETAIL_STATS;
-                vsync();
-                draw_pinch_step(SCREEN_W / 2, 26, (SCREEN_W - 32) / 2, 104, glow_inner);
-                vsync();
-                draw_inspection_card_body(
-                    VIEW_DETAILS, art_side, detail_side, focus_row, hand_sel,
-                    bar_color, glow_outer, glow_inner
-                );
+                need_body_flip = 1;
             } else {
                 view_mode = VIEW_DETAILS;
                 detail_side = DETAIL_STATS;
@@ -1190,6 +1171,11 @@ reset_duel:
                     view_mode, art_side, detail_side, focus_row, active_slot,
                     bg_color, bar_color, glow_outer, glow_inner
                 );
+            } else if (need_body_flip) {
+                draw_inspection_card_body(
+                    view_mode, art_side, detail_side, focus_row, active_slot,
+                    bar_color, glow_outer, glow_inner
+                );
             } else if (need_slot_only) {
                 update_inspection_slot_only(
                     view_mode, art_side, detail_side, focus_row, active_slot,
@@ -1286,8 +1272,6 @@ reset_duel:
         }
 
         prev_view_mode = view_mode;
-        prev_art_side = art_side;
-        prev_detail_side = detail_side;
         prev_focus_row = focus_row;
         prev_hand_sel = hand_sel;
         prev_plr_trap_sel = plr_trap_sel;
