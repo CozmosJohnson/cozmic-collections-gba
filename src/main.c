@@ -570,11 +570,11 @@ static void draw_title_arch_banner(void) {
     static const char title[] = "COZMIC COLLECTIONS!";
     const int len = 19;
     const int scale = 2;
-    const int advance = 12;
     const int glyph_w = 5 * scale;
+    const int advance = 11;
     const int total_w = (len - 1) * advance + glyph_w;
-    const int start_x = (SCREEN_W - total_w) / 2 + glyph_w / 2;
-    const int base_y = 64;
+    const int start_x = (SCREEN_W - total_w) / 2;
+    const int base_y = 66;
     const int arch_lift = 14;
 
     static const uint16_t rims[6] = {
@@ -587,7 +587,8 @@ static void draw_title_arch_banner(void) {
     };
 
     for (int i = 0; i < len; i++) {
-        int cx = start_x + i * advance;
+        int left_x = start_x + i * advance;
+        int cx = left_x + glyph_w / 2;
         int t_num = (i * 2) - (len - 1);
         int deg = (t_num * 85) / (len - 1);
         int arch_q15 = cos_q15_deg(deg);
@@ -603,8 +604,7 @@ static void draw_title_arch_banner(void) {
     }
 }
 
-static void draw_title_prompt(int blink_on) {
-    if (!blink_on) return;
+static void draw_title_prompt(void) {
     const char *msg = "PRESS START";
     int msg_w = 11 * 6 * 2 - 2;
     int px = (SCREEN_W - msg_w) / 2;
@@ -613,10 +613,10 @@ static void draw_title_prompt(int blink_on) {
     draw_text_5x7(px, py, msg, 2, RGB15(31, 28, 10));
 }
 
-static void draw_title_frame(int blink_on, uint32_t *seed) {
+static void draw_title_frame(uint32_t *seed) {
     step_and_draw_starfield_3d(seed);
     draw_title_arch_banner();
-    draw_title_prompt(blink_on);
+    draw_title_prompt();
 }
 
 static void draw_loading_bar_init(int reversing, const struct LoadBarPalette *pal) {
@@ -1501,12 +1501,12 @@ reset_duel:
     int opp_trap_sel = 0, mem_opp_trap_sel = 0, prev_opp_trap_sel = 0;
 
     uint16_t prev_keys = ~REG_KEYINPUT;
-    int repeat_timer = 0, title_blink_timer = 0, title_blink_on = 1;
+    int repeat_timer = 0;
     int load_frame = 0, active_load_frames = LOAD_MIN_FRAMES, load_prev_fill_w = 0;
     struct LoadBarPalette load_pal = roll_load_palette(&rng_seed);
 
     vsync();
-    if (duel_phase == PHASE_TITLE) draw_title_frame(title_blink_on, &rng_seed);
+    if (duel_phase == PHASE_TITLE) draw_title_frame(&rng_seed);
     else draw_d20_overlay(plr_d20, ai_d20, first_turn_phase);
 
     while (1) {
@@ -1526,10 +1526,8 @@ reset_duel:
                 draw_loading_bar_init(0, &load_pal);
                 draw_loading_bar_step_ex(0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             } else {
-                title_blink_timer++;
-                if (title_blink_timer >= 40) { title_blink_timer = 0; title_blink_on = !title_blink_on; }
                 vsync();
-                draw_title_frame(title_blink_on, &rng_seed);
+                draw_title_frame(&rng_seed);
             }
             prev_keys = keys;
             continue;
@@ -1551,8 +1549,8 @@ reset_duel:
             vsync();
             draw_loading_bar_step_ex(load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
             if (load_frame <= 0) {
-                duel_phase = PHASE_TITLE; skip_title = 0; title_blink_timer = 0; title_blink_on = 1;
-                vsync(); draw_title_frame(title_blink_on, &rng_seed);
+                duel_phase = PHASE_TITLE; skip_title = 0;
+                vsync(); draw_title_frame(&rng_seed);
             }
             prev_keys = keys; continue;
         }
