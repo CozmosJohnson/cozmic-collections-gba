@@ -393,7 +393,6 @@ static int d20_skip_shell_redraw = 0; /* set when the dice shell is already on s
 #define BGS_Z_MAX  340
 #define BGS_MAX_BG 4
 static int bgs_on = 0;
-static int bgs_clip_load_bar = 0; /* while set, stars stay off the load/unload tube */
 static uint16_t bgs_bg[BGS_MAX_BG];
 static int bgs_bg_count = 0;
 static uint8_t bgs_cnt[TITLE_STAR_COUNT];
@@ -466,7 +465,6 @@ static void bgs_init_tables(void) {
 }
 static void bgs_clear_records(void) {
     for (int i = 0; i < TITLE_STAR_COUNT; i++) { bgs_cnt[i] = 0; bgs_skip[i] = 0; }
-    bgs_clip_load_bar = 0;
 }
 static void bgs_set(uint16_t bg) { bgs_bg[0] = bg; bgs_bg_count = 1; bgs_on = 1; bgs_clear_records(); }
 static void bgs_set2(uint16_t bg, uint16_t panel) { bgs_bg[0] = bg; bgs_bg[1] = panel; bgs_bg_count = 2; bgs_on = 1; bgs_clear_records(); }
@@ -481,9 +479,6 @@ static int bgs_is_bg(uint16_t col) {
     return 0;
 }
 static void bgs_put(int i, int x, int y, uint16_t col) {
-    if (bgs_clip_load_bar &&
-        x >= LOAD_BAR_X && x < LOAD_BAR_X + LOAD_BAR_W &&
-        y >= LOAD_BAR_Y && y < LOAD_BAR_Y + LOAD_BAR_H) return;
     if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
     int idx = y * SCREEN_W + x;
     uint16_t cur = VRAM[idx];
@@ -942,7 +937,6 @@ static void draw_sub_menu_stub(enum SubMenuKind kind) {
 static void draw_loading_bar_init(int reversing, const struct LoadBarPalette *pal) {
     title_star_prev_valid = 0;
     bgs_set2(pal->bg, pal->tube_dark); /* screen bg + centre box and bar tube interior */
-    bgs_clip_load_bar = 1; /* tube is a solid bar; stars here read as flicker */
     clear_vram_fast(pal->bg);
     draw_rect_outline(54, 24, 132, 68, pal->rim);
     fill_rect(56, 26, 128, 64, pal->tube_dark);
@@ -1037,20 +1031,7 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
         }
     }
     *prev_fill_w = fill_w;
-}
-
-/* Paint the tube at the start of VBlank, then step stars once.
-   vsync() steps stars first. That step runs past VBlank, so the tube
-   rewrite used to land while the LCD was scanning the bar and it flickered. */
-static void wait_vblank_only(void) {
-    while (REG_VCOUNT >= 160) {}
-    while (REG_VCOUNT < 160) {}
-}
-static void load_bar_present(enum DuelPhase phase, int frame_idx, int total_frames, int reversing, const struct LoadBarPalette *pal, int *prev_fill_w) {
-    wait_vblank_only();
-    draw_loading_bar_step_ex(phase, frame_idx, total_frames, reversing, pal, prev_fill_w);
-    if (star_clock_due()) bgs_tick();
-    else bgs_draw_current();
+    bgs_draw_current(); /* restore stars over repainted tube columns */
 }
 
 static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col, uint16_t center_bg) {
@@ -1690,14 +1671,12 @@ reset_duel:
                 load_pal = roll_load_palette(&rng_seed); active_load_frames = roll_load_frames(&rng_seed);
                 load_frame = 0; load_prev_fill_w = -1; vsync(); draw_loading_bar_init(0, &load_pal);
                 draw_loading_bar_step_ex(duel_phase, 0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
-                bgs_draw_current();
             } else { vsync(); draw_title_frame(&rng_seed); bgm_step_scene(duel_phase); }
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_LOADING) {
             bgm_silence_all();
-            load_frame++;
-            load_bar_present(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
+            load_frame++; vsync(); draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             if (load_frame >= active_load_frames) {
                 duel_phase = PHASE_MAIN_MENU;
                 menu_sel = 0; prev_menu_sel = -1;
@@ -1728,7 +1707,6 @@ reset_duel:
                 active_load_frames = UNLOAD_FRAMES; load_frame = active_load_frames; load_prev_fill_w = -1;
                 vsync(); draw_loading_bar_init(1, &load_pal);
                 draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
-                bgs_draw_current();
                 prev_keys = keys; continue;
             } else if (pressed & (KEY_A | KEY_START)) {
                 if (menu_sel == 0) {
@@ -1825,7 +1803,7 @@ reset_duel:
             bgm_silence_all();
             title_star_prev_valid = 0;
             load_frame--; if (load_frame < 0) load_frame = 0;
-            load_bar_present(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
+            vsync(); draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
             if (load_frame <= 0) {
                 title_screensaver_mode = 1; duel_phase = PHASE_TITLE; skip_title = 0;
                 title_mask_ready = 0; title_star_prev_valid = 0;
