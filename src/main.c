@@ -89,6 +89,8 @@ const uint8_t gba_header[0xC0] = {
 #define LOAD_MIN_FRAMES      30  /* ~0.5s at ~59.7 Hz VBlank */
 #define LOAD_MAX_FRAMES      600 /* ~10.0s at ~59.7 Hz VBlank */
 
+#define TITLE_STAR_COUNT     68
+
 #define LOAD_BAR_X           30
 #define LOAD_BAR_Y           112
 #define LOAD_BAR_W           (SCREEN_W - 60)
@@ -174,8 +176,29 @@ struct Card {
     uint8_t spell_effect;
 };
 
+struct TitleStar {
+    uint8_t x;
+    uint8_t y;
+    uint8_t size;
+    uint16_t color;
+};
+
 static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
     return (r & 31) | ((g & 31) << 5) | ((b & 31) << 10);
+}
+
+static uint32_t udiv_u32(uint32_t num, uint32_t den) {
+    if (den == 0) return 0;
+    uint32_t q = 0;
+    uint32_t r = 0;
+    for (int i = 31; i >= 0; i--) {
+        r = (r << 1) | ((num >> i) & 1u);
+        if (r >= den) {
+            r -= den;
+            q |= (1u << i);
+        }
+    }
+    return q;
 }
 
 static void vsync(void) {
@@ -342,32 +365,196 @@ static int roll_load_frames(uint32_t *seed) {
     return LOAD_MIN_FRAMES + (int)(((r >> 16) * (uint32_t)span) >> 16);
 }
 
-static void draw_title_prompt(int blink_on) {
-    uint16_t bg_col   = rgb15(3, 4, 10);
-    uint16_t gold_col = rgb15(31, 24, 6);
-    fill_rect(54, 108, 132, 14, bg_col);
-    if (blink_on) {
-        draw_text_5x7(54, 108, "PRESS START", 2, gold_col);
+static int cos_q15_deg(int deg) {
+    static const int16_t tbl[19] = {
+            0,  2856,  5692,  8488, 11226, 13888, 16458, 18918, 21253, 23447,
+        25486, 27355, 29041, 30532, 31817, 32767, 31817, 30532, 29041
+    };
+    int a = deg;
+    if (a < -90) a = -90;
+    if (a > 90)  a = 90;
+    int idx = (a + 90) / 5;
+    if (idx < 0) idx = 0;
+    if (idx > 18) idx = 18;
+    return tbl[idx];
+}
+
+static uint16_t prismatic_star_color(uint32_t idx, uint8_t tier) {
+    static const uint16_t palette[7] = {
+        0x7FFF, /* white */
+        0x7E1F, /* bright cyan */
+        0x7C1F, /* magenta */
+        0x03FF, /* gold */
+        0x03E0, /* emerald */
+        0x7C10, /* violet */
+        0x7F40  /* sky/ice */
+    };
+    uint16_t base = palette[idx % 7u];
+    if (tier == 0) {
+        return ((base & 0x001Fu) >> 2) |
+               (((base >> 5) & 0x001Fu) >> 2) << 5 |
+               (((base >> 10) & 0x001Fu) >> 2) << 10;
+    }
+    if (tier == 1) {
+        return ((base & 0x001Fu) >> 1) |
+               (((base >> 5) & 0x001Fu) >> 1) << 5 |
+               (((base >> 10) & 0x001Fu) >> 1) << 10;
+    }
+    return base;
+}
+
+static void build_title_starfield(struct TitleStar stars[TITLE_STAR_COUNT]) {
+    uint32_t s = 0xC02M1C05u ^ 0x9E3779B9u;
+    for (int i = 0; i < TITLE_STAR_COUNT; i++) {
+        s = s * 1664525u + 1013904223u;
+        int x = 4 + (int)(((s >> 16) * (SCREEN_W - 8u)) >> 16);
+        s = s * 1664525u + 1013904223u;
+        int y = 4 + (int)(((s >> 16) * (SCREEN_H - 8u)) >> 16);
+
+        uint8_t tier = (uint8_t)((i % 7 == 0) ? 2 : ((i % 3 == 0) ? 1 : 0));
+        uint8_t size = (tier == 2) ? 2 : 1;
+
+        stars[i].x = (uint8_t)x;
+        stars[i].y = (uint8_t)y;
+        stars[i].size = size;
+        stars[i].color = prismatic_star_color((uint32_t)i * 3u + 1u, tier);
     }
 }
 
-static void draw_title_screen_base(int initial_blink_on) {
-    uint16_t bg_col   = rgb15(3, 4, 10);
-    uint16_t box_bg   = rgb15(6, 9, 17);
-    uint16_t gold_col = rgb15(31, 24, 6);
-    uint16_t cyan_col = rgb15(10, 26, 31);
-    uint16_t txt_col  = rgb15(28, 30, 31);
+static void draw_title_starfield(const struct TitleStar stars[TITLE_STAR_COUNT]) {
+    clear_vram_fast(rgb15(0, 0, 0));
+    for (int i = 0; i < TITLE_STAR_COUNT; i++) {
+        const struct TitleStar *st = &stars[i];
+        fill_rect(st->x, st->y, st->size, st->size, st->color);
+        if (st->size == 2) {
+            fill_rect(st->x - 2, st->y, 1, 2, st->color);
+            fill_rect(st->x + 3, st->y, 1, 2, st->color);
+            fill_rect(st->x, st->y - 2, 2, 1, st->color);
+            fill_rect(st->x, st->y + 3, 2, 1, st->color);
+        }
+    }
+}
 
-    clear_vram_fast(bg_col);
-    draw_rect_outline(10, 10, SCREEN_W - 20, SCREEN_H - 20, gold_col);
-    draw_rect_outline(13, 13, SCREEN_W - 26, SCREEN_H - 26, cyan_col);
+static void draw_glyph_prismatic_arch(
+    int cx,
+    int cy,
+    char ch,
+    int scale,
+    uint16_t rim_col,
+    uint16_t top_col,
+    uint16_t mid_col,
+    uint16_t bot_col
+) {
+    const uint8_t *rows = glyph_5x7(ch);
+    int gw = 5 * scale;
+    int gh = 7 * scale;
+    int x0 = cx - gw / 2;
+    int y0 = cy - gh / 2;
 
-    fill_rect(22, 30, SCREEN_W - 44, 48, box_bg);
-    draw_text_5x7(84, 38, "COZMIC", 2, cyan_col);
-    draw_text_5x7(54, 58, "COLLECTIONS", 1, gold_col);
-    draw_text_5x7(92, 68, "DUEL", 1, txt_col);
+    for (int r = 0; r < 7; r++) {
+        uint8_t bits = rows[r];
+        for (int c = 0; c < 5; c++) {
+            if (bits & (1 << (4 - c))) {
+                fill_rect(x0 + c * scale + 3, y0 + r * scale + 3, scale + 1, scale + 1, rgb15(0, 0, 0));
+            }
+        }
+    }
 
-    draw_title_prompt(initial_blink_on);
+    for (int r = 0; r < 7; r++) {
+        uint8_t bits = rows[r];
+        for (int c = 0; c < 5; c++) {
+            if (bits & (1 << (4 - c))) {
+                int px = x0 + c * scale;
+                int py = y0 + r * scale;
+                fill_rect(px - 1, py, scale + 2, scale, rim_col);
+                fill_rect(px, py - 1, scale, scale + 2, rim_col);
+            }
+        }
+    }
+
+    for (int r = 0; r < 7; r++) {
+        uint8_t bits = rows[r];
+        uint16_t col = (r < 2) ? top_col : ((r < 5) ? mid_col : bot_col);
+        for (int c = 0; c < 5; c++) {
+            if (bits & (1 << (4 - c))) {
+                fill_rect(x0 + c * scale, y0 + r * scale, scale, scale, col);
+            }
+        }
+    }
+}
+
+static void draw_title_arch_banner(void) {
+    static const char title[] = "COZMIC COLLECTIONS!";
+    const int len = 19;
+    const int span_left = 18;
+    const int span_right = SCREEN_W - 18;
+    const int base_y = 74;
+    const int arch_lift = 36;
+
+    static const uint16_t rims[6] = {
+        0x7E1F, /* cyan */
+        0x7C1F, /* magenta */
+        0x03FF, /* gold */
+        0x03E0, /* emerald */
+        0x7C10, /* violet */
+        0x7F40  /* ice */
+    };
+
+    for (int i = 0; i < len; i++) {
+        int t_num = (i * 2) - (len - 1);
+        int t_den = (len - 1);
+        int cx = span_left + (int)udiv_u32((uint32_t)((span_right - span_left) * i), (uint32_t)(len - 1));
+
+        int deg = (t_num * 85) / t_den;
+        int arch_q15 = cos_q15_deg(deg);
+        int lift = (int)udiv_u32((uint32_t)(arch_lift * arch_q15), 32767u);
+        int cy = base_y - lift;
+
+        int scale = (arch_q15 > 21000) ? 3 : 2;
+
+        uint16_t rim = rims[i % 6];
+        uint16_t top_c = rgb15(31, 28, 12);
+        uint16_t mid_c = (i & 1) ? rgb15(10, 30, 31) : rgb15(31, 14, 29);
+        uint16_t bot_c = (i & 1) ? rgb15(24, 10, 31) : rgb15(8, 24, 31);
+
+        draw_glyph_prismatic_arch(cx, cy, title[i], scale, rim, top_c, mid_c, bot_c);
+    }
+}
+
+static void draw_title_prompt(int blink_on, int *prompt_bg_saved, uint16_t *saved_prompt_bg) {
+    const int px = 52;
+    const int py = 122;
+    const int pw = 136;
+    const int ph = 18;
+
+    if (!(*prompt_bg_saved)) {
+        for (int y = 0; y < ph; y++) {
+            for (int x = 0; x < pw; x++) {
+                saved_prompt_bg[y * pw + x] = VRAM[(py + y) * SCREEN_W + (px + x)];
+            }
+        }
+        *prompt_bg_saved = 1;
+    }
+
+    for (int y = 0; y < ph; y++) {
+        for (int x = 0; x < pw; x++) {
+            VRAM[(py + y) * SCREEN_W + (px + x)] = saved_prompt_bg[y * pw + x];
+        }
+    }
+
+    if (blink_on) {
+        draw_text_5x7(px + 3, py + 3, "PRESS START", 2, rgb15(0, 0, 0));
+        draw_text_5x7(px + 2, py + 2, "PRESS START", 2, rgb15(31, 26, 10));
+    }
+}
+
+static void draw_title_screen_base(int initial_blink_on, int *prompt_bg_saved, uint16_t *saved_prompt_bg) {
+    struct TitleStar stars[TITLE_STAR_COUNT];
+    *prompt_bg_saved = 0;
+    build_title_starfield(stars);
+    draw_title_starfield(stars);
+    draw_title_arch_banner();
+    draw_title_prompt(initial_blink_on, prompt_bg_saved, saved_prompt_bg);
 }
 
 static void draw_loading_bar_init(int reversing) {
@@ -378,7 +565,6 @@ static void draw_loading_bar_init(int reversing) {
 
     clear_vram_fast(bg_col);
 
-    /* Subtle art frame above the slim bar */
     draw_rect_outline(56, 24, 128, 74, rgb15(12, 16, 28));
     fill_rect(58, 26, 124, 70, rgb15(5, 7, 15));
     draw_text_5x7(reversing ? 66 : 78, 54, reversing ? "UNLOADING" : "LOADING", 2, purple_rim);
@@ -388,7 +574,6 @@ static void draw_loading_bar_init(int reversing) {
     if (!reversing) {
         draw_rect_outline(LOAD_BAR_X - 1, LOAD_BAR_Y + 1, LOAD_BAR_W + 2, LOAD_BAR_H - 2, cyan_col);
     } else {
-        /* Mirrored horizontal accent on the opposite side of the rim */
         draw_rect_outline(LOAD_BAR_X + 1, LOAD_BAR_Y - 1, LOAD_BAR_W - 2, LOAD_BAR_H + 2, cyan_col);
     }
 }
@@ -407,7 +592,7 @@ static void draw_loading_bar_step_ex(int frame_idx, int total_frames, int revers
     int inner_y = LOAD_BAR_Y + 2;
     int inner_w = LOAD_BAR_W - 4;
     int inner_h = LOAD_BAR_H - 4;
-    int fill_w = (clamped * inner_w) / max_f;
+    int fill_w = (int)udiv_u32((uint32_t)(clamped * inner_w), (uint32_t)max_f);
 
     fill_rect(inner_x, inner_y, inner_w, inner_h, box_bg);
     if (fill_w > 0) {
@@ -418,7 +603,6 @@ static void draw_loading_bar_step_ex(int frame_idx, int total_frames, int revers
             fill_rect(inner_x, inner_y, fill_w, inner_h, purple_fill);
             fill_rect(inner_x, inner_y, fill_w, 2, purple_hi);
 
-            /* Tight cyan fuse riding along the active fill front */
             int fuse_x = inner_x + fill_w - fuse_len;
             if (fuse_x < inner_x) fuse_x = inner_x;
             int fuse_w = (inner_x + fill_w) - fuse_x;
@@ -427,7 +611,6 @@ static void draw_loading_bar_step_ex(int frame_idx, int total_frames, int revers
             fill_rect(inner_x + fill_w - 3, inner_y, 3, inner_h,
                       spark_pulse ? spark_white : cyan_fuse);
         } else {
-            /* Mirror-reversed unload: fill from right edge inward, mirroring the fuse */
             int fill_x = inner_x + inner_w - fill_w;
             fill_rect(fill_x, inner_y, fill_w, inner_h, purple_fill);
             fill_rect(fill_x, inner_y + inner_h - 2, fill_w, 2, purple_hi);
@@ -442,10 +625,6 @@ static void draw_loading_bar_step_ex(int frame_idx, int total_frames, int revers
         }
     }
     *prev_fill_w = fill_w;
-}
-
-static void draw_loading_bar_step(int frame_idx, int *prev_fill_w) {
-    draw_loading_bar_step_ex(frame_idx, LOAD_MAX_FRAMES, 0, prev_fill_w);
 }
 
 static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phase) {
@@ -1258,7 +1437,6 @@ static int rects_overlap(int ax, int ay, int aw, int ah, int bx, int by, int bw,
     return (ax < bx + bw) && (ax + aw > bx) && (ay < by + bh) && (ay + ah > by);
 }
 
-/* Deal opening hand left-to-right; restore only overlapping neighbors so final cards never flicker */
 static void animate_deal_opening_hand(
     int hand_count,
     int hand_sel,
@@ -1300,7 +1478,6 @@ static void animate_deal_opening_hand(
                               card_fill, card_border, glow_outer, glow_inner);
             prev_x = cur_x;
         }
-        /* Land cleanly without selection glow flicker, then apply final focus state once */
         vsync();
         fill_rect(target_x - 3, target_y - 3, CARD_W + 6, CARD_H + 6, bg_color);
         draw_hand_card_at(
@@ -1728,13 +1905,15 @@ reset_duel:
     int repeat_timer = 0;
     int title_blink_timer = 0;
     int title_blink_on = 1;
+    int prompt_bg_saved = 0;
+    uint16_t saved_prompt_bg[136 * 18];
     int load_frame = 0;
     int active_load_frames = LOAD_MIN_FRAMES;
     int load_prev_fill_w = 0;
 
     vsync();
     if (duel_phase == PHASE_TITLE) {
-        draw_title_screen_base(title_blink_on);
+        draw_title_screen_base(title_blink_on, &prompt_bg_saved, saved_prompt_bg);
     } else {
         draw_d20_overlay(plr_d20, ai_d20, first_turn_phase);
     }
@@ -1765,7 +1944,7 @@ reset_duel:
                 if (title_blink_timer >= 44) {
                     title_blink_timer = 0;
                     title_blink_on = !title_blink_on;
-                    draw_title_prompt(title_blink_on);
+                    draw_title_prompt(title_blink_on, &prompt_bg_saved, saved_prompt_bg);
                 }
             }
             prev_keys = keys;
@@ -1797,7 +1976,7 @@ reset_duel:
                 title_blink_timer = 0;
                 title_blink_on = 1;
                 vsync();
-                draw_title_screen_base(title_blink_on);
+                draw_title_screen_base(title_blink_on, &prompt_bg_saved, saved_prompt_bg);
             }
             prev_keys = keys;
             continue;
