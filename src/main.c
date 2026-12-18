@@ -378,10 +378,15 @@ static void draw_loading_bar_init(int reversing) {
 
     fill_rect(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, box_bg);
     draw_rect_outline(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, purple_rim);
-    draw_rect_outline(LOAD_BAR_X - 1, LOAD_BAR_Y + 1, LOAD_BAR_W + 2, LOAD_BAR_H - 2, cyan_col);
+    if (!reversing) {
+        draw_rect_outline(LOAD_BAR_X - 1, LOAD_BAR_Y + 1, LOAD_BAR_W + 2, LOAD_BAR_H - 2, cyan_col);
+    } else {
+        /* Mirrored horizontal accent on the opposite side of the rim */
+        draw_rect_outline(LOAD_BAR_X + 1, LOAD_BAR_Y - 1, LOAD_BAR_W - 2, LOAD_BAR_H + 2, cyan_col);
+    }
 }
 
-static void draw_loading_bar_step(int frame_idx, int *prev_fill_w) {
+static void draw_loading_bar_step_ex(int frame_idx, int reversing, int *prev_fill_w) {
     uint16_t purple_fill = rgb15(20, 7, 30);
     uint16_t purple_hi   = rgb15(27, 14, 31);
     uint16_t blue_swirl  = rgb15(6, 16, 31);
@@ -397,24 +402,49 @@ static void draw_loading_bar_step(int frame_idx, int *prev_fill_w) {
 
     fill_rect(inner_x, inner_y, inner_w, inner_h, box_bg);
     if (fill_w > 0) {
-        fill_rect(inner_x, inner_y, fill_w, inner_h, purple_fill);
-        fill_rect(inner_x, inner_y, fill_w, 2, purple_hi);
+        if (!reversing) {
+            fill_rect(inner_x, inner_y, fill_w, inner_h, purple_fill);
+            fill_rect(inner_x, inner_y, fill_w, 2, purple_hi);
 
-        /* Cyan/blue swirl ribbon following behind the purple front */
-        int swirl_len = 22;
-        int swirl_center = fill_w - 6 - ((frame_idx * 3) % 14);
-        int swirl_start = swirl_center - swirl_len;
-        if (swirl_start < 0) swirl_start = 0;
-        if (swirl_center > 0) {
-            for (int px = swirl_start; px < fill_w; px++) {
-                int phase = (px + frame_idx * 2) & 7;
-                int py = inner_y + ((phase < 4) ? 0 : (inner_h - 2));
-                uint16_t col = (phase & 1) ? cyan_swirl : blue_swirl;
-                fill_rect(inner_x + px, py, 2, 2, col);
+            /* Cyan/blue swirl ribbon following behind the purple front */
+            int swirl_len = 22;
+            int swirl_center = fill_w - 6 - ((frame_idx * 3) % 14);
+            int swirl_start = swirl_center - swirl_len;
+            if (swirl_start < 0) swirl_start = 0;
+            if (swirl_center > 0) {
+                for (int px = swirl_start; px < fill_w; px++) {
+                    int phase = (px + frame_idx * 2) & 7;
+                    int py = inner_y + ((phase < 4) ? 0 : (inner_h - 2));
+                    uint16_t col = (phase & 1) ? cyan_swirl : blue_swirl;
+                    fill_rect(inner_x + px, py, 2, 2, col);
+                }
+            }
+        } else {
+            /* Mirror-reversed unload: fill from right edge inward, mirroring swirl */
+            int fill_x = inner_x + inner_w - fill_w;
+            fill_rect(fill_x, inner_y, fill_w, inner_h, purple_fill);
+            fill_rect(fill_x, inner_y + inner_h - 2, fill_w, 2, purple_hi);
+
+            int swirl_len = 22;
+            int swirl_center = fill_w - 6 - (((LOAD_FRAMES - frame_idx) * 3) % 14);
+            int swirl_start = swirl_center - swirl_len;
+            if (swirl_start < 0) swirl_start = 0;
+            if (swirl_center > 0) {
+                for (int px = swirl_start; px < fill_w; px++) {
+                    int mirrored_px = fill_w - 1 - px;
+                    int phase = (px + (LOAD_FRAMES - frame_idx) * 2) & 7;
+                    int py = inner_y + ((phase < 4) ? (inner_h - 2) : 0);
+                    uint16_t col = (phase & 1) ? cyan_swirl : blue_swirl;
+                    fill_rect(fill_x + mirrored_px, py, 2, 2, col);
+                }
             }
         }
     }
     *prev_fill_w = fill_w;
+}
+
+static void draw_loading_bar_step(int frame_idx, int *prev_fill_w) {
+    draw_loading_bar_step_ex(frame_idx, 0, prev_fill_w);
 }
 
 static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phase) {
@@ -1223,7 +1253,7 @@ static void draw_full_board_screen(
     );
 }
 
-/* Deal opening hand left-to-right with per-card bbox erase + steady shimmer on final 2 cards */
+/* Deal opening hand left-to-right with per-card bbox erase, zero shimmer */
 static void animate_deal_opening_hand(
     int hand_count,
     int hand_sel,
@@ -1236,19 +1266,17 @@ static void animate_deal_opening_hand(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
-    uint16_t shimmer_cyan = rgb15(10, 29, 31);
     for (int i = 0; i < hand_count; i++) {
         int target_x = hand_card_x(i, hand_count);
         int target_y = HAND_BASE_Y - ((focus_row == FOCUS_HAND && i == hand_sel) ? lift[i] : 0);
         int start_x = -CARD_W - 4;
         int prev_x = start_x;
         int steps = 10;
-        int is_late_card = (i >= hand_count - 2);
 
         for (int s = 1; s <= steps; s++) {
             int cur_x = start_x + ((target_x - start_x) * s) / steps;
             vsync();
-            fill_rect(prev_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4, bg_color);
+            fill_rect(prev_x - 3, target_y - 3, CARD_W + 6, CARD_H + 6, bg_color);
             for (int prev = 0; prev < i; prev++) {
                 int p_lift = (focus_row == FOCUS_HAND && prev == hand_sel) ? lift[prev] : 0;
                 draw_hand_card(
@@ -1262,11 +1290,16 @@ static void animate_deal_opening_hand(
                 (s == steps && focus_row == FOCUS_HAND && i == hand_sel),
                 &hand[i], card_fill, card_border, glow_outer, glow_inner
             );
-            if (is_late_card && s >= steps - 2) {
-                draw_rect_outline(cur_x - 1, target_y - 1, CARD_W + 2, CARD_H + 2, shimmer_cyan);
-            }
             prev_x = cur_x;
         }
+        /* Ensure final resting card has no stray border artifacts */
+        vsync();
+        fill_rect(target_x - 3, target_y - 3, CARD_W + 6, CARD_H + 6, bg_color);
+        draw_hand_card_at(
+            target_x, target_y,
+            (focus_row == FOCUS_HAND && i == hand_sel),
+            &hand[i], card_fill, card_border, glow_outer, glow_inner
+        );
     }
 }
 
@@ -1715,7 +1748,7 @@ reset_duel:
                 load_prev_fill_w = 0;
                 vsync();
                 draw_loading_bar_init(0);
-                draw_loading_bar_step(0, &load_prev_fill_w);
+                draw_loading_bar_step_ex(0, 0, &load_prev_fill_w);
             } else {
                 vsync();
                 title_blink_timer++;
@@ -1732,7 +1765,7 @@ reset_duel:
         if (duel_phase == PHASE_LOADING) {
             load_frame++;
             vsync();
-            draw_loading_bar_step(load_frame, &load_prev_fill_w);
+            draw_loading_bar_step_ex(load_frame, 0, &load_prev_fill_w);
             if (load_frame >= LOAD_FRAMES) {
                 duel_phase = PHASE_D20_ROLL;
                 skip_title = 1;
@@ -1747,7 +1780,7 @@ reset_duel:
             load_frame--;
             if (load_frame < 0) load_frame = 0;
             vsync();
-            draw_loading_bar_step(load_frame, &load_prev_fill_w);
+            draw_loading_bar_step_ex(load_frame, 1, &load_prev_fill_w);
             if (load_frame <= 0) {
                 duel_phase = PHASE_TITLE;
                 skip_title = 0;
@@ -1777,7 +1810,7 @@ reset_duel:
                 load_prev_fill_w = 0;
                 vsync();
                 draw_loading_bar_init(1);
-                draw_loading_bar_step(load_frame, &load_prev_fill_w);
+                draw_loading_bar_step_ex(load_frame, 1, &load_prev_fill_w);
                 prev_keys = keys;
                 continue;
             }
