@@ -525,11 +525,11 @@ static void init_starter_cards(
     }
 
     for (int i = 0; i < ZONE_COUNT; i++) {
-        plr_cre[i].active = 1;
-        plr_cre[i].kind = CARD_CREATURE;
-        plr_cre[i].atk = (int8_t)(4 + (i % 3));
-        plr_cre[i].def = 3;
-        plr_cre[i].hp = 4;
+        plr_cre[i].active = 0;
+        plr_cre[i].kind = CARD_NONE;
+        plr_cre[i].atk = 0;
+        plr_cre[i].def = 0;
+        plr_cre[i].hp = 0;
         plr_cre[i].origin_hand = -1;
 
         opp_cre[i].active = 1;
@@ -541,11 +541,11 @@ static void init_starter_cards(
     }
 
     for (int t = 0; t < TRAP_COUNT; t++) {
-        plr_trap[t].active = 1;
-        plr_trap[t].kind = CARD_TRAP;
+        plr_trap[t].active = 0;
+        plr_trap[t].kind = CARD_NONE;
         plr_trap[t].atk = 0;
-        plr_trap[t].def = 3;
-        plr_trap[t].hp = 2;
+        plr_trap[t].def = 0;
+        plr_trap[t].hp = 0;
         plr_trap[t].origin_hand = -1;
 
         opp_trap[t].active = 1;
@@ -644,8 +644,6 @@ static void erase_card_only_bbox(int index, int hand_count, int lift_px, uint16_
 }
 
 static void redraw_hand_row_smooth(
-    int old_count,
-    const int old_lift[MAX_HAND],
     int new_count,
     int hand_sel,
     int focus_row,
@@ -658,9 +656,7 @@ static void redraw_hand_row_smooth(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
-    for (int i = 0; i < old_count; i++) {
-        erase_card_only_bbox(i, old_count, old_lift[i], bg_color);
-    }
+    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 3, SCREEN_W, CARD_H + ELEVATE_PX + 6, bg_color);
     for (int i = 0; i < new_count; i++) {
         int sel = (focus_row == FOCUS_HAND && i == hand_sel);
         draw_hand_card(
@@ -1084,9 +1080,6 @@ reset_duel:
         int need_body_flip = 0;
         int need_hud_refresh = 0;
         int need_hand_redraw = 0;
-        int old_hand_count = hand_count;
-        int old_lift[MAX_HAND];
-        for (int i = 0; i < MAX_HAND; i++) old_lift[i] = lift[i];
 
         if (pressed & KEY_START) {
             goto reset_duel;
@@ -1324,11 +1317,7 @@ reset_duel:
                     }
                 } else if (focus_row == FOCUS_PLR_CREATURE) {
                     if (plr_cre[plr_cre_sel].active) {
-                        if (armed_cre_idx == plr_cre_sel) {
-                            armed_cre_idx = -1;
-                        } else {
-                            armed_cre_idx = plr_cre_sel;
-                        }
+                        armed_cre_idx = (armed_cre_idx == plr_cre_sel) ? -1 : plr_cre_sel;
                         vsync();
                         draw_creature_slot_at(
                             C_START_X + plr_cre_sel * (C_W + C_GAP), PLR_CREATURE_Y, 1,
@@ -1598,7 +1587,7 @@ reset_duel:
                 for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
             } else if (need_hand_redraw) {
                 redraw_hand_row_smooth(
-                    old_hand_count, old_lift, hand_count, hand_sel, focus_row,
+                    hand_count, hand_sel, focus_row,
                     lift, prev_lift, hand,
                     bg_color, card_fill, card_border, glow_outer, glow_inner
                 );
