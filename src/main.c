@@ -126,6 +126,21 @@ enum DuelPhase {
     PHASE_AI_TURN  = 2
 };
 
+enum CardKind {
+    CARD_NONE = 0,
+    CARD_CREATURE = 1,
+    CARD_TRAP = 2
+};
+
+struct Card {
+    uint8_t active;
+    uint8_t kind;
+    int8_t atk;
+    int8_t def;
+    int8_t hp;
+    int8_t origin_hand;
+};
+
 static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
     return (r & 31) | ((g & 31) << 5) | ((b & 31) << 10);
 }
@@ -229,7 +244,6 @@ static const uint8_t *glyph_5x7(char ch) {
     }
 }
 
-/* Direct VRAM pixel writer for fast glyph rendering without per-pixel call overhead */
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
     int cx = x;
     for (int i = 0; str[i] != '\0'; i++) {
@@ -357,11 +371,10 @@ static int current_focus_center_x(
     return trap_center_x(opp_trap_sel);
 }
 
-static int pick_aligned_hand(const uint8_t *hand_occ, int hand_count, int target_x, int memory_idx) {
+static int pick_aligned_hand(int hand_count, int target_x, int memory_idx) {
     int best_idx = -1;
     int best_score = 999999;
     for (int i = 0; i < hand_count; i++) {
-        if (hand_occ && !hand_occ[i]) continue;
         int dx = abs_i(hand_center_x(i, hand_count) - target_x);
         int mem_bias = (memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0;
         int score = dx * 4 + mem_bias;
@@ -373,11 +386,11 @@ static int pick_aligned_hand(const uint8_t *hand_occ, int hand_count, int target
     return best_idx;
 }
 
-static int pick_aligned_creature(const uint8_t *occ, int target_x, int memory_idx) {
+static int pick_aligned_creature(const struct Card slots[ZONE_COUNT], int target_x, int memory_idx) {
     int best_idx = -1;
     int best_score = 999999;
     for (int i = 0; i < ZONE_COUNT; i++) {
-        if (!occ[i]) continue;
+        if (!slots[i].active) continue;
         int dx = abs_i(creature_center_x(i) - target_x);
         int mem_bias = (memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0;
         int score = dx * 4 + mem_bias;
@@ -389,11 +402,11 @@ static int pick_aligned_creature(const uint8_t *occ, int target_x, int memory_id
     return best_idx;
 }
 
-static int pick_aligned_trap(const uint8_t *occ, int target_x, int memory_idx) {
+static int pick_aligned_trap(const struct Card slots[TRAP_COUNT], int target_x, int memory_idx) {
     int best_idx = -1;
     int best_score = 999999;
     for (int i = 0; i < TRAP_COUNT; i++) {
-        if (!occ[i]) continue;
+        if (!slots[i].active) continue;
         int dx = abs_i(trap_center_x(i) - target_x);
         int mem_bias = (memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0;
         int score = dx * 4 + mem_bias;
@@ -405,7 +418,7 @@ static int pick_aligned_trap(const uint8_t *occ, int target_x, int memory_idx) {
     return best_idx;
 }
 
-static int step_filled_horizontal_wrap(const uint8_t *occ, int count, int cur_idx, int dir) {
+static int step_card_row_wrap(const struct Card *slots, int count, int cur_idx, int dir) {
     if (count <= 0) return cur_idx;
     int idx = cur_idx;
     for (int step = 0; step < count; step++) {
@@ -416,7 +429,7 @@ static int step_filled_horizontal_wrap(const uint8_t *occ, int count, int cur_id
             idx--;
             if (idx < 0) idx = count - 1;
         }
-        if (occ[idx]) return idx;
+        if (slots[idx].active) return idx;
     }
     return cur_idx;
 }
@@ -432,11 +445,73 @@ static int step_hand_horizontal_wrap(int hand_count, int cur_idx, int dir) {
     }
 }
 
+static int find_open_slot(const struct Card *slots, int count) {
+    for (int i = 0; i < count; i++) {
+        if (!slots[i].active) return i;
+    }
+    return -1;
+}
+
+static void init_starter_cards(
+    struct Card hand[MAX_HAND],
+    int *hand_count,
+    struct Card plr_cre[ZONE_COUNT],
+    struct Card plr_trap[TRAP_COUNT],
+    struct Card opp_cre[ZONE_COUNT],
+    struct Card opp_trap[TRAP_COUNT]
+) {
+    static const struct Card starter_hand[MAX_HAND] = {
+        { 1, CARD_CREATURE, 6, 4, 5, -1 },
+        { 1, CARD_TRAP,     0, 3, 2, -1 },
+        { 1, CARD_CREATURE, 4, 5, 6, -1 },
+        { 1, CARD_CREATURE, 8, 2, 4, -1 },
+        { 1, CARD_TRAP,     0, 4, 3, -1 },
+        { 1, CARD_CREATURE, 5, 3, 5, -1 },
+        { 1, CARD_CREATURE, 7, 3, 4, -1 }
+    };
+    *hand_count = MAX_HAND;
+    for (int i = 0; i < MAX_HAND; i++) {
+        hand[i] = starter_hand[i];
+    }
+
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        plr_cre[i].active = 1;
+        plr_cre[i].kind = CARD_CREATURE;
+        plr_cre[i].atk = (int8_t)(4 + (i % 3));
+        plr_cre[i].def = 3;
+        plr_cre[i].hp = 4;
+        plr_cre[i].origin_hand = -1;
+
+        opp_cre[i].active = 1;
+        opp_cre[i].kind = CARD_CREATURE;
+        opp_cre[i].atk = (int8_t)(3 + (i % 3));
+        opp_cre[i].def = 3;
+        opp_cre[i].hp = 4;
+        opp_cre[i].origin_hand = -1;
+    }
+
+    for (int t = 0; t < TRAP_COUNT; t++) {
+        plr_trap[t].active = 1;
+        plr_trap[t].kind = CARD_TRAP;
+        plr_trap[t].atk = 0;
+        plr_trap[t].def = 3;
+        plr_trap[t].hp = 2;
+        plr_trap[t].origin_hand = -1;
+
+        opp_trap[t].active = 1;
+        opp_trap[t].kind = CARD_TRAP;
+        opp_trap[t].atk = 0;
+        opp_trap[t].def = 3;
+        opp_trap[t].hp = 2;
+        opp_trap[t].origin_hand = -1;
+    }
+}
+
 static void draw_creature_slot_at(
     int x,
     int y,
     int selected,
-    uint8_t occupied,
+    const struct Card *card,
     uint16_t bg_color,
     uint16_t creature_col,
     uint16_t occ_fill,
@@ -448,15 +523,19 @@ static void draw_creature_slot_at(
     draw_rect_outline(x - 1, y - 1, C_W + 2, C_H + 2,
                       selected ? glow_inner : bg_color);
     fill_rect(x + 1, y + 1, C_W - 2, C_H - 2,
-              occupied ? occ_fill : bg_color);
+              card->active ? occ_fill : bg_color);
     draw_rect_outline(x, y, C_W, C_H, creature_col);
+    if (card->active) {
+        draw_two_digits(x + 3, y + 5, card->atk, 1, rgb15(31, 24, 10));
+        draw_two_digits(x + 21, y + 5, card->hp, 1, rgb15(14, 31, 18));
+    }
 }
 
 static void draw_trap_slot_at(
     int tx,
     int ty,
     int selected,
-    uint8_t occupied,
+    const struct Card *card,
     uint16_t bg_color,
     uint16_t trap_col,
     uint16_t occ_fill,
@@ -468,8 +547,11 @@ static void draw_trap_slot_at(
     draw_rect_outline(tx - 1, ty - 1, T_W + 2, T_H + 2,
                       selected ? glow_inner : bg_color);
     fill_rect(tx + 1, ty + 1, T_W - 2, T_H - 2,
-              occupied ? occ_fill : bg_color);
+              card->active ? occ_fill : bg_color);
     draw_rect_outline(tx, ty, T_W, T_H, trap_col);
+    if (card->active) {
+        draw_two_digits(tx + 13, ty + 4, card->def, 1, rgb15(28, 18, 31));
+    }
 }
 
 static void draw_hand_card(
@@ -477,6 +559,7 @@ static void draw_hand_card(
     int hand_count,
     int lift_px,
     int selected,
+    const struct Card *card,
     uint16_t card_fill,
     uint16_t card_border,
     uint16_t glow_outer,
@@ -484,9 +567,15 @@ static void draw_hand_card(
 ) {
     int x = hand_card_x(index, hand_count);
     int y = HAND_BASE_Y - lift_px;
+    uint16_t fill = (card->kind == CARD_TRAP) ? rgb15(16, 7, 19) : card_fill;
 
-    fill_rect(x, y, CARD_W, CARD_H, card_fill);
+    fill_rect(x, y, CARD_W, CARD_H, fill);
     draw_rect_outline(x, y, CARD_W, CARD_H, card_border);
+    if (card->kind == CARD_TRAP) {
+        draw_two_digits(x + 7, y + 8, card->def, 1, rgb15(28, 18, 31));
+    } else {
+        draw_two_digits(x + 7, y + 8, card->atk, 1, rgb15(31, 25, 10));
+    }
 
     if (selected) {
         draw_rect_outline(x - 2, y - 2, CARD_W + 4, CARD_H + 4, glow_outer);
@@ -527,14 +616,15 @@ static void draw_full_board_screen(
     int hand_count,
     int hand_sel,
     const int lift[MAX_HAND],
+    const struct Card hand[MAX_HAND],
     int plr_trap_sel,
     int plr_cre_sel,
     int opp_cre_sel,
     int opp_trap_sel,
-    const uint8_t plr_cre_occ[ZONE_COUNT],
-    const uint8_t plr_trap_occ[TRAP_COUNT],
-    const uint8_t opp_cre_occ[ZONE_COUNT],
-    const uint8_t opp_trap_occ[TRAP_COUNT],
+    const struct Card plr_cre[ZONE_COUNT],
+    const struct Card plr_trap[TRAP_COUNT],
+    const struct Card opp_cre[ZONE_COUNT],
+    const struct Card opp_trap[TRAP_COUNT],
     int plr_hp,
     int ai_hp,
     enum DuelPhase phase,
@@ -558,11 +648,11 @@ static void draw_full_board_screen(
         int x = C_START_X + i * (C_W + C_GAP);
         draw_creature_slot_at(
             x, OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && i == opp_cre_sel),
-            opp_cre_occ[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
+            &opp_cre[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
         );
         draw_creature_slot_at(
             x, PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && i == plr_cre_sel),
-            plr_cre_occ[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
+            &plr_cre[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner
         );
     }
 
@@ -570,18 +660,18 @@ static void draw_full_board_screen(
         int tx = T_START_X + t * (T_W + T_GAP);
         draw_trap_slot_at(
             tx, OPP_TRAP_Y, (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel),
-            opp_trap_occ[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
+            &opp_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
         );
         draw_trap_slot_at(
             tx, PLR_TRAP_Y, (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel),
-            plr_trap_occ[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
+            &plr_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner
         );
     }
 
     for (int i = 0; i < hand_count; i++) {
         draw_hand_card(
             i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel),
-            card_fill, card_border, glow_outer, glow_inner
+            &hand[i], card_fill, card_border, glow_outer, glow_inner
         );
     }
 }
@@ -592,6 +682,7 @@ static void update_inspection_slot_only(
     enum DetailSide detail_side,
     int focus_row,
     int slot_index,
+    const struct Card *card,
     uint16_t glow_outer
 ) {
     uint16_t art_bg   = rgb15(12, 18, 28);
@@ -602,7 +693,8 @@ static void update_inspection_slot_only(
         int art_x = (SCREEN_W - art_w) / 2;
         int art_y = 28;
         int max_w = art_w - 12;
-        int badge_w = 14 + (slot_index * 8);
+        int stat_val = (card && card->active) ? ((card->kind == CARD_TRAP) ? card->def : card->atk) : 1;
+        int badge_w = 12 + (stat_val * 6);
         if (badge_w > max_w) badge_w = max_w;
         fill_rect(art_x + 6, art_y + 8, badge_w, 8, glow_outer);
         if (badge_w < max_w) {
@@ -613,12 +705,13 @@ static void update_inspection_slot_only(
         int py = 26;
         int pw = SCREEN_W - 32;
         int max_bw = pw - 28;
-        unsigned int u_slot = (slot_index > 0) ? (unsigned int)slot_index : 0u;
-        unsigned int u_row  = (focus_row > 0) ? (unsigned int)focus_row : 0u;
+        int atk_v = (card && card->active) ? card->atk : 0;
+        int def_v = (card && card->active) ? card->def : 0;
+        int hp_v  = (card && card->active) ? card->hp  : 0;
         int widths[3] = {
-            24 + (int)((u_slot + 1u) * 18u),
-            36 + (int)((u_row + 1u) * 20u),
-            42 + (int)(((u_slot + u_row) % 5u) * 18u)
+            16 + atk_v * 14,
+            16 + def_v * 14,
+            16 + hp_v * 14
         };
         uint16_t stat_cols[3] = {
             rgb15(10, 22, 31),
@@ -628,6 +721,7 @@ static void update_inspection_slot_only(
         for (int s = 0; s < 3; s++) {
             int sy = py + 32 + s * 20;
             int bw = widths[s];
+            if (bw < 0) bw = 0;
             if (bw > max_bw) bw = max_bw;
             fill_rect(px + 14, sy + 2, bw, 8, stat_cols[s]);
             if (bw < max_bw) {
@@ -635,15 +729,17 @@ static void update_inspection_slot_only(
             }
         }
     }
+    (void)focus_row;
+    (void)slot_index;
 }
 
-/* Full inspection interior wipe on L flips so R art/glow never ghosts */
 static void draw_inspection_card_body(
     enum ViewMode mode,
     enum ArtSide art_side,
     enum DetailSide detail_side,
     int focus_row,
     int slot_index,
+    const struct Card *card,
     uint16_t bg_color,
     uint16_t bar_color,
     uint16_t glow_outer,
@@ -666,7 +762,7 @@ static void draw_inspection_card_body(
             fill_rect(art_x, art_y, art_w, art_h, art_bg);
             fill_rect(art_x + 12, art_y + 24, art_w - 24, art_h - 40,
                       (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(24, 10, 14) : rgb15(14, 22, 30));
-            update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, glow_outer);
+            update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
         } else {
             fill_rect(art_x, art_y, art_w, art_h, back_bg);
             draw_rect_outline(art_x + 8, art_y + 8, art_w - 16, art_h - 16, gold_txt);
@@ -690,7 +786,7 @@ static void draw_inspection_card_body(
                 fill_rect(px + 12, sy, pw - 24, 12, panel_bg);
                 draw_rect_outline(px + 12, sy, pw - 24, 12, rgb15(16, 20, 28));
             }
-            update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, glow_outer);
+            update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
         } else {
             fill_rect(px + 8, py + 10, pw - 16, 12, rgb15(26, 16, 6));
             fill_rect(px + 14, py + 30, pw - 28, 52, panel_bg);
@@ -722,6 +818,7 @@ static void draw_inspection_overlay_full(
     enum DetailSide detail_side,
     int focus_row,
     int slot_index,
+    const struct Card *card,
     uint16_t bg_color,
     uint16_t bar_color,
     uint16_t glow_outer,
@@ -742,7 +839,7 @@ static void draw_inspection_overlay_full(
     }
 
     draw_inspection_card_body(
-        mode, art_side, detail_side, focus_row, slot_index,
+        mode, art_side, detail_side, focus_row, slot_index, card,
         bg_color, bar_color, glow_outer, glow_inner
     );
 
@@ -764,10 +861,10 @@ static int step_active_row_wrap(
     int *mem_opp_cre_sel,
     int *opp_trap_sel,
     int *mem_opp_trap_sel,
-    const uint8_t plr_cre_occ[ZONE_COUNT],
-    const uint8_t plr_trap_occ[TRAP_COUNT],
-    const uint8_t opp_cre_occ[ZONE_COUNT],
-    const uint8_t opp_trap_occ[TRAP_COUNT]
+    const struct Card plr_cre[ZONE_COUNT],
+    const struct Card plr_trap[TRAP_COUNT],
+    const struct Card opp_cre[ZONE_COUNT],
+    const struct Card opp_trap[TRAP_COUNT]
 ) {
     if (focus_row == FOCUS_HAND) {
         *hand_sel = step_hand_horizontal_wrap(hand_count, *hand_sel, dir);
@@ -775,23 +872,46 @@ static int step_active_row_wrap(
         return *hand_sel;
     }
     if (focus_row == FOCUS_PLR_TRAP) {
-        *plr_trap_sel = step_filled_horizontal_wrap(plr_trap_occ, TRAP_COUNT, *plr_trap_sel, dir);
+        *plr_trap_sel = step_card_row_wrap(plr_trap, TRAP_COUNT, *plr_trap_sel, dir);
         *mem_plr_trap_sel = *plr_trap_sel;
         return *plr_trap_sel;
     }
     if (focus_row == FOCUS_PLR_CREATURE) {
-        *plr_cre_sel = step_filled_horizontal_wrap(plr_cre_occ, ZONE_COUNT, *plr_cre_sel, dir);
+        *plr_cre_sel = step_card_row_wrap(plr_cre, ZONE_COUNT, *plr_cre_sel, dir);
         *mem_plr_cre_sel = *plr_cre_sel;
         return *plr_cre_sel;
     }
     if (focus_row == FOCUS_OPP_CREATURE) {
-        *opp_cre_sel = step_filled_horizontal_wrap(opp_cre_occ, ZONE_COUNT, *opp_cre_sel, dir);
+        *opp_cre_sel = step_card_row_wrap(opp_cre, ZONE_COUNT, *opp_cre_sel, dir);
         *mem_opp_cre_sel = *opp_cre_sel;
         return *opp_cre_sel;
     }
-    *opp_trap_sel = step_filled_horizontal_wrap(opp_trap_occ, TRAP_COUNT, *opp_trap_sel, dir);
+    *opp_trap_sel = step_card_row_wrap(opp_trap, TRAP_COUNT, *opp_trap_sel, dir);
     *mem_opp_trap_sel = *opp_trap_sel;
     return *opp_trap_sel;
+}
+
+static const struct Card *resolve_focused_card(
+    int focus_row,
+    int hand_count,
+    const struct Card hand[MAX_HAND],
+    int hand_sel,
+    const struct Card plr_trap[TRAP_COUNT],
+    int plr_trap_sel,
+    const struct Card plr_cre[ZONE_COUNT],
+    int plr_cre_sel,
+    const struct Card opp_cre[ZONE_COUNT],
+    int opp_cre_sel,
+    const struct Card opp_trap[TRAP_COUNT],
+    int opp_trap_sel
+) {
+    static const struct Card empty_card = { 0, CARD_NONE, 0, 0, 0, -1 };
+    if (focus_row == FOCUS_HAND && hand_count > 0 && hand_sel < hand_count) return &hand[hand_sel];
+    if (focus_row == FOCUS_PLR_TRAP) return &plr_trap[plr_trap_sel];
+    if (focus_row == FOCUS_PLR_CREATURE) return &plr_cre[plr_cre_sel];
+    if (focus_row == FOCUS_OPP_CREATURE) return &opp_cre[opp_cre_sel];
+    if (focus_row == FOCUS_OPP_TRAP) return &opp_trap[opp_trap_sel];
+    return &empty_card;
 }
 
 int main(void) {
@@ -821,11 +941,13 @@ reset_duel:
     enum DuelPhase duel_phase = PHASE_D20_ROLL;
     enum DuelPhase first_turn_phase = (plr_d20 >= ai_d20) ? PHASE_PLR_TURN : PHASE_AI_TURN;
 
-    int hand_count = 7;
-    uint8_t plr_cre_occ[ZONE_COUNT] = { 1, 1, 1, 1, 1 };
-    uint8_t plr_trap_occ[TRAP_COUNT] = { 1, 1, 1 };
-    uint8_t opp_cre_occ[ZONE_COUNT] = { 1, 1, 1, 1, 1 };
-    uint8_t opp_trap_occ[TRAP_COUNT] = { 1, 1, 1 };
+    int hand_count = MAX_HAND;
+    struct Card hand[MAX_HAND];
+    struct Card plr_cre[ZONE_COUNT];
+    struct Card plr_trap[TRAP_COUNT];
+    struct Card opp_cre[ZONE_COUNT];
+    struct Card opp_trap[TRAP_COUNT];
+    init_starter_cards(hand, &hand_count, plr_cre, plr_trap, opp_cre, opp_trap);
 
     enum ViewMode view_mode = VIEW_BOARD;
     enum ViewMode prev_view_mode = VIEW_BOARD;
@@ -841,9 +963,6 @@ reset_duel:
     int prev_hand_sel = 0;
     int lift[MAX_HAND] = { ELEVATE_PX, 0, 0, 0, 0, 0, 0 };
     int prev_lift[MAX_HAND] = { ELEVATE_PX, 0, 0, 0, 0, 0, 0 };
-
-    int trap_origin_hand[TRAP_COUNT] = { -1, -1, -1 };
-    int cre_origin_hand[ZONE_COUNT] = { -1, -1, -1, -1, -1 };
 
     int plr_trap_sel = 0;
     int mem_plr_trap_sel = 0;
@@ -876,6 +995,7 @@ reset_duel:
         int need_slot_only = 0;
         int need_body_flip = 0;
         int need_hud_refresh = 0;
+        int need_board_redraw = 0;
 
         if (pressed & KEY_START) {
             goto reset_duel;
@@ -886,15 +1006,15 @@ reset_duel:
                 duel_phase = first_turn_phase;
                 vsync();
                 draw_full_board_screen(
-                    focus_row, hand_count, hand_sel, lift,
+                    focus_row, hand_count, hand_sel, lift, hand,
                     plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel,
-                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ,
+                    plr_cre, plr_trap, opp_cre, opp_trap,
                     plr_hp, ai_hp, duel_phase,
                     bg_color, creature_color, cre_occ_fill,
                     trap_color, trap_occ_fill, mid_color,
                     card_fill, card_border, glow_outer, glow_inner
                 );
-                for (int i = 0; i < hand_count; i++) prev_lift[i] = lift[i];
+                for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
                 prev_view_mode = VIEW_BOARD;
                 prev_focus_row = focus_row;
                 prev_hand_sel = hand_sel;
@@ -911,10 +1031,6 @@ reset_duel:
             if (view_mode == VIEW_FULL_ART) {
                 art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
                 need_body_flip = 1;
-            } else if (view_mode == VIEW_DETAILS) {
-                view_mode = VIEW_FULL_ART;
-                art_side = ART_FRONT;
-                need_full_overlay = 1;
             } else {
                 view_mode = VIEW_FULL_ART;
                 art_side = ART_FRONT;
@@ -946,7 +1062,7 @@ reset_duel:
                     &plr_cre_sel, &mem_plr_cre_sel,
                     &opp_cre_sel, &mem_opp_cre_sel,
                     &opp_trap_sel, &mem_opp_trap_sel,
-                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                    plr_cre, plr_trap, opp_cre, opp_trap
                 );
                 need_slot_only = 1;
                 repeat_timer = 14;
@@ -958,7 +1074,7 @@ reset_duel:
                     &plr_cre_sel, &mem_plr_cre_sel,
                     &opp_cre_sel, &mem_opp_cre_sel,
                     &opp_trap_sel, &mem_opp_trap_sel,
-                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                    plr_cre, plr_trap, opp_cre, opp_trap
                 );
                 need_slot_only = 1;
                 repeat_timer = 14;
@@ -974,7 +1090,7 @@ reset_duel:
                         &plr_cre_sel, &mem_plr_cre_sel,
                         &opp_cre_sel, &mem_opp_cre_sel,
                         &opp_trap_sel, &mem_opp_trap_sel,
-                        plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                        plr_cre, plr_trap, opp_cre, opp_trap
                     );
                     need_slot_only = 1;
                     repeat_timer = 8;
@@ -989,64 +1105,98 @@ reset_duel:
             );
 
             if (pressed & KEY_A) {
-                if (focus_row == FOCUS_PLR_CREATURE) {
-                    plr_cre_occ[plr_cre_sel] = !plr_cre_occ[plr_cre_sel];
+                if (focus_row == FOCUS_HAND && hand_count > 0) {
+                    struct Card played = hand[hand_sel];
+                    int placed = 0;
+                    if (played.kind == CARD_CREATURE) {
+                        int slot = find_open_slot(plr_cre, ZONE_COUNT);
+                        if (slot >= 0) {
+                            played.origin_hand = (int8_t)hand_sel;
+                            plr_cre[slot] = played;
+                            plr_cre_sel = slot;
+                            mem_plr_cre_sel = slot;
+                            placed = 1;
+                        }
+                    } else if (played.kind == CARD_TRAP) {
+                        int slot = find_open_slot(plr_trap, TRAP_COUNT);
+                        if (slot >= 0) {
+                            played.origin_hand = (int8_t)hand_sel;
+                            plr_trap[slot] = played;
+                            plr_trap_sel = slot;
+                            mem_plr_trap_sel = slot;
+                            placed = 1;
+                        }
+                    }
+                    if (placed) {
+                        for (int i = hand_sel; i < hand_count - 1; i++) {
+                            hand[i] = hand[i + 1];
+                        }
+                        hand_count--;
+                        if (hand_sel >= hand_count && hand_count > 0) hand_sel = hand_count - 1;
+                        if (hand_count == 0) hand_sel = 0;
+                        mem_hand_sel = hand_sel;
+                        for (int i = 0; i < MAX_HAND; i++) lift[i] = 0;
+                        if (hand_count > 0) lift[hand_sel] = ELEVATE_PX;
+                        need_board_redraw = 1;
+                    }
+                } else if (focus_row == FOCUS_PLR_CREATURE) {
+                    plr_cre[plr_cre_sel].active = !plr_cre[plr_cre_sel].active;
                     vsync();
                     draw_creature_slot_at(
                         C_START_X + plr_cre_sel * (C_W + C_GAP), PLR_CREATURE_Y, 1,
-                        plr_cre_occ[plr_cre_sel], bg_color, creature_color, cre_occ_fill,
+                        &plr_cre[plr_cre_sel], bg_color, creature_color, cre_occ_fill,
                         glow_outer, glow_inner
                     );
                 } else if (focus_row == FOCUS_PLR_TRAP) {
-                    plr_trap_occ[plr_trap_sel] = !plr_trap_occ[plr_trap_sel];
+                    plr_trap[plr_trap_sel].active = !plr_trap[plr_trap_sel].active;
                     vsync();
                     draw_trap_slot_at(
                         T_START_X + plr_trap_sel * (T_W + T_GAP), PLR_TRAP_Y, 1,
-                        plr_trap_occ[plr_trap_sel], bg_color, trap_color, trap_occ_fill,
+                        &plr_trap[plr_trap_sel], bg_color, trap_color, trap_occ_fill,
                         glow_outer, glow_inner
                     );
                 } else if (focus_row == FOCUS_OPP_CREATURE) {
-                    opp_cre_occ[opp_cre_sel] = !opp_cre_occ[opp_cre_sel];
+                    opp_cre[opp_cre_sel].active = !opp_cre[opp_cre_sel].active;
                     vsync();
                     draw_creature_slot_at(
                         C_START_X + opp_cre_sel * (C_W + C_GAP), OPP_CREATURE_Y, 1,
-                        opp_cre_occ[opp_cre_sel], bg_color, creature_color, cre_occ_fill,
+                        &opp_cre[opp_cre_sel], bg_color, creature_color, cre_occ_fill,
                         glow_outer, glow_inner
                     );
                 } else if (focus_row == FOCUS_OPP_TRAP) {
-                    opp_trap_occ[opp_trap_sel] = !opp_trap_occ[opp_trap_sel];
+                    opp_trap[opp_trap_sel].active = !opp_trap[opp_trap_sel].active;
                     vsync();
                     draw_trap_slot_at(
                         T_START_X + opp_trap_sel * (T_W + T_GAP), OPP_TRAP_Y, 1,
-                        opp_trap_occ[opp_trap_sel], bg_color, trap_color, trap_occ_fill,
+                        &opp_trap[opp_trap_sel], bg_color, trap_color, trap_occ_fill,
                         glow_outer, glow_inner
                     );
                 }
             } else if (pressed & KEY_UP) {
                 if (focus_row == FOCUS_HAND) {
-                    int idx = pick_aligned_trap(plr_trap_occ, cur_x, mem_plr_trap_sel);
+                    int idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel);
                     if (idx >= 0) {
-                        trap_origin_hand[idx] = hand_sel;
+                        plr_trap[idx].origin_hand = (int8_t)hand_sel;
                         plr_trap_sel = idx;
                         mem_plr_trap_sel = idx;
                         focus_row = FOCUS_PLR_TRAP;
                     } else {
-                        idx = pick_aligned_creature(plr_cre_occ, cur_x, mem_plr_cre_sel);
+                        idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel);
                         if (idx >= 0) {
-                            cre_origin_hand[idx] = hand_sel;
+                            plr_cre[idx].origin_hand = (int8_t)hand_sel;
                             plr_cre_sel = idx;
                             mem_plr_cre_sel = idx;
                             focus_row = FOCUS_PLR_CREATURE;
                         }
                     }
                 } else if (focus_row == FOCUS_PLR_TRAP) {
-                    int idx = pick_aligned_creature(plr_cre_occ, cur_x, mem_plr_cre_sel);
+                    int idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel);
                     if (idx >= 0) {
                         plr_cre_sel = idx;
                         mem_plr_cre_sel = idx;
                         focus_row = FOCUS_PLR_CREATURE;
                     } else {
-                        idx = pick_aligned_creature(opp_cre_occ, cur_x, mem_opp_cre_sel);
+                        idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel);
                         if (idx >= 0) {
                             opp_cre_sel = idx;
                             mem_opp_cre_sel = idx;
@@ -1054,13 +1204,13 @@ reset_duel:
                         }
                     }
                 } else if (focus_row == FOCUS_PLR_CREATURE) {
-                    int idx = pick_aligned_creature(opp_cre_occ, cur_x, mem_opp_cre_sel);
+                    int idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel);
                     if (idx >= 0) {
                         opp_cre_sel = idx;
                         mem_opp_cre_sel = idx;
                         focus_row = FOCUS_OPP_CREATURE;
                     } else {
-                        idx = pick_aligned_trap(opp_trap_occ, cur_x, mem_opp_trap_sel);
+                        idx = pick_aligned_trap(opp_trap, cur_x, mem_opp_trap_sel);
                         if (idx >= 0) {
                             opp_trap_sel = idx;
                             mem_opp_trap_sel = idx;
@@ -1068,7 +1218,7 @@ reset_duel:
                         }
                     }
                 } else if (focus_row == FOCUS_OPP_CREATURE) {
-                    int idx = pick_aligned_trap(opp_trap_occ, cur_x, mem_opp_trap_sel);
+                    int idx = pick_aligned_trap(opp_trap, cur_x, mem_opp_trap_sel);
                     if (idx >= 0) {
                         opp_trap_sel = idx;
                         mem_opp_trap_sel = idx;
@@ -1078,13 +1228,13 @@ reset_duel:
                 repeat_timer = 14;
             } else if (pressed & KEY_DOWN) {
                 if (focus_row == FOCUS_OPP_TRAP) {
-                    int idx = pick_aligned_creature(opp_cre_occ, cur_x, mem_opp_cre_sel);
+                    int idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel);
                     if (idx >= 0) {
                         opp_cre_sel = idx;
                         mem_opp_cre_sel = idx;
                         focus_row = FOCUS_OPP_CREATURE;
                     } else {
-                        idx = pick_aligned_creature(plr_cre_occ, cur_x, mem_plr_cre_sel);
+                        idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel);
                         if (idx >= 0) {
                             plr_cre_sel = idx;
                             mem_plr_cre_sel = idx;
@@ -1092,19 +1242,19 @@ reset_duel:
                         }
                     }
                 } else if (focus_row == FOCUS_OPP_CREATURE) {
-                    int idx = pick_aligned_creature(plr_cre_occ, cur_x, mem_plr_cre_sel);
+                    int idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel);
                     if (idx >= 0) {
                         plr_cre_sel = idx;
                         mem_plr_cre_sel = idx;
                         focus_row = FOCUS_PLR_CREATURE;
                     } else {
-                        idx = pick_aligned_trap(plr_trap_occ, cur_x, mem_plr_trap_sel);
+                        idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel);
                         if (idx >= 0) {
                             plr_trap_sel = idx;
                             mem_plr_trap_sel = idx;
                             focus_row = FOCUS_PLR_TRAP;
                         } else if (hand_count > 0) {
-                            int h_idx = pick_aligned_hand(0, hand_count, cur_x, mem_hand_sel);
+                            int h_idx = pick_aligned_hand(hand_count, cur_x, mem_hand_sel);
                             if (h_idx >= 0) {
                                 hand_sel = h_idx;
                                 mem_hand_sel = h_idx;
@@ -1113,16 +1263,16 @@ reset_duel:
                         }
                     }
                 } else if (focus_row == FOCUS_PLR_CREATURE) {
-                    int idx = pick_aligned_trap(plr_trap_occ, cur_x, mem_plr_trap_sel);
+                    int idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel);
                     if (idx >= 0) {
                         plr_trap_sel = idx;
                         mem_plr_trap_sel = idx;
                         focus_row = FOCUS_PLR_TRAP;
                     } else if (hand_count > 0) {
-                        int origin_h = cre_origin_hand[plr_cre_sel];
+                        int origin_h = plr_cre[plr_cre_sel].origin_hand;
                         int h_idx = (origin_h >= 0 && origin_h < hand_count)
                                     ? origin_h
-                                    : pick_aligned_hand(0, hand_count, cur_x, mem_hand_sel);
+                                    : pick_aligned_hand(hand_count, cur_x, mem_hand_sel);
                         if (h_idx >= 0) {
                             hand_sel = h_idx;
                             mem_hand_sel = h_idx;
@@ -1131,10 +1281,10 @@ reset_duel:
                     }
                 } else if (focus_row == FOCUS_PLR_TRAP) {
                     if (hand_count > 0) {
-                        int origin_h = trap_origin_hand[plr_trap_sel];
+                        int origin_h = plr_trap[plr_trap_sel].origin_hand;
                         int h_idx = (origin_h >= 0 && origin_h < hand_count)
                                     ? origin_h
-                                    : pick_aligned_hand(0, hand_count, cur_x, mem_hand_sel);
+                                    : pick_aligned_hand(hand_count, cur_x, mem_hand_sel);
                         if (h_idx >= 0) {
                             hand_sel = h_idx;
                             mem_hand_sel = h_idx;
@@ -1151,7 +1301,7 @@ reset_duel:
                     &plr_cre_sel, &mem_plr_cre_sel,
                     &opp_cre_sel, &mem_opp_cre_sel,
                     &opp_trap_sel, &mem_opp_trap_sel,
-                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                    plr_cre, plr_trap, opp_cre, opp_trap
                 );
                 repeat_timer = 14;
             } else if (pressed & KEY_LEFT) {
@@ -1162,7 +1312,7 @@ reset_duel:
                     &plr_cre_sel, &mem_plr_cre_sel,
                     &opp_cre_sel, &mem_opp_cre_sel,
                     &opp_trap_sel, &mem_opp_trap_sel,
-                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                    plr_cre, plr_trap, opp_cre, opp_trap
                 );
                 repeat_timer = 14;
             } else if (keys & (KEY_LEFT | KEY_RIGHT)) {
@@ -1177,7 +1327,7 @@ reset_duel:
                         &plr_cre_sel, &mem_plr_cre_sel,
                         &opp_cre_sel, &mem_opp_cre_sel,
                         &opp_trap_sel, &mem_opp_trap_sel,
-                        plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ
+                        plr_cre, plr_trap, opp_cre, opp_trap
                     );
                     repeat_timer = 8;
                 }
@@ -1188,8 +1338,9 @@ reset_duel:
 
         prev_keys = keys;
 
-        for (int i = 0; i < hand_count; i++) {
-            int target = (view_mode == VIEW_BOARD && focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0;
+        for (int i = 0; i < MAX_HAND; i++) {
+            int target = (i < hand_count && view_mode == VIEW_BOARD && focus_row == FOCUS_HAND && i == hand_sel)
+                         ? ELEVATE_PX : 0;
             if (lift[i] < target) lift[i]++;
             else if (lift[i] > target) lift[i]--;
         }
@@ -1200,43 +1351,49 @@ reset_duel:
         else if (focus_row == FOCUS_OPP_CREATURE) active_slot = opp_cre_sel;
         else if (focus_row == FOCUS_OPP_TRAP) active_slot = opp_trap_sel;
 
+        const struct Card *active_card = resolve_focused_card(
+            focus_row, hand_count, hand, hand_sel,
+            plr_trap, plr_trap_sel, plr_cre, plr_cre_sel,
+            opp_cre, opp_cre_sel, opp_trap, opp_trap_sel
+        );
+
         vsync();
 
         if (view_mode != VIEW_BOARD) {
             if (need_full_overlay) {
                 draw_inspection_overlay_full(
-                    view_mode, art_side, detail_side, focus_row, active_slot,
+                    view_mode, art_side, detail_side, focus_row, active_slot, active_card,
                     bg_color, bar_color, glow_outer, glow_inner
                 );
             } else if (need_tab_and_body) {
                 draw_inspection_tabs_only(view_mode, bar_color, glow_outer);
                 draw_inspection_card_body(
-                    view_mode, art_side, detail_side, focus_row, active_slot,
+                    view_mode, art_side, detail_side, focus_row, active_slot, active_card,
                     bg_color, bar_color, glow_outer, glow_inner
                 );
             } else if (need_body_flip) {
                 draw_inspection_card_body(
-                    view_mode, art_side, detail_side, focus_row, active_slot,
+                    view_mode, art_side, detail_side, focus_row, active_slot, active_card,
                     bg_color, bar_color, glow_outer, glow_inner
                 );
             } else if (need_slot_only) {
                 update_inspection_slot_only(
-                    view_mode, art_side, detail_side, focus_row, active_slot,
+                    view_mode, art_side, detail_side, focus_row, active_slot, active_card,
                     glow_outer
                 );
             }
         } else {
-            if (prev_view_mode != VIEW_BOARD) {
+            if (prev_view_mode != VIEW_BOARD || need_board_redraw) {
                 draw_full_board_screen(
-                    focus_row, hand_count, hand_sel, lift,
+                    focus_row, hand_count, hand_sel, lift, hand,
                     plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel,
-                    plr_cre_occ, plr_trap_occ, opp_cre_occ, opp_trap_occ,
+                    plr_cre, plr_trap, opp_cre, opp_trap,
                     plr_hp, ai_hp, duel_phase,
                     bg_color, creature_color, cre_occ_fill,
                     trap_color, trap_occ_fill, mid_color,
                     card_fill, card_border, glow_outer, glow_inner
                 );
-                for (int i = 0; i < hand_count; i++) prev_lift[i] = lift[i];
+                for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
             } else {
                 if (need_hud_refresh) {
                     draw_hp_hud(plr_hp, ai_hp, duel_phase, bg_color);
@@ -1248,7 +1405,7 @@ reset_duel:
                         if (was_a != now_a) {
                             draw_creature_slot_at(
                                 C_START_X + z * (C_W + C_GAP), OPP_CREATURE_Y, now_a,
-                                opp_cre_occ[z], bg_color, creature_color, cre_occ_fill,
+                                &opp_cre[z], bg_color, creature_color, cre_occ_fill,
                                 glow_outer, glow_inner
                             );
                         }
@@ -1261,7 +1418,7 @@ reset_duel:
                         if (was_a != now_a) {
                             draw_trap_slot_at(
                                 T_START_X + t * (T_W + T_GAP), OPP_TRAP_Y, now_a,
-                                opp_trap_occ[t], bg_color, trap_color, trap_occ_fill,
+                                &opp_trap[t], bg_color, trap_color, trap_occ_fill,
                                 glow_outer, glow_inner
                             );
                         }
@@ -1274,7 +1431,7 @@ reset_duel:
                         if (was_a != now_a) {
                             draw_creature_slot_at(
                                 C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, now_a,
-                                plr_cre_occ[z], bg_color, creature_color, cre_occ_fill,
+                                &plr_cre[z], bg_color, creature_color, cre_occ_fill,
                                 glow_outer, glow_inner
                             );
                         }
@@ -1287,7 +1444,7 @@ reset_duel:
                         if (was_a != now_a) {
                             draw_trap_slot_at(
                                 T_START_X + t * (T_W + T_GAP), PLR_TRAP_Y, now_a,
-                                plr_trap_occ[t], bg_color, trap_color, trap_occ_fill,
+                                &plr_trap[t], bg_color, trap_color, trap_occ_fill,
                                 glow_outer, glow_inner
                             );
                         }
@@ -1306,7 +1463,7 @@ reset_duel:
                     if (lift[i] != prev_lift[i] || was_sel != now_sel) {
                         draw_hand_card(
                             i, hand_count, lift[i], now_sel,
-                            card_fill, card_border, glow_outer, glow_inner
+                            &hand[i], card_fill, card_border, glow_outer, glow_inner
                         );
                         prev_lift[i] = lift[i];
                     }
