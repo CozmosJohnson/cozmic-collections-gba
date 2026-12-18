@@ -134,12 +134,13 @@ enum DetailSide {
 };
 
 enum DuelPhase {
-    PHASE_TITLE     = 0,
-    PHASE_LOADING   = 1,
-    PHASE_D20_ROLL  = 2,
-    PHASE_PLR_TURN  = 3,
-    PHASE_AI_TURN   = 4,
-    PHASE_GAME_OVER = 5
+    PHASE_TITLE       = 0,
+    PHASE_LOADING     = 1,
+    PHASE_D20_ROLL    = 2,
+    PHASE_PLR_TURN    = 3,
+    PHASE_AI_TURN     = 4,
+    PHASE_GAME_OVER   = 5,
+    PHASE_UNLOADING   = 6
 };
 
 enum CardKind {
@@ -362,7 +363,7 @@ static void draw_title_screen_base(int initial_blink_on) {
     draw_title_prompt(initial_blink_on);
 }
 
-static void draw_loading_bar_init(void) {
+static void draw_loading_bar_init(int reversing) {
     uint16_t bg_col     = rgb15(3, 4, 10);
     uint16_t box_bg     = rgb15(6, 8, 16);
     uint16_t purple_rim = rgb15(22, 10, 31);
@@ -373,7 +374,7 @@ static void draw_loading_bar_init(void) {
     /* Subtle art frame above the slim bar */
     draw_rect_outline(74, 24, 92, 74, rgb15(12, 16, 28));
     fill_rect(76, 26, 88, 70, rgb15(5, 7, 15));
-    draw_text_5x7(82, 54, "LOADING", 2, purple_rim);
+    draw_text_5x7(reversing ? 76 : 82, 54, reversing ? "UNLOAD" : "LOADING", 2, purple_rim);
 
     fill_rect(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, box_bg);
     draw_rect_outline(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, purple_rim);
@@ -448,7 +449,7 @@ static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phas
         draw_text_5x7(bx + 36, by + 66, "AI GOES FIRST!", 1, ai_col);
     }
 
-    draw_text_5x7(bx + 40, by + 88, "PRESS A TO DUEL", 1, gold_col);
+    draw_text_5x7(bx + 30, by + 88, "A DUEL   B TITLE", 1, gold_col);
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
@@ -1222,7 +1223,7 @@ static void draw_full_board_screen(
     );
 }
 
-/* Deal opening hand left-to-right with per-card bbox erase + slight shimmer on final cards */
+/* Deal opening hand left-to-right with per-card bbox erase + steady shimmer on final 2 cards */
 static void animate_deal_opening_hand(
     int hand_count,
     int hand_sel,
@@ -1261,9 +1262,8 @@ static void animate_deal_opening_hand(
                 (s == steps && focus_row == FOCUS_HAND && i == hand_sel),
                 &hand[i], card_fill, card_border, glow_outer, glow_inner
             );
-            if (is_late_card && s >= steps - 3) {
-                uint16_t sc = (s & 1) ? shimmer_cyan : glow_inner;
-                draw_rect_outline(cur_x - 1, target_y - 1, CARD_W + 2, CARD_H + 2, sc);
+            if (is_late_card && s >= steps - 2) {
+                draw_rect_outline(cur_x - 1, target_y - 1, CARD_W + 2, CARD_H + 2, shimmer_cyan);
             }
             prev_x = cur_x;
         }
@@ -1714,7 +1714,7 @@ reset_duel:
                 load_frame = 0;
                 load_prev_fill_w = 0;
                 vsync();
-                draw_loading_bar_init();
+                draw_loading_bar_init(0);
                 draw_loading_bar_step(0, &load_prev_fill_w);
             } else {
                 vsync();
@@ -1743,6 +1743,23 @@ reset_duel:
             continue;
         }
 
+        if (duel_phase == PHASE_UNLOADING) {
+            load_frame--;
+            if (load_frame < 0) load_frame = 0;
+            vsync();
+            draw_loading_bar_step(load_frame, &load_prev_fill_w);
+            if (load_frame <= 0) {
+                duel_phase = PHASE_TITLE;
+                skip_title = 0;
+                title_blink_timer = 0;
+                title_blink_on = 1;
+                vsync();
+                draw_title_screen_base(title_blink_on);
+            }
+            prev_keys = keys;
+            continue;
+        }
+
         if (pressed & KEY_START) {
             skip_title = 1;
             goto reset_duel;
@@ -1754,6 +1771,16 @@ reset_duel:
         }
 
         if (duel_phase == PHASE_D20_ROLL) {
+            if (pressed & KEY_B) {
+                duel_phase = PHASE_UNLOADING;
+                load_frame = LOAD_FRAMES;
+                load_prev_fill_w = 0;
+                vsync();
+                draw_loading_bar_init(1);
+                draw_loading_bar_step(load_frame, &load_prev_fill_w);
+                prev_keys = keys;
+                continue;
+            }
             if (pressed & KEY_A) {
                 duel_phase = first_turn_phase;
                 creatures_summoned_this_turn = 0;
