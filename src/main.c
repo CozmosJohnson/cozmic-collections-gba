@@ -891,9 +891,9 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
     draw_d20_static_shell(next_phase);
     draw_d20_dynamic_only(plr_final, ai_final, 83, 0, 0, 1, next_phase);
 
-    /* Brightness increase is the correct inverse operation for fading the
-       dice windows up from black. */
-    REG_BLDCNT = 0x00A4u; /* BG2 + backdrop brightness increase */
+    /* Keep brightness-decrease enabled and reduce BLDY from 16 to 0;
+       this reveals the dice windows from black without a white flash. */
+    REG_BLDCNT = 0x00E4u; /* BG2 + backdrop brightness decrease: fade in from black */
     for (int frame = 0; frame < dice_fade_frames; frame++) {
         int brightness = 16 - ((frame * 16) / (dice_fade_frames - 1));
         vsync();
@@ -1524,8 +1524,8 @@ reset_duel:
                 }
                 prev_menu_sel = menu_sel;
 
-                /* Brightness increase reveals the newly drawn menu smoothly. */
-                REG_BLDCNT = 0x00A4u; /* BG2 + backdrop brightness increase */
+                /* Reducing brightness decrease reveals the menu smoothly from black. */
+                REG_BLDCNT = 0x00E4u; /* BG2 + backdrop brightness decrease: fade in from black */
                 for (int frame = 0; frame < 60; frame++) {
                     int brightness = 16 - ((frame * 16) / 59);
                     vsync();
