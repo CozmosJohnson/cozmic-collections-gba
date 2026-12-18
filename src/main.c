@@ -194,8 +194,11 @@ struct LoadBarPalette {
     uint16_t spark;
 };
 
+#define RGB15(r, g, b) \
+    ((uint16_t)(((r) & 31) | (((g) & 31) << 5) | (((b) & 31) << 10)))
+
 static inline uint16_t rgb15(uint16_t r, uint16_t g, uint16_t b) {
-    return (r & 31) | ((g & 31) << 5) | ((b & 31) << 10);
+    return RGB15(r, g, b);
 }
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
@@ -386,23 +389,23 @@ static int roll_load_frames(uint32_t *seed) {
 static struct LoadBarPalette roll_load_palette(uint32_t *seed) {
     static const struct LoadBarPalette palettes[6] = {
         /* 0: Black on Pop Cyan */
-        { 0x0000, rgb15(2, 3, 5), rgb15(8, 30, 31), rgb15(24, 10, 31),
-          rgb15(4, 22, 29), rgb15(16, 31, 31), rgb15(31, 14, 28), 0x7FFF },
+        { 0x0000, RGB15(2, 3, 5), RGB15(8, 30, 31), RGB15(24, 10, 31),
+          RGB15(4, 22, 29), RGB15(16, 31, 31), RGB15(31, 14, 28), 0x7FFF },
         /* 1: Black on Pop Neon Green */
-        { 0x0000, rgb15(2, 4, 2), rgb15(10, 31, 14), rgb15(31, 24, 6),
-          rgb15(4, 24, 10), rgb15(18, 31, 20), rgb15(8, 28, 31), 0x7FFF },
+        { 0x0000, RGB15(2, 4, 2), RGB15(10, 31, 14), RGB15(31, 24, 6),
+          RGB15(4, 24, 10), RGB15(18, 31, 20), RGB15(8, 28, 31), 0x7FFF },
         /* 2: Black on Pop Purple */
-        { 0x0000, rgb15(4, 2, 6), rgb15(24, 10, 31), rgb15(10, 30, 31),
-          rgb15(16, 6, 28), rgb15(29, 17, 31), rgb15(31, 24, 6), 0x7FFF },
+        { 0x0000, RGB15(4, 2, 6), RGB15(24, 10, 31), RGB15(10, 30, 31),
+          RGB15(16, 6, 28), RGB15(29, 17, 31), RGB15(31, 24, 6), 0x7FFF },
         /* 3: Black on Pop Orange */
-        { 0x0000, rgb15(5, 3, 2), rgb15(31, 16, 4), rgb15(10, 28, 31),
-          rgb15(26, 11, 3), rgb15(31, 23, 12), rgb15(26, 10, 31), 0x7FFF },
+        { 0x0000, RGB15(5, 3, 2), RGB15(31, 16, 4), RGB15(10, 28, 31),
+          RGB15(26, 11, 3), RGB15(31, 23, 12), RGB15(26, 10, 31), 0x7FFF },
         /* 4: Black on Pop Magenta */
-        { 0x0000, rgb15(5, 2, 4), rgb15(31, 10, 24), rgb15(12, 31, 22),
-          rgb15(25, 5, 18), rgb15(31, 18, 29), rgb15(31, 27, 8), 0x7FFF },
+        { 0x0000, RGB15(5, 2, 4), RGB15(31, 10, 24), RGB15(12, 31, 22),
+          RGB15(25, 5, 18), RGB15(31, 18, 29), RGB15(31, 27, 8), 0x7FFF },
         /* 5: Black on Pop Gold */
-        { 0x0000, rgb15(5, 4, 1), rgb15(31, 26, 6), rgb15(20, 10, 31),
-          rgb15(26, 19, 2), rgb15(31, 30, 16), rgb15(8, 30, 31), 0x7FFF }
+        { 0x0000, RGB15(5, 4, 1), RGB15(31, 26, 6), RGB15(20, 10, 31),
+          RGB15(26, 19, 2), RGB15(31, 30, 16), RGB15(8, 30, 31), 0x7FFF }
     };
     uint32_t r = lcg_next(seed) ^ ((uint32_t)REG_VCOUNT * 1103515245u);
     int idx = (int)(((r >> 16) * 6u) >> 16);
@@ -473,7 +476,7 @@ static const struct TitleStar *get_locked_title_starfield(void) {
 }
 
 static void draw_title_starfield(const struct TitleStar *stars) {
-    clear_vram_fast(rgb15(0, 0, 0));
+    clear_vram_fast(RGB15(0, 0, 0));
     for (int i = 0; i < TITLE_STAR_COUNT; i++) {
         const struct TitleStar *st = &stars[i];
         fill_rect(st->x, st->y, st->size, st->size, st->color);
@@ -506,7 +509,7 @@ static void draw_glyph_prismatic_arch(
         uint8_t bits = rows[r];
         for (int c = 0; c < 5; c++) {
             if (bits & (1 << (4 - c))) {
-                fill_rect(x0 + c * scale + 2, y0 + r * scale + 2, scale + 1, scale + 1, rgb15(0, 0, 0));
+                fill_rect(x0 + c * scale + 2, y0 + r * scale + 2, scale + 1, scale + 1, RGB15(0, 0, 0));
             }
         }
     }
@@ -562,9 +565,9 @@ static void draw_title_arch_banner(void) {
         int cy = base_y - lift;
 
         uint16_t rim = rims[i % 6];
-        uint16_t top_c = rgb15(31, 28, 12);
-        uint16_t mid_c = (i & 1) ? rgb15(10, 30, 31) : rgb15(31, 14, 29);
-        uint16_t bot_c = (i & 1) ? rgb15(24, 10, 31) : rgb15(8, 24, 31);
+        uint16_t top_c = RGB15(31, 28, 12);
+        uint16_t mid_c = (i & 1) ? RGB15(10, 30, 31) : RGB15(31, 14, 29);
+        uint16_t bot_c = (i & 1) ? RGB15(24, 10, 31) : RGB15(8, 24, 31);
 
         draw_glyph_prismatic_arch(cx, cy, title[i], scale, rim, top_c, mid_c, bot_c);
     }
@@ -592,8 +595,8 @@ static void draw_title_prompt(int blink_on, int *prompt_bg_saved, uint16_t *save
     }
 
     if (blink_on) {
-        draw_text_5x7(px + 3, py + 3, "PRESS START", 2, rgb15(0, 0, 0));
-        draw_text_5x7(px + 2, py + 2, "PRESS START", 2, rgb15(31, 26, 10));
+        draw_text_5x7(px + 3, py + 3, "PRESS START", 2, RGB15(0, 0, 0));
+        draw_text_5x7(px + 2, py + 2, "PRESS START", 2, RGB15(31, 26, 10));
     }
 }
 
@@ -670,12 +673,12 @@ static void draw_loading_bar_step_ex(
 }
 
 static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phase) {
-    uint16_t bg_dim   = rgb15(4, 5, 11);
-    uint16_t box_bg   = rgb15(7, 10, 18);
-    uint16_t gold_col = rgb15(31, 24, 6);
-    uint16_t plr_col  = rgb15(10, 26, 31);
-    uint16_t ai_col   = rgb15(31, 11, 12);
-    uint16_t txt_col  = rgb15(28, 30, 31);
+    uint16_t bg_dim   = RGB15(4, 5, 11);
+    uint16_t box_bg   = RGB15(7, 10, 18);
+    uint16_t gold_col = RGB15(31, 24, 6);
+    uint16_t plr_col  = RGB15(10, 26, 31);
+    uint16_t ai_col   = RGB15(31, 11, 12);
+    uint16_t txt_col  = RGB15(28, 30, 31);
 
     clear_vram_fast(bg_dim);
 
@@ -705,12 +708,12 @@ static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phas
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
-    uint16_t bg_dim   = rgb15(4, 5, 11);
-    uint16_t box_bg   = rgb15(7, 10, 18);
-    uint16_t gold_col = rgb15(31, 24, 6);
-    uint16_t win_col  = rgb15(12, 31, 18);
-    uint16_t lose_col = rgb15(31, 11, 12);
-    uint16_t txt_col  = rgb15(28, 30, 31);
+    uint16_t bg_dim   = RGB15(4, 5, 11);
+    uint16_t box_bg   = RGB15(7, 10, 18);
+    uint16_t gold_col = RGB15(31, 24, 6);
+    uint16_t win_col  = RGB15(12, 31, 18);
+    uint16_t lose_col = RGB15(31, 11, 12);
+    uint16_t txt_col  = RGB15(28, 30, 31);
 
     clear_vram_fast(bg_dim);
 
@@ -1009,9 +1012,9 @@ static void copy_card(struct Card *dst, const struct Card *src) {
 }
 
 static uint16_t card_fill_color(uint8_t kind, uint16_t creature_fill) {
-    if (kind == CARD_TRAP)  return rgb15(16, 7, 19);
-    if (kind == CARD_GEAR)  return rgb15(20, 14, 5);
-    if (kind == CARD_SPELL) return rgb15(6, 16, 22);
+    if (kind == CARD_TRAP)  return RGB15(16, 7, 19);
+    if (kind == CARD_GEAR)  return RGB15(20, 14, 5);
+    if (kind == CARD_SPELL) return RGB15(6, 16, 22);
     return creature_fill;
 }
 
@@ -1211,9 +1214,9 @@ static void draw_creature_slot_at(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
-    uint16_t armed_col = rgb15(31, 10, 10);
-    uint16_t tapped_border = rgb15(10, 11, 14);
-    uint16_t tapped_fill   = rgb15(5, 6, 9);
+    uint16_t armed_col = RGB15(31, 10, 10);
+    uint16_t tapped_border = RGB15(10, 11, 14);
+    uint16_t tapped_fill   = RGB15(5, 6, 9);
     uint16_t outer = armed ? armed_col : (selected ? glow_outer : bg_color);
     uint16_t inner = armed ? glow_inner : (selected ? glow_inner : bg_color);
 
@@ -1225,8 +1228,8 @@ static void draw_creature_slot_at(
     fill_rect(x + 1, y + 1, C_W - 2, C_H - 2, fill_col);
     draw_rect_outline(x, y, C_W, C_H, border_col);
     if (card->active) {
-        uint16_t atk_col = card->exhausted ? rgb15(14, 13, 11) : rgb15(31, 24, 10);
-        uint16_t hp_col  = card->exhausted ? rgb15(11, 15, 12) : rgb15(14, 31, 18);
+        uint16_t atk_col = card->exhausted ? RGB15(14, 13, 11) : RGB15(31, 24, 10);
+        uint16_t hp_col  = card->exhausted ? RGB15(11, 15, 12) : RGB15(14, 31, 18);
         draw_two_digits(x + 3, y + 5, card->atk, 1, atk_col);
         draw_two_digits(x + 21, y + 5, card->hp, 1, hp_col);
     }
@@ -1252,7 +1255,7 @@ static void draw_trap_slot_at(
     draw_rect_outline(tx, ty, T_W, T_H, trap_col);
     if (card->active) {
         int stat = (card->kind == CARD_SPELL) ? card->atk : card->def;
-        draw_two_digits(tx + 13, ty + 4, stat, 1, rgb15(28, 22, 31));
+        draw_two_digits(tx + 13, ty + 4, stat, 1, RGB15(28, 22, 31));
     }
 }
 
@@ -1271,15 +1274,15 @@ static void draw_hand_card_at(
     fill_rect(x, y, CARD_W, CARD_H, fill);
     draw_rect_outline(x, y, CARD_W, CARD_H, card_border);
     if (card->kind == CARD_TRAP) {
-        draw_two_digits(x + 7, y + 8, card->def, 1, rgb15(31, 24, 16));
+        draw_two_digits(x + 7, y + 8, card->def, 1, RGB15(31, 24, 16));
     } else if (card->kind == CARD_GEAR) {
-        draw_two_digits(x + 7, y + 8, card->atk, 1, rgb15(31, 26, 12));
+        draw_two_digits(x + 7, y + 8, card->atk, 1, RGB15(31, 26, 12));
     } else if (card->spell_effect == SPELL_HEAL) {
-        draw_two_digits(x + 7, y + 8, card->hp, 1, rgb15(14, 31, 18));
+        draw_two_digits(x + 7, y + 8, card->hp, 1, RGB15(14, 31, 18));
     } else if (card->spell_effect == SPELL_BLACKHOLE) {
-        draw_text_5x7(x + 9, y + 8, "BH", 1, rgb15(28, 22, 31));
+        draw_text_5x7(x + 9, y + 8, "BH", 1, RGB15(28, 22, 31));
     } else {
-        draw_two_digits(x + 7, y + 8, card->atk, 1, rgb15(31, 25, 10));
+        draw_two_digits(x + 7, y + 8, card->atk, 1, RGB15(31, 25, 10));
     }
 
     if (selected) {
@@ -1340,28 +1343,28 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
 
     fill_rect(10, 2, 72, 9, bg_color);
     if (phase == PHASE_PLR_TURN) {
-        draw_text_5x7(10, 2, "PLR TURN", 1, rgb15(10, 26, 31));
+        draw_text_5x7(10, 2, "PLR TURN", 1, RGB15(10, 26, 31));
     } else if (phase == PHASE_AI_TURN) {
-        draw_text_5x7(10, 2, "AI TURN", 1, rgb15(31, 14, 12));
+        draw_text_5x7(10, 2, "AI TURN", 1, RGB15(31, 14, 12));
     } else {
-        draw_text_5x7(10, 2, "D20", 1, rgb15(31, 24, 6));
+        draw_text_5x7(10, 2, "D20", 1, RGB15(31, 24, 6));
     }
 
     fill_rect(136, 2, 48, 9, bg_color);
-    draw_text_5x7(136, 2, "GY", 1, rgb15(24, 14, 16));
-    draw_two_digits(152, 2, ai_gy, 1, rgb15(28, 18, 20));
+    draw_text_5x7(136, 2, "GY", 1, RGB15(24, 14, 16));
+    draw_two_digits(152, 2, ai_gy, 1, RGB15(28, 18, 20));
 
     fill_rect(192, 2, 40, 9, bg_color);
-    draw_text_5x7(192, 2, "HP", 1, rgb15(31, 12, 14));
-    draw_two_digits(210, 2, a_hp, 1, rgb15(31, 18, 18));
+    draw_text_5x7(192, 2, "HP", 1, RGB15(31, 12, 14));
+    draw_two_digits(210, 2, a_hp, 1, RGB15(31, 18, 18));
 
     fill_rect(10, 151, 56, 8, bg_color);
-    draw_text_5x7(10, 151, "GY", 1, rgb15(20, 16, 24));
-    draw_two_digits(26, 151, plr_gy, 1, rgb15(24, 20, 28));
+    draw_text_5x7(10, 151, "GY", 1, RGB15(20, 16, 24));
+    draw_two_digits(26, 151, plr_gy, 1, RGB15(24, 20, 28));
 
     fill_rect(192, 151, 40, 8, bg_color);
-    draw_text_5x7(192, 151, "HP", 1, rgb15(12, 28, 16));
-    draw_two_digits(210, 151, p_hp, 1, rgb15(20, 31, 22));
+    draw_text_5x7(192, 151, "HP", 1, RGB15(12, 28, 16));
+    draw_two_digits(210, 151, p_hp, 1, RGB15(20, 31, 22));
 }
 
 static void draw_board_inplace_after_ai(
@@ -1633,8 +1636,8 @@ static void update_inspection_slot_only(
     const struct Card *card,
     uint16_t glow_outer
 ) {
-    uint16_t art_bg   = rgb15(12, 18, 28);
-    uint16_t panel_bg = rgb15(5, 7, 14);
+    uint16_t art_bg   = RGB15(12, 18, 28);
+    uint16_t panel_bg = RGB15(5, 7, 14);
 
     if (mode == VIEW_FULL_ART && art_side == ART_FRONT) {
         int art_w = 72;
@@ -1665,9 +1668,9 @@ static void update_inspection_slot_only(
             16 + hp_v * 14
         };
         uint16_t stat_cols[3] = {
-            rgb15(10, 22, 31),
-            rgb15(31, 14, 8),
-            rgb15(10, 28, 14)
+            RGB15(10, 22, 31),
+            RGB15(31, 14, 8),
+            RGB15(10, 28, 14)
         };
         for (int s = 0; s < 3; s++) {
             int sy = py + 32 + s * 20;
@@ -1696,12 +1699,12 @@ static void draw_inspection_card_body(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
-    uint16_t panel_bg = rgb15(5, 7, 14);
-    uint16_t art_bg   = rgb15(12, 18, 28);
-    uint16_t back_bg  = rgb15(18, 9, 26);
-    uint16_t accent_b = rgb15(10, 24, 28);
-    uint16_t gold_txt = rgb15(31, 25, 8);
-    uint16_t soft_txt = rgb15(24, 26, 31);
+    uint16_t panel_bg = RGB15(5, 7, 14);
+    uint16_t art_bg   = RGB15(12, 18, 28);
+    uint16_t back_bg  = RGB15(18, 9, 26);
+    uint16_t accent_b = RGB15(10, 24, 28);
+    uint16_t gold_txt = RGB15(31, 25, 8);
+    uint16_t soft_txt = RGB15(24, 26, 31);
 
     if (mode == VIEW_FULL_ART) {
         int art_w = 72;
@@ -1712,7 +1715,7 @@ static void draw_inspection_card_body(
         if (art_side == ART_FRONT) {
             fill_rect(art_x, art_y, art_w, art_h, art_bg);
             fill_rect(art_x + 12, art_y + 24, art_w - 24, art_h - 40,
-                      (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(24, 10, 14) : rgb15(14, 22, 30));
+                      (focus_row >= FOCUS_OPP_CREATURE) ? RGB15(24, 10, 14) : RGB15(14, 22, 30));
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
         } else {
             fill_rect(art_x, art_y, art_w, art_h, back_bg);
@@ -1731,15 +1734,15 @@ static void draw_inspection_card_body(
 
         if (detail_side == DETAIL_STATS) {
             fill_rect(px + 8, py + 10, pw - 16, 12,
-                      (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(26, 9, 12) : bar_color);
+                      (focus_row >= FOCUS_OPP_CREATURE) ? RGB15(26, 9, 12) : bar_color);
             for (int s = 0; s < 3; s++) {
                 int sy = py + 32 + s * 20;
                 fill_rect(px + 12, sy, pw - 24, 12, panel_bg);
-                draw_rect_outline(px + 12, sy, pw - 24, 12, rgb15(16, 20, 28));
+                draw_rect_outline(px + 12, sy, pw - 24, 12, RGB15(16, 20, 28));
             }
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
         } else {
-            fill_rect(px + 8, py + 10, pw - 16, 12, rgb15(26, 16, 6));
+            fill_rect(px + 8, py + 10, pw - 16, 12, RGB15(26, 16, 6));
             fill_rect(px + 14, py + 30, pw - 28, 52, panel_bg);
             draw_text_5x7(px + 18, py + 36, "THE ONE RING", 1, gold_txt);
             draw_text_5x7(px + 18, py + 52, "TO RULE THEM ALL!", 1, soft_txt);
@@ -1753,14 +1756,14 @@ static void draw_inspection_tabs_only(
     uint16_t bar_color,
     uint16_t glow_outer
 ) {
-    uint16_t panel_bg = rgb15(5, 7, 14);
-    uint16_t accent_b = rgb15(10, 24, 28);
+    uint16_t panel_bg = RGB15(5, 7, 14);
+    uint16_t accent_b = RGB15(10, 24, 28);
 
     fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg);
     draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
 
-    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : rgb15(8, 10, 16));
-    fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : rgb15(8, 10, 16));
+    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : RGB15(8, 10, 16));
+    fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : RGB15(8, 10, 16));
 }
 
 static void draw_inspection_overlay_full(
@@ -1775,7 +1778,7 @@ static void draw_inspection_overlay_full(
     uint16_t glow_outer,
     uint16_t glow_inner
 ) {
-    uint16_t panel_bg = rgb15(5, 7, 14);
+    uint16_t panel_bg = RGB15(5, 7, 14);
 
     clear_vram_fast(bg_color);
     draw_inspection_tabs_only(mode, bar_color, glow_outer);
@@ -1795,7 +1798,7 @@ static void draw_inspection_overlay_full(
     );
 
     fill_rect(12, SCREEN_H - 18, SCREEN_W - 24, 10, panel_bg);
-    draw_rect_outline(12, SCREEN_H - 18, SCREEN_W - 24, 10, rgb15(20, 22, 28));
+    draw_rect_outline(12, SCREEN_H - 18, SCREEN_W - 24, 10, RGB15(20, 22, 28));
 }
 
 static int step_active_row_wrap(
@@ -1868,18 +1871,18 @@ static const struct Card *resolve_focused_card(
 int main(void) {
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
 
-    uint16_t bg_color       = rgb15(3, 4, 9);
-    uint16_t bar_color      = rgb15(28, 18, 4);
-    uint16_t creature_color = rgb15(10, 22, 30);
-    uint16_t cre_occ_fill   = rgb15(6, 14, 22);
-    uint16_t trap_color     = rgb15(24, 12, 26);
-    uint16_t trap_occ_fill  = rgb15(16, 7, 19);
-    uint16_t mid_color      = rgb15(14, 16, 22);
+    uint16_t bg_color       = RGB15(3, 4, 9);
+    uint16_t bar_color      = RGB15(28, 18, 4);
+    uint16_t creature_color = RGB15(10, 22, 30);
+    uint16_t cre_occ_fill   = RGB15(6, 14, 22);
+    uint16_t trap_color     = RGB15(24, 12, 26);
+    uint16_t trap_occ_fill  = RGB15(16, 7, 19);
+    uint16_t mid_color      = RGB15(14, 16, 22);
 
-    uint16_t card_fill      = rgb15(7, 10, 18);
-    uint16_t card_border    = rgb15(18, 22, 30);
-    uint16_t glow_outer     = rgb15(31, 22, 4);
-    uint16_t glow_inner     = rgb15(31, 31, 14);
+    uint16_t card_fill      = RGB15(7, 10, 18);
+    uint16_t card_border    = RGB15(18, 22, 30);
+    uint16_t glow_outer     = RGB15(31, 22, 4);
+    uint16_t glow_inner     = RGB15(31, 31, 14);
 
     uint32_t rng_seed = 0x5A17C029u;
     int skip_title = 0;
