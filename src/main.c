@@ -637,7 +637,7 @@ static void update_inspection_slot_only(
     }
 }
 
-/* Interior-only flip update to keep writes minimal inside VBlank */
+/* Interior-only flip update; clears former Full Art box when switching to Details */
 static void draw_inspection_card_body(
     enum ViewMode mode,
     enum ArtSide art_side,
@@ -672,6 +672,9 @@ static void draw_inspection_card_body(
             draw_rect_outline(art_x + 8, art_y + 8, art_w - 16, art_h - 16, gold_txt);
         }
     } else {
+        /* Erase any prior Full Art box & outer border so Full Art doesn't stay behind Details */
+        fill_rect(80, 26, 80, 100, bg_color);
+
         int px = 16;
         int py = 26;
         int pw = SCREEN_W - 32;
@@ -694,7 +697,6 @@ static void draw_inspection_card_body(
             draw_text_5x7(px + 18, py + 52, "TO RULE THEM ALL!", 1, soft_txt);
         }
     }
-    (void)bg_color;
     (void)glow_inner;
 }
 
@@ -911,7 +913,7 @@ reset_duel:
             } else if (view_mode == VIEW_DETAILS) {
                 view_mode = VIEW_FULL_ART;
                 art_side = ART_FRONT;
-                need_tab_and_body = 1;
+                need_full_overlay = 1;
             } else {
                 view_mode = VIEW_FULL_ART;
                 art_side = ART_FRONT;
