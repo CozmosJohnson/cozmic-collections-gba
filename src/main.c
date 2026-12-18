@@ -1174,7 +1174,7 @@ static void draw_full_board_screen(
         plr_cre, plr_trap, opp_cre, opp_trap,
         plr_hp, ai_hp, graveyard_count, phase,
         bg_color, creature_col, cre_occ_fill,
-        trap_color, trap_occ_fill, mid_col,
+        trap_col, trap_occ_fill, mid_col,
         card_fill, card_border, glow_outer, glow_inner
     );
 }
