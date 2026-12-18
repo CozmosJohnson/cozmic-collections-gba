@@ -36,7 +36,7 @@ const uint8_t gba_header[0xC0] = {
 #define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
 #define REG_VCOUNT   (*(volatile uint16_t *)0x04000006)
 #define REG_BLDCNT   (*(volatile uint16_t *)0x04000050)
-#define REG_BLDY     (*(volatile uint16_t *)0x04000052)
+#define REG_BLDY     (*(volatile uint16_t *)0x04000054)
 #define REG_KEYINPUT (*(volatile uint16_t *)0x04000130)
 
 #define MODE_3      0x0003
@@ -1507,8 +1507,7 @@ reset_duel:
                     REG_BLDY = (uint16_t)darkness;
                 }
 
-                REG_BLDY = 16u;
-                REG_BLDCNT = 0x0000u;
+                REG_BLDY = 16u; /* stay fully black while the menu is redrawn */
                 duel_phase = PHASE_MAIN_MENU;
                 menu_sel = 0; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) {
