@@ -300,9 +300,15 @@ static void bgm_step_frame(void) {
     }
     g_bgm.tick = 0;
 
-    static const uint16_t lead_hz[16] = {
-        294, 0,   349, 440, 523, 0,   466, 440,
-        392, 0,   349, 330, 294, 0,   220, 294
+    static const uint16_t lead_hz[64] = {
+        /* Bar 1: Dorian chant */
+        294, 0,   349, 440, 523, 0,   466, 440, 392, 0,   349, 330, 294, 0,   220, 294,
+        /* Bar 2: Answer phrase */
+        349, 0,   440, 523, 587, 0,   523, 440, 392, 440, 349, 0,   294, 330, 294, 0,
+        /* Bar 3: Lift / choir swell */
+        440, 0,   523, 587, 659, 0,   587, 523, 466, 0,   440, 392, 349, 0,   392, 440,
+        /* Bar 4: Cadence & turnaround */
+        523, 466, 440, 0,   392, 349, 330, 0,   294, 0,   220, 262, 294, 0,   0,   0
     };
     static const uint16_t bass_hz[16] = {
         147, 147, 147, 147, 110, 110, 110, 110,
@@ -313,33 +319,39 @@ static void bgm_step_frame(void) {
         262, 262, 262, 262, 294, 294, 196, 220
     };
 
-    uint8_t s = g_bgm.step & 15u;
+    uint8_t s64 = g_bgm.step & 63u;
+    uint8_t s16 = s64 & 15u;
+    uint8_t bar = (s64 >> 4) & 3u;
 
-    if (lead_hz[s] != 0) {
-        uint16_t f1 = gba_tone_freq(lead_hz[s]);
-        REG_SOUND1CNT_L = 0x0000u;
-        REG_SOUND1CNT_H = (2u << 6) | (6u << 8) | (1u << 11) | (7u << 12);
+    if (lead_hz[s64] != 0) {
+        uint16_t f1 = gba_tone_freq(lead_hz[s64]);
+        uint16_t duty = (bar == 2u) ? (3u << 6) : (2u << 6);
+        uint16_t env  = (bar == 3u) ? (5u << 8) : (7u << 8);
+        REG_SOUND1CNT_L = (bar == 1u) ? 0x0015u : 0x0000u;
+        REG_SOUND1CNT_H = duty | env | (1u << 11) | (7u << 12);
         REG_SOUND1CNT_X = 0x8000u | (f1 & 0x07FFu);
     }
 
-    if ((s & 3u) == 0) {
-        uint16_t f2 = gba_tone_freq(bass_hz[s]);
+    if ((s16 & 3u) == 0) {
+        uint32_t b_hz = bass_hz[s16];
+        if (bar == 2u && (s16 & 4u)) b_hz *= 2u;
+        uint16_t f2 = gba_tone_freq(b_hz);
         REG_SOUND2CNT_L = (1u << 6) | (7u << 8) | (1u << 11) | (4u << 12);
         REG_SOUND2CNT_H = 0x8000u | (f2 & 0x07FFu);
     }
 
     {
-        uint16_t f3 = gba_tone_freq(pad_hz[s]);
+        uint16_t f3 = gba_tone_freq(pad_hz[s16]);
         REG_SOUND3CNT_L = 0x0080u;
         REG_SOUND3CNT_X = 0x8000u | (f3 & 0x07FFu);
     }
 
-    if ((s & 7u) == 0) {
-        REG_SOUND4CNT_L = (7u << 8) | (1u << 11) | (1u << 12);
-        REG_SOUND4CNT_H = 0x8000u | (6u << 4) | 3u;
+    if ((s64 & 7u) == 0) {
+        REG_SOUND4CNT_L = (6u << 8) | (1u << 11) | (1u << 12);
+        REG_SOUND4CNT_H = 0x8000u | ((bar == 2u ? 5u : 6u) << 4) | 3u;
     }
 
-    g_bgm.step = (uint8_t)((g_bgm.step + 1u) & 15u);
+    g_bgm.step = (uint8_t)((g_bgm.step + 1u) & 63u);
 }
 
 static void copy_card(struct Card *dst, const struct Card *src) {
@@ -745,6 +757,30 @@ static void draw_title_prompt(void) {
     draw_text_5x7(px, py, msg, 2, RGB15(31, 28, 10));
 }
 
+static void clear_masked_foreground_stars(void) {
+    static const char title[] = "COZMIC COLLECTIONS!";
+    const int len = 19, scale = 2, glyph_w = 5 * scale, advance = 11;
+    const int total_w = (len - 1) * advance + glyph_w;
+    const int start_x = (SCREEN_W - total_w) / 2;
+    const int base_y = 66, arch_lift = 14;
+
+    for (int i = 0; i < len; i++) {
+        int cx = start_x + i * advance + glyph_w / 2;
+        int t_num = (i * 2) - (len - 1);
+        int deg = (t_num * 85) / (len - 1);
+        int lift = (int)udiv_u32((uint32_t)(arch_lift * cos_q15_deg(deg)), 32767u);
+        int x0 = cx - (5 * scale) / 2;
+        int y0 = (base_y - lift) - (7 * scale) / 2;
+        fill_rect(x0 - 2, y0 - 2, glyph_w + 5, 7 * scale + 6, RGB15(0, 0, 0));
+    }
+
+    const char *msg = "PRESS START";
+    int msg_w = 11 * 6 * 2 - 2;
+    int px = (SCREEN_W - msg_w) / 2;
+    int py = 122;
+    fill_rect(px - 2, py - 2, msg_w + 6, 18, RGB15(0, 0, 0));
+}
+
 static void build_title_text_mask(void) {
     for (int i = 0; i < (int)sizeof(title_fg_mask); i++) title_fg_mask[i] = 0;
 
@@ -765,8 +801,8 @@ static void build_title_text_mask(void) {
         for (int r = 0; r < 7; r++) {
             for (int c = 0; c < 5; c++) {
                 if (rows[r] & (1 << (4 - c))) {
-                    for (int dy = -1; dy <= scale + 2; dy++) {
-                        for (int dx = -1; dx <= scale + 2; dx++) {
+                    for (int dy = -2; dy <= scale + 3; dy++) {
+                        for (int dx = -2; dx <= scale + 3; dx++) {
                             title_mask_set(x0 + c * scale + dx, y0 + r * scale + dy);
                         }
                     }
@@ -785,8 +821,8 @@ static void build_title_text_mask(void) {
         for (int r = 0; r < 7; r++) {
             for (int c = 0; c < 5; c++) {
                 if (rows[r] & (1 << (4 - c))) {
-                    for (int dy = 0; dy < 4; dy++) {
-                        for (int dx = 0; dx < 4; dx++) {
+                    for (int dy = -1; dy <= 5; dy++) {
+                        for (int dx = -1; dx <= 5; dx++) {
                             title_mask_set(gx + c * 2 + dx, py + r * 2 + dy);
                         }
                     }
@@ -860,6 +896,7 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
     }
 
     if (text_touched) {
+        clear_masked_foreground_stars();
         draw_title_arch_banner();
         draw_title_prompt();
     }
@@ -869,6 +906,7 @@ static void draw_title_frame(uint32_t *seed) {
     int first = !title_mask_ready;
     step_and_draw_starfield_3d_title(seed);
     if (first) {
+        clear_masked_foreground_stars();
         draw_title_arch_banner();
         draw_title_prompt();
     }
@@ -1019,6 +1057,17 @@ static void draw_d20_static_shell(enum DuelPhase next_phase) {
     (void)next_phase;
 }
 
+static void erase_d20_card_interior(int card_x, int card_y, int col_w, int card_h, int prev_y, uint16_t col) {
+    int top = prev_y - 16;
+    int bot = prev_y + 17;
+    int min_y = card_y + 24;
+    int max_y = card_y + card_h - 2;
+    if (top < min_y) top = min_y;
+    if (bot > max_y) bot = max_y;
+    if (bot <= top) return;
+    fill_rect(card_x + 2, top, col_w - 4, bot - top, col);
+}
+
 static void draw_d20_dynamic_only(
     int plr_roll, int ai_roll, int plr_y, int ai_y,
     int prev_plr_y, int prev_ai_y, int spin, int settled, enum DuelPhase next_phase
@@ -1033,10 +1082,10 @@ static void draw_d20_dynamic_only(
     int by = 18, col_w = 82, gap = 16;
     int left_x = (SCREEN_W - (col_w * 2 + gap)) / 2;
     int right_x = left_x + col_w + gap;
-    int card_y = by + 32;
+    int card_y = by + 32, card_h = 56;
 
-    fill_rect(left_x + (col_w / 2) - 16, prev_plr_y - 16, 33, 33, box_black);
-    fill_rect(right_x + (col_w / 2) - 16, prev_ai_y - 16, 33, 33, box_black);
+    erase_d20_card_interior(left_x, card_y, col_w, card_h, prev_plr_y, box_black);
+    erase_d20_card_interior(right_x, card_y, col_w, card_h, prev_ai_y, box_black);
 
     fill_rect(left_x + col_w - 30, card_y + 4, 26, 16, box_black);
     draw_two_digits(left_x + col_w - 28, card_y + 5, plr_roll, 2, txt_white);
@@ -1059,7 +1108,7 @@ static void draw_d20_dynamic_only(
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     int target_y = 82;
     int frames = 36;
-    int prev_y = -24;
+    int prev_y = 54;
 
     vsync();
     bgm_step_frame();
@@ -1083,11 +1132,6 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
         draw_d20_dynamic_only(p_show, a_show, cur_y, cur_y, prev_y, prev_y, f, f >= 34, next_phase);
         prev_y = cur_y;
     }
-}
-
-static void draw_d20_overlay(int plr_roll, int ai_roll, enum DuelPhase next_phase) {
-    draw_d20_static_shell(next_phase);
-    draw_d20_dynamic_only(plr_roll, ai_roll, 82, 82, 82, 82, 0, 1, next_phase);
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
