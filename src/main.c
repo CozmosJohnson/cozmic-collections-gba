@@ -191,7 +191,7 @@ static void bgm_init_hardware(void) {
     REG_SOUNDCNT_L = 0x2266u;
     REG_SOUNDCNT_H = (REG_SOUNDCNT_H & ~0x0003u) | 0x0002u;
 
-    /* Load a smooth 32-sample sine-ish wave into WAVE_RAM */
+    /* Smooth 32-sample sine wave in WAVE_RAM */
     static const uint32_t wave_sine[8] = {
         0x89ABCDEFl, 0xFFEEDDCCl, 0xBA987654u, 0x32100123u,
         0x456789ABu, 0xCDFFEEDDu, 0xCCBBAA98u, 0x76543210u
@@ -199,10 +199,14 @@ static void bgm_init_hardware(void) {
     REG_SOUND3CNT_L = 0x0000u;
     for (int i = 0; i < 8; i++) WAVE_RAM[i] = wave_sine[i];
     REG_SOUND3CNT_L = 0x0080u; /* Ch3 DAC on, bank 0 */
-    REG_SOUND3CNT_H = (1u << 13); /* 100% of Ch3's own soft volume (kept quiet in SOUNDCNT_L) */
+    REG_SOUND3CNT_H = 0x0000u; /* Muted until a note triggers */
 
     REG_SOUND1CNT_L = 0x0000u;
+    REG_SOUND1CNT_H = 0x0000u;
+    REG_SOUND2CNT_L = 0x0000u;
+    REG_SOUND2CNT_H = 0x0000u;
     REG_SOUND4CNT_L = 0x0000u;
+    REG_SOUND4CNT_H = 0x0000u;
 }
 
 static void bgm_start_title_theme(void) {
@@ -215,38 +219,57 @@ static void bgm_start_title_theme(void) {
 
 static void bgm_play_load_blip(int reversing, int frame_idx) {
     if (!g_bgm.active) bgm_start_title_theme();
-    if ((frame_idx & 3) != 0) return;
+    if ((frame_idx & 7) != 0) return;
     uint32_t base = reversing ? 620u : 380u;
-    int delta = (frame_idx & 15) * 18;
+    int delta = (frame_idx & 15) * 16;
     uint32_t hz = reversing ? (base - (uint32_t)delta) : (base + (uint32_t)delta);
     uint16_t f1 = gba_tone_freq(hz);
-    REG_SOUND1CNT_L = 0;
-    REG_SOUND1CNT_H = (2u << 6) | (2u << 8) | (1u << 11) | (1u << 12);
+    REG_SOUND1CNT_L = 0x0000u;
+    REG_SOUND1CNT_H = (1u << 6) | (2u << 8) | (1u << 11) | (1u << 12);
     REG_SOUND1CNT_X = 0x8000u | (f1 & 0x07FFu);
 }
 
 static void bgm_step_frame(void) {
     if (!g_bgm.active) bgm_start_title_theme();
-    if (g_bgm.tick < g_bgm.step_frames) { g_bgm.tick++; return; }
+    if (g_bgm.tick < g_bgm.step_frames) {
+        g_bgm.tick++;
+        /* Softly gate Ch3 near the end of each step so notes don't smear into a drone */
+        if (g_bgm.tick == (g_bgm.step_frames - 4)) REG_SOUND3CNT_H = 0x0000u;
+        return;
+    }
     g_bgm.tick = 0;
 
-    /* Eerie minor/tritone/sus space drift (Hz) */
+    /* Eerie space drift with rests (0 = silence) so each tone articulates */
     static const uint16_t space_hz[16] = {
-        147, 175, 208, 220, 175, 147, 131, 147,
-        117, 147, 175, 208, 175, 147, 131, 110
+        147, 0,   175, 0,   208, 0,   220, 0,
+        175, 0,   147, 131, 0,   117, 0,   110
     };
     static const uint16_t pad_hz[4] = { 147, 131, 117, 110 };
 
     uint8_t s = g_bgm.step & 15u;
-    uint16_t f3 = gba_wave_freq(space_hz[s]);
-    REG_SOUND3CNT_X = 0x8000u | (f3 & 0x07FFu);
+    uint16_t n = space_hz[s];
+    if (n != 0) {
+        uint16_t f3 = gba_wave_freq(n);
+        REG_SOUND3CNT_L = 0x0080u;
+        REG_SOUND3CNT_H = (1u << 13);
+        REG_SOUND3CNT_X = 0x8000u | (f3 & 0x07FFu);
+    } else {
+        REG_SOUND3CNT_H = 0x0000u;
+    }
 
     if ((s & 3u) == 0) {
         uint16_t f2 = gba_tone_freq(pad_hz[(s >> 2) & 3u]);
-        REG_SOUND2CNT_L = (3u << 6) | (7u << 8) | (1u << 11) | (1u << 12);
+        REG_SOUND2CNT_L = (2u << 6) | (6u << 8) | (1u << 11) | (2u << 12);
         REG_SOUND2CNT_H = 0x8000u | (f2 & 0x07FFu);
     }
     g_bgm.step = (uint8_t)((g_bgm.step + 1u) & 15u);
+}
+
+static void bgm_resume_after_d20(void) {
+    g_bgm.active = 0;
+    g_bgm.tick = g_bgm.step_frames;
+    bgm_start_title_theme();
+    bgm_step_frame();
 }
 
 static void zero_card(struct Card *c) {
@@ -289,6 +312,15 @@ static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
 }
 static uint16_t dim_rgb15(uint16_t c, int shift) {
     return RGB15((c & 31) >> shift, ((c >> 5) & 31) >> shift, ((c >> 10) & 31) >> shift);
+}
+static uint16_t scale_rgb15_pct(uint16_t c, uint32_t pct) {
+    uint32_t r = ((c & 31u) * pct + 50u) / 100u;
+    uint32_t g = (((c >> 5) & 31u) * pct + 50u) / 100u;
+    uint32_t b = (((c >> 10) & 31u) * pct + 50u) / 100u;
+    if (r > 31u) r = 31u;
+    if (g > 31u) g = 31u;
+    if (b > 31u) b = 31u;
+    return RGB15(r, g, b);
 }
 
 static const uint8_t *glyph_5x7(char ch) {
@@ -376,9 +408,9 @@ static uint16_t prismatic_star_color(uint32_t idx, int brightness_tier) {
         RGB15(6,31,14), RGB15(20,10,31), RGB15(31,14,10)
     };
     uint16_t base = palette[umod_u32(idx, 7u)];
-    if (brightness_tier <= 0) return dim_rgb15(base, 2);
-    if (brightness_tier == 1) return dim_rgb15(base, 1);
-    return base;
+    if (brightness_tier <= 0) return scale_rgb15_pct(base, 63u);
+    if (brightness_tier == 1) return scale_rgb15_pct(base, 94u);
+    return scale_rgb15_pct(base, 125u);
 }
 static void respawn_star_3d(struct Star3D *st, uint32_t *seed, uint32_t idx) {
     int32_t rx = (int32_t)(((lcg_next(seed) >> 16) * 240u) >> 16) - 120;
@@ -519,7 +551,7 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
         int sy = (SCREEN_H / 2) + (int)udiv_u32((uint32_t)(st->y < 0 ? -st->y : st->y) * 90u, (uint32_t)z);
         if (st->y < 0) sy = (SCREEN_H / 2) - (sy - SCREEN_H / 2);
         if (sx < 0 || sx >= SCREEN_W || sy < 0 || sy >= SCREEN_H) { respawn_star_3d(st, seed, (uint32_t)i); prev_sx[i] = -1; prev_sy[i] = -1; continue; }
-        int tier = (z < 75) ? 2 : ((z < 185) ? 1 : 0), sz = (z < 55) ? 2 : 1;
+        int tier = (z < 105) ? 2 : ((z < 225) ? 1 : 0), sz = (z < 65) ? 2 : 1;
         uint16_t col = prismatic_star_color((uint32_t)i, tier);
         for (int dy = 0; dy < sz; dy++) for (int dx = 0; dx < sz; dx++) if (!title_mask_test(sx + dx, sy + dy)) fill_rect(sx + dx, sy + dy, 1, 1, col);
         if (tier >= 1 && sx > 1 && !title_mask_test(sx - 1, sy)) VRAM[sy * SCREEN_W + (sx - 1)] = prismatic_star_color((uint32_t)i + 2u, 1);
@@ -638,6 +670,7 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
         vsync(); bgm_step_frame();
         draw_d20_dynamic_only(p_show, a_show, die_cy, f, f >= 34, next_phase);
     }
+    bgm_resume_after_d20();
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
@@ -1077,7 +1110,10 @@ reset_duel:
         }
         if (duel_phase == PHASE_LOADING) {
             load_frame++; vsync(); draw_loading_bar_step_ex(load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
-            if (load_frame >= active_load_frames) { duel_phase = PHASE_D20_ROLL; skip_title = 1; animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed); }
+            if (load_frame >= active_load_frames) {
+                duel_phase = PHASE_D20_ROLL; skip_title = 1;
+                animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
+            }
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_UNLOADING) {
