@@ -637,7 +637,7 @@ static void update_inspection_slot_only(
     }
 }
 
-/* Interior-only flip update; clears former Full Art box when switching to Details */
+/* Full inspection interior wipe on L flips so R art/glow never ghosts */
 static void draw_inspection_card_body(
     enum ViewMode mode,
     enum ArtSide art_side,
@@ -677,8 +677,7 @@ static void draw_inspection_card_body(
         int pw = SCREEN_W - 32;
         int ph = 104;
 
-        /* Wipe full R art bounding box + glow border before drawing L details */
-        fill_rect(78, 24, 84, 104, bg_color);
+        fill_rect(14, 24, SCREEN_W - 28, 108, bg_color);
 
         fill_rect(px, py, pw, ph, panel_bg);
         draw_rect_outline(px, py, pw, ph, (detail_side == DETAIL_DESC) ? glow_outer : accent_b);
