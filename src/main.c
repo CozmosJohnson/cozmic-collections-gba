@@ -35,6 +35,8 @@ const uint8_t gba_header[0xC0] = {
 
 #define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
 #define REG_VCOUNT   (*(volatile uint16_t *)0x04000006)
+#define REG_BLDCNT   (*(volatile uint16_t *)0x04000050)
+#define REG_BLDY     (*(volatile uint16_t *)0x04000052)
 #define REG_KEYINPUT (*(volatile uint16_t *)0x04000130)
 
 #define MODE_3      0x0003
@@ -158,9 +160,6 @@ struct LoadBarPalette { uint16_t bg, tube_dark, glass, rim, gas_core, gas_glow, 
 struct HeartbeatState { uint8_t active, phase; uint16_t tick; };
 struct SandGrain { int16_t x, y, vx, vy, prev_x, prev_y; uint8_t life, prev_active; uint16_t col; };
 struct MenuSparkPt { int16_t x, y, prev_x, prev_y; uint16_t col; uint8_t active, prev_active; };
-
-static uint16_t g_vram_snap[SCREEN_W * SCREEN_H];
-static const uint8_t g_fade_pct[8] = { 0, 8, 18, 32, 48, 65, 82, 100 };
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
@@ -321,18 +320,6 @@ static uint16_t scale_rgb15_pct(uint16_t c, uint32_t pct) {
     if (g > 31u) g = 31u;
     if (b > 31u) b = 31u;
     return RGB15(r, g, b);
-}
-
-static void apply_vram_fade_from_snapshot(const uint16_t *snap, uint8_t pct) {
-    if (pct >= 100u) {
-        for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = ((const uint32_t *)snap)[i];
-        return;
-    }
-    if (pct == 0u) {
-        clear_vram_fast(RGB15(0, 0, 0));
-        return;
-    }
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) VRAM[i] = scale_rgb15_pct(snap[i], pct);
 }
 
 static const uint8_t *glyph_5x7(char ch) {
@@ -905,20 +892,23 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
     bgm_silence_all();
     title_star_prev_valid = 0;
 
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) g_vram_snap[i] = VRAM[i];
-    for (int s = 7; s >= 0; s--) {
+    /* Hardware fade-out using LCD blend-to-black (zero RAM overhead) */
+    REG_BLDCNT = 0x00BFu;
+    for (int y = 0; y <= 16; y += 2) {
         vsync();
-        apply_vram_fade_from_snapshot(g_vram_snap, g_fade_pct[s]);
+        REG_BLDY = (uint16_t)y;
     }
 
+    REG_BLDY = 16u;
     draw_d20_static_shell(next_phase);
     draw_d20_dynamic_only(plr_final, ai_final, 83, 0, 0, 1, next_phase);
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) g_vram_snap[i] = VRAM[i];
 
-    for (int s = 0; s <= 7; s++) {
+    for (int y = 16; y >= 0; y -= 2) {
         vsync();
-        apply_vram_fade_from_snapshot(g_vram_snap, g_fade_pct[s]);
+        REG_BLDY = (uint16_t)y;
     }
+    REG_BLDCNT = 0x0000u;
+    REG_BLDY   = 0x0000u;
 
     animate_d20_drop_and_roll(plr_final, ai_final, next_phase, seed);
 }
