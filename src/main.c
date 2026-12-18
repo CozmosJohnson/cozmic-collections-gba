@@ -672,15 +672,15 @@ static void draw_inspection_card_body(
             draw_rect_outline(art_x + 8, art_y + 8, art_w - 16, art_h - 16, gold_txt);
         }
     } else {
-        /* Erase any prior Full Art box & outer border so Full Art doesn't stay behind Details */
-        fill_rect(80, 26, 80, 100, bg_color);
-
         int px = 16;
         int py = 26;
         int pw = SCREEN_W - 32;
         int ph = 104;
 
-        fill_rect(px + 2, py + 2, pw - 4, ph - 4, panel_bg);
+        /* Wipe full R art bounding box + glow border before drawing L details */
+        fill_rect(78, 24, 84, 104, bg_color);
+
+        fill_rect(px, py, pw, ph, panel_bg);
         draw_rect_outline(px, py, pw, ph, (detail_side == DETAIL_DESC) ? glow_outer : accent_b);
 
         if (detail_side == DETAIL_STATS) {
@@ -688,11 +688,13 @@ static void draw_inspection_card_body(
                       (focus_row >= FOCUS_OPP_CREATURE) ? rgb15(26, 9, 12) : bar_color);
             for (int s = 0; s < 3; s++) {
                 int sy = py + 32 + s * 20;
+                fill_rect(px + 12, sy, pw - 24, 12, panel_bg);
                 draw_rect_outline(px + 12, sy, pw - 24, 12, rgb15(16, 20, 28));
             }
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, glow_outer);
         } else {
             fill_rect(px + 8, py + 10, pw - 16, 12, rgb15(26, 16, 6));
+            fill_rect(px + 14, py + 30, pw - 28, 52, panel_bg);
             draw_text_5x7(px + 18, py + 36, "THE ONE RING", 1, gold_txt);
             draw_text_5x7(px + 18, py + 52, "TO RULE THEM ALL!", 1, soft_txt);
         }
