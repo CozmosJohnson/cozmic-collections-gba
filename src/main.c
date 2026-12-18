@@ -178,6 +178,7 @@ struct Card {
     uint8_t flags;
     int8_t gear_slot;
     uint8_t spell_effect;
+    uint8_t pad;
 };
 
 struct Star3D {
@@ -185,6 +186,7 @@ struct Star3D {
     int16_t y;
     int16_t z;
     uint8_t speed;
+    uint8_t pad;
     uint16_t color;
 };
 
@@ -211,6 +213,20 @@ static uint32_t udiv_u32(uint32_t num, uint32_t den) {
         }
     }
     return q;
+}
+
+static uint32_t umod_u32(uint32_t num, uint32_t den) {
+    if (den == 0) return 0;
+    uint32_t q = udiv_u32(num, den);
+    return num - q * den;
+}
+
+static void copy_card(struct Card *dst, const struct Card *src) {
+    const uint8_t *s = (const uint8_t *)src;
+    uint8_t *d = (uint8_t *)dst;
+    for (unsigned int i = 0; i < sizeof(struct Card); i++) {
+        d[i] = s[i];
+    }
 }
 
 static void vsync(void) {
@@ -396,22 +412,16 @@ static int roll_load_frames(uint32_t *seed) {
 
 static struct LoadBarPalette roll_load_palette(uint32_t *seed) {
     static const struct LoadBarPalette palettes[6] = {
-        /* 0: Neon Cyan Gas */
         { RGB15(0, 0, 1), RGB15(1, 3, 6), RGB15(12, 26, 31), RGB15(4, 30, 31),
           RGB15(2, 24, 31), RGB15(18, 31, 31), RGB15(31, 16, 31), 0x7FFF },
-        /* 1: Neon Green Gas */
         { RGB15(0, 1, 0), RGB15(1, 5, 3), RGB15(14, 30, 20), RGB15(8, 31, 12),
           RGB15(3, 28, 10), RGB15(20, 31, 22), RGB15(31, 30, 10), 0x7FFF },
-        /* 2: Neon Violet Gas */
         { RGB15(1, 0, 2), RGB15(4, 1, 7), RGB15(22, 16, 31), RGB15(24, 10, 31),
           RGB15(16, 5, 30), RGB15(29, 20, 31), RGB15(8, 31, 31), 0x7FFF },
-        /* 3: Neon Amber Gas */
         { RGB15(1, 0, 0), RGB15(6, 2, 1), RGB15(31, 20, 12), RGB15(31, 18, 4),
           RGB15(30, 11, 2), RGB15(31, 26, 14), RGB15(31, 31, 22), 0x7FFF },
-        /* 4: Neon Magenta Gas */
         { RGB15(1, 0, 1), RGB15(6, 1, 5), RGB15(31, 14, 26), RGB15(31, 8, 24),
           RGB15(28, 4, 19), RGB15(31, 20, 30), RGB15(12, 31, 26), 0x7FFF },
-        /* 5: Neon Gold Gas */
         { RGB15(1, 1, 0), RGB15(6, 4, 1), RGB15(31, 28, 14), RGB15(31, 26, 6),
           RGB15(28, 20, 2), RGB15(31, 31, 18), RGB15(14, 30, 31), 0x7FFF }
     };
@@ -437,15 +447,15 @@ static int cos_q15_deg(int deg) {
 
 static uint16_t prismatic_star_color(uint32_t idx, int brightness_tier) {
     static const uint16_t palette[7] = {
-        0x7FFF,              /* white */
-        RGB15(6, 31, 31),    /* cyan */
-        RGB15(31, 8, 31),    /* magenta */
-        RGB15(31, 26, 4),    /* gold */
-        RGB15(6, 31, 14),    /* emerald */
-        RGB15(20, 10, 31),   /* violet */
-        RGB15(31, 14, 10)    /* coral */
+        0x7FFF,
+        RGB15(6, 31, 31),
+        RGB15(31, 8, 31),
+        RGB15(31, 26, 4),
+        RGB15(6, 31, 14),
+        RGB15(20, 10, 31),
+        RGB15(31, 14, 10)
     };
-    uint16_t base = palette[idx % 7u];
+    uint16_t base = palette[umod_u32(idx, 7u)];
     if (brightness_tier <= 0) return dim_rgb15(base, 2);
     if (brightness_tier == 1) return dim_rgb15(base, 1);
     return base;
@@ -459,7 +469,7 @@ static void respawn_star_3d(struct Star3D *st, uint32_t *seed, uint32_t idx) {
     st->x = (int16_t)rx;
     st->y = (int16_t)ry;
     st->z = (int16_t)(180 + (int)(((lcg_next(seed) >> 16) * 160u) >> 16));
-    st->speed = (uint8_t)(3 + (idx % 4u));
+    st->speed = (uint8_t)(3 + (idx & 3u));
     st->color = prismatic_star_color(idx + (lcg_next(seed) & 7u), 2);
 }
 
@@ -470,7 +480,7 @@ static struct Star3D *get_starfield_3d(void) {
         uint32_t s = 0xC021C05Bu;
         for (int i = 0; i < TITLE_STAR_COUNT; i++) {
             respawn_star_3d(&stars[i], &s, (uint32_t)i);
-            stars[i].z = (int16_t)(24 + ((i * 29) % 300));
+            stars[i].z = (int16_t)(24 + (int)umod_u32((uint32_t)(i * 29), 300u));
         }
         initialized = 1;
     }
@@ -584,7 +594,7 @@ static void draw_title_arch_banner(void) {
         int lift = (int)udiv_u32((uint32_t)(arch_lift * arch_q15), 32767u);
         int cy = base_y - lift;
 
-        uint16_t rim = rims[i % 6];
+        uint16_t rim = rims[umod_u32((uint32_t)i, 6u)];
         uint16_t top_c = RGB15(31, 30, 16);
         uint16_t mid_c = (i & 1) ? RGB15(10, 31, 31) : RGB15(31, 14, 29);
         uint16_t bot_c = (i & 1) ? RGB15(22, 10, 31) : RGB15(8, 22, 31);
@@ -902,8 +912,6 @@ static int step_hand_horizontal_wrap(int hand_count, int cur_idx, int dir) {
                      : ((cur_idx - 1 < 0) ? hand_count - 1 : cur_idx - 1);
 }
 
-static void copy_card(struct Card *dst, const struct Card *src) { *dst = *src; }
-
 static uint16_t card_neon_color(uint8_t kind, uint16_t fallback) {
     if (kind == CARD_TRAP)     return RGB15(31, 8, 28);
     if (kind == CARD_GEAR)     return RGB15(31, 22, 4);
@@ -934,50 +942,53 @@ static void build_deck_from_pool(const struct Card pool[POOL_SIZE], struct Card 
         uint32_t r = lcg_next(seed);
         int j = (int)(((r >> 16) * (uint32_t)(i + 1)) >> 16);
         if (j > i) j = i;
-        struct Card tmp = deck[i]; deck[i] = deck[j]; deck[j] = tmp;
+        struct Card tmp;
+        copy_card(&tmp, &deck[i]);
+        copy_card(&deck[i], &deck[j]);
+        copy_card(&deck[j], &tmp);
     }
 }
 
 static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Card ai_deck_pool[DECK_SIZE], uint32_t *seed) {
     static const struct Card plr_pool[POOL_SIZE] = {
-        { 1, CARD_CREATURE,  1, 1, 1, 1, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  2, 2, 2, 2, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  3, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  4, 4, 4, 4, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  5, 5, 5, 5, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  6, 6, 4, 5, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  7, 2, 3, 3, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  8, 3, 2, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE,  9, 4, 5, 6, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 10, 1, 2, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_GEAR,     11, 2, 2, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_GEAR,     12, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_SPELL,    13, 4, 1, 1, -1, 0, 0, -1, SPELL_FIREBOLT },
-        { 1, CARD_SPELL,    14, 0, 1, 2, -1, 0, 0, -1, SPELL_HEAL },
-        { 1, CARD_SPELL,    15, 3, 1, 1, -1, 0, 0, -1, SPELL_DIRECT },
-        { 1, CARD_SPELL,    16, 0, 1, 1, -1, 0, 0, -1, SPELL_BLACKHOLE },
-        { 1, CARD_TRAP,     17, 0, 4, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_TRAP,     18, 0, 2, 3, -1, 0, 0, -1, SPELL_NONE }
+        { 1, CARD_CREATURE,  1, 1, 1, 1, -1, 0, FLAG_RUSH, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE,  2, 2, 2, 2, -1, 0, FLAG_RUSH, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE,  3, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE,  4, 4, 4, 4, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE,  5, 5, 5, 5, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE,  6, 6, 4, 5, -1, 0, FLAG_RUSH, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE,  7, 2, 3, 3, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE,  8, 3, 2, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE,  9, 4, 5, 6, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 10, 1, 2, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_GEAR,     11, 2, 2, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_GEAR,     12, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_SPELL,    13, 4, 1, 1, -1, 0, 0, -1, SPELL_FIREBOLT, 0 },
+        { 1, CARD_SPELL,    14, 0, 1, 2, -1, 0, 0, -1, SPELL_HEAL, 0 },
+        { 1, CARD_SPELL,    15, 3, 1, 1, -1, 0, 0, -1, SPELL_DIRECT, 0 },
+        { 1, CARD_SPELL,    16, 0, 1, 1, -1, 0, 0, -1, SPELL_BLACKHOLE, 0 },
+        { 1, CARD_TRAP,     17, 0, 4, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_TRAP,     18, 0, 2, 3, -1, 0, 0, -1, SPELL_NONE, 0 }
     };
     static const struct Card ai_pool[POOL_SIZE] = {
-        { 1, CARD_CREATURE, 101, 1, 1, 1, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 102, 2, 2, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 103, 2, 2, 2, -1, 0, FLAG_RUSH, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 104, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 105, 3, 2, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 106, 4, 4, 4, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 107, 1, 2, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 108, 2, 3, 3, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 109, 5, 4, 4, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_CREATURE, 110, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_GEAR,     111, 2, 2, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_GEAR,     112, 2, 3, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_SPELL,    113, 3, 1, 1, -1, 0, 0, -1, SPELL_DIRECT },
-        { 1, CARD_SPELL,    114, 2, 1, 1, -1, 0, 0, -1, SPELL_DIRECT },
-        { 1, CARD_SPELL,    115, 3, 1, 1, -1, 0, 0, -1, SPELL_FIREBOLT },
-        { 1, CARD_SPELL,    116, 0, 1, 2, -1, 0, 0, -1, SPELL_HEAL },
-        { 1, CARD_TRAP,     117, 0, 3, 2, -1, 0, 0, -1, SPELL_NONE },
-        { 1, CARD_TRAP,     118, 0, 2, 2, -1, 0, 0, -1, SPELL_NONE }
+        { 1, CARD_CREATURE, 101, 1, 1, 1, -1, 0, FLAG_RUSH, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 102, 2, 2, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 103, 2, 2, 2, -1, 0, FLAG_RUSH, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 104, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 105, 3, 2, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 106, 4, 4, 4, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 107, 1, 2, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 108, 2, 3, 3, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 109, 5, 4, 4, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_CREATURE, 110, 3, 3, 3, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_GEAR,     111, 2, 2, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_GEAR,     112, 2, 3, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_SPELL,    113, 3, 1, 1, -1, 0, 0, -1, SPELL_DIRECT, 0 },
+        { 1, CARD_SPELL,    114, 2, 1, 1, -1, 0, 0, -1, SPELL_DIRECT, 0 },
+        { 1, CARD_SPELL,    115, 3, 1, 1, -1, 0, 0, -1, SPELL_FIREBOLT, 0 },
+        { 1, CARD_SPELL,    116, 0, 1, 2, -1, 0, 0, -1, SPELL_HEAL, 0 },
+        { 1, CARD_TRAP,     117, 0, 3, 2, -1, 0, 0, -1, SPELL_NONE, 0 },
+        { 1, CARD_TRAP,     118, 0, 2, 2, -1, 0, 0, -1, SPELL_NONE, 0 }
     };
     build_deck_from_pool(plr_pool, plr_deck, seed);
     build_deck_from_pool(ai_pool, ai_deck_pool, seed);
@@ -1004,7 +1015,7 @@ static void init_starter_cards(
     build_legal_30_card_decks(plr_deck, ai_deck, rng_seed);
     *plr_deck_pos = 0; *ai_deck_pos = 0; *hand_count = 0;
     for (int i = 0; i < MAX_HAND; i++) hand[i].active = 0;
-    for (int i = 0; i < OPENING_HAND; i++) draw_one_from_deck(plr_deck, plr_deck_pos, hand, hand_count, plr_gy);
+    for (int i = 0; i < OPENING_HAND; i++) draw_one_from_deck(plr_deck, plr_deck_pos, hand, &hand_count[0], plr_gy);
     for (int i = 0; i < ZONE_COUNT; i++) { plr_cre[i].active = 0; opp_cre[i].active = 0; }
     for (int t = 0; t < TRAP_COUNT; t++) { plr_trap[t].active = 0; opp_trap[t].active = 0; }
 }
@@ -1268,16 +1279,17 @@ static void ai_take_turn(
     int *plr_hp, int *ai_hp, int *plr_gy, int *ai_gy
 ) {
     if (*ai_deck_pos >= DECK_SIZE) *ai_deck_pos = 0;
-    struct Card c = ai_deck[(*ai_deck_pos)++];
+    struct Card c;
+    copy_card(&c, &ai_deck[(*ai_deck_pos)++]);
     if (c.kind == CARD_CREATURE) {
         int slot = pick_center_outward_creature_slot(opp_cre);
-        if (slot >= 0) { c.active = 1; c.exhausted = (c.flags & FLAG_RUSH) ? 0 : 1; c.gear_slot = -1; opp_cre[slot] = c; }
+        if (slot >= 0) { c.active = 1; c.exhausted = (c.flags & FLAG_RUSH) ? 0 : 1; c.gear_slot = -1; copy_card(&opp_cre[slot], &c); }
         else (*ai_gy)++;
     } else if (c.kind == CARD_GEAR) {
         int ally = pick_aligned_creature(opp_cre, SCREEN_W / 2, -1);
         int tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
         if (ally >= 0 && tslot >= 0) {
-            c.active = 1; c.exhausted = 0; c.gear_slot = (int8_t)ally; opp_trap[tslot] = c;
+            c.active = 1; c.exhausted = 0; c.gear_slot = (int8_t)ally; copy_card(&opp_trap[tslot], &c);
             opp_cre[ally].gear_slot = (int8_t)tslot;
             opp_cre[ally].atk = (int8_t)(opp_cre[ally].atk + c.atk);
             opp_cre[ally].hp  = (int8_t)(opp_cre[ally].hp + c.hp);
@@ -1292,7 +1304,7 @@ static void ai_take_turn(
         (*ai_gy)++;
     } else {
         int tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
-        if (tslot >= 0) { c.active = 1; c.exhausted = 0; c.gear_slot = -1; opp_trap[tslot] = c; }
+        if (tslot >= 0) { c.active = 1; c.exhausted = 0; c.gear_slot = -1; copy_card(&opp_trap[tslot], &c); }
         else (*ai_gy)++;
     }
     if (*plr_hp <= 0 || *ai_hp <= 0) return;
@@ -1332,7 +1344,8 @@ static void update_inspection_slot_only(
         uint16_t cols[3] = { RGB15(4, 30, 31), RGB15(31, 8, 28), RGB15(8, 31, 18) };
         for (int s = 0; s < 3; s++) {
             int sy = py + 32 + s * 20, bw = widths[s];
-            if (bw < 0) bw = 0; if (bw > max_bw) bw = max_bw;
+            if (bw < 0) bw = 0;
+            if (bw > max_bw) bw = max_bw;
             fill_rect(px + 14, sy + 2, bw, 8, cols[s]);
             if (bw < max_bw) fill_rect(px + 14 + bw, sy + 2, max_bw - bw, 8, panel_bg);
         }
@@ -1442,7 +1455,6 @@ static const struct Card *resolve_focused_card(
 int main(void) {
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
 
-    /* Black-back neon color scheme */
     uint16_t bg_color       = RGB15(0, 0, 1);
     uint16_t bar_color      = RGB15(4, 30, 31);
     uint16_t creature_color = RGB15(8, 31, 18);
@@ -1637,14 +1649,15 @@ reset_duel:
                                       &plr_cre[old_armed], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
             } else if (pressed & KEY_A) {
                 if (focus_row == FOCUS_HAND && hand_count > 0) {
-                    struct Card played = hand[hand_sel];
+                    struct Card played;
+                    copy_card(&played, &hand[hand_sel]);
                     int src_x = hand_center_x(hand_sel, hand_count), placed = 0, next_row = FOCUS_HAND;
                     int touched_opp = -1, touched_plr = -1, touched_trap = -1, healed_all = 0;
                     if (played.kind == CARD_CREATURE && creatures_summoned_this_turn < 1) {
                         int slot = pick_center_outward_creature_slot(plr_cre);
                         if (slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = (played.flags & FLAG_RUSH) ? 0 : 1; played.gear_slot = -1;
-                            plr_cre[slot] = played; creatures_summoned_this_turn++; plr_cre_sel = mem_plr_cre_sel = slot;
+                            copy_card(&plr_cre[slot], &played); creatures_summoned_this_turn++; plr_cre_sel = mem_plr_cre_sel = slot;
                             next_row = FOCUS_PLR_CREATURE; touched_plr = slot; placed = 1;
                         }
                     } else if (played.kind == CARD_GEAR) {
@@ -1652,7 +1665,7 @@ reset_duel:
                         int slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
                         if (ally >= 0 && slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = (int8_t)ally;
-                            plr_trap[slot] = played; plr_cre[ally].gear_slot = (int8_t)slot;
+                            copy_card(&plr_trap[slot], &played); plr_cre[ally].gear_slot = (int8_t)slot;
                             plr_cre[ally].atk = (int8_t)(plr_cre[ally].atk + played.atk);
                             plr_cre[ally].hp  = (int8_t)(plr_cre[ally].hp + played.hp);
                             plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; touched_plr = ally; placed = 1;
@@ -1685,11 +1698,11 @@ reset_duel:
                         int slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
                         if (slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = -1;
-                            plr_trap[slot] = played; plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; placed = 1;
+                            copy_card(&plr_trap[slot], &played); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; placed = 1;
                         }
                     }
                     if (placed) {
-                        for (int i = hand_sel; i < hand_count - 1; i++) hand[i] = hand[i + 1];
+                        for (int i = hand_sel; i < hand_count - 1; i++) copy_card(&hand[i], &hand[i + 1]);
                         hand_count--;
                         if (hand_count == 0) { hand_sel = 0; focus_row = next_row; }
                         else { if (hand_sel >= hand_count) hand_sel = hand_count - 1; mem_hand_sel = hand_sel; }
