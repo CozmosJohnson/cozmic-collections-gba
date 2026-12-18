@@ -229,6 +229,7 @@ static const uint8_t *glyph_5x7(char ch) {
     }
 }
 
+/* Direct VRAM pixel writer for fast glyph rendering without per-pixel call overhead */
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
     int cx = x;
     for (int i = 0; str[i] != '\0'; i++) {
@@ -237,7 +238,17 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
             uint8_t bits = rows[r];
             for (int c = 0; c < 5; c++) {
                 if (bits & (1 << (4 - c))) {
-                    fill_rect(cx + c * scale, y + r * scale, scale, scale, color);
+                    for (int sy = 0; sy < scale; sy++) {
+                        int py = y + r * scale + sy;
+                        if (py < 0 || py >= SCREEN_H) continue;
+                        int row_off = py * SCREEN_W;
+                        for (int sx = 0; sx < scale; sx++) {
+                            int px = cx + c * scale + sx;
+                            if (px >= 0 && px < SCREEN_W) {
+                                VRAM[row_off + px] = color;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -632,6 +643,7 @@ static void draw_inspection_card_body(
     enum DetailSide detail_side,
     int focus_row,
     int slot_index,
+    uint16_t bg_color,
     uint16_t bar_color,
     uint16_t glow_outer,
     uint16_t glow_inner
@@ -642,6 +654,9 @@ static void draw_inspection_card_body(
     uint16_t accent_b = rgb15(10, 24, 28);
     uint16_t gold_txt = rgb15(31, 25, 8);
     uint16_t soft_txt = rgb15(24, 26, 31);
+
+    /* Clear only the center inspection band so switching L <-> R never wipes the whole screen */
+    fill_rect(12, 22, SCREEN_W - 24, 114, bg_color);
 
     if (mode == VIEW_FULL_ART) {
         int art_w = 72;
@@ -691,6 +706,21 @@ static void draw_inspection_card_body(
     }
 }
 
+static void draw_inspection_tabs_only(
+    enum ViewMode mode,
+    uint16_t bar_color,
+    uint16_t glow_outer
+) {
+    uint16_t panel_bg = rgb15(5, 7, 14);
+    uint16_t accent_b = rgb15(10, 24, 28);
+
+    fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg);
+    draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
+
+    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : rgb15(8, 10, 16));
+    fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : rgb15(8, 10, 16));
+}
+
 static void draw_inspection_overlay_full(
     enum ViewMode mode,
     enum ArtSide art_side,
@@ -703,19 +733,13 @@ static void draw_inspection_overlay_full(
     uint16_t glow_inner
 ) {
     uint16_t panel_bg = rgb15(5, 7, 14);
-    uint16_t accent_b = rgb15(10, 24, 28);
 
     clear_vram_fast(bg_color);
-
-    fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg);
-    draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
-
-    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : rgb15(8, 10, 16));
-    fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : rgb15(8, 10, 16));
+    draw_inspection_tabs_only(mode, bar_color, glow_outer);
 
     draw_inspection_card_body(
         mode, art_side, detail_side, focus_row, slot_index,
-        bar_color, glow_outer, glow_inner
+        bg_color, bar_color, glow_outer, glow_inner
     );
 
     fill_rect(12, SCREEN_H - 18, SCREEN_W - 24, 10, panel_bg);
@@ -844,6 +868,7 @@ reset_duel:
         uint16_t keys = ~REG_KEYINPUT;
         uint16_t pressed = keys & ~prev_keys;
         int need_full_overlay = 0;
+        int need_tab_and_body = 0;
         int need_slot_only = 0;
         int need_body_flip = 0;
         int need_hud_refresh = 0;
@@ -882,6 +907,10 @@ reset_duel:
             if (view_mode == VIEW_FULL_ART) {
                 art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
                 need_body_flip = 1;
+            } else if (view_mode == VIEW_DETAILS) {
+                view_mode = VIEW_FULL_ART;
+                art_side = ART_FRONT;
+                need_tab_and_body = 1;
             } else {
                 view_mode = VIEW_FULL_ART;
                 art_side = ART_FRONT;
@@ -891,6 +920,10 @@ reset_duel:
             if (view_mode == VIEW_DETAILS) {
                 detail_side = (detail_side == DETAIL_STATS) ? DETAIL_DESC : DETAIL_STATS;
                 need_body_flip = 1;
+            } else if (view_mode == VIEW_FULL_ART) {
+                view_mode = VIEW_DETAILS;
+                detail_side = DETAIL_STATS;
+                need_tab_and_body = 1;
             } else {
                 view_mode = VIEW_DETAILS;
                 detail_side = DETAIL_STATS;
@@ -1171,10 +1204,16 @@ reset_duel:
                     view_mode, art_side, detail_side, focus_row, active_slot,
                     bg_color, bar_color, glow_outer, glow_inner
                 );
+            } else if (need_tab_and_body) {
+                draw_inspection_tabs_only(view_mode, bar_color, glow_outer);
+                draw_inspection_card_body(
+                    view_mode, art_side, detail_side, focus_row, active_slot,
+                    bg_color, bar_color, glow_outer, glow_inner
+                );
             } else if (need_body_flip) {
                 draw_inspection_card_body(
                     view_mode, art_side, detail_side, focus_row, active_slot,
-                    bar_color, glow_outer, glow_inner
+                    bg_color, bar_color, glow_outer, glow_inner
                 );
             } else if (need_slot_only) {
                 update_inspection_slot_only(
