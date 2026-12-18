@@ -86,7 +86,7 @@ const uint8_t gba_header[0xC0] = {
 #define CARD_H               24
 #define HAND_BASE_Y          124
 #define ELEVATE_PX           5
-#define LOAD_FRAMES          66 /* ~1.1s at ~59.7 Hz VBlank */
+#define LOAD_FRAMES          125 /* ~2.1s at ~59.7 Hz VBlank */
 
 #define LOAD_BAR_X           30
 #define LOAD_BAR_Y           112
@@ -217,6 +217,7 @@ static const uint8_t *glyph_5x7(char ch) {
     static const uint8_t g_e[7]     = { 31, 16, 16, 30, 16, 16, 31 };
     static const uint8_t g_f[7]     = { 31, 16, 16, 28, 16, 16, 16 };
     static const uint8_t g_g[7]     = { 14, 17, 16, 23, 17, 17, 15 };
+    static const uint8_t g_g_lo[7]  = { 0, 0, 15, 17, 15, 1, 14 };
     static const uint8_t g_h[7]     = { 17, 17, 17, 31, 17, 17, 17 };
     static const uint8_t g_i[7]     = { 14, 4, 4, 4, 4, 4, 14 };
     static const uint8_t g_k[7]     = { 17, 18, 20, 24, 20, 18, 17 };
@@ -252,6 +253,7 @@ static const uint8_t *glyph_5x7(char ch) {
         case 'E': return g_e;
         case 'F': return g_f;
         case 'G': return g_g;
+        case 'g': return g_g_lo;
         case 'H': return g_h;
         case 'I': return g_i;
         case 'K': return g_k;
@@ -374,7 +376,7 @@ static void draw_loading_bar_init(int reversing) {
     /* Subtle art frame above the slim bar */
     draw_rect_outline(74, 24, 92, 74, rgb15(12, 16, 28));
     fill_rect(76, 26, 88, 70, rgb15(5, 7, 15));
-    draw_text_5x7(reversing ? 76 : 82, 54, reversing ? "UNLOAD" : "LOADING", 2, purple_rim);
+    draw_text_5x7(reversing ? 76 : 82, 54, reversing ? "gnidaoL" : "LOADING", 2, purple_rim);
 
     fill_rect(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, box_bg);
     draw_rect_outline(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, purple_rim);
@@ -389,8 +391,9 @@ static void draw_loading_bar_init(int reversing) {
 static void draw_loading_bar_step_ex(int frame_idx, int reversing, int *prev_fill_w) {
     uint16_t purple_fill = rgb15(20, 7, 30);
     uint16_t purple_hi   = rgb15(27, 14, 31);
-    uint16_t blue_swirl  = rgb15(6, 16, 31);
-    uint16_t cyan_swirl  = rgb15(10, 29, 31);
+    uint16_t blue_fuse   = rgb15(6, 17, 31);
+    uint16_t cyan_fuse   = rgb15(12, 30, 31);
+    uint16_t spark_white = rgb15(28, 31, 31);
     uint16_t box_bg      = rgb15(6, 8, 16);
 
     int clamped = (frame_idx < 0) ? 0 : ((frame_idx > LOAD_FRAMES) ? LOAD_FRAMES : frame_idx);
@@ -402,42 +405,34 @@ static void draw_loading_bar_step_ex(int frame_idx, int reversing, int *prev_fil
 
     fill_rect(inner_x, inner_y, inner_w, inner_h, box_bg);
     if (fill_w > 0) {
+        int fuse_len = 14;
+        int spark_pulse = (frame_idx >> 1) & 1;
+
         if (!reversing) {
             fill_rect(inner_x, inner_y, fill_w, inner_h, purple_fill);
             fill_rect(inner_x, inner_y, fill_w, 2, purple_hi);
 
-            /* Cyan/blue swirl ribbon following behind the purple front */
-            int swirl_len = 22;
-            int swirl_center = fill_w - 6 - ((frame_idx * 3) % 14);
-            int swirl_start = swirl_center - swirl_len;
-            if (swirl_start < 0) swirl_start = 0;
-            if (swirl_center > 0) {
-                for (int px = swirl_start; px < fill_w; px++) {
-                    int phase = (px + frame_idx * 2) & 7;
-                    int py = inner_y + ((phase < 4) ? 0 : (inner_h - 2));
-                    uint16_t col = (phase & 1) ? cyan_swirl : blue_swirl;
-                    fill_rect(inner_x + px, py, 2, 2, col);
-                }
-            }
+            /* Tight cyan fuse riding along the active fill front */
+            int fuse_x = inner_x + fill_w - fuse_len;
+            if (fuse_x < inner_x) fuse_x = inner_x;
+            int fuse_w = (inner_x + fill_w) - fuse_x;
+            fill_rect(fuse_x, inner_y + 1, fuse_w, inner_h - 2, blue_fuse);
+            fill_rect(fuse_x + (fuse_w / 2), inner_y + 1, fuse_w - (fuse_w / 2), 2, cyan_fuse);
+            fill_rect(inner_x + fill_w - 3, inner_y, 3, inner_h,
+                      spark_pulse ? spark_white : cyan_fuse);
         } else {
-            /* Mirror-reversed unload: fill from right edge inward, mirroring swirl */
+            /* Mirror-reversed unload: fill from right edge inward, mirroring the fuse */
             int fill_x = inner_x + inner_w - fill_w;
             fill_rect(fill_x, inner_y, fill_w, inner_h, purple_fill);
             fill_rect(fill_x, inner_y + inner_h - 2, fill_w, 2, purple_hi);
 
-            int swirl_len = 22;
-            int swirl_center = fill_w - 6 - (((LOAD_FRAMES - frame_idx) * 3) % 14);
-            int swirl_start = swirl_center - swirl_len;
-            if (swirl_start < 0) swirl_start = 0;
-            if (swirl_center > 0) {
-                for (int px = swirl_start; px < fill_w; px++) {
-                    int mirrored_px = fill_w - 1 - px;
-                    int phase = (px + (LOAD_FRAMES - frame_idx) * 2) & 7;
-                    int py = inner_y + ((phase < 4) ? (inner_h - 2) : 0);
-                    uint16_t col = (phase & 1) ? cyan_swirl : blue_swirl;
-                    fill_rect(fill_x + mirrored_px, py, 2, 2, col);
-                }
-            }
+            int fuse_end = fill_x + fuse_len;
+            if (fuse_end > inner_x + inner_w) fuse_end = inner_x + inner_w;
+            int fuse_w = fuse_end - fill_x;
+            fill_rect(fill_x, inner_y + 1, fuse_w, inner_h - 2, blue_fuse);
+            fill_rect(fill_x, inner_y + inner_h - 3, fuse_w - (fuse_w / 2), 2, cyan_fuse);
+            fill_rect(fill_x, inner_y, 3, inner_h,
+                      spark_pulse ? spark_white : cyan_fuse);
         }
     }
     *prev_fill_w = fill_w;
@@ -1253,7 +1248,11 @@ static void draw_full_board_screen(
     );
 }
 
-/* Deal opening hand left-to-right with per-card bbox erase, zero shimmer */
+static int rects_overlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
+    return (ax < bx + bw) && (ax + aw > bx) && (ay < by + bh) && (ay + ah > by);
+}
+
+/* Deal opening hand left-to-right; restore only overlapping neighbors so final cards never flicker */
 static void animate_deal_opening_hand(
     int hand_count,
     int hand_sel,
@@ -1276,25 +1275,28 @@ static void animate_deal_opening_hand(
         for (int s = 1; s <= steps; s++) {
             int cur_x = start_x + ((target_x - start_x) * s) / steps;
             vsync();
-            fill_rect(prev_x - 3, target_y - 3, CARD_W + 6, CARD_H + 6, bg_color);
+            fill_rect(prev_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4, bg_color);
             for (int prev = 0; prev < i; prev++) {
+                int px = hand_card_x(prev, hand_count);
                 int p_lift = (focus_row == FOCUS_HAND && prev == hand_sel) ? lift[prev] : 0;
-                draw_hand_card(
-                    prev, hand_count, p_lift,
-                    (focus_row == FOCUS_HAND && prev == hand_sel),
-                    &hand[prev], card_fill, card_border, glow_outer, glow_inner
-                );
+                int py = HAND_BASE_Y - p_lift;
+                if (rects_overlap(prev_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4,
+                                  px - 2, py - 2, CARD_W + 4, CARD_H + 4) ||
+                    rects_overlap(cur_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4,
+                                  px - 2, py - 2, CARD_W + 4, CARD_H + 4)) {
+                    draw_hand_card(
+                        prev, hand_count, p_lift, 0,
+                        &hand[prev], card_fill, card_border, glow_outer, glow_inner
+                    );
+                }
             }
-            draw_hand_card_at(
-                cur_x, target_y,
-                (s == steps && focus_row == FOCUS_HAND && i == hand_sel),
-                &hand[i], card_fill, card_border, glow_outer, glow_inner
-            );
+            draw_hand_card_at(cur_x, target_y, 0, &hand[i],
+                              card_fill, card_border, glow_outer, glow_inner);
             prev_x = cur_x;
         }
-        /* Ensure final resting card has no stray border artifacts */
+        /* Land cleanly without selection glow flicker, then apply final focus state once */
         vsync();
-        fill_rect(target_x - 3, target_y - 3, CARD_W + 6, CARD_H + 6, bg_color);
+        fill_rect(target_x - 2, target_y - 2, CARD_W + 4, CARD_H + 4, bg_color);
         draw_hand_card_at(
             target_x, target_y,
             (focus_row == FOCUS_HAND && i == hand_sel),
