@@ -867,6 +867,82 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
     bgm_silence_all();
 }
 
+/* ---- Prismatic portal load screen (dice screen -> duel start) ---- */
+#define PORTAL_RING_COUNT 6
+#define PORTAL_CX (SCREEN_W / 2)
+#define PORTAL_CY (SCREEN_H / 2)
+
+static void portal_plot(int x, int y, uint16_t col) {
+    if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) VRAM[y * SCREEN_W + x] = col;
+}
+static void portal_ring(int r, uint16_t col) {
+    if (r < 1) return;
+    int x = r, y = 0, d = 1 - r;
+    while (x >= y) {
+        portal_plot(PORTAL_CX + x, PORTAL_CY + y, col); portal_plot(PORTAL_CX - x, PORTAL_CY + y, col);
+        portal_plot(PORTAL_CX + x, PORTAL_CY - y, col); portal_plot(PORTAL_CX - x, PORTAL_CY - y, col);
+        portal_plot(PORTAL_CX + y, PORTAL_CY + x, col); portal_plot(PORTAL_CX - y, PORTAL_CY + x, col);
+        portal_plot(PORTAL_CX + y, PORTAL_CY - x, col); portal_plot(PORTAL_CX - y, PORTAL_CY - x, col);
+        y++;
+        if (d < 0) d += 2 * y + 1; else { x--; d += 2 * (y - x) + 1; }
+    }
+}
+static void play_prismatic_portal_load(uint32_t *seed) {
+    const int fade_out_frames = 10;   /* dice screen -> black, super fast */
+    const int fade_in_frames  = 10;   /* portal appears */
+    const int exit_fade_frames = 10;  /* portal -> black before the duel board */
+    const int total_frames = 180;     /* 180 frames = about 3 seconds */
+    int prev_r[PORTAL_RING_COUNT];
+    int saved_ss = title_screensaver_mode;
+    for (int k = 0; k < PORTAL_RING_COUNT; k++) prev_r[k] = -1;
+
+    /* 1. Fade the dice screen to black very quickly. */
+    REG_BLDCNT = 0x00E4u;
+    for (int f = 0; f < fade_out_frames; f++) {
+        vsync();
+        REG_BLDY = (uint16_t)(((f + 1) * 16) / fade_out_frames);
+    }
+    REG_BLDY = 16u;
+
+    /* 2. While black, start the screen saver stars (same prismatic stars). */
+    title_screensaver_mode = 1;
+    title_star_prev_valid = 0;
+    vsync();
+    step_and_draw_starfield_3d_title(seed);
+
+    /* 3. Portal loop: rings flow outward, stars fly past, fade in then out. */
+    for (int frame = 0; frame < total_frames; frame++) {
+        int bright;
+        if (frame < fade_in_frames) bright = 16 - ((frame + 1) * 16) / fade_in_frames;
+        else if (frame >= total_frames - exit_fade_frames) bright = ((frame - (total_frames - exit_fade_frames) + 1) * 16) / exit_fade_frames;
+        else bright = 0;
+        vsync();
+        REG_BLDY = (uint16_t)bright;
+
+        for (int k = 0; k < PORTAL_RING_COUNT; k++) if (prev_r[k] >= 0) portal_ring(prev_r[k], RGB15(0, 0, 0));
+        step_and_draw_starfield_3d_title(seed);
+        for (int k = 0; k < PORTAL_RING_COUNT; k++) {
+            int pos = frame * 2 + k * 21;
+            int t = pos & 127;
+            int gen = pos >> 7;
+            int r = 3 + ((t * t * 142) >> 14);
+            int tier = (t < 40) ? 0 : ((t < 85) ? 1 : 2);
+            portal_ring(r, prismatic_star_color((uint32_t)(k * 3 + gen * 5), tier));
+            prev_r[k] = r;
+        }
+        /* glowing core */
+        uint16_t core = prismatic_star_color((uint32_t)(frame >> 2), 2);
+        for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++) if (dx * dx + dy * dy <= 9) portal_plot(PORTAL_CX + dx, PORTAL_CY + dy, core);
+    }
+
+    /* 4. Screen is black: wipe VRAM, then turn the fade off so the duel board draws clean. */
+    clear_vram_fast(RGB15(0, 0, 0));
+    REG_BLDCNT = 0x0000u;
+    REG_BLDY = 0x0000u;
+    title_screensaver_mode = saved_ss;
+    title_star_prev_valid = 0;
+}
+
 static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     /* GBA runs at approximately 60 frames per second:
        120 frames = 2 seconds, 60 frames = 1 second. */
@@ -1536,6 +1612,7 @@ reset_duel:
             }
             if (pressed & KEY_A) {
                 bgm_silence_all();
+                play_prismatic_portal_load(&rng_seed);
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
