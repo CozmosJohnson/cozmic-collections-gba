@@ -1,4 +1,3 @@
-
 OUTPUT_FORMAT("elf32-littlearm", "elf32-littlearm", "elf32-littlearm")
 OUTPUT_ARCH(arm)
 ENTRY(_start)
@@ -14,6 +13,7 @@ SECTIONS
 {
     .text : {
         KEEP(*(.gba_header))
+        KEEP(*(.crt0))
         KEEP(*(.text.start))
         *(.text*)
         *(.rodata*)
