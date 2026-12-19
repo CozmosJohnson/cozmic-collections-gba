@@ -301,7 +301,11 @@ static const uint8_t *glyph_5x7(char ch) {
         g_0[7]={14,17,19,21,25,17,14},g_1[7]={4,12,4,4,4,4,14},g_2[7]={14,17,1,6,8,16,31},
         g_3[7]={30,1,1,14,1,1,30},g_4[7]={2,6,10,18,31,2,2},g_5[7]={31,16,30,1,1,17,14},
         g_6[7]={14,16,30,17,17,17,14},g_7[7]={31,1,2,4,8,8,8},g_8[7]={14,17,17,14,17,17,14},
-        g_9[7]={14,17,17,15,1,1,14};
+        g_9[7]={14,17,17,15,1,1,14},
+        g_plus[7]={0,4,4,31,4,4,0},g_dot[7]={0,0,0,0,0,12,12},
+        g_slash[7]={1,2,2,4,8,8,16},g_eq[7]={0,0,31,0,31,0,0},
+        g_pct[7]={24,25,2,4,8,19,3},g_x[7]={17,17,10,4,10,17,17},
+        g_lt[7]={2,4,8,16,8,4,2};
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
         case 'C':return g_c;case 'D':return g_d;case 'E':return g_e;case 'F':return g_f;
@@ -311,7 +315,10 @@ static const uint8_t *glyph_5x7(char ch) {
         case 'U':return g_u;case 'V':return g_v;case 'W':return g_w;case 'Y':return g_y;
         case 'Z':return g_z;case '0':return g_0;case '1':return g_1;case '2':return g_2;
         case '3':return g_3;case '4':return g_4;case '5':return g_5;case '6':return g_6;
-        case '7':return g_7;case '8':return g_8;case '9':return g_9;default:return g_space;
+        case '7':return g_7;case '8':return g_8;case '9':return g_9;
+        case '+':return g_plus;case '.':return g_dot;case '/':return g_slash;
+        case '=':return g_eq;case '%':return g_pct;case 'X':return g_x;
+        case '<':return g_lt;default:return g_space;
     }
 }
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
@@ -1153,100 +1160,12 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
     animate_d20_drop_and_roll(plr_final, ai_final, next_phase, seed);
 }
 
-/* Majestic prismatic firework: climb trail → yellow/orange flash burst → prismatic sparks */
-static void draw_bottle_rocket(int base_x, int base_y, int frame, int max_frames, uint32_t seed) {
-    if (frame < 0 || frame > max_frames) return;
-    int progress = frame;
-    int peak = max_frames * 5 / 8; /* burst a bit earlier for longer spark life */
-    int px, py;
-    static const uint16_t prism[8] = {
-        0x7FFF, RGB15(6,31,31), RGB15(31,8,31), RGB15(31,26,4),
-        RGB15(6,31,14), RGB15(20,10,31), RGB15(31,14,10), RGB15(18,31,31)
-    };
-    static const uint16_t hot[4] = { RGB15(31,31,18), RGB15(31,26,4), RGB15(31,16,2), RGB15(31,10,0) };
-    if (progress <= peak) {
-        /* climb with glowing trail */
-        px = base_x + ((int)(seed & 7u) - 3) * (progress / 10);
-        py = base_y - (progress * 2);
-        for (int t = 0; t < 7; t++) {
-            int tx = px + ((t & 1) ? 1 : -1) * (t / 3);
-            int ty = py + t * 2;
-            if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H)
-                VRAM[ty * SCREEN_W + tx] = (t < 2) ? 0x7FFF : hot[t % 4];
-        }
-        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-            VRAM[py * SCREEN_W + px] = 0x7FFF;
-    } else {
-        /* burst: first few frames hard yellow/orange flash, then prismatic expansion */
-        int burst = progress - peak;
-        px = base_x + ((int)(seed & 7u) - 3) * 2;
-        py = base_y - peak * 2;
-        int ring = burst * 3;
-        int n_sparks = 14 + (seed & 7u);
-        for (int s = 0; s < n_sparks; s++) {
-            int ang = (s * 26 + (int)(seed & 63u) + burst * 3) % 360;
-            int dist = ring + (s & 5);
-            /* approximate direction without trig tables */
-            int sx = px + ((ang < 90) ? dist : (ang < 180) ? (180 - ang) * dist / 90 : (ang < 270) ? -(ang - 180) * dist / 90 : -(360 - ang) * dist / 90) / 2;
-            int sy = py - ((ang < 180) ? dist : (ang < 270) ? (270 - ang) * dist / 90 : -(ang - 270) * dist / 90) / 2
-                     + ((s & 3) - 1) * (burst / 2);
-            /* early frames: hot flash core */
-            uint16_t col;
-            if (burst < 4) col = hot[(s + burst) % 4];
-            else if (burst < 10) col = (s & 1) ? hot[s % 4] : prism[(s + frame) % 8];
-            else col = prism[(s + frame + (seed & 7u)) % 8];
-            if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-                VRAM[sy * SCREEN_W + sx] = col;
-            if (sx + 1 >= 0 && sx + 1 < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-                VRAM[sy * SCREEN_W + (sx + 1)] = dim_rgb15(col, 1);
-            if (sy + 1 >= 0 && sy + 1 < SCREEN_H && sx >= 0 && sx < SCREEN_W)
-                VRAM[(sy + 1) * SCREEN_W + sx] = dim_rgb15(col, 1);
-        }
-        /* central flash for first 3 burst frames */
-        if (burst < 3) {
-            for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
-                int fx = px + dx, fy = py + dy;
-                if (fx >= 0 && fx < SCREEN_W && fy >= 0 && fy < SCREEN_H)
-                    VRAM[fy * SCREEN_W + fx] = (dx == 0 && dy == 0) ? 0x7FFF : hot[(burst + dx + dy) & 3];
-            }
-        }
-    }
-}
-
-/* Tiny PSG pops / whistle for fireworks (channel 4 noise + short tone) */
-static void sfx_firework_whistle(void) {
-    /* Channel 1: rising-ish short tone (whistle approximation) */
-    REG_SOUNDCNT_X = 0x0080u;
-    REG_SOUNDCNT_L = 0x1177u;
-    REG_SOUNDCNT_H = 0x0002u;
-    REG_SOUND1CNT_L = 0x0070u;
-    REG_SOUND1CNT_H = 0x84F0u; /* duty 50%, envelope */
-    REG_SOUND1CNT_X = 0x8600u; /* frequency + trigger */
-}
-static void sfx_firework_pop(void) {
-    /* Channel 4: short noise burst */
-    REG_SOUNDCNT_X = 0x0080u;
-    REG_SOUNDCNT_L = 0x1177u;
-    REG_SOUNDCNT_H = 0x0002u;
-    REG_SOUND4CNT_L = 0x80F0u; /* volume envelope, length */
-    REG_SOUND4CNT_H = 0x8040u; /* noise params + trigger */
-}
-
 static void animate_victory_mana_and_rockets(uint32_t *seed) {
-    /* Stable win screen: draw chrome once, then only erase/redraw particle region — no full clear flicker */
+    (void)seed;
     uint32_t end_v = prismatic_mana;
     uint32_t start_v = (end_v > 0) ? end_v - 1u : 0u;
-    int frames = 90;
-    int rockets = 7;
-    int rocket_x[7], rocket_start[7], rocket_len[7];
-    uint32_t rocket_seed[7];
-    for (int r = 0; r < rockets; r++) {
-        rocket_x[r] = 18 + (int)umod_u32(lcg_next(seed), 204u);
-        rocket_start[r] = 2 + r * 9;
-        rocket_len[r] = 32 + (int)(lcg_next(seed) & 15u);
-        rocket_seed[r] = lcg_next(seed);
-    }
-    /* Draw static chrome once */
+    int frames = 40;
+    bgm_silence_all();
     bgs_set(RGB15(0, 0, 2));
     clear_vram_fast(RGB15(0, 0, 2));
     draw_text_5x7((SCREEN_W - (8 * 6 * 2 - 2)) / 2, 28, "YOU WIN!", 2, RGB15(8, 31, 18));
@@ -1263,16 +1182,7 @@ static void animate_victory_mana_and_rockets(uint32_t *seed) {
     int last_shown = (int)start_v;
     for (int f = 0; f <= frames; f++) {
         vsync();
-        /* Soft erase only the lower playfield where rockets live (keeps chrome stable) */
-        fill_rect(0, 84, SCREEN_W, 62, RGB15(0, 0, 2));
-        /* Mana roll */
-        uint32_t shown = start_v;
-        if (f >= 10) {
-            int step = f - 10;
-            int span = 20;
-            if (step >= span) shown = end_v;
-            else shown = start_v + (end_v > start_v ? 1u : 0u);
-        }
+        uint32_t shown = (f >= 14) ? end_v : start_v;
         if ((int)shown != last_shown) {
             uint32_t saved = prismatic_mana;
             prismatic_mana = shown;
@@ -1283,15 +1193,6 @@ static void animate_victory_mana_and_rockets(uint32_t *seed) {
             prismatic_mana = saved;
             last_shown = (int)shown;
         }
-        /* Rockets + timed SFX */
-        for (int r = 0; r < rockets; r++) {
-            int rf = f - rocket_start[r];
-            if (rf == 0) sfx_firework_whistle();
-            if (rf == rocket_len[r] * 5 / 8) sfx_firework_pop();
-            if (rf >= 0) draw_bottle_rocket(rocket_x[r], 145, rf, rocket_len[r], rocket_seed[r]);
-        }
-        /* Keep prompt visible over particles */
-        draw_text_5x7((SCREEN_W - 14 * 6) / 2, 148, "START FOR MENU", 1, RGB15(31, 26, 6));
         bgs_draw_current();
     }
     bgm_silence_all();
@@ -1867,18 +1768,9 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             int tx = C_START_X + slot * (C_W + C_GAP);
             animate_card_float(opp_start_x, opp_start_y, tx, OPP_CREATURE_Y, C_W, C_H, &c, 1, bg_color, creature_col, glow_outer, glow_inner, 28);
             copy_card(&opp_cre[slot], &c);
-            /* Aggressive wipe of float path + full opp creature row redraw (kills black squares) */
             vsync();
-            fill_rect(0, 0, SCREEN_W, OPP_CREATURE_Y + C_H + 6, bg_color); /* clear from top including entry path */
-            for (int z = 0; z < ZONE_COUNT; z++) {
-                int zx = C_START_X + z * (C_W + C_GAP);
-                draw_creature_slot_at(zx, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
-            }
-            /* Also refresh trap row above so no leftover pixels */
-            for (int t = 0; t < TRAP_COUNT; t++) {
-                int ttx = T_START_X + t * (T_W + T_GAP);
-                draw_trap_slot_at(ttx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
-            }
+            draw_creature_slot_at(tx, OPP_CREATURE_Y, 0, 0, &opp_cre[slot], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+            draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
             bgs_draw_current();
             wait_frames(10);
         } else (*ai_gy)++;
@@ -1890,22 +1782,14 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             animate_card_float(opp_start_x, opp_start_y, ax, OPP_CREATURE_Y, C_W, C_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 28);
             opp_cre[ally].gear_slot = (int8_t)tslot; opp_cre[ally].atk = (int8_t)(opp_cre[ally].atk + c.atk); opp_cre[ally].hp = (int8_t)(opp_cre[ally].hp + c.hp);
             vsync();
-            fill_rect(0, 0, SCREEN_W, OPP_CREATURE_Y + C_H + 6, bg_color);
-            for (int z = 0; z < ZONE_COUNT; z++) {
-                int zx = C_START_X + z * (C_W + C_GAP);
-                draw_creature_slot_at(zx, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
-            }
+            draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+            draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
             wait_frames(12);
             animate_card_float(ax, OPP_CREATURE_Y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 24);
             copy_card(&opp_trap[tslot], &c);
-            /* Full redraw of gear path zones to erase any transient black squares */
             vsync();
-            fill_rect(0, OPP_TRAP_Y - 4, SCREEN_W, T_H + 10, bg_color);
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
-            for (int t = 0; t < TRAP_COUNT; t++) {
-                int ttx = T_START_X + t * (T_W + T_GAP);
-                draw_trap_slot_at(ttx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
-            }
+            draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
             bgs_draw_current();
             wait_frames(8);
         } else (*ai_gy)++;
@@ -1914,9 +1798,8 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
         c.active = 1;
         animate_card_float(opp_start_x, opp_start_y, tx, ty, CARD_W, CARD_H, &c, 0, bg_color, RGB15(4,30,31), glow_outer, glow_inner, 28);
         wait_frames(12);
-        /* Explicitly clear center play area + entry path so no residual black / card pixels remain */
-        fill_rect(0, 0, SCREEN_W, ty + CARD_H + 8, bg_color);
-        /* Restore opp zones that may have been covered */
+        vsync();
+        draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
         for (int z = 0; z < ZONE_COUNT; z++) {
             int zx = C_START_X + z * (C_W + C_GAP);
             draw_creature_slot_at(zx, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
@@ -1948,22 +1831,13 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             animate_card_float(opp_start_x, opp_start_y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 28);
             copy_card(&opp_trap[tslot], &c);
             vsync();
-            fill_rect(0, 0, SCREEN_W, OPP_TRAP_Y + T_H + 8, bg_color);
-            for (int z = 0; z < ZONE_COUNT; z++) {
-                int zx = C_START_X + z * (C_W + C_GAP);
-                draw_creature_slot_at(zx, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
-            }
-            for (int t = 0; t < TRAP_COUNT; t++) {
-                int ttx = T_START_X + t * (T_W + T_GAP);
-                draw_trap_slot_at(ttx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
-            }
+            draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
+            draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
             bgs_draw_current();
             wait_frames(8);
         } else (*ai_gy)++;
     }
 
-    /* Safety: redraw all opp zones to kill any residual black squares from float path */
-    fill_rect(0, OPP_TRAP_Y - 2, SCREEN_W, (OPP_CREATURE_Y + C_H) - (OPP_TRAP_Y - 2) + 4, bg_color);
     for (int t = 0; t < TRAP_COUNT; t++) {
         int tx = T_START_X + t * (T_W + T_GAP);
         draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
@@ -2154,21 +2028,35 @@ static void draw_casino_menu(int cas_sel) {
 }
 
 static void draw_coin_sprite(int cx, int cy, int side, int spin_frame) {
-    /* side 0=heads 1=tails; spin_frame toggles thin edge look */
+    /* Round coin using exact circle/ellipse distance check (no square outline) */
     int thin = (spin_frame & 3) == 1 || (spin_frame & 3) == 3;
     uint16_t gold = RGB15(31, 26, 6), gold_hi = RGB15(31, 31, 18), gold_lo = RGB15(18, 12, 2);
-    uint16_t face = (side == 0) ? RGB15(31, 28, 10) : RGB15(22, 18, 6);
-    int r = thin ? 4 : 12;
-    for (int dy = -r; dy <= r; dy++) {
-        int ady = (dy < 0) ? -dy : dy;
-        int span = thin ? 2 : (r - ady / 2);
-        if (span < 1) span = 1;
-        fill_rect(cx - span, cy + dy, span * 2 + 1, 1, (ady < 3) ? gold_hi : ((ady > r - 2) ? gold_lo : face));
+    uint16_t face = (side == 0) ? RGB15(31, 28, 10) : RGB15(24, 19, 6);
+    int ry = 13;
+    int rx = thin ? 3 : 13;
+    int rx2 = rx * rx, ry2 = ry * ry;
+    int rim_thresh = (ry - 2) * (ry - 2) * rx2;
+    for (int dy = -ry; dy <= ry; dy++) {
+        int py = cy + dy;
+        if (py < 0 || py >= SCREEN_H) continue;
+        for (int dx = -rx; dx <= rx; dx++) {
+            int px = cx + dx;
+            if (px < 0 || px >= SCREEN_W) continue;
+            int d2 = dx * dx * ry2 + dy * dy * rx2;
+            int limit = rx2 * ry2;
+            if (d2 <= limit) {
+                uint16_t col;
+                if (d2 >= rim_thresh) {
+                    col = (dy < 0) ? gold_hi : ((dy > 4) ? gold_lo : gold);
+                } else {
+                    col = (dx + dy < -6) ? gold_hi : ((dx + dy > 6) ? gold_lo : face);
+                }
+                VRAM[py * SCREEN_W + px] = col;
+            }
+        }
     }
-    draw_rect_outline(cx - r, cy - r, r * 2 + 1, r * 2 + 1, gold);
     if (!thin) {
-        if (side == 0) draw_text_5x7(cx - 3, cy - 3, "H", 1, RGB15(8, 4, 0));
-        else draw_text_5x7(cx - 3, cy - 3, "T", 1, RGB15(8, 4, 0));
+        draw_text_5x7(cx - 2, cy - 3, (side == 0) ? "H" : "T", 1, RGB15(10, 5, 0));
     }
 }
 
@@ -2228,6 +2116,223 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
     }
     last_phase = phase;
     bgs_draw_current();
+}
+
+
+/* === RETRO SCREENSAVER CALCULATOR (SELECT to summon / dismiss) === */
+static int calc_open = 0;
+static int calc_cursor = 12; /* default on '=' or '5' (row 2 col 1 = 5) -> let's use 5 */
+static int32_t calc_acc = 0;
+static int32_t calc_entry = 0;
+static char calc_op = 0;
+static int calc_new_entry = 1;
+static int calc_err = 0;
+static int calc_dirty = 1;
+
+static const char *calc_labels[20] = {
+    "C", "CE", "%", "/",
+    "7", "8",  "9", "X",
+    "4", "5",  "6", "-",
+    "1", "2",  "3", "+",
+    "0", ".",  "=", "<"
+};
+
+static void calc_reset_all(void) {
+    calc_acc = 0; calc_entry = 0; calc_op = 0;
+    calc_new_entry = 1; calc_err = 0; calc_dirty = 1;
+}
+
+static void calc_apply_op(void) {
+    if (calc_err) return;
+    if (calc_op == '+') calc_acc = calc_acc + calc_entry;
+    else if (calc_op == '-') calc_acc = calc_acc - calc_entry;
+    else if (calc_op == 'X') calc_acc = calc_acc * calc_entry;
+    else if (calc_op == '/') {
+        if (calc_entry == 0) { calc_err = 1; return; }
+        calc_acc = idiv_s32(calc_acc, calc_entry);
+    } else if (calc_op == '%') {
+        if (calc_entry == 0) { calc_err = 1; return; }
+        int32_t q = idiv_s32(calc_acc, calc_entry);
+        calc_acc = calc_acc - q * calc_entry;
+    } else {
+        calc_acc = calc_entry;
+    }
+    if (calc_acc > 99999999) calc_acc = 99999999;
+    if (calc_acc < -9999999) calc_acc = -9999999;
+}
+
+static void calc_format_val(int32_t v, char out[12]) {
+    if (calc_err) { out[0]='E'; out[1]='R'; out[2]='R'; out[3]='\0'; return; }
+    int pos = 0;
+    uint32_t mag;
+    if (v < 0) { out[pos++] = '-'; mag = (uint32_t)(-(v + 1)) + 1u; }
+    else mag = (uint32_t)v;
+    char tmp[12]; int t = 0;
+    if (mag == 0) tmp[t++] = '0';
+    else while (mag > 0 && t < 9) { tmp[t++] = (char)('0' + umod_u32(mag, 10u)); mag = udiv_u32(mag, 10u); }
+    while (t > 0) out[pos++] = tmp[--t];
+    out[pos] = '\0';
+}
+
+static void calc_press_btn(int idx) {
+    if (idx < 0 || idx >= 20) return;
+    const char *lbl = calc_labels[idx];
+    if (lbl[0] == 'C' && lbl[1] == '\0') { calc_reset_all(); return; }
+    if (lbl[0] == 'C' && lbl[1] == 'E') { calc_entry = 0; calc_err = 0; calc_new_entry = 1; calc_dirty = 1; return; }
+    if (lbl[0] == '<') {
+        if (!calc_err) calc_entry = idiv_s32(calc_entry, 10);
+        calc_dirty = 1; return;
+    }
+    if (lbl[0] >= '0' && lbl[0] <= '9') {
+        int d = lbl[0] - '0';
+        if (calc_err) calc_reset_all();
+        if (calc_new_entry) { calc_entry = d; calc_new_entry = 0; }
+        else if (calc_entry < 9999999 && calc_entry > -999999) {
+            calc_entry = calc_entry * 10 + ((calc_entry < 0) ? -d : d);
+        }
+        calc_dirty = 1; return;
+    }
+    if (lbl[0] == '.') { calc_dirty = 1; return; }
+    if (lbl[0] == '=') {
+        if (calc_op != 0) {
+            calc_apply_op();
+            calc_entry = calc_acc;
+            calc_op = 0;
+            calc_new_entry = 1;
+        }
+        calc_dirty = 1; return;
+    }
+    /* Operator: + - X / % */
+    if (!calc_new_entry && calc_op != 0) {
+        calc_apply_op();
+    } else if (calc_op == 0) {
+        calc_acc = calc_entry;
+    }
+    calc_op = lbl[0];
+    calc_new_entry = 1;
+    calc_dirty = 1;
+}
+
+static void draw_filled_circle(int cx, int cy, int r, uint16_t col) {
+    int r2 = r * r;
+    for (int dy = -r; dy <= r; dy++) {
+        int py = cy + dy; if (py < 0 || py >= SCREEN_H) continue;
+        for (int dx = -r; dx <= r; dx++) {
+            int px = cx + dx; if (px < 0 || px >= SCREEN_W) continue;
+            if (dx * dx + dy * dy <= r2) VRAM[py * SCREEN_W + px] = col;
+        }
+    }
+}
+
+static void draw_calc_overlay(void) {
+    /* Palette inspired by retro 90s purple/blue/pink-cloud/yellow/lime calculator */
+    uint16_t c_purple   = RGB15(11, 5, 20);
+    uint16_t c_purp_hi  = RGB15(17, 9, 28);
+    uint16_t c_purp_lo  = RGB15(6, 2, 12);
+    uint16_t c_blue     = RGB15(2, 9, 23);
+    uint16_t c_pink     = RGB15(27, 7, 14);
+    uint16_t c_pink_hi  = RGB15(31, 13, 20);
+    uint16_t c_lcd      = RGB15(19, 25, 17);
+    uint16_t c_lcd_rim  = RGB15(9, 13, 9);
+    uint16_t c_lcd_txt  = RGB15(1, 3, 2);
+    uint16_t c_yellow   = RGB15(31, 28, 6);
+    uint16_t c_yel_hi   = RGB15(31, 31, 20);
+    uint16_t c_yel_lo   = RGB15(22, 18, 2);
+    uint16_t c_green    = RGB15(13, 28, 5);
+    uint16_t c_orange   = RGB15(31, 14, 2);
+    uint16_t c_white    = 0x7FFF;
+
+    int body_x = 56, body_y = 6, body_w = 128, body_h = 148;
+
+    /* Left & right purple ribbed tubes */
+    for (int i = 0; i < 8; i++) {
+        int ty = body_y + 12 + i * 16;
+        draw_filled_circle(body_x - 2, ty, 11, c_purp_lo);
+        draw_filled_circle(body_x - 3, ty - 1, 9, c_purple);
+        draw_filled_circle(body_x - 5, ty - 3, 4, c_purp_hi);
+
+        draw_filled_circle(body_x + body_w + 1, ty, 10, c_purp_lo);
+        draw_filled_circle(body_x + body_w + 1, ty - 1, 8, c_purple);
+    }
+
+    /* Main blue body */
+    fill_rect(body_x, body_y + 4, body_w, body_h - 8, c_blue);
+    draw_rect_outline(body_x, body_y + 4, body_w, body_h - 8, c_purp_hi);
+
+    /* Lime green slime base at bottom with orange splat */
+    fill_rect(body_x + 2, body_y + body_h - 16, body_w - 4, 12, c_green);
+    draw_filled_circle(body_x + 22, body_y + body_h - 14, 7, c_green);
+    draw_filled_circle(body_x + body_w - 22, body_y + body_h - 14, 7, c_green);
+    draw_filled_circle(body_x + body_w / 2, body_y + body_h - 10, 6, c_orange);
+
+    /* Decorative red knob + green dial arc on right side */
+    draw_filled_circle(body_x + body_w + 4, body_y + 92, 13, c_green);
+    draw_filled_circle(body_x + body_w + 4, body_y + 92, 9, c_pink);
+    draw_filled_circle(body_x + body_w + 3, body_y + 91, 6, c_pink_hi);
+
+    /* Pink cloud bezel framing big readable LCD */
+    int lcd_x = body_x + 12, lcd_y = body_y + 18, lcd_w = body_w - 24, lcd_h = 26;
+    draw_filled_circle(lcd_x + 14, lcd_y + 4, 12, c_pink);
+    draw_filled_circle(lcd_x + 38, lcd_y + 1, 14, c_pink_hi);
+    draw_filled_circle(lcd_x + 64, lcd_y + 2, 14, c_pink);
+    draw_filled_circle(lcd_x + 88, lcd_y + 5, 12, c_pink);
+    draw_filled_circle(lcd_x + 16, lcd_y + 22, 11, c_pink);
+    draw_filled_circle(lcd_x + 48, lcd_y + 24, 12, c_pink);
+    draw_filled_circle(lcd_x + 80, lcd_y + 22, 11, c_pink);
+    fill_rect(lcd_x - 3, lcd_y - 3, lcd_w + 6, lcd_h + 6, c_pink);
+
+    /* Big readable LCD screen */
+    fill_rect(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd);
+    draw_rect_outline(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd_rim);
+
+    /* Active operator hint in top-left of LCD */
+    if (calc_op != 0 && !calc_err) {
+        char opbuf[2] = { calc_op, '\0' };
+        draw_text_5x7(lcd_x + 3, lcd_y + 3, opbuf, 1, c_lcd_txt);
+    }
+
+    /* Right-aligned big scale-2 digits */
+    char numbuf[12];
+    int32_t show_val = calc_new_entry ? calc_acc : calc_entry;
+    calc_format_val(show_val, numbuf);
+    int nlen = 0; while (numbuf[nlen] != '\0') nlen++;
+    int sc = (nlen <= 8) ? 2 : 1;
+    int tw = nlen * 6 * sc - sc;
+    int tx = lcd_x + lcd_w - 4 - tw;
+    int ty = (sc == 2) ? (lcd_y + 6) : (lcd_y + 9);
+    draw_text_5x7(tx, ty, numbuf, sc, c_lcd_txt);
+
+    /* 4x5 Yellow Oval Button Grid */
+    int gx0 = body_x + 12, gy0 = body_y + 52;
+    int bw = 24, bh = 14, gapx = 3, gapy = 2;
+    for (int r = 0; r < 5; r++) {
+        for (int c = 0; c < 4; c++) {
+            int idx = r * 4 + c;
+            int bx = gx0 + c * (bw + gapx);
+            int by = gy0 + r * (bh + gapy);
+            int is_sel = (idx == calc_cursor);
+            uint16_t fill = is_sel ? c_yel_hi : c_yellow;
+            fill_rect(bx + 2, by, bw - 4, bh, fill);
+            fill_rect(bx, by + 2, bw, bh - 4, fill);
+            draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, is_sel ? c_white : c_yel_lo);
+            const char *lbl = calc_labels[idx];
+            int llen = 0; while (lbl[llen] != '\0') llen++;
+            int lx = bx + (bw - llen * 6 + 1) / 2;
+            int ly = by + 4;
+            draw_text_5x7(lx, ly, lbl, 1, RGB15(2, 2, 2));
+        }
+    }
+    calc_dirty = 0;
+}
+
+static void calc_handle_input(uint16_t pressed) {
+    int r = calc_cursor / 4, c = calc_cursor % 4;
+    if (pressed & KEY_RIGHT) { c = (c + 1) & 3; calc_cursor = r * 4 + c; calc_dirty = 1; }
+    else if (pressed & KEY_LEFT) { c = (c + 3) & 3; calc_cursor = r * 4 + c; calc_dirty = 1; }
+    else if (pressed & KEY_DOWN) { r = (r + 1 >= 5) ? 0 : r + 1; calc_cursor = r * 4 + c; calc_dirty = 1; }
+    else if (pressed & KEY_UP) { r = (r - 1 < 0) ? 4 : r - 1; calc_cursor = r * 4 + c; calc_dirty = 1; }
+    else if (pressed & KEY_A) { calc_press_btn(calc_cursor); }
+    else if (pressed & KEY_B) { calc_reset_all(); }
 }
 
 int main(void) {
@@ -2295,11 +2400,25 @@ reset_duel:
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
 
         if (ui_hidden_ss) {
-            if (pressed & KEY_NON_DPAD_MASK) {
+            if (pressed & KEY_SELECT) {
+                calc_open = !calc_open;
+                calc_dirty = 1;
+                if (!calc_open) {
+                    title_star_prev_valid = 0;
+                    vsync();
+                    draw_title_frame(&rng_seed);
+                } else {
+                    vsync();
+                    draw_calc_overlay();
+                }
+            } else if (calc_open) {
+                calc_handle_input(pressed);
+                vsync();
+                if (calc_dirty) draw_calc_overlay();
+            } else if (pressed & KEY_NON_DPAD_MASK) {
                 ui_hidden_ss = 0;
                 title_screensaver_mode = 0;
                 title_star_prev_valid = 0;
-                
                 vsync();
                 if (duel_phase == PHASE_GAME_OVER) {
                     duel_paused = 0;
@@ -2320,10 +2439,25 @@ reset_duel:
         }
 
         if (duel_phase == PHASE_TITLE) {
-            if (pressed & (KEY_START | KEY_A)) {
+            if (title_screensaver_mode && (pressed & KEY_SELECT)) {
+                calc_open = !calc_open;
+                calc_dirty = 1;
+                if (!calc_open) {
+                    title_star_prev_valid = 0;
+                    vsync();
+                    draw_title_frame(&rng_seed);
+                } else {
+                    vsync();
+                    draw_calc_overlay();
+                }
+            } else if (title_screensaver_mode && calc_open) {
+                calc_handle_input(pressed);
+                vsync();
+                if (calc_dirty) draw_calc_overlay();
+            } else if (pressed & (KEY_START | KEY_A)) {
                 bgm_silence_all();
+                calc_open = 0;
                 title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
-                
                 load_pal = roll_load_palette(&rng_seed); active_load_frames = roll_load_frames(&rng_seed);
                 load_frame = 0; load_prev_fill_w = -1; vsync(); draw_loading_bar_init(0, &load_pal);
                 draw_loading_bar_step_ex(duel_phase, 0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
