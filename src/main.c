@@ -64,7 +64,7 @@ const uint8_t gba_header[0xC0] = {
 #define SCREEN_W    240
 #define SCREEN_H    160
 
-#define MAX_HP               20
+#define MAX_HP               100
 #define OPENING_HAND         5
 #define MAX_HAND             7
 #define DECK_SIZE            30
@@ -104,19 +104,19 @@ const uint8_t gba_header[0xC0] = {
 #define FA_H 148
 #define FA_X ((SCREEN_W - FA_W) / 2)
 #define FA_Y 6
-#define C_START_X      40
-#define C_W            27
-#define C_GAP          6
-#define C_H            16
-#define OPP_CREATURE_Y 41
-#define PLR_CREATURE_Y 68
+#define C_START_X      38
+#define C_W            24
+#define C_GAP          8
+#define C_H            18
+#define OPP_CREATURE_Y 42
+#define PLR_CREATURE_Y 70
 
-#define T_START_X      52
-#define T_W            40
-#define T_GAP          8
-#define T_H            18
-#define OPP_TRAP_Y     16
-#define PLR_TRAP_Y     95
+#define T_START_X      62
+#define T_W            20
+#define T_GAP          10
+#define T_H            15
+#define OPP_TRAP_Y     19
+#define PLR_TRAP_Y     96
 
 #define FLAG_RUSH      (1 << 0)
 #define FLAG_REGEN     (1 << 1)
@@ -200,6 +200,11 @@ unsigned int __aeabi_uidiv(unsigned int num, unsigned int den) {
     return udiv_u32(num, den);
 }
 
+static int8_t clamp_stat_35(int v) {
+    if (v < 0) return 0;
+    if (v > 35) return 35;
+    return (int8_t)v;
+}
 static void zero_card(struct Card *c) {
     uint8_t *p = (uint8_t *)c;
     for (unsigned int i = 0; i < sizeof(struct Card); i++) p[i] = 0;
@@ -1049,13 +1054,13 @@ static void load_bar_present(enum DuelPhase phase, int frame_idx, int total_fram
 }
 
 static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col, uint16_t center_bg) {
-    const int r = 11, r_inner = 5;
-    const int vx[6] = { cx, cx + 9, cx + 9, cx, cx - 9, cx - 9 };
-    const int vy[6] = { cy - r, cy - 5, cy + 5, cy + r, cy + 5, cy - 5 };
+    const int r = 22, r_inner = 10;
+    const int vx[6] = { cx, cx + 18, cx + 18, cx, cx - 18, cx - 18 };
+    const int vy[6] = { cy - r, cy - 10, cy + 10, cy + r, cy + 10, cy - 10 };
     for (int dy = -r; dy <= r; dy++) {
         int py = cy + dy; if (py < 0 || py >= SCREEN_H) continue;
-        int ady = (dy < 0) ? -dy : dy, span = (ady <= 5) ? 9 : (9 - ((ady - 5) * 9) / 6);
-        fill_rect(cx - span, py, span * 2 + 1, 1, (dy < -3) ? face_col : dim_rgb15(face_col, 1));
+        int ady = (dy < 0) ? -dy : dy, span = (ady <= 10) ? 18 : (18 - ((ady - 10) * 18) / 12);
+        fill_rect(cx - span, py, span * 2 + 1, 1, (dy < -6) ? face_col : dim_rgb15(face_col, 1));
     }
     for (int i = 0; i < 6; i++) { int ni = (i + 1 == 6) ? 0 : (i + 1); draw_line_15(vx[i], vy[i], vx[ni], vy[ni], rim_col); }
     int rot = (spin_phase / 2) % 6;
@@ -1064,58 +1069,35 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
     draw_line_15(cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, rim_col);
-    fill_rect(cx - 9, cy - 5, 19, 11, center_bg);
-    draw_two_digits(cx - 6, cy - 3, val, 1, num_col);
+    fill_rect(cx - 16, cy - 9, 33, 19, center_bg);
+    draw_two_digits(cx - 12, cy - 7, val, 2, num_col);
 }
 
 static void draw_d20_static_shell(enum DuelPhase next_phase) {
-    /* Minimal D20: just two die boxes — left cyan (player), right red (AI) */
-    uint16_t bg_black = RGB15(0,0,1), box_black = RGB15(0,0,0);
-    uint16_t neon_cyan = RGB15(4,30,31), neon_red = RGB15(31,8,12);
-    bgs_set3(bg_black, box_black, RGB15(2,2,3));
+    uint16_t bg_black = RGB15(0,0,1);
+    bgs_set(bg_black);
     clear_vram_fast(bg_black);
-    int col_w = 90, gap = 20, left_x = (SCREEN_W - (col_w * 2 + gap)) / 2, right_x = left_x + col_w + gap;
-    int card_y = 42, card_h = 64;
-    fill_rect(left_x, card_y, col_w, card_h, box_black);
-    draw_rect_outline(left_x, card_y, col_w, card_h, neon_cyan);
-    draw_rect_outline(left_x + 1, card_y + 1, col_w - 2, card_h - 2, dim_rgb15(neon_cyan, 1));
-    fill_rect(right_x, card_y, col_w, card_h, box_black);
-    draw_rect_outline(right_x, card_y, col_w, card_h, neon_red);
-    draw_rect_outline(right_x + 1, card_y + 1, col_w - 2, card_h - 2, dim_rgb15(neon_red, 1));
     (void)next_phase;
     bgs_draw_current();
 }
 
 static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, int settled, int apply_outcome_style, enum DuelPhase next_phase) {
-    uint16_t box_black = RGB15(0,0,0), neon_cyan = RGB15(4,30,31), neon_red = RGB15(31,8,12);
+    uint16_t bg_black = RGB15(0,0,1), neon_cyan = RGB15(4,30,31), neon_red = RGB15(31,8,12);
     uint16_t neon_gold = RGB15(31,26,6), neon_mint = RGB15(8,31,18);
-    uint16_t loser_bg = RGB15(2,2,3), loser_rim = RGB15(9,9,11), loser_face = RGB15(4,4,5), loser_txt = RGB15(12,12,14);
-    int col_w = 90, gap = 20, left_x = (SCREEN_W - (col_w * 2 + gap)) / 2, right_x = left_x + col_w + gap;
-    int card_y = 42, card_h = 64;
+    uint16_t loser_bg = RGB15(0,0,1), loser_rim = RGB15(9,9,11), loser_face = RGB15(4,4,5), loser_txt = RGB15(12,12,14);
+    int left_cx = 64, right_cx = 176;
     int plr_lost = settled && (next_phase == PHASE_AI_TURN), ai_lost = settled && (next_phase != PHASE_AI_TURN);
-    uint16_t l_box = plr_lost ? loser_bg : box_black, l_rim = plr_lost ? loser_rim : neon_cyan;
-    uint16_t l_die_rim = plr_lost ? loser_rim : neon_cyan, l_die_face = plr_lost ? loser_face : RGB15(1, 7, 10), l_die_val = plr_lost ? loser_txt : neon_gold;
-    uint16_t r_box = ai_lost ? loser_bg : box_black, r_rim = ai_lost ? loser_rim : neon_red;
-    uint16_t r_die_rim = ai_lost ? loser_rim : neon_red, r_die_face = ai_lost ? loser_face : RGB15(10, 1, 3), r_die_val = ai_lost ? loser_txt : neon_gold;
-    if (apply_outcome_style) {
-        fill_rect(left_x, card_y, col_w, card_h, l_box);
-        draw_rect_outline(left_x, card_y, col_w, card_h, l_rim);
-        draw_rect_outline(left_x + 1, card_y + 1, col_w - 2, card_h - 2, dim_rgb15(l_rim, 1));
-        fill_rect(right_x, card_y, col_w, card_h, r_box);
-        draw_rect_outline(right_x, card_y, col_w, card_h, r_rim);
-        draw_rect_outline(right_x + 1, card_y + 1, col_w - 2, card_h - 2, dim_rgb15(r_rim, 1));
-    } else {
-        /* Erase only the interior die area so borders never flicker */
-        fill_rect(left_x + 4, card_y + 4, col_w - 8, card_h - 8, l_box);
-        fill_rect(right_x + 4, card_y + 4, col_w - 8, card_h - 8, r_box);
-    }
-    draw_d20_die(left_x + col_w / 2, cy, spin, l_die_rim, l_die_face, plr_roll, l_die_val, l_box);
-    draw_d20_die(right_x + col_w / 2, cy, spin + 3, r_die_rim, r_die_face, ai_roll, r_die_val, r_box);
-    /* Subtle first-turn hint once settled — no big chrome */
+    uint16_t l_rim = plr_lost ? loser_rim : neon_cyan, l_die_face = plr_lost ? loser_face : RGB15(1, 7, 10), l_die_val = plr_lost ? loser_txt : neon_gold;
+    uint16_t r_rim = ai_lost ? loser_rim : neon_red, r_die_face = ai_lost ? loser_face : RGB15(10, 1, 3), r_die_val = ai_lost ? loser_txt : neon_gold;
+    (void)apply_outcome_style;
+    fill_rect(left_cx - 28, cy - 28, 57, 57, loser_bg);
+    fill_rect(right_cx - 28, cy - 28, 57, 57, loser_bg);
+    draw_d20_die(left_cx, cy, spin, l_rim, l_die_face, plr_roll, l_die_val, loser_bg);
+    draw_d20_die(right_cx, cy, spin + 3, r_rim, r_die_face, ai_roll, r_die_val, loser_bg);
     if (settled) {
         const char *turn_msg = (next_phase == PHASE_PLR_TURN) ? "YOU FIRST" : "AI FIRST";
         int tm_w = (next_phase == PHASE_PLR_TURN ? 9 : 8) * 6 - 1;
-        fill_rect((SCREEN_W - tm_w) / 2 - 4, 118, tm_w + 8, 12, RGB15(0,0,1));
+        fill_rect((SCREEN_W - tm_w) / 2 - 4, 118, tm_w + 8, 12, bg_black);
         draw_text_5x7((SCREEN_W - tm_w) / 2, 120, turn_msg, 1, (next_phase == PHASE_PLR_TURN) ? neon_mint : neon_red);
     }
     bgs_draw_current();
@@ -1242,6 +1224,26 @@ static int pick_aligned_hand(int hand_count, int target_x, int memory_idx) {
         if (score < best_score) { best_score = score; best_idx = i; }
     }
     return best_idx;
+}
+static int pick_taunt_or_aligned_creature(const struct Card slots[ZONE_COUNT], int target_x, int memory_idx) {
+    int best_taunt = -1, best_score = 999999;
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        if (!slots[i].active || !(slots[i].flags & FLAG_TAUNT)) continue;
+        int score = abs_i(creature_center_x(i) - target_x) * 4 + ((memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0);
+        if (score < best_score) { best_score = score; best_taunt = i; }
+    }
+    if (best_taunt >= 0) return best_taunt;
+    return pick_aligned_creature(slots, target_x, memory_idx);
+}
+static int pick_taunt_or_nearest_creature(const struct Card slots[ZONE_COUNT], int src_idx) {
+    int best_taunt = -1, best_dist = 999999, src_x = creature_center_x(src_idx);
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        if (!slots[i].active || !(slots[i].flags & FLAG_TAUNT)) continue;
+        int d = abs_i(creature_center_x(i) - src_x);
+        if (d < best_dist) { best_dist = d; best_taunt = i; }
+    }
+    if (best_taunt >= 0) return best_taunt;
+    return pick_nearest_creature(slots, src_idx);
 }
 static int pick_aligned_creature(const struct Card slots[ZONE_COUNT], int target_x, int memory_idx) {
     int best_idx = -1, best_score = 999999;
@@ -1552,28 +1554,63 @@ static void redraw_hand_row_smooth(int new_count, int hand_sel, int focus_row, i
         prev_lift[i] = lift[i];
     }
 }
+static void draw_prismatic_heart_big(int x, int y, uint32_t phase) {
+    static const char *const spr[7] = {
+        ".##.##.",
+        "#o#####",
+        "#######",
+        "#######",
+        ".#####.",
+        "..###..",
+        "...#..."
+    };
+    static const uint16_t prism[7] = {
+        RGB15(31, 6, 12), RGB15(31, 20, 4), RGB15(31, 31, 6),
+        RGB15(6, 31, 16), RGB15(4, 28, 31), RGB15(18, 10, 31), RGB15(31, 10, 28)
+    };
+    for (int r = 0; r < 10; r++) {
+        int sr = (r * 7) / 10;
+        for (int c = 0; c < 10; c++) {
+            int sc = (c * 7) / 10;
+            char ch = spr[sr][sc];
+            if (ch == '.') continue;
+            uint16_t col = (ch == 'o') ? RGB15(31, 31, 28) : prism[(phase + (uint32_t)(r + c)) % 7u];
+            int px = x + c, py = y + r;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) VRAM[py * SCREEN_W + px] = col;
+        }
+    }
+}
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
+    static uint32_t heart_phase = 0;
+    heart_phase++;
     (void)phase;
     int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > MAX_HP) ? MAX_HP : plr_hp);
     int a_hp = (ai_hp < 0) ? 0 : ((ai_hp > MAX_HP) ? MAX_HP : ai_hp);
-    fill_rect(9, 2, 69, 11, bg_color);
-    fill_rect(134, 2, 44, 11, bg_color);
-    draw_text_5x7(136, 4, "GY", 1, RGB15(26,12,28));
-    draw_two_digits(152, 4, ai_gy, 1, RGB15(31,18,30));
-    fill_rect(192, 2, 39, 11, bg_color);
-    draw_stat_icon(199, 4, 2, 1);
-    draw_two_digits(208, 4, a_hp, 1, RGB15(31,20,22));
-    fill_rect(2, 148, 40, 11, bg_color);
+    fill_rect(9, 2, 69, 12, bg_color);
+    fill_rect(134, 2, 44, 12, bg_color);
+    fill_rect(188, 1, 45, 13, bg_color);
+    draw_prismatic_heart_big(192, 2, heart_phase);
+    draw_two_digits(206, 4, a_hp, 1, RGB15(31,20,22));
+    fill_rect(2, 147, 76, 13, bg_color);
     draw_text_5x7(4, 150, "GY", 1, RGB15(22,14,30));
     draw_two_digits(20, 150, plr_gy, 1, RGB15(26,20,31));
-    fill_rect(192, 148, 39, 11, bg_color);
-    draw_stat_icon(199, 150, 2, 1);
-    draw_two_digits(208, 150, p_hp, 1, RGB15(18,31,22));
+    draw_text_5x7(42, 150, "EGY", 1, RGB15(31,14,22));
+    draw_two_digits(62, 150, ai_gy, 1, RGB15(31,18,30));
+    fill_rect(188, 147, 45, 13, bg_color);
+    draw_prismatic_heart_big(192, 148, heart_phase + 3u);
+    draw_two_digits(206, 150, p_hp, 1, RGB15(18,31,22));
 }
 static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_color) {
-    const int bx = 54, by = 148, bw = 130, bh = 11;
+    static const struct Card *last_card = (const struct Card *)-1;
+    static uint8_t last_active = 255;
+    static uint8_t last_id = 255;
+    const int bx = 82, by = 148, bw = 104, bh = 11;
+    uint8_t act = (card && card->active) ? 1 : 0;
+    uint8_t cid = act ? card->card_id : 0;
+    if (card == last_card && act == last_active && cid == last_id) return;
+    last_card = card; last_active = act; last_id = cid;
     fill_rect(bx, by, bw, bh, bg_color);
-    if (card && card->active) {
+    if (act) {
         uint16_t rim = card_neon_color(card->kind, RGB15(4,30,31));
         fill_rect(bx, by, bw, bh, RGB15(1,2,4));
         draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
@@ -1915,7 +1952,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             c.active = 1; c.exhausted = 0; c.gear_slot = (int8_t)ally;
             int ax = C_START_X + ally * (C_W + C_GAP), tx = T_START_X + tslot * (T_W + T_GAP);
             animate_card_float(opp_start_x, opp_start_y, ax, OPP_CREATURE_Y, C_W, C_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 28);
-            opp_cre[ally].gear_slot = (int8_t)tslot; opp_cre[ally].atk = (int8_t)(opp_cre[ally].atk + c.atk); opp_cre[ally].hp = (int8_t)(opp_cre[ally].hp + c.hp);
+            opp_cre[ally].gear_slot = (int8_t)tslot; opp_cre[ally].atk = clamp_stat_35(opp_cre[ally].atk + c.atk); opp_cre[ally].def = clamp_stat_35(opp_cre[ally].def + c.def); opp_cre[ally].hp = clamp_stat_35(opp_cre[ally].hp + c.hp);
             vsync();
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
             draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -1946,14 +1983,26 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
         if (c.spell_effect == SPELL_HEAL) {
             int heal_amt = (c.hp > 0) ? c.hp : 2;
             for (int z = 0; z < ZONE_COUNT; z++) if (opp_cre[z].active) {
-                int h = opp_cre[z].hp + heal_amt; if (h > MAX_HP) h = MAX_HP; opp_cre[z].hp = (int8_t)h;
+                int h = opp_cre[z].hp + heal_amt; if (h > 35) h = 35; opp_cre[z].hp = (int8_t)h;
                 int zx = C_START_X + z * (C_W + C_GAP);
                 vsync(); draw_creature_slot_at(zx, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
             }
         } else {
-            int old = *plr_hp;
-            *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
-            animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, bg_color);
+            if (c.spell_effect == SPELL_DIRECT) {
+                int old = *plr_hp;
+                *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
+                animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, bg_color);
+            } else {
+                int t_cre = pick_taunt_or_aligned_creature(plr_cre, SCREEN_W / 2, -1);
+                if (t_cre >= 0) {
+                    plr_cre[t_cre].hp = (int8_t)(plr_cre[t_cre].hp - c.atk);
+                    if (plr_cre[t_cre].hp <= 0) destroy_creature_and_gear(plr_cre, t_cre, plr_trap, plr_gy);
+                } else {
+                    int old = *plr_hp;
+                    *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
+                    animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, bg_color);
+                }
+            }
         }
         fill_rect(tx - 6, ty - 6, CARD_W + 12, CARD_H + 12, bg_color);
         restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_col, trap_col, glow_outer, glow_inner);
@@ -1999,7 +2048,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
         int ax = C_START_X + i * (C_W + C_GAP);
         vsync(); draw_creature_slot_at(ax, OPP_CREATURE_Y, 1, 1, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
         wait_frames(10);
-        int target = pick_aligned_creature(plr_cre, creature_center_x(i), -1);
+        int target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
         if (target >= 0) {
             int px = C_START_X + target * (C_W + C_GAP);
             plr_cre[target].hp = (int8_t)(plr_cre[target].hp - opp_cre[i].atk);
@@ -3406,12 +3455,12 @@ reset_duel:
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = (int8_t)ally;
                             anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
                             gear_tap_ally = ally;
-                            copy_card(&plr_trap[slot], &played); plr_cre[ally].gear_slot = (int8_t)slot; plr_cre[ally].atk = (int8_t)(plr_cre[ally].atk + played.atk); plr_cre[ally].hp = (int8_t)(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; touched_plr = ally; placed = 1;
+                            copy_card(&plr_trap[slot], &played); plr_cre[ally].gear_slot = -1; plr_cre[ally].atk = clamp_stat_35(plr_cre[ally].atk + played.atk); plr_cre[ally].def = clamp_stat_35(plr_cre[ally].def + played.def); plr_cre[ally].hp = clamp_stat_35(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; touched_plr = ally; placed = 1;
                         }
                     } else if (played.kind == CARD_SPELL && can_play_spell(&played, plr_cre, opp_cre)) {
                         anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,16,31);
-                        if (played.spell_effect == SPELL_FIREBOLT) { int target = pick_aligned_creature(opp_cre, src_x, mem_opp_cre_sel); if (target >= 0) { anim_tx = C_START_X + target * (C_W + C_GAP); anim_ty = OPP_CREATURE_Y; opp_cre[target].hp = (int8_t)(opp_cre[target].hp - played.atk); if (opp_cre[target].hp <= 0) destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); opp_cre_sel = mem_opp_cre_sel = target; next_row = FOCUS_OPP_CREATURE; touched_opp = target; } }
-                        else if (played.spell_effect == SPELL_HEAL) { int heal_amt = (played.hp > 0) ? played.hp : 2; for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { int h = plr_cre[z].hp + heal_amt; if (h > MAX_HP) h = MAX_HP; plr_cre[z].hp = (int8_t)h; } healed_all = 1; next_row = FOCUS_PLR_CREATURE; }
+                        if (played.spell_effect == SPELL_FIREBOLT) { int target = pick_taunt_or_aligned_creature(opp_cre, src_x, mem_opp_cre_sel); if (target >= 0) { anim_tx = C_START_X + target * (C_W + C_GAP); anim_ty = OPP_CREATURE_Y; opp_cre[target].hp = (int8_t)(opp_cre[target].hp - played.atk); if (opp_cre[target].hp <= 0) destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); opp_cre_sel = mem_opp_cre_sel = target; next_row = FOCUS_OPP_CREATURE; touched_opp = target; } }
+                        else if (played.spell_effect == SPELL_HEAL) { int heal_amt = (played.hp > 0) ? played.hp : 2; for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { int h = plr_cre[z].hp + heal_amt; if (h > 35) h = 35; plr_cre[z].hp = (int8_t)h; } healed_all = 1; next_row = FOCUS_PLR_CREATURE; }
                         else if (played.spell_effect == SPELL_DIRECT) { next_row = FOCUS_PLR_CREATURE; /* damage applied after float anim */ }
                         else if (played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } next_row = FOCUS_PLR_CREATURE; }
                         plr_gy++; placed = 1; need_hud_refresh = 1;
@@ -3485,7 +3534,7 @@ reset_duel:
                         need_hud_refresh = 1;
                     } else {
                         /* Enemy monsters present (or single tap): attack one target only */
-                        int atk_idx = plr_cre_sel, atk_dmg = plr_cre[atk_idx].atk, target = pick_nearest_creature(opp_cre, atk_idx);
+                        int atk_idx = plr_cre_sel, atk_dmg = plr_cre[atk_idx].atk, target = pick_taunt_or_nearest_creature(opp_cre, atk_idx);
                         plr_cre[atk_idx].exhausted = 1; armed_cre_idx = -1; plr_cre_sel = mem_plr_cre_sel = pick_next_ready_creature(plr_cre, atk_idx);
                         vsync();
                         if (target >= 0) {
