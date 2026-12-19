@@ -429,6 +429,11 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
 static void draw_two_digits(int x, int y, int val, int scale, uint16_t color) {
     int v = (val < 0) ? 0 : ((val > 99) ? 99 : val), tens = 0;
     while (v >= 10) { v -= 10; tens++; }
+    if (tens == 0) {
+        char one[2] = { (char)('0' + v), '\0' };
+        draw_text_5x7(x + 3 * scale, y, one, scale, color);
+        return;
+    }
     char buf[3] = { (char)('0' + tens), (char)('0' + v), '\0' };
     draw_text_5x7(x, y, buf, scale, color);
 }
@@ -929,7 +934,7 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     (void)draining;
     static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS", "MANA +" };
     static const uint16_t neon_cols[MENU_BTN_COUNT] = {
-        RGB15(4,30,31), RGB15(8,31,18), RGB15(31,8,28), RGB15(31,26,6), RGB15(18,22,31), RGB15(31,28,8)
+        RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31)
     };
     uint16_t tube_bg = RGB15(1,2,4), cap_col = RGB15(22,24,29), spark_hot = RGB15(31,31,26);
     int bw = 148, bh = 16, gap = 3, bx = (SCREEN_W - bw) / 2, start_y = 36;
@@ -961,7 +966,7 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
 
 static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int new_w, int fill_val) {
     static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS", "MANA +" };
-    static const uint16_t neon_cols[MENU_BTN_COUNT] = { RGB15(4,30,31), RGB15(8,31,18), RGB15(31,8,28), RGB15(31,26,6), RGB15(18,22,31), RGB15(31,28,8) };
+    static const uint16_t neon_cols[MENU_BTN_COUNT] = { RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31) };
     const int bw = 148, bh = 16, gap = 3, bx = (SCREEN_W - bw) / 2, by = 36 + i * (bh + gap);
     const int inner_x = bx + 2, inner_y = by + 2, inner_h = bh - 4, is_sel = (i == selected_idx);
     const uint16_t neon = neon_cols[i], tube_bg = RGB15(1,2,4);
@@ -1032,17 +1037,17 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 static void draw_sub_menu_stub(enum SubMenuKind kind) {
     const char *title = "STUB", *note = "PLACEHOLDER SCREEN";
     uint16_t accent = RGB15(4,30,31);
-    if (kind == SUB_DECK) { title = "DECK"; note = "30 CARD DECK STUB"; accent = RGB15(8,31,18); }
-    else if (kind == SUB_CARDS) { title = "CARDS"; note = "CARD GALLERY STUB"; accent = RGB15(31,8,28); }
-    else if (kind == SUB_RULES) { title = "CASINO"; note = "CASINO LOBBY STUB"; accent = RGB15(31,26,6); }
-    else if (kind == SUB_OPT) { title = "OPTIONS"; note = "OPTIONS STUB"; accent = RGB15(18,22,31); }
+    if (kind == SUB_DECK) { title = "DECK"; note = "30 CARD DECK STUB"; accent = RGB15(4,30,31); }
+    else if (kind == SUB_CARDS) { title = "CARDS"; note = "CARD GALLERY STUB"; accent = RGB15(4,30,31); }
+    else if (kind == SUB_RULES) { title = "CASINO"; note = "CASINO LOBBY STUB"; accent = RGB15(4,30,31); }
+    else if (kind == SUB_OPT) { title = "OPTIONS"; note = "OPTIONS STUB"; accent = RGB15(4,30,31); }
     title_star_prev_valid = 0;
     bgs_set(RGB15(0,0,1));
     clear_vram_fast(RGB15(0,0,1));
     draw_rect_outline(18, 16, SCREEN_W - 36, SCREEN_H - 32, accent);
-    draw_rect_outline(20, 18, SCREEN_W - 40, SCREEN_H - 36, RGB15(10,14,22));
+    draw_rect_outline(20, 18, SCREEN_W - 40, SCREEN_H - 36, RGB15(2,14,16));
     int tlen = 0; while (title[tlen] != '\0') tlen++;
-    draw_text_5x7((SCREEN_W - (tlen * 6 * 2 - 2)) / 2, 34, title, 2, RGB15(31,26,6));
+    draw_text_5x7((SCREEN_W - (tlen * 6 * 2 - 2)) / 2, 34, title, 2, RGB15(4,30,31));
     int nlen = 0; while (note[nlen] != '\0') nlen++;
     draw_text_5x7((SCREEN_W - nlen * 6) / 2, 76, note, 1, RGB15(24,26,30));
     draw_text_5x7((SCREEN_W - 6 * 6) / 2, 124, "B BACK", 1, accent);
@@ -1934,6 +1939,21 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
     bgs_on = saved_bgs;
 }
 
+static void restore_center_board(const struct Card opp_cre[ZONE_COUNT], const struct Card opp_trap[TRAP_COUNT],
+                                 const struct Card plr_cre[ZONE_COUNT], const struct Card plr_trap[TRAP_COUNT],
+                                 uint16_t bg_color, uint16_t creature_col, uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        int zx = C_START_X + z * (C_W + C_GAP);
+        draw_creature_slot_at(zx, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+        draw_creature_slot_at(zx, PLR_CREATURE_Y, 0, 0, &plr_cre[z], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+    }
+    for (int t = 0; t < TRAP_COUNT; t++) {
+        int tx = T_START_X + t * (T_W + T_GAP);
+        draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
+        draw_trap_slot_at(tx, PLR_TRAP_Y, 0, &plr_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
+    }
+    fill_rect(14, 64, SCREEN_W - 28, 2, RGB15(10,26,31));
+}
 static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT],
                          struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT], int *plr_hp, int *ai_hp, int *plr_gy, int *ai_gy,
                          uint16_t bg_color, uint16_t creature_col, uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
@@ -2018,6 +2038,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, bg_color);
         }
         fill_rect(tx - 4, ty - 4, CARD_W + 8, CARD_H + 8, bg_color);
+        restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_col, trap_col, glow_outer, glow_inner);
         (*ai_gy)++;
         vsync(); draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
         bgs_draw_current();
@@ -2241,12 +2262,7 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
     (void)bar_color; (void)glow_inner;
 }
 static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, uint16_t glow_outer) {
-    uint16_t panel_bg = RGB15(1,2,4), accent_b = RGB15(4,30,31);
-    fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg); draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
-    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : RGB15(3,4,8));
-    draw_text_5x7(44, 9, "R ART", 1, (mode == VIEW_FULL_ART) ? RGB15(0,0,1) : RGB15(20,24,28));
-    fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : RGB15(3,4,8));
-    draw_text_5x7(156, 9, "L INFO", 1, (mode == VIEW_DETAILS) ? RGB15(0,0,1) : RGB15(20,24,28));
+    (void)mode; (void)bar_color; (void)glow_outer; /* tab bar removed */
 }
 static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     uint16_t panel_bg = RGB15(1,2,4);
@@ -2280,11 +2296,11 @@ static const struct Card *resolve_focused_card(int focus_row, int hand_count, co
 
 static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
     static const char *opts[4] = { "RESUME", "RESTART", "MAIN MENU", "SCREENSAVER" };
-    uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(31,26,6);
+    uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
     int bw = 116, bh = 88, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     fill_rect(bx, by, bw, bh, box_bg);
     draw_rect_outline(bx, by, bw, bh, rim_outer);
-    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(10,14,22));
+    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
     draw_text_5x7(bx + (bw - 6 * 6) / 2, by + 8, "PAUSED", 1, rim_inner);
     for (int i = 0; i < 4; i++) {
         int oy = by + 24 + i * 14;
@@ -2301,11 +2317,11 @@ static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
 
 static void draw_options_menu_overlay(int opt_sel) {
     static const char *opts[5] = { "SOUND", "STARFIELD", "CONTROLS", "CREDITS", "BACK" };
-    uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(18,22,31), rim_inner = RGB15(31,26,6);
+    uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
     int bw = 136, bh = 102, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     fill_rect(bx, by, bw, bh, box_bg);
     draw_rect_outline(bx, by, bw, bh, rim_outer);
-    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(10,14,22));
+    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
     draw_text_5x7(bx + (bw - 7 * 6) / 2, by + 8, "OPTIONS", 1, rim_inner);
     for (int i = 0; i < 5; i++) {
         int oy = by + 24 + i * 14;
@@ -2332,7 +2348,7 @@ static void draw_options_menu_overlay(int opt_sel) {
 
 static void draw_casino_menu(int cas_sel) {
     static const char *opts[4] = { "50/50", "SLOTS", "DICE", "BACK" };
-    uint16_t bg_col = RGB15(0,0,1), frame_col = RGB15(31,26,6), gold = RGB15(31,28,8);
+    uint16_t bg_col = RGB15(0,0,1), frame_col = RGB15(4,30,31), gold = RGB15(4,30,31);
     title_star_prev_valid = 0;
     bgs_set2(bg_col, RGB15(2,1,0));
     clear_vram_fast(bg_col);
@@ -2343,13 +2359,13 @@ static void draw_casino_menu(int cas_sel) {
     for (int i = 0; i < 4; i++) {
         int by = start_y + i * (bh + gap);
         int is_sel = (i == cas_sel);
-        uint16_t neon = is_sel ? RGB15(31,28,8) : RGB15(18,14,4);
+        uint16_t neon = is_sel ? RGB15(4,30,31) : RGB15(2,15,16);
         uint16_t rim = is_sel ? RGB15(31,31,20) : dim_rgb15(neon, 1);
         fill_rect(bx, by, bw, bh, RGB15(2,1,0));
         draw_rect_outline(bx, by, bw, bh, rim);
         if (is_sel) draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, neon);
         const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
-        draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, lbl, 1, is_sel ? RGB15(31,31,24) : RGB15(22,20,12));
+        draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, lbl, 1, is_sel ? RGB15(31,31,24) : RGB15(20,24,28));
     }
     bgs_draw_current();
 }
@@ -2393,7 +2409,7 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
      * to stop the UI from flickering every frame. */
     static const int bets[4] = {1, 3, 5, 10};
     static int last_phase = -1;
-    uint16_t bg_col = RGB15(0,0,1), gold = RGB15(31,26,6);
+    uint16_t bg_col = RGB15(0,0,1), gold = RGB15(4,30,31);
     int need_full = (phase != last_phase) || (phase != 1);
     if (need_full) {
         title_star_prev_valid = 0;
@@ -2424,7 +2440,7 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
         int spin_side = (flip_frame / 3) & 1;
         int bob = ((flip_frame % 10) < 5) ? (flip_frame % 5) : (5 - (flip_frame % 5));
         draw_coin_sprite(SCREEN_W / 2, 78 - bob, spin_side, flip_frame);
-        draw_text_5x7((SCREEN_W - 11 * 6) / 2, 120, "FLIPPING...", 1, RGB15(31,28,8));
+        draw_text_5x7((SCREEN_W - 11 * 6) / 2, 120, "FLIPPING...", 1, RGB15(4,30,31));
     } else {
         fill_rect(24, 40, SCREEN_W - 48, 110, bg_col);
         draw_coin_sprite(SCREEN_W / 2, 58, result, 0);
@@ -3315,6 +3331,7 @@ reset_duel:
                             ai_hp -= played.atk; if (ai_hp < 0) ai_hp = 0;
                             animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, bg_color);
                             fill_rect(anim_tx - 4, anim_ty - 4, CARD_W + 8, CARD_H + 8, bg_color);
+                            restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
                         } else {
                             if (touched_opp >= 0) draw_creature_slot_at(C_START_X + touched_opp * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && opp_cre_sel == touched_opp), 0, &opp_cre[touched_opp], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             if (touched_plr >= 0) draw_creature_slot_at(C_START_X + touched_plr * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == touched_plr), (armed_cre_idx == touched_plr), &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
