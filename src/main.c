@@ -46,6 +46,13 @@ void _start(void) {
 }
 
 #define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
+#define REG_BG2CNT   (*(volatile uint16_t *)0x0400000E)
+#define REG_BG2PA    (*(volatile int16_t  *)0x04000020)
+#define REG_BG2PB    (*(volatile int16_t  *)0x04000022)
+#define REG_BG2PC    (*(volatile int16_t  *)0x04000024)
+#define REG_BG2PD    (*(volatile int16_t  *)0x04000026)
+#define REG_BG2X     (*(volatile int32_t  *)0x04000028)
+#define REG_BG2Y     (*(volatile int32_t  *)0x0400002C)
 #define REG_WAITCNT  (*(volatile uint16_t *)0x04000204)
 #define REG_VCOUNT   (*(volatile uint16_t *)0x04000006)
 #define REG_BLDCNT   (*(volatile uint16_t *)0x04000050)
@@ -1746,6 +1753,10 @@ int main(void) {
 
     /* Paint a non-white boot color into VRAM before unblanking LCD */
     clear_vram_fast(RGB15(0, 0, 1));
+    REG_BG2CNT = 0x0000u;
+    REG_BG2PA = 0x0100; REG_BG2PB = 0;
+    REG_BG2PC = 0;      REG_BG2PD = 0x0100;
+    REG_BG2X = 0;       REG_BG2Y = 0;
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
 
     star_clock_init();
