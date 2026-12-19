@@ -208,6 +208,21 @@ unsigned int __aeabi_uidiv(unsigned int num, unsigned int den) {
     return udiv_u32(num, den);
 }
 
+typedef struct { int q; int r; } aeabi_idivmod_t;
+aeabi_idivmod_t __aeabi_idivmod(int num, int den) {
+    aeabi_idivmod_t out;
+    if (den == 0) { out.q = 0; out.r = 0; return out; }
+    out.q = (int)idiv_s32((int32_t)num, (int32_t)den);
+    /* Unsigned math: avoids signed overflow (e.g. INT_MIN / -1) and
+       must not use / or % here, or this would call itself. */
+    out.r = (int)((uint32_t)num - (uint32_t)out.q * (uint32_t)den);
+    return out;
+}
+
+int __aeabi_idiv(int num, int den) {
+    return (int)idiv_s32((int32_t)num, (int32_t)den);
+}
+
 static int8_t clamp_stat_35(int v) {
     if (v < 0) return 0;
     if (v > 35) return 35;
