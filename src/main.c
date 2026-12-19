@@ -44,27 +44,6 @@ const uint8_t gba_header[0xC0] = {
 #define MODE_3      0x0003
 #define BG2_ENABLE  0x0400
 
-/* GBA Sound Registers (PSG Channels 1-4) */
-#define REG_SOUNDCNT_L   (*(volatile uint16_t *)0x04000080)
-#define REG_SOUNDCNT_H   (*(volatile uint16_t *)0x04000082)
-#define REG_SOUNDCNT_X   (*(volatile uint16_t *)0x04000084)
-
-#define REG_SOUND1CNT_L  (*(volatile uint16_t *)0x04000060)
-#define REG_SOUND1CNT_H  (*(volatile uint16_t *)0x04000062)
-#define REG_SOUND1CNT_X  (*(volatile uint16_t *)0x04000064)
-
-#define REG_SOUND2CNT_L  (*(volatile uint16_t *)0x04000068)
-#define REG_SOUND2CNT_H  (*(volatile uint16_t *)0x0400006C)
-
-#define REG_SOUND3CNT_L  (*(volatile uint16_t *)0x04000070)
-#define REG_SOUND3CNT_H  (*(volatile uint16_t *)0x04000072)
-#define REG_SOUND3CNT_X  (*(volatile uint16_t *)0x04000074)
-
-#define REG_SOUND4CNT_L  (*(volatile uint16_t *)0x04000078)
-#define REG_SOUND4CNT_H  (*(volatile uint16_t *)0x0400007C)
-
-#define WAVE_RAM32       ((volatile uint32_t *)0x04000090)
-
 /* GBA KEYINPUT bits (active low) */
 #define KEY_A       (1 << 0)
 #define KEY_B       (1 << 1)
@@ -126,9 +105,9 @@ const uint8_t gba_header[0xC0] = {
 #define FA_X ((SCREEN_W - FA_W) / 2)
 #define FA_Y 6
 #define C_START_X      14
-#define C_W            38
-#define C_GAP          5
-#define C_H            22
+#define C_W            32
+#define C_GAP          6
+#define C_H            19
 #define OPP_CREATURE_Y 41
 #define PLR_CREATURE_Y 68
 
@@ -140,6 +119,9 @@ const uint8_t gba_header[0xC0] = {
 #define PLR_TRAP_Y     95
 
 #define FLAG_RUSH      (1 << 0)
+#define FLAG_REGEN     (1 << 1)
+#define FLAG_TAUNT     (1 << 2)
+#define FLAG_SHIELD    (1 << 3)
 
 #define RGB15(r, g, b) \
     ((uint16_t)(((r) & 31) | (((g) & 31) << 5) | (((b) & 31) << 10)))
@@ -218,112 +200,6 @@ unsigned int __aeabi_uidiv(unsigned int num, unsigned int den) {
     return udiv_u32(num, den);
 }
 
-static void bgm_silence_all(void) {
-    REG_SOUND1CNT_L = 0x0000u;
-    REG_SOUND1CNT_H = 0x0000u;
-    REG_SOUND1CNT_X = 0x0000u;
-    REG_SOUND2CNT_L = 0x0000u;
-    REG_SOUND2CNT_H = 0x0000u;
-    REG_SOUND3CNT_L = 0x0000u;
-    REG_SOUND3CNT_H = 0x0000u;
-    REG_SOUND3CNT_X = 0x0000u;
-    REG_SOUND4CNT_L = 0x0000u;
-    REG_SOUND4CNT_H = 0x0000u;
-    REG_SOUNDCNT_L  = 0x0000u;
-    REG_SOUNDCNT_H  = 0x0000u;
-    REG_SOUNDCNT_X  = 0x0000u;
-}
-
-/* === 8-bit PSG Chiptune Music Engine (Megalovania-style D minor riff) === */
-static int bgm_enabled = 1;
-static int bgm_started = 0;
-static uint32_t bgm_frame_acc = 0;
-static uint32_t bgm_step_idx = 0;
-
-#define N_REST 0
-#define N_D3   1156
-#define N_C3   1046
-#define N_B2   986
-#define N_Bb2  924
-#define N_A2   858
-#define N_G2   714
-#define N_D4   1602
-#define N_C4   1547
-#define N_B3   1517
-#define N_Bb3  1486
-#define N_A3   1453
-#define N_G3   1379
-#define N_F3   1297
-#define N_E3   1253
-#define N_D5   1825
-#define N_C5   1797
-#define N_B4   1782
-#define N_Bb4  1767
-#define N_A4   1750
-#define N_G4   1713
-#define N_F4   1672
-#define N_E4   1650
-#define N_Gs4  1732
-
-static const uint16_t bgm_lead[64] = {
-    N_D4, N_D4, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
-    N_C4, N_C4, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
-    N_B3, N_B3, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
-    N_Bb3, N_Bb3, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST
-};
-static const uint16_t bgm_bass[64] = {
-    N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_A2, N_REST, N_D3, N_REST,
-    N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_G2, N_REST, N_C3, N_REST,
-    N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_G2, N_REST, N_B2, N_REST,
-    N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_A2, N_REST, N_A2, N_REST
-};
-static const uint8_t bgm_drum[64] = {
-    1,0,3,0, 2,0,3,0, 1,0,1,0, 2,0,3,0,
-    1,0,3,0, 2,0,3,0, 1,0,1,0, 2,0,3,0,
-    1,0,3,0, 2,0,3,0, 1,0,1,0, 2,0,3,0,
-    1,0,3,0, 2,0,3,0, 1,0,2,0, 2,1,2,3
-};
-
-static void bgm_init_hw(void) {
-    REG_SOUNDCNT_X = 0x0080u;
-    REG_SOUNDCNT_L = 0xBB77u;
-    REG_SOUNDCNT_H = 0x0002u;
-    bgm_started = 1;
-}
-static void bgm_play_lead(uint16_t rate) {
-    if (rate == 0) { REG_SOUND1CNT_H = 0x0000u; return; }
-    REG_SOUND1CNT_L = 0x0000u;
-    REG_SOUND1CNT_H = 0xA280u;
-    REG_SOUND1CNT_X = (uint16_t)(0x8000u | (rate & 0x07FFu));
-}
-static void bgm_play_bass(uint16_t rate) {
-    if (rate == 0) { REG_SOUND2CNT_L = 0x0000u; return; }
-    REG_SOUND2CNT_L = 0x7140u;
-    REG_SOUND2CNT_H = (uint16_t)(0x8000u | (rate & 0x07FFu));
-}
-static void bgm_play_drum(uint8_t d) {
-    if (d == 1) { REG_SOUND4CNT_L = 0x9100u; REG_SOUND4CNT_H = 0x8056u; }
-    else if (d == 2) { REG_SOUND4CNT_L = 0x8200u; REG_SOUND4CNT_H = 0x8032u; }
-    else if (d == 3) { REG_SOUND4CNT_L = 0x4100u; REG_SOUND4CNT_H = 0x8010u; }
-}
-static void bgm_tick(void) {
-    if (!bgm_enabled) { if (bgm_started) { bgm_silence_all(); bgm_started = 0; } return; }
-    if (!bgm_started) bgm_init_hw();
-    bgm_frame_acc++;
-    if (bgm_frame_acc >= 7u) {
-        bgm_frame_acc = 0;
-        uint32_t s = bgm_step_idx & 63u;
-        bgm_play_lead(bgm_lead[s]);
-        bgm_play_bass(bgm_bass[s]);
-        if (bgm_drum[s]) bgm_play_drum(bgm_drum[s]);
-        bgm_step_idx = (bgm_step_idx + 1u) & 63u;
-    }
-}
-static void bgm_step_scene(enum DuelPhase phase) {
-    (void)phase;
-    bgm_tick();
-}
-
 static void zero_card(struct Card *c) {
     uint8_t *p = (uint8_t *)c;
     for (unsigned int i = 0; i < sizeof(struct Card); i++) p[i] = 0;
@@ -334,7 +210,7 @@ static void copy_card(struct Card *dst, const struct Card *src) {
     for (unsigned int i = 0; i < sizeof(struct Card); i++) d[i] = s[i];
 }
 static void bgs_tick(void);
-static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} bgs_tick(); bgm_tick(); }
+static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 static void clear_vram_fast(uint16_t color) {
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
@@ -1247,7 +1123,7 @@ static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, i
 
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     int frames = 36, die_cy = 74;
-    title_star_prev_valid = 0; /* bgm continues */ vsync();
+    title_star_prev_valid = 0; vsync();
     if (!d20_skip_shell_redraw) draw_d20_static_shell(next_phase);
     d20_skip_shell_redraw = 0;
     for (int f = 0; f <= frames; f++) {
@@ -1256,7 +1132,7 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
         else if (f < 33) { a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
         vsync(); draw_d20_dynamic_only(p_show, a_show, die_cy, f, (f >= 34), (f == 0 || f == 34), next_phase);
     }
-    /* bgm continues */
+   
 }
 
 static void play_prismatic_portal_load(uint32_t *seed) {
@@ -1274,7 +1150,7 @@ static void play_prismatic_portal_load(uint32_t *seed) {
 
 static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     const int menu_fade_frames = 120, dice_fade_frames = 60;
-    /* bgm continues */ title_star_prev_valid = 0;
+    title_star_prev_valid = 0;
     REG_BLDCNT = 0x00E4u;
     for (int frame = 0; frame < menu_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)((frame * 16) / (menu_fade_frames - 1)); }
     REG_BLDY = 16u; draw_d20_static_shell(next_phase); draw_d20_dynamic_only(plr_final, ai_final, 74, 0, 0, 1, next_phase);
@@ -1290,7 +1166,7 @@ static void animate_victory_mana_and_rockets(uint32_t *seed) {
     uint32_t end_v = prismatic_mana;
     uint32_t start_v = (end_v > 0) ? end_v - 1u : 0u;
     int frames = 40;
-    /* bgm continues */
+   
     bgs_set(RGB15(0, 0, 2));
     clear_vram_fast(RGB15(0, 0, 2));
     draw_text_5x7((SCREEN_W - (8 * 6 * 2 - 2)) / 2, 28, "YOU WIN!", 2, RGB15(8, 31, 18));
@@ -1320,7 +1196,7 @@ static void animate_victory_mana_and_rockets(uint32_t *seed) {
         }
         bgs_draw_current();
     }
-    /* bgm continues */
+   
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
@@ -2373,32 +2249,21 @@ static void draw_options_menu_overlay(int opt_sel) {
         draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 34, "A OR B OK", 1, RGB15(20, 24, 28));
         return;
     }
-    static const char *opts[6] = { "SOUND", "STARFIELD", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
-    int bw = 136, bh = 116, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+    static const char *opts[5] = { "STARFIELD", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
+    int bw = 136, bh = 102, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     fill_rect(bx, by, bw, bh, box_bg);
     draw_rect_outline(bx, by, bw, bh, rim_outer);
     draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
     draw_text_5x7(bx + (bw - 7 * 6) / 2, by + 8, "OPTIONS", 1, rim_inner);
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 5; i++) {
         int oy = by + 24 + i * 14;
         int is_sel = (i == opt_sel);
-        uint16_t bg = is_sel ? (i == 4 ? RGB15(20,6,8) : RGB15(4,12,20)) : box_bg;
-        uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 4 ? RGB15(31,14,14) : RGB15(20,24,28));
+        uint16_t bg = is_sel ? (i == 3 ? RGB15(20,6,8) : RGB15(4,12,20)) : box_bg;
+        uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 3 ? RGB15(31,14,14) : RGB15(20,24,28));
         fill_rect(bx + 10, oy - 2, bw - 20, 11, bg);
-        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 4 ? RGB15(31,10,12) : rim_outer);
+        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 3 ? RGB15(31,10,12) : rim_outer);
         const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
-        if (i == 0) {
-            int tx = bx + 18;
-            draw_text_5x7(tx, oy, "SOUND MUTE", 1, fg);
-            int cb_x = bx + bw - 24, cb_y = oy - 1;
-            fill_rect(cb_x, cb_y, 9, 9, RGB15(0,0,1));
-            draw_rect_outline(cb_x, cb_y, 9, 9, is_sel ? RGB15(31,31,24) : rim_outer);
-            if (!bgm_enabled) {
-                fill_rect(cb_x + 2, cb_y + 2, 5, 5, RGB15(31,8,8));
-            }
-        } else {
-            draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
-        }
+        draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
     }
 }
 
@@ -2927,9 +2792,9 @@ reset_duel:
     vsync();
     if (duel_phase == PHASE_TITLE) {
         title_screensaver_mode = 0; title_mask_ready = 0; title_star_prev_valid = 0;
-        draw_title_frame(&rng_seed); bgm_step_scene(PHASE_TITLE);
+        draw_title_frame(&rng_seed);
     } else {
-        /* bgm continues */
+       
         animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
     }
 
@@ -2996,7 +2861,7 @@ reset_duel:
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
             } else if (pressed & (KEY_START | KEY_A)) {
-                /* bgm continues */
+               
                 calc_open = 0;
                 title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
                 load_pal = roll_load_palette(&rng_seed); active_load_frames = roll_load_frames(&rng_seed);
@@ -3004,12 +2869,12 @@ reset_duel:
                 draw_loading_bar_step_ex(duel_phase, 0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
                 bgs_draw_current();
             } else {
-                vsync(); draw_title_frame(&rng_seed); bgm_step_scene(duel_phase);
+                vsync(); draw_title_frame(&rng_seed);
             }
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_LOADING) {
-            /* bgm continues */ load_frame++;
+            load_frame++;
             load_bar_present(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             if (load_frame >= active_load_frames) {
                 duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
@@ -3026,7 +2891,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_MAIN_MENU) {
-            /* bgm continues */
+           
             if (pressed & KEY_DOWN) menu_sel = (menu_sel + 1 >= MENU_BTN_COUNT) ? 0 : menu_sel + 1;
             else if (pressed & KEY_UP) menu_sel = (menu_sel - 1 < 0) ? (MENU_BTN_COUNT - 1) : menu_sel - 1;
             else if (pressed & KEY_B) {
@@ -3091,7 +2956,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_SUB_MENU) {
-            /* bgm continues */
+           
             if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
@@ -3102,7 +2967,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_OPTIONS) {
-            /* bgm continues */
+           
             if (opt_reset_step == 1 || opt_reset_step == 2) {
                 if (pressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
                     opt_reset_yes = 1 - opt_reset_yes;
@@ -3129,21 +2994,17 @@ reset_duel:
                 } else vsync();
                 prev_keys = keys; continue;
             }
-            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 5 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
-            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 5) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 4 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & (KEY_B | KEY_A | KEY_START)) {
-                if (opt_sel == 5 || (pressed & KEY_B)) {
+                if (opt_sel == 4 || (pressed & KEY_B)) {
                     opt_reset_step = 0; opt_reset_yes = 0;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                     vsync(); draw_main_menu_shell();
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; draw_menu_particles(menu_sparks, menu_sand); bgs_draw_current();
-                } else if (opt_sel == 0) {
-                    bgm_enabled = !bgm_enabled;
-                    if (!bgm_enabled) { bgm_silence_all(); bgm_started = 0; }
-                    vsync(); draw_options_menu_overlay(opt_sel);
-                } else if (opt_sel == 4) {
+                } else if (opt_sel == 3) {
                     opt_reset_step = 1; opt_reset_yes = 0; /* default to NO */
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
@@ -3153,7 +3014,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_CASINO_LOAD) {
-            /* bgm continues */
+           
             load_frame++;
             load_bar_present(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             if (load_frame >= active_load_frames) {
@@ -3165,7 +3026,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_CASINO) {
-            /* bgm continues */
+           
             if (pressed & KEY_DOWN) { cas_sel = (cas_sel + 1 > 3) ? 0 : cas_sel + 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_UP) { cas_sel = (cas_sel - 1 < 0) ? 3 : cas_sel - 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_B || (pressed & (KEY_A | KEY_START) && cas_sel == 3)) {
@@ -3197,7 +3058,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_CASINO_50) {
-            /* bgm continues */
+           
             static const int bets[4] = {1, 3, 5, 10};
             if (coin_phase == 0) {
                 if ((pressed & KEY_UP) || (pressed & KEY_DOWN)) {
@@ -3303,7 +3164,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_UNLOADING) {
-            /* bgm continues */ title_star_prev_valid = 0;
+            title_star_prev_valid = 0;
             load_frame--; if (load_frame < 0) load_frame = 0;
             load_bar_present(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
             if (load_frame <= 0) {
@@ -3323,7 +3184,7 @@ reset_duel:
                 } else {
                     title_screensaver_mode = 1; duel_phase = PHASE_TITLE; skip_title = 0;
                     title_mask_ready = 0; title_star_prev_valid = 0; bgs_off();
-                    vsync(); draw_title_frame(&rng_seed); bgm_step_scene(PHASE_TITLE);
+                    vsync(); draw_title_frame(&rng_seed);
                 }
             }
             prev_keys = keys; continue;
@@ -3331,7 +3192,7 @@ reset_duel:
         if (duel_paused) {
             int is_game_over = (duel_phase == PHASE_GAME_OVER);
             int min_sel = is_game_over ? 1 : 0, max_sel = 3;
-            /* bgm continues */
+           
             if (pressed & KEY_UP) { pause_sel = (pause_sel - 1 < min_sel) ? max_sel : pause_sel - 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
             else if (pressed & KEY_DOWN) { pause_sel = (pause_sel + 1 > max_sel) ? min_sel : pause_sel + 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
             else if (pressed & (KEY_B | KEY_START)) {
@@ -3377,10 +3238,10 @@ reset_duel:
                 prev_keys = keys; continue;
             }
         }
-        if (duel_phase == PHASE_GAME_OVER) { /* bgm continues */ vsync(); prev_keys = keys; continue; }
+        if (duel_phase == PHASE_GAME_OVER) { vsync(); prev_keys = keys; continue; }
 
         if (duel_phase == PHASE_D20_ROLL) {
-            /* bgm continues */
+           
             if (pressed & KEY_B) {
                 REG_BLDCNT = 0x00E4u;
                 for (int frame = 0; frame < 60; frame++) { vsync(); REG_BLDY = (uint16_t)((frame * 16) / 59); }
@@ -3398,7 +3259,7 @@ reset_duel:
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0u; prev_keys = keys; continue;
             }
             if (pressed & KEY_A) {
-                /* bgm continues */
+               
                 /* Short prismatic loading bar instead of long blank starfield portal */
                 {
                     struct LoadBarPalette d20_pal = roll_load_palette(&rng_seed);
@@ -3446,7 +3307,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
 
-        /* bgm continues */
+       
 
         if (view_mode == VIEW_BOARD && (pressed & KEY_SELECT)) {
             armed_cre_idx = -1; reset_creature_exhaustion(plr_cre); duel_phase = PHASE_AI_TURN;
@@ -3637,7 +3498,7 @@ reset_duel:
             int won = (ai_hp <= 0);
             if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
             duel_phase = PHASE_GAME_OVER; duel_paused = 0;
-            /* bgm continues */
+           
             if (won) animate_victory_mana_and_rockets(&rng_seed);
             else { vsync(); draw_game_over_overlay(0, plr_hp, ai_hp); }
             prev_keys = keys; continue;
