@@ -566,7 +566,7 @@ static void sram_load(void) {
         sram_save();
     }
 }
-static void sram_reset_save(void) {
+__attribute__((unused)) static void sram_reset_save(void) {
     prismatic_mana = 0;
     sram_save();
 }
@@ -1291,7 +1291,7 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
     /* bgm continues */
 }
 
-static void play_prismatic_portal_load(uint32_t *seed) {
+__attribute__((unused)) static void play_prismatic_portal_load(uint32_t *seed) {
     const int total_frames = 75;
     int saved_ss = title_screensaver_mode;
     bgs_off(); title_screensaver_mode = 1; title_star_prev_valid = 0;
@@ -2722,6 +2722,8 @@ static void draw_calc_overlay(void) {
     uint16_t c_green    = RGB15(13, 28, 5);
     uint16_t c_orange   = RGB15(31, 14, 2);
     uint16_t c_white    = 0x7FFF;
+    (void)c_lcd; (void)c_lcd_rim; (void)c_lcd_txt;
+    (void)c_yellow; (void)c_yel_hi; (void)c_yel_lo; (void)c_white;
 
     int body_x = 56, body_y = 6, body_w = 128, body_h = 148;
 
@@ -2930,7 +2932,7 @@ reset_duel:
     while (1) {
         rng_seed += 0x01010101u;
         uint16_t keys = ~REG_KEYINPUT, pressed = keys & ~prev_keys;
-        int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
+        int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0; (void)need_full_overlay; (void)need_tab_and_body; (void)need_slot_only; (void)need_body_flip; (void)need_hud_refresh; (void)need_hand_redraw;
 
         if (ui_hidden_ss) {
             if (pressed & KEY_SELECT) {
@@ -3020,6 +3022,7 @@ reset_duel:
                         vsync();
                         if (calc_dirty) { draw_piano_gba_overlay(); calc_dirty = 0; }
                     }
+                }
                 }
             } else if (pressed & (KEY_START | KEY_A)) { sfx_start();
                 /* bgm continues */
