@@ -101,7 +101,7 @@ const uint8_t gba_header[0xC0] = {
 #define LOAD_MAX_FRAMES      240
 #define UNLOAD_FRAMES        48
 
-#define MENU_BTN_COUNT       6
+#define MENU_BTN_COUNT       5
 #define MENU_FILL_MAX        120
 #define MENU_FILL_ACC_ADD    9
 #define MENU_FILL_ACC_MOD    4
@@ -157,7 +157,7 @@ enum DuelPhase {
     PHASE_TITLE = 0, PHASE_LOADING = 1, PHASE_MAIN_MENU = 2, PHASE_SUB_MENU = 3,
     PHASE_D20_ROLL = 4, PHASE_PLR_TURN = 5, PHASE_AI_TURN = 6,
     PHASE_GAME_OVER = 7, PHASE_UNLOADING = 8,
-    PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12
+    PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -961,9 +961,9 @@ static void erase_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
 
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining;
-    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS", "MANA +" };
+    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS" };
     static const uint16_t neon_cols[MENU_BTN_COUNT] = {
-        RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31)
+        RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31)
     };
     uint16_t tube_bg = RGB15(1,2,4), cap_col = RGB15(22,24,29), spark_hot = RGB15(31,31,26);
     int bw = 148, bh = 16, gap = 3, bx = (SCREEN_W - bw) / 2, start_y = 36;
@@ -994,8 +994,8 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
 }
 
 static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int new_w, int fill_val) {
-    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS", "MANA +" };
-    static const uint16_t neon_cols[MENU_BTN_COUNT] = { RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31) };
+    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS" };
+    static const uint16_t neon_cols[MENU_BTN_COUNT] = { RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31) };
     const int bw = 148, bh = 16, gap = 3, bx = (SCREEN_W - bw) / 2, by = 36 + i * (bh + gap);
     const int inner_x = bx + 2, inner_y = by + 2, inner_h = bh - 4, is_sel = (i == selected_idx);
     const uint16_t neon = neon_cols[i], tube_bg = RGB15(1,2,4);
@@ -1222,11 +1222,16 @@ static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, i
     uint16_t r_box = ai_lost ? loser_bg : box_black, r_rim = ai_lost ? loser_rim : neon_red;
     uint16_t r_die_rim = ai_lost ? loser_rim : neon_red, r_die_face = ai_lost ? loser_face : RGB15(10, 1, 3), r_die_val = ai_lost ? loser_txt : neon_gold;
     if (apply_outcome_style) {
-        fill_rect(left_x, card_y, col_w, card_h, l_box); draw_rect_outline(left_x, card_y, col_w, card_h, l_rim);
-        fill_rect(right_x, card_y, col_w, card_h, r_box); draw_rect_outline(right_x, card_y, col_w, card_h, r_rim);
+        fill_rect(left_x, card_y, col_w, card_h, l_box);
+        draw_rect_outline(left_x, card_y, col_w, card_h, l_rim);
+        draw_rect_outline(left_x + 1, card_y + 1, col_w - 2, card_h - 2, dim_rgb15(l_rim, 1));
+        fill_rect(right_x, card_y, col_w, card_h, r_box);
+        draw_rect_outline(right_x, card_y, col_w, card_h, r_rim);
+        draw_rect_outline(right_x + 1, card_y + 1, col_w - 2, card_h - 2, dim_rgb15(r_rim, 1));
     } else {
-        fill_rect(left_x + 2, card_y + 2, col_w - 4, card_h - 4, l_box);
-        fill_rect(right_x + 2, card_y + 2, col_w - 4, card_h - 4, r_box);
+        /* Erase only the interior die area so borders never flicker */
+        fill_rect(left_x + 4, card_y + 4, col_w - 8, card_h - 8, l_box);
+        fill_rect(right_x + 4, card_y + 4, col_w - 8, card_h - 8, r_box);
     }
     draw_d20_die(left_x + col_w / 2, cy, spin, l_die_rim, l_die_face, plr_roll, l_die_val, l_box);
     draw_d20_die(right_x + col_w / 2, cy, spin + 3, r_die_rim, r_die_face, ai_roll, r_die_val, r_box);
@@ -1630,11 +1635,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         draw_rect_outline(art_x, art_y, art_w, art_h, (card && card->active) ? frame_col : RGB15(6,8,12));
         if (card && card->active) {
             fill_rect(art_x + 1, art_y + 1, art_w - 2, 2, (selected || armed) ? glow_inner : frame_col);
-            int badge_x = art_x + (art_w - 11) / 2, badge_y = art_y + 4;
-            if (badge_y + 7 <= art_y + art_h) {
-                fill_rect(badge_x - 1, badge_y - 1, 13, 8, art_well);
-                draw_text_5x7(badge_x, badge_y, card_type_badge(card), 1, card->exhausted ? tapped_rim : frame_col);
-            }
+            /* CR/SP/TR/GR text badges removed for cleaner card art */
             if (is_creature_zone) {
                 draw_two_digits(x + 3, y + h - 8, card->atk, 1, card->exhausted ? tapped_rim : RGB15(31,24,6));
                 draw_two_digits(x + w - 15, y + h - 8, card->hp, 1, card->exhausted ? tapped_rim : RGB15(8,31,18));
@@ -1804,7 +1805,8 @@ static void draw_ai_thought_bubble(int dot_count, uint16_t bg_color) {
     (void)bg_color;
 }
 static void erase_ai_thought_bubble(uint16_t bg_color) {
-    fill_rect((SCREEN_W - 54) / 2 - 1, 15, 56, 31, bg_color);
+    /* Clear only the bubble bounding box using the board bg_color */
+    fill_rect((SCREEN_W - 54) / 2 - 1, 15, 56, 30, bg_color);
 }
 
 /* Smooth float animation with snapshot-based erase so NO afterimages ever remain */
@@ -2066,7 +2068,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
             animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, bg_color);
         }
-        fill_rect(tx - 4, ty - 4, CARD_W + 8, CARD_H + 8, bg_color);
+        fill_rect(tx - 6, ty - 6, CARD_W + 12, CARD_H + 12, bg_color);
         restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_col, trap_col, glow_outer, glow_inner);
         (*ai_gy)++;
         vsync(); draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -2267,8 +2269,9 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
         fill_rect(6, 4, SCREEN_W - 12, 152, bg_color);
         fill_rect(px, py, pw, ph, panel_bg);
         /* Match the L-button details panel to the gold double frame on the R-button card. */
-        draw_rect_outline(px, py, pw, ph, gold_txt);
-        draw_rect_outline(px + 1, py + 1, pw - 2, ph - 2, RGB15(20, 15, 4));
+        draw_rect_outline(px, py, pw, ph, RGB15(24, 18, 4));
+        draw_rect_outline(px + 2, py + 2, pw - 4, ph - 4, RGB15(31, 27, 10));
+        draw_rect_outline(px + 4, py + 4, pw - 8, ph - 8, RGB15(12, 8, 2));
         if (detail_side == DETAIL_STATS) {
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
         } else {
@@ -2338,21 +2341,51 @@ static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
     }
 }
 
+static int opt_reset_step = 0;      /* 0=normal, 1=first confirm, 2=second confirm, 3=no-op notice */
+static int opt_reset_yes = 0;       /* 0=NO (default), 1=YES */
+
 static void draw_options_menu_overlay(int opt_sel) {
-    static const char *opts[5] = { "SOUND", "STARFIELD", "CONTROLS", "CREDITS", "BACK" };
     uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
-    int bw = 136, bh = 102, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+    if (opt_reset_step == 1 || opt_reset_step == 2) {
+        int bw = 168, bh = 74, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+        fill_rect(bx, by, bw, bh, box_bg);
+        draw_rect_outline(bx, by, bw, bh, RGB15(31, 10, 12));
+        draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(14, 4, 5));
+        const char *hdr = (opt_reset_step == 1) ? "RESET SAVE?" : "REALLY RESET?";
+        const char *sub = (opt_reset_step == 1) ? "STEP 1 OF 2" : "FINAL CONFIRM 2/2";
+        int hlen = str_len_simple(hdr), slen = str_len_simple(sub);
+        draw_text_5x7(bx + (bw - hlen * 6) / 2, by + 10, hdr, 1, RGB15(31, 18, 18));
+        draw_text_5x7(bx + (bw - slen * 6) / 2, by + 24, sub, 1, RGB15(24, 24, 28));
+        int no_x = bx + 28, yes_x = bx + bw - 68, btn_y = by + 44;
+        fill_rect(no_x, btn_y, 40, 14, !opt_reset_yes ? RGB15(4, 18, 22) : box_bg);
+        draw_rect_outline(no_x, btn_y, 40, 14, !opt_reset_yes ? RGB15(31, 31, 24) : RGB15(10, 14, 18));
+        draw_text_5x7(no_x + 14, btn_y + 3, "NO", 1, !opt_reset_yes ? RGB15(31, 31, 24) : RGB15(18, 20, 24));
+        fill_rect(yes_x, btn_y, 40, 14, opt_reset_yes ? RGB15(24, 6, 8) : box_bg);
+        draw_rect_outline(yes_x, btn_y, 40, 14, opt_reset_yes ? RGB15(31, 31, 24) : RGB15(14, 8, 8));
+        draw_text_5x7(yes_x + 11, btn_y + 3, "YES", 1, opt_reset_yes ? RGB15(31, 31, 24) : RGB15(22, 16, 16));
+        return;
+    }
+    if (opt_reset_step == 3) {
+        int bw = 168, bh = 58, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+        fill_rect(bx, by, bw, bh, box_bg);
+        draw_rect_outline(bx, by, bw, bh, rim_outer);
+        draw_text_5x7(bx + (bw - 15 * 6) / 2, by + 16, "NO SAVE DATA YET", 1, RGB15(31, 28, 12));
+        draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 34, "A OR B OK", 1, RGB15(20, 24, 28));
+        return;
+    }
+    static const char *opts[6] = { "SOUND", "STARFIELD", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
+    int bw = 136, bh = 116, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     fill_rect(bx, by, bw, bh, box_bg);
     draw_rect_outline(bx, by, bw, bh, rim_outer);
     draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
     draw_text_5x7(bx + (bw - 7 * 6) / 2, by + 8, "OPTIONS", 1, rim_inner);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         int oy = by + 24 + i * 14;
         int is_sel = (i == opt_sel);
-        uint16_t bg = is_sel ? RGB15(4,12,20) : box_bg;
-        uint16_t fg = is_sel ? RGB15(31,31,24) : RGB15(20,24,28);
+        uint16_t bg = is_sel ? (i == 4 ? RGB15(20,6,8) : RGB15(4,12,20)) : box_bg;
+        uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 4 ? RGB15(31,14,14) : RGB15(20,24,28));
         fill_rect(bx + 10, oy - 2, bw - 20, 11, bg);
-        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, rim_outer);
+        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 4 ? RGB15(31,10,12) : rim_outer);
         const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
         if (i == 0) {
             int tx = bx + 18;
@@ -2370,7 +2403,7 @@ static void draw_options_menu_overlay(int opt_sel) {
 }
 
 static void draw_casino_menu(int cas_sel) {
-    static const char *opts[4] = { "50/50", "SLOTS", "DICE", "BACK" };
+    static const char *opts[4] = { "50/50", "BLACKJACK", "DICE", "BACK" };
     uint16_t bg_col = RGB15(0,0,1), frame_col = RGB15(4,30,31), gold = RGB15(4,30,31);
     title_star_prev_valid = 0;
     bgs_set2(bg_col, RGB15(2,1,0));
@@ -2484,6 +2517,124 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
     bgs_draw_current();
 }
 
+
+
+/* === CASINO BLACKJACK (21) WITH GOLD & SPIRAL CARD ART === */
+static uint8_t bj_deck[52];
+static int bj_deck_pos = 0;
+static uint8_t bj_plr[10];
+static uint8_t bj_dlr[10];
+static int bj_plr_n = 0, bj_dlr_n = 0;
+static int bj_bet_idx = 0;
+static int bj_phase = 0; /* 0=bet, 1=player turn, 2=result */
+static int bj_outcome = 0; /* 0=lose, 1=win, 2=push, 3=blackjack */
+
+static void bj_shuffle(uint32_t *seed) {
+    for (int i = 0; i < 52; i++) bj_deck[i] = (uint8_t)i;
+    for (int i = 51; i > 0; i--) {
+        int j = (int)umod_u32(lcg_next(seed), (uint32_t)(i + 1));
+        uint8_t t = bj_deck[i]; bj_deck[i] = bj_deck[j]; bj_deck[j] = t;
+    }
+    bj_deck_pos = 0;
+}
+static uint8_t bj_draw(uint32_t *seed) {
+    if (bj_deck_pos >= 52) bj_shuffle(seed);
+    return bj_deck[bj_deck_pos++];
+}
+static int bj_hand_value(const uint8_t *h, int n) {
+    int total = 0, aces = 0;
+    for (int i = 0; i < n; i++) {
+        int r = h[i] % 13;
+        if (r == 0) { total += 11; aces++; }
+        else if (r >= 9) total += 10;
+        else total += r + 1;
+    }
+    while (total > 21 && aces > 0) { total -= 10; aces--; }
+    return total;
+}
+static const char *bj_rank_str(uint8_t c) {
+    static const char *ranks[13] = { "A","2","3","4","5","6","7","8","9","10","J","Q","K" };
+    return ranks[c % 13];
+}
+static void draw_bj_card(int x, int y, uint8_t card, int face_down) {
+    const int w = 36, h = 50;
+    if (face_down) {
+        draw_prismatic_card_back(x, y, w, h);
+        return;
+    }
+    uint16_t gold_hi = RGB15(31, 27, 10);
+    uint16_t gold_mid = RGB15(24, 18, 4);
+    uint16_t slot_bg = RGB15(2, 3, 5);
+    uint16_t cream = RGB15(30, 27, 20);
+    uint16_t cream_dk = RGB15(20, 16, 10);
+    int suit = card / 13; /* 0=S, 1=H, 2=D, 3=C */
+    uint16_t suit_col = (suit == 1 || suit == 2) ? RGB15(31, 6, 8) : RGB15(28, 30, 31);
+    const char *suit_ch = (suit == 0) ? "S" : ((suit == 1) ? "H" : ((suit == 2) ? "D" : "C"));
+    const char *rk = bj_rank_str(card);
+    /* Outer gold beveled frame matching uploaded card front art */
+    fill_rect(x, y, w, h, gold_mid);
+    draw_rect_outline(x, y, w, h, RGB15(10, 7, 2));
+    draw_rect_outline(x + 1, y + 1, w - 2, h - 2, gold_hi);
+    /* Dark art slot */
+    fill_rect(x + 3, y + 3, w - 6, 30, slot_bg);
+    draw_rect_outline(x + 3, y + 3, w - 6, 30, RGB15(12, 9, 3));
+    /* Big rank in center of dark art slot */
+    int rlen = str_len_simple(rk);
+    draw_text_5x7(x + (w - rlen * 12) / 2, y + 11, rk, 2, suit_col);
+    /* Cream bottom text box */
+    fill_rect(x + 3, y + 35, w - 6, 12, cream);
+    draw_rect_outline(x + 3, y + 35, w - 6, 12, cream_dk);
+    draw_text_5x7(x + (w - 6) / 2, y + 37, suit_ch, 1, (suit == 1 || suit == 2) ? RGB15(26, 4, 4) : RGB15(2, 2, 4));
+}
+static void draw_blackjack_screen(void) {
+    static const int bets[4] = { 1, 3, 5, 10 };
+    uint16_t bg_col = RGB15(0, 0, 1), gold = RGB15(4, 30, 31);
+    title_star_prev_valid = 0;
+    bgs_set(bg_col);
+    clear_vram_fast(bg_col);
+    draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
+    draw_text_5x7(16, 10, "BLACKJACK", 1, RGB15(31, 27, 10));
+    draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
+    if (bj_phase == 0) {
+        draw_text_5x7((SCREEN_W - 9 * 6) / 2, 46, "PICK WAGER", 1, RGB15(24, 26, 30));
+        for (int i = 0; i < 4; i++) {
+            char buf[8]; buf[0] = (i == bj_bet_idx) ? '>' : ' '; buf[1] = ' ';
+            int v = bets[i], p = 2;
+            if (v >= 10) { buf[p++] = '1'; buf[p++] = '0'; } else buf[p++] = (char)('0' + v);
+            buf[p] = ' ';
+            draw_text_5x7(36 + i * 44, 68, buf, 1, i == bj_bet_idx ? RGB15(31, 31, 20) : RGB15(18, 20, 22));
+        }
+        draw_bj_card(74, 88, 0, 1);
+        draw_bj_card(126, 88, 12, 0);
+        draw_text_5x7((SCREEN_W - 15 * 6) / 2, 142, "A DEAL   B BACK", 1, RGB15(18, 22, 31));
+    } else {
+        int hide_hole = (bj_phase == 1);
+        draw_text_5x7(16, 28, "DLR", 1, RGB15(26, 20, 20));
+        if (!hide_hole) draw_two_digits(38, 28, bj_hand_value(bj_dlr, bj_dlr_n), 1, RGB15(31, 26, 6));
+        int d_gap = (bj_dlr_n > 4) ? 20 : 38;
+        for (int i = 0; i < bj_dlr_n; i++) {
+            draw_bj_card(54 + i * d_gap, 24, bj_dlr[i], (hide_hole && i == 1));
+        }
+        draw_text_5x7(16, 88, "YOU", 1, RGB15(18, 31, 22));
+        draw_two_digits(38, 88, bj_hand_value(bj_plr, bj_plr_n), 1, RGB15(31, 26, 6));
+        int p_gap = (bj_plr_n > 4) ? 20 : 38;
+        for (int i = 0; i < bj_plr_n; i++) {
+            draw_bj_card(54 + i * p_gap, 84, bj_plr[i], 0);
+        }
+        if (bj_phase == 1) {
+            draw_text_5x7((SCREEN_W - 15 * 6) / 2, 142, "A HIT   B STAND", 1, RGB15(18, 22, 31));
+        } else {
+            const char *msg = "YOU LOSE";
+            uint16_t mcol = RGB15(31, 10, 12);
+            if (bj_outcome == 1) { msg = "YOU WIN!"; mcol = RGB15(8, 31, 18); }
+            else if (bj_outcome == 2) { msg = "PUSH"; mcol = RGB15(31, 28, 12); }
+            else if (bj_outcome == 3) { msg = "BLACKJACK!"; mcol = RGB15(31, 31, 18); }
+            draw_text_5x7(16, 142, msg, 1, mcol);
+            draw_text_5x7(116, 142, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
+        }
+    }
+    bgs_draw_current();
+}
 
 /* === RETRO SCREENSAVER CALCULATOR (SELECT to summon / dismiss) === */
 static int calc_open = 0;
@@ -2761,7 +2912,7 @@ reset_duel:
     int duel_paused = 0, pause_sel = 0, ui_hidden_ss = 0;
     int opt_sel = 0, cas_sel = 0, coin_bet = 0, coin_side = 0, coin_phase = 0, coin_result = 0, coin_won = 0, coin_flip_timer = 0;
     int menu_fill[MENU_BTN_COUNT] = { 0 };
-    int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1, -1 };
+    int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1 };
     int menu_fill_acc[MENU_BTN_COUNT] = { 0 }, menu_drain_acc[MENU_BTN_COUNT] = { 0 }, menu_draining[MENU_BTN_COUNT] = { 0 }, menu_spark[MENU_BTN_COUNT] = { 0 };
     struct MenuSparkPt menu_sparks[MENU_BTN_COUNT][3];
     struct SandGrain menu_sand[MENU_BTN_COUNT][MENU_SAND_GRAINS];
@@ -2885,19 +3036,7 @@ reset_duel:
                 draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
                 bgs_draw_current(); prev_keys = keys; continue;
             } else if (pressed & (KEY_A | KEY_START)) {
-                if (menu_sel == 5) {
-                    /* MANA+: single tap adds 1; hold handled below while keys held */
-                    if (prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
-                    vsync();
-                    {
-                        int ww = prismatic_mana_wallet_width();
-                        int wx = (SCREEN_W - ww) / 2;
-                        fill_rect(wx - 4, 10, ww + 8, 26, RGB15(0,0,1));
-                        draw_prismatic_mana_wallet(wx, 12);
-                    }
-                    bgs_draw_current();
-                    prev_keys = keys; continue;
-                } else if (menu_sel == 0) {
+                if (menu_sel == 0) {
                     duel_phase = PHASE_D20_ROLL; skip_title = 1;
                     transition_duel_to_d20_smooth(plr_d20, ai_d20, first_turn_phase, &rng_seed);
                 } else if (menu_sel == 3) {
@@ -2916,34 +3055,7 @@ reset_duel:
                 }
                 prev_keys = keys; continue;
             }
-            /* Hold A on MANA+: accelerate fast so max wallet is testable */
-            {
-                static int mana_hold_frames = 0;
-                static int mana_hold_acc = 0;
-                if (menu_sel == 5 && (keys & KEY_A)) {
-                    mana_hold_frames++;
-                    /* Ramp hard: ~50/s early, then hundreds/s for max testing */
-                    int rate = 4 + mana_hold_frames / 4;
-                    if (mana_hold_frames > 40) rate = 40 + (mana_hold_frames - 40) * 3;
-                    if (rate > 400) rate = 400;
-                    mana_hold_acc += rate;
-                    int added = 0;
-                    while (mana_hold_acc >= 2) {
-                        mana_hold_acc -= 2;
-                        if (prismatic_mana < MANA_MAX_DISPLAY) { prismatic_mana++; added = 1; }
-                    }
-                    if (added || (mana_hold_frames & 1) == 0) {
-                        /* redraw centered expanding wallet */
-                        int ww = prismatic_mana_wallet_width();
-                        int wx = (SCREEN_W - ww) / 2;
-                        fill_rect(wx - 4, 10, ww + 8, 26, RGB15(0,0,1));
-                        draw_prismatic_mana_wallet(wx, 12);
-                    }
-                } else {
-                    mana_hold_frames = 0;
-                    mana_hold_acc = 0;
-                }
-            }
+
             int bw = 148, bh = 16, gap = 3, bx = (SCREEN_W - bw) / 2, start_y = 36;
             for (int i = 0; i < MENU_BTN_COUNT; i++) {
                 if (menu_spark[i] > 0) menu_spark[i]--;
@@ -2991,10 +3103,37 @@ reset_duel:
         }
         if (duel_phase == PHASE_OPTIONS) {
             /* bgm continues */
-            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 4 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
-            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            if (opt_reset_step == 1 || opt_reset_step == 2) {
+                if (pressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
+                    opt_reset_yes = 1 - opt_reset_yes;
+                    vsync(); draw_options_menu_overlay(opt_sel);
+                } else if (pressed & KEY_B) {
+                    opt_reset_step = 0; opt_reset_yes = 0;
+                    vsync(); draw_options_menu_overlay(opt_sel);
+                } else if (pressed & (KEY_A | KEY_START)) {
+                    if (!opt_reset_yes) {
+                        opt_reset_step = 0; opt_reset_yes = 0;
+                    } else if (opt_reset_step == 1) {
+                        opt_reset_step = 2; opt_reset_yes = 0; /* default 2nd prompt to NO */
+                    } else {
+                        /* Deliberate no-op until SRAM persistence is added */
+                        opt_reset_step = 3; opt_reset_yes = 0;
+                    }
+                    vsync(); draw_options_menu_overlay(opt_sel);
+                } else vsync();
+                prev_keys = keys; continue;
+            } else if (opt_reset_step == 3) {
+                if (pressed & (KEY_A | KEY_B | KEY_START)) {
+                    opt_reset_step = 0; opt_reset_yes = 0;
+                    vsync(); draw_options_menu_overlay(opt_sel);
+                } else vsync();
+                prev_keys = keys; continue;
+            }
+            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 5 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 5) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & (KEY_B | KEY_A | KEY_START)) {
-                if (opt_sel == 4 || (pressed & KEY_B)) {
+                if (opt_sel == 5 || (pressed & KEY_B)) {
+                    opt_reset_step = 0; opt_reset_yes = 0;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                     vsync(); draw_main_menu_shell();
@@ -3004,8 +3143,10 @@ reset_duel:
                     bgm_enabled = !bgm_enabled;
                     if (!bgm_enabled) { bgm_silence_all(); bgm_started = 0; }
                     vsync(); draw_options_menu_overlay(opt_sel);
+                } else if (opt_sel == 4) {
+                    opt_reset_step = 1; opt_reset_yes = 0; /* default to NO */
+                    vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
-                    /* Placeholder actions - just flash selection for now */
                     vsync(); draw_options_menu_overlay(opt_sel);
                 }
             } else vsync();
@@ -3043,6 +3184,11 @@ reset_duel:
                     coin_phase = 0; coin_bet = 0; coin_side = 0; coin_result = 0; coin_won = 0;
                     duel_phase = PHASE_CASINO_50;
                     vsync(); draw_coin_flip_screen(coin_bet, coin_side, coin_phase, coin_result, coin_won, 0);
+                } else if (cas_sel == 1) {
+                    bj_phase = 0; bj_plr_n = 0; bj_dlr_n = 0; bj_outcome = 0;
+                    bj_shuffle(&rng_seed);
+                    duel_phase = PHASE_CASINO_BJ;
+                    vsync(); draw_blackjack_screen();
                 } else {
                     /* placeholder mini-games */
                     vsync(); draw_casino_menu(cas_sel);
@@ -3098,6 +3244,61 @@ reset_duel:
                     coin_phase = 0; coin_result = 0; coin_won = 0;
                     vsync(); draw_coin_flip_screen(coin_bet, coin_side, coin_phase, coin_result, coin_won, 0);
                 } else vsync();
+            }
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_CASINO_BJ) {
+            static const int bets[4] = { 1, 3, 5, 10 };
+            if (bj_phase == 0) {
+                if (pressed & KEY_LEFT) { bj_bet_idx = (bj_bet_idx - 1 < 0) ? 3 : bj_bet_idx - 1; vsync(); draw_blackjack_screen(); }
+                else if (pressed & KEY_RIGHT) { bj_bet_idx = (bj_bet_idx + 1 > 3) ? 0 : bj_bet_idx + 1; vsync(); draw_blackjack_screen(); }
+                else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; vsync(); draw_casino_menu(cas_sel); }
+                else if (pressed & KEY_A) {
+                    int wager = bets[bj_bet_idx];
+                    if (prismatic_mana >= (uint32_t)wager) {
+                        prismatic_mana -= (uint32_t)wager;
+                        bj_plr_n = 0; bj_dlr_n = 0;
+                        bj_plr[bj_plr_n++] = bj_draw(&rng_seed);
+                        bj_dlr[bj_dlr_n++] = bj_draw(&rng_seed);
+                        bj_plr[bj_plr_n++] = bj_draw(&rng_seed);
+                        bj_dlr[bj_dlr_n++] = bj_draw(&rng_seed);
+                        int pv = bj_hand_value(bj_plr, bj_plr_n);
+                        int dv = bj_hand_value(bj_dlr, bj_dlr_n);
+                        if (pv == 21) {
+                            if (dv == 21) { bj_outcome = 2; prismatic_mana += (uint32_t)wager; }
+                            else { bj_outcome = 3; prismatic_mana += (uint32_t)(wager * 2 + wager / 2); }
+                            bj_phase = 2;
+                        } else {
+                            bj_phase = 1;
+                        }
+                    }
+                    vsync(); draw_blackjack_screen();
+                } else vsync();
+            } else if (bj_phase == 1) {
+                if (pressed & KEY_A) {
+                    if (bj_plr_n < 10) bj_plr[bj_plr_n++] = bj_draw(&rng_seed);
+                    if (bj_hand_value(bj_plr, bj_plr_n) > 21) {
+                        bj_outcome = 0;
+                        bj_phase = 2;
+                    }
+                    vsync(); draw_blackjack_screen();
+                } else if (pressed & KEY_B) {
+                    int wager = bets[bj_bet_idx];
+                    while (bj_hand_value(bj_dlr, bj_dlr_n) < 17 && bj_dlr_n < 10) {
+                        bj_dlr[bj_dlr_n++] = bj_draw(&rng_seed);
+                    }
+                    int pv = bj_hand_value(bj_plr, bj_plr_n);
+                    int dv = bj_hand_value(bj_dlr, bj_dlr_n);
+                    if (dv > 21 || pv > dv) { bj_outcome = 1; prismatic_mana += (uint32_t)(wager * 2); }
+                    else if (pv == dv) { bj_outcome = 2; prismatic_mana += (uint32_t)wager; }
+                    else { bj_outcome = 0; }
+                    bj_phase = 2;
+                    vsync(); draw_blackjack_screen();
+                } else vsync();
+            } else {
+                if (pressed & KEY_A) { bj_phase = 0; vsync(); draw_blackjack_screen(); }
+                else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; vsync(); draw_casino_menu(cas_sel); }
+                else vsync();
             }
             prev_keys = keys; continue;
         }
