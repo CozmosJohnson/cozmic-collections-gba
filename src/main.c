@@ -29,8 +29,8 @@ const uint8_t gba_header[0xC0] = {
     'A', 'C',
     0x96,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0,
-    0x0C, 0
+    0x0C,
+    0, 0
 };
 
 /* Freestanding GBA entry stub at 0x080000C0 (matches 0xEA00002E in gba_header) */
@@ -1735,11 +1735,16 @@ static void calc_handle_input(uint16_t pressed) {
 }
 
 int main(void) {
-    /* Force safe GBA display registers immediately on boot so nothing stays white */
-    REG_DISPCNT = 0x0080u;
+    /* Configure GBA display registers and unblank immediately into Mode 3 + BG2 */
+    REG_WAITCNT = 0x4317u;
     REG_BLDCNT  = 0x0000u;
     REG_BLDY    = 0x0000u;
-    REG_WAITCNT = 0x4317u;
+    REG_BG2CNT  = 0x0000u;
+    REG_BG2PA   = 0x0100; REG_BG2PB = 0;
+    REG_BG2PC   = 0;      REG_BG2PD = 0x0100;
+    REG_BG2X    = 0;      REG_BG2Y  = 0;
+    clear_vram_fast(RGB15(0, 0, 1));
+    REG_DISPCNT = MODE_3 | BG2_ENABLE;
 
     /* Clear all large buffers explicitly */
     memset(title_fg_mask, 0, sizeof(title_fg_mask));
@@ -1750,14 +1755,6 @@ int main(void) {
     memset(bgs_under, 0, TITLE_STAR_COUNT * BGS_MAX_PX * sizeof(uint16_t));
     memset(bgs_recip, 0, sizeof(bgs_recip));
     memset(float_bg_snapshot, 0, SCREEN_W * SCREEN_H * sizeof(uint16_t));
-
-    /* Paint a non-white boot color into VRAM before unblanking LCD */
-    clear_vram_fast(RGB15(0, 0, 1));
-    REG_BG2CNT = 0x0000u;
-    REG_BG2PA = 0x0100; REG_BG2PB = 0;
-    REG_BG2PC = 0;      REG_BG2PD = 0x0100;
-    REG_BG2X = 0;       REG_BG2Y = 0;
-    REG_DISPCNT = MODE_3 | BG2_ENABLE;
 
     star_clock_init();
     bgs_init_tables();
