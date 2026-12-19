@@ -230,54 +230,107 @@ static void bgm_silence_all(void) {
     REG_SOUNDCNT_X  = 0x0000u;
 }
 
-/* === 8-bit PSG Chiptune Music Engine (Megalovania-style D minor riff) === */
-static int bgm_enabled = 1;
+/* === 8-bit PSG Chiptune Music Engine (Extended 256-step D minor arrangement) === */
+#define BGM_LEN 256u
+static int bgm_enabled = 1; /* always unmuted on game start */
 static int bgm_started = 0;
 static uint32_t bgm_frame_acc = 0;
 static uint32_t bgm_step_idx = 0;
 
 #define N_REST 0
-#define N_D3   1156
-#define N_C3   1046
-#define N_B2   986
-#define N_Bb2  924
-#define N_A2   858
+#define N_F2   610
 #define N_G2   714
-#define N_D4   1602
-#define N_C4   1547
-#define N_B3   1517
-#define N_Bb3  1486
-#define N_A3   1453
-#define N_G3   1379
-#define N_F3   1297
+#define N_A2   858
+#define N_Bb2  924
+#define N_B2   986
+#define N_C3   1046
+#define N_D3   1156
 #define N_E3   1253
-#define N_D5   1825
-#define N_C5   1797
-#define N_B4   1782
-#define N_Bb4  1767
-#define N_A4   1750
-#define N_G4   1713
-#define N_F4   1672
+#define N_F3   1297
+#define N_G3   1379
+#define N_A3   1453
+#define N_Bb3  1486
+#define N_B3   1517
+#define N_C4   1547
+#define N_D4   1602
 #define N_E4   1650
+#define N_F4   1672
+#define N_G4   1713
 #define N_Gs4  1732
+#define N_A4   1750
+#define N_Bb4  1767
+#define N_B4   1782
+#define N_C5   1797
+#define N_D5   1825
+#define N_E5   1850
+#define N_F5   1861
+#define N_G5   1882
 
-static const uint16_t bgm_lead[64] = {
+static const uint16_t bgm_lead[BGM_LEN] = {
+    /* Section A: Classic D minor riff (0..63) */
     N_D4, N_D4, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
     N_C4, N_C4, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
     N_B3, N_B3, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
-    N_Bb3, N_Bb3, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST
+    N_Bb3, N_Bb3, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
+    /* Section B: Rising arpeggiated bridge (64..127) */
+    N_F4, N_A4, N_C5, N_F5, N_E5, N_REST, N_D5, N_REST, N_C5, N_A4, N_G4, N_F4, N_G4, N_A4, N_D5, N_REST,
+    N_E4, N_G4, N_C5, N_E5, N_D5, N_REST, N_C5, N_REST, N_Bb4, N_A4, N_G4, N_F4, N_E4, N_G4, N_C5, N_REST,
+    N_D4, N_F4, N_Bb4, N_D5, N_C5, N_REST, N_Bb4, N_REST, N_A4, N_G4, N_F4, N_E4, N_F4, N_G4, N_A4, N_REST,
+    N_A4, N_REST, N_G4, N_F4, N_E4, N_REST, N_F4, N_G4, N_A4, N_Bb4, N_C5, N_D5, N_E5, N_REST, N_A4, N_REST,
+    /* Section C: Driving high-energy break (128..191) */
+    N_D5, N_D5, N_F5, N_REST, N_E5, N_D5, N_C5, N_A4, N_G4, N_REST, N_A4, N_Bb4, N_A4, N_G4, N_F4, N_REST,
+    N_C5, N_C5, N_E5, N_REST, N_D5, N_C5, N_Bb4, N_G4, N_F4, N_REST, N_G4, N_A4, N_G4, N_F4, N_E4, N_REST,
+    N_B4, N_B4, N_D5, N_REST, N_C5, N_B4, N_A4, N_G4, N_F4, N_G4, N_A4, N_B4, N_C5, N_D5, N_E5, N_REST,
+    N_F5, N_E5, N_D5, N_C5, N_Bb4, N_A4, N_G4, N_F4, N_E4, N_F4, N_G4, N_A4, N_A4, N_G4, N_F4, N_E4,
+    /* Section D: Climax reprise with octave leaps (192..255) */
+    N_D4, N_D5, N_D4, N_F5, N_A4, N_REST, N_Gs4, N_G4, N_F4, N_D4, N_F4, N_G4, N_A4, N_D5, N_C5, N_REST,
+    N_C4, N_C5, N_C4, N_E5, N_A4, N_REST, N_Gs4, N_G4, N_F4, N_D4, N_F4, N_G4, N_C5, N_G5, N_F5, N_REST,
+    N_B3, N_B4, N_B3, N_D5, N_A4, N_REST, N_Gs4, N_G4, N_F4, N_D4, N_F4, N_G4, N_B4, N_D5, N_E5, N_REST,
+    N_Bb3, N_Bb4, N_C4, N_C5, N_D5, N_E5, N_F5, N_REST, N_E5, N_D5, N_C5, N_A4, N_G4, N_F4, N_E4, N_REST
 };
-static const uint16_t bgm_bass[64] = {
+static const uint16_t bgm_bass[BGM_LEN] = {
+    /* Section A */
     N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_A2, N_REST, N_D3, N_REST,
     N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_G2, N_REST, N_C3, N_REST,
     N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_G2, N_REST, N_B2, N_REST,
-    N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_A2, N_REST, N_A2, N_REST
+    N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_A2, N_REST, N_A2, N_REST,
+    /* Section B */
+    N_F2, N_REST, N_F2, N_C3, N_F2, N_REST, N_A2, N_REST, N_F2, N_REST, N_C3, N_REST, N_D3, N_REST, N_A2, N_REST,
+    N_C3, N_REST, N_C3, N_G2, N_C3, N_REST, N_E3, N_REST, N_C3, N_REST, N_G2, N_REST, N_C3, N_REST, N_G2, N_REST,
+    N_Bb2, N_REST, N_Bb2, N_F2, N_Bb2, N_REST, N_D3, N_REST, N_Bb2, N_REST, N_F2, N_REST, N_Bb2, N_REST, N_F2, N_REST,
+    N_A2, N_REST, N_A2, N_E3, N_A2, N_REST, N_C3, N_REST, N_A2, N_REST, N_B2, N_REST, N_C3, N_REST, N_A2, N_REST,
+    /* Section C */
+    N_D3, N_D3, N_REST, N_D3, N_A2, N_REST, N_D3, N_REST, N_D3, N_D3, N_REST, N_F3, N_D3, N_REST, N_A2, N_REST,
+    N_C3, N_C3, N_REST, N_C3, N_G2, N_REST, N_C3, N_REST, N_C3, N_C3, N_REST, N_E3, N_C3, N_REST, N_G2, N_REST,
+    N_B2, N_B2, N_REST, N_B2, N_G2, N_REST, N_B2, N_REST, N_B2, N_B2, N_REST, N_D3, N_G2, N_REST, N_B2, N_REST,
+    N_Bb2, N_Bb2, N_REST, N_Bb2, N_A2, N_A2, N_REST, N_A2, N_G2, N_REST, N_A2, N_REST, N_A2, N_REST, N_A2, N_REST,
+    /* Section D */
+    N_D3, N_REST, N_A2, N_D3, N_D3, N_REST, N_A2, N_REST, N_D3, N_REST, N_F3, N_D3, N_A2, N_REST, N_D3, N_REST,
+    N_C3, N_REST, N_G2, N_C3, N_C3, N_REST, N_G2, N_REST, N_C3, N_REST, N_E3, N_C3, N_G2, N_REST, N_C3, N_REST,
+    N_B2, N_REST, N_G2, N_B2, N_B2, N_REST, N_G2, N_REST, N_B2, N_REST, N_D3, N_B2, N_G2, N_REST, N_B2, N_REST,
+    N_Bb2, N_REST, N_C3, N_REST, N_D3, N_REST, N_F3, N_REST, N_A2, N_REST, N_A2, N_REST, N_A2, N_G2, N_F2, N_REST
 };
-static const uint8_t bgm_drum[64] = {
+static const uint8_t bgm_drum[BGM_LEN] = {
+    /* Section A */
     1,0,3,0, 2,0,3,0, 1,0,1,0, 2,0,3,0,
     1,0,3,0, 2,0,3,0, 1,0,1,0, 2,0,3,0,
     1,0,3,0, 2,0,3,0, 1,0,1,0, 2,0,3,0,
-    1,0,3,0, 2,0,3,0, 1,0,2,0, 2,1,2,3
+    1,0,3,0, 2,0,3,0, 1,0,2,0, 2,1,2,3,
+    /* Section B */
+    1,3,0,3, 2,3,0,3, 1,3,1,0, 2,3,2,3,
+    1,3,0,3, 2,3,0,3, 1,3,1,0, 2,3,2,3,
+    1,3,0,3, 2,3,0,3, 1,3,1,0, 2,3,2,3,
+    1,0,2,0, 1,0,2,0, 1,2,1,2, 2,2,1,3,
+    /* Section C */
+    1,1,3,0, 2,0,3,3, 1,0,1,0, 2,3,2,0,
+    1,1,3,0, 2,0,3,3, 1,0,1,0, 2,3,2,0,
+    1,1,3,0, 2,0,3,3, 1,0,1,0, 2,3,2,0,
+    1,3,1,3, 2,3,2,3, 1,2,1,2, 2,1,2,3,
+    /* Section D */
+    1,0,3,1, 2,0,3,0, 1,0,1,3, 2,0,3,2,
+    1,0,3,1, 2,0,3,0, 1,0,1,3, 2,0,3,2,
+    1,0,3,1, 2,0,3,0, 1,0,1,3, 2,0,3,2,
+    1,0,1,0, 2,0,2,0, 1,2,1,2, 2,1,2,3
 };
 
 static void bgm_init_hw(void) {
@@ -302,22 +355,22 @@ static void bgm_play_drum(uint8_t d) {
     else if (d == 2) { REG_SOUND4CNT_L = 0x8200u; REG_SOUND4CNT_H = 0x8032u; }
     else if (d == 3) { REG_SOUND4CNT_L = 0x4100u; REG_SOUND4CNT_H = 0x8010u; }
 }
+/* Decoupled music tick: runs cleanly once per vblank regardless of load/transition state */
 static void bgm_tick(void) {
     if (!bgm_enabled) { if (bgm_started) { bgm_silence_all(); bgm_started = 0; } return; }
     if (!bgm_started) bgm_init_hw();
     bgm_frame_acc++;
     if (bgm_frame_acc >= 7u) {
         bgm_frame_acc = 0;
-        uint32_t s = bgm_step_idx & 63u;
+        uint32_t s = bgm_step_idx & (BGM_LEN - 1u);
         bgm_play_lead(bgm_lead[s]);
         bgm_play_bass(bgm_bass[s]);
         if (bgm_drum[s]) bgm_play_drum(bgm_drum[s]);
-        bgm_step_idx = (bgm_step_idx + 1u) & 63u;
+        bgm_step_idx = (bgm_step_idx + 1u) & (BGM_LEN - 1u);
     }
 }
 static void bgm_step_scene(enum DuelPhase phase) {
     (void)phase;
-    bgm_tick();
 }
 
 static void zero_card(struct Card *c) {
@@ -330,7 +383,15 @@ static void copy_card(struct Card *dst, const struct Card *src) {
     for (unsigned int i = 0; i < sizeof(struct Card); i++) d[i] = s[i];
 }
 static void bgs_tick(void);
-static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} bgs_tick(); bgm_tick(); }
+static void wait_vblank_only(void) {
+    while (REG_VCOUNT >= 160) {}
+    while (REG_VCOUNT < 160) {}
+    bgm_tick();
+}
+static void vsync(void) {
+    wait_vblank_only();
+    bgs_tick();
+}
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 static void clear_vram_fast(uint16_t color) {
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
@@ -427,10 +488,48 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
     }
 }
 static void draw_two_digits(int x, int y, int val, int scale, uint16_t color) {
-    int v = (val < 0) ? 0 : ((val > 99) ? 99 : val), tens = 0;
-    while (v >= 10) { v -= 10; tens++; }
-    char buf[3] = { (char)('0' + tens), (char)('0' + v), '\0' };
-    draw_text_5x7(x, y, buf, scale, color);
+    int v = (val < 0) ? 0 : ((val > 99) ? 99 : val);
+    if (v < 10) {
+        char buf[2] = { (char)('0' + v), '\0' };
+        draw_text_5x7(x, y, buf, scale, color);
+    } else {
+        int tens = 0;
+        while (v >= 10) { v -= 10; tens++; }
+        char buf[3] = { (char)('0' + tens), (char)('0' + v), '\0' };
+        draw_text_5x7(x, y, buf, scale, color);
+    }
+}
+
+/* Compact 3x5 digit renderer for crowded hand/board cards (no leading zero) */
+static void draw_mini_digits_3x5(int x, int y, int val, uint16_t color) {
+    static const uint8_t d3x5[10][5] = {
+        {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7}, {5,5,7,1,1},
+        {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,2,2}, {7,5,7,5,7}, {7,5,7,1,7}
+    };
+    int v = (val < 0) ? 0 : ((val > 99) ? 99 : val);
+    int digits[2], count = 0;
+    if (v < 10) {
+        digits[0] = v; count = 1;
+    } else {
+        int tens = 0;
+        while (v >= 10) { v -= 10; tens++; }
+        digits[0] = tens; digits[1] = v; count = 2;
+    }
+    int cx = x;
+    for (int i = 0; i < count; i++) {
+        const uint8_t *rows = d3x5[digits[i]];
+        for (int r = 0; r < 5; r++) {
+            uint8_t bits = rows[r];
+            for (int c = 0; c < 3; c++) {
+                if (bits & (1 << (2 - c))) {
+                    int px = cx + c, py = y + r;
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px] = color;
+                }
+            }
+        }
+        cx += 4;
+    }
 }
 
 static uint32_t lcg_next(uint32_t *state) { *state = (*state * 1664525u) + 1013904223u; return *state; }
@@ -501,6 +600,44 @@ static int star_spd_acc = 0;       /* fixed-point speed accumulator */
 
 /* Universal prismatic mana droplets wallet (session-persistent, max display for flex) */
 static uint32_t prismatic_mana = 0;
+
+/* GBA SRAM Autosave (64 KB at 0x0E000000, byte-wide access only) */
+#define SRAM_BASE   ((volatile uint8_t *)0x0E000000)
+#define SAVE_MAGIC  0xC0215A7Eu
+#define SAVE_VER    1u
+struct SaveData {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t mana;
+    uint32_t checksum;
+};
+static uint32_t save_calc_checksum(const struct SaveData *d) {
+    return (d->magic ^ 0xA5A55A5Au) + (d->version * 31u) + (d->mana * 17u);
+}
+static void sram_save(void) {
+    struct SaveData d;
+    d.magic = SAVE_MAGIC;
+    d.version = SAVE_VER;
+    d.mana = (prismatic_mana > 999999999u) ? 999999999u : prismatic_mana;
+    d.checksum = save_calc_checksum(&d);
+    const uint8_t *p = (const uint8_t *)&d;
+    for (unsigned int i = 0; i < sizeof(struct SaveData); i++) SRAM_BASE[i] = p[i];
+}
+static void sram_load(void) {
+    struct SaveData d;
+    uint8_t *p = (uint8_t *)&d;
+    for (unsigned int i = 0; i < sizeof(struct SaveData); i++) p[i] = SRAM_BASE[i];
+    if (d.magic == SAVE_MAGIC && d.version == SAVE_VER && d.checksum == save_calc_checksum(&d)) {
+        prismatic_mana = (d.mana > 999999999u) ? 999999999u : d.mana;
+    } else {
+        prismatic_mana = 0;
+        sram_save();
+    }
+}
+static void sram_reset_save(void) {
+    prismatic_mana = 0;
+    sram_save();
+}
 #define MANA_MAX_DISPLAY 999999999u  /* 9 digits, as big as cleanly fits */
 
 static int star_qty_to_count(int pct) {
@@ -1127,10 +1264,7 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
     *prev_fill_w = fill_w;
 }
 
-static void wait_vblank_only(void) {
-    while (REG_VCOUNT >= 160) {}
-    while (REG_VCOUNT < 160) {}
-}
+
 static void load_bar_present(enum DuelPhase phase, int frame_idx, int total_frames, int reversing, const struct LoadBarPalette *pal, int *prev_fill_w) {
     wait_vblank_only();
     draw_loading_bar_step_ex(phase, frame_idx, total_frames, reversing, pal, prev_fill_w);
@@ -1602,13 +1736,24 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 draw_text_5x7(badge_x, badge_y, card_type_badge(card), 1, card->exhausted ? tapped_rim : frame_col);
             }
             if (is_creature_zone) {
-                draw_two_digits(x + 3, y + h - 8, card->atk, 1, card->exhausted ? tapped_rim : RGB15(31,24,6));
-                draw_two_digits(x + w - 15, y + h - 8, card->hp, 1, card->exhausted ? tapped_rim : RGB15(8,31,18));
-            } else if (card->kind == CARD_TRAP) draw_two_digits(x + w / 2 - 6, y + h - 8, card->def, 1, RGB15(24,12,31));
-            else if (card->kind == CARD_GEAR) draw_two_digits(x + w / 2 - 6, y + h - 8, card->atk, 1, RGB15(31,24,6));
-            else if (card->spell_effect == SPELL_HEAL) draw_two_digits(x + w / 2 - 6, y + h - 8, card->hp, 1, RGB15(4,31,8));
-            else if (card->spell_effect == SPELL_BLACKHOLE) draw_text_5x7(x + w / 2 - 6, y + h - 8, "BH", 1, RGB15(24,14,31));
-            else draw_two_digits(x + w / 2 - 6, y + h - 8, card->atk, 1, RGB15(31,6,6));
+                int hp_x = (card->hp >= 10) ? (x + w - 10) : (x + w - 6);
+                draw_mini_digits_3x5(x + 3, y + h - 7, card->atk, card->exhausted ? tapped_rim : RGB15(31,24,6));
+                draw_mini_digits_3x5(hp_x, y + h - 7, card->hp, card->exhausted ? tapped_rim : RGB15(8,31,18));
+            } else if (card->kind == CARD_TRAP) {
+                int cx = (card->def >= 10) ? (x + w / 2 - 4) : (x + w / 2 - 2);
+                draw_mini_digits_3x5(cx, y + h - 7, card->def, RGB15(24,12,31));
+            } else if (card->kind == CARD_GEAR) {
+                int cx = (card->atk >= 10) ? (x + w / 2 - 4) : (x + w / 2 - 2);
+                draw_mini_digits_3x5(cx, y + h - 7, card->atk, RGB15(31,24,6));
+            } else if (card->spell_effect == SPELL_HEAL) {
+                int cx = (card->hp >= 10) ? (x + w / 2 - 4) : (x + w / 2 - 2);
+                draw_mini_digits_3x5(cx, y + h - 7, card->hp, RGB15(4,31,8));
+            } else if (card->spell_effect == SPELL_BLACKHOLE) {
+                draw_text_5x7(x + w / 2 - 6, y + h - 8, "BH", 1, RGB15(24,14,31));
+            } else {
+                int cx = (card->atk >= 10) ? (x + w / 2 - 4) : (x + w / 2 - 2);
+                draw_mini_digits_3x5(cx, y + h - 7, card->atk, RGB15(31,6,6));
+            }
         } else if (art_h >= 12) draw_text_5x7(art_x + (art_w - 11) / 2, art_y + 3, "--", 1, RGB15(7,9,14));
     }
 }
@@ -1658,10 +1803,21 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     draw_text_5x7(190, 150, "HP", 1, RGB15(8,31,18));
     draw_two_digits(208, 150, p_hp, 1, RGB15(18,31,22));
 }
+static int last_hud_card_id = -1;
+static int last_hud_card_active = -1;
+static void reset_hovered_card_name_hud(void) {
+    last_hud_card_id = -1;
+    last_hud_card_active = -1;
+}
 static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_color) {
-    const int bx = 54, by = 148, bw = 130, bh = 11;
+    int cur_active = (card && card->active) ? 1 : 0;
+    int cur_id = cur_active ? (int)card->card_id : 0;
+    if (cur_active == last_hud_card_active && cur_id == last_hud_card_id) return;
+    last_hud_card_active = cur_active;
+    last_hud_card_id = cur_id;
+    const int bx = 62, by = 148, bw = 114, bh = 10;
     fill_rect(bx, by, bw, bh, bg_color);
-    if (card && card->active) {
+    if (cur_active) {
         uint16_t rim = card_neon_color(card->kind, RGB15(4,30,31));
         fill_rect(bx, by, bw, bh, RGB15(1,2,4));
         draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
@@ -1669,7 +1825,7 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         int len = str_len_simple(nm);
         int tx = bx + (bw - len * 6) / 2;
         if (tx < bx + 3) tx = bx + 3;
-        draw_text_5x7(tx, by + 2, nm, 1, RGB15(31,31,24));
+        draw_text_5x7(tx, by + 1, nm, 1, RGB15(31,31,24));
     }
 }
 static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_sel, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
@@ -1714,6 +1870,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
     draw_board_inplace_after_ai(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                  plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, phase,
                                  bg_color, creature_col, cre_occ_fill, trap_col, trap_occ_fill, mid_col, card_fill, card_border, glow_outer, glow_inner);
+    reset_hovered_card_name_hud();
     bgs_draw_current();
 }
 
@@ -2687,6 +2844,9 @@ static void calc_handle_input(uint16_t pressed) {
 int main(void) {
     star_clock_init();
     bgs_init_tables();
+    sram_load();
+    bgm_enabled = 1;
+    bgm_init_hw();
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
     uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
@@ -2848,7 +3008,7 @@ reset_duel:
             } else if (pressed & (KEY_A | KEY_START)) {
                 if (menu_sel == 5) {
                     /* MANA+: single tap adds 1; hold handled below while keys held */
-                    if (prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                    if (prismatic_mana < MANA_MAX_DISPLAY) { prismatic_mana++; sram_save(); }
                     vsync();
                     {
                         int ww = prismatic_mana_wallet_width();
@@ -3029,7 +3189,7 @@ reset_duel:
                 } else if (pressed & KEY_A) {
                     int wager = bets[coin_bet];
                     if (prismatic_mana >= (uint32_t)wager) {
-                        prismatic_mana -= (uint32_t)wager;
+                        prismatic_mana -= (uint32_t)wager; sram_save();
                         coin_phase = 1; coin_flip_timer = 48;
                         vsync(); draw_coin_flip_screen(coin_bet, coin_side, coin_phase, coin_result, coin_won, 0);
                     } else {
@@ -3047,7 +3207,7 @@ reset_duel:
                     if (coin_won) {
                         int payout = bets[coin_bet] * 3;
                         if (prismatic_mana + (uint32_t)payout > MANA_MAX_DISPLAY) prismatic_mana = MANA_MAX_DISPLAY;
-                        else prismatic_mana += (uint32_t)payout;
+                        else { prismatic_mana += (uint32_t)payout; sram_save(); }
                     }
                     coin_phase = 2;
                     vsync(); draw_coin_flip_screen(coin_bet, coin_side, coin_phase, coin_result, coin_won, 0);
@@ -3182,7 +3342,7 @@ reset_duel:
                                  bg_color, creature_color, trap_color, glow_outer, glow_inner);
                     if (plr_hp <= 0 || ai_hp <= 0) {
                         int won = (ai_hp <= 0);
-                        if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                        if (won && prismatic_mana < MANA_MAX_DISPLAY) { prismatic_mana++; sram_save(); }
                         duel_phase = PHASE_GAME_OVER; duel_paused = 0;
                         if (won) animate_victory_mana_and_rockets(&rng_seed);
                         else { vsync(); draw_game_over_overlay(0, plr_hp, ai_hp); }
@@ -3215,7 +3375,7 @@ reset_duel:
                          bg_color, creature_color, trap_color, glow_outer, glow_inner);
             if (plr_hp <= 0 || ai_hp <= 0) {
                 int won = (ai_hp <= 0);
-                if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                if (won && prismatic_mana < MANA_MAX_DISPLAY) { prismatic_mana++; sram_save(); }
                 duel_phase = PHASE_GAME_OVER; duel_paused = 0;
                 if (won) animate_victory_mana_and_rockets(&rng_seed);
                 else { vsync(); draw_game_over_overlay(0, plr_hp, ai_hp); }
@@ -3394,7 +3554,7 @@ reset_duel:
 
         if (ai_hp <= 0 || plr_hp <= 0) {
             int won = (ai_hp <= 0);
-            if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+            if (won && prismatic_mana < MANA_MAX_DISPLAY) { prismatic_mana++; sram_save(); }
             duel_phase = PHASE_GAME_OVER; duel_paused = 0;
             /* bgm continues */
             if (won) animate_victory_mana_and_rockets(&rng_seed);
