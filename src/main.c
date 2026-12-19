@@ -1372,7 +1372,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
 }
 
 /* Save/restore background under a moving card to eliminate flicker completely */
-static uint16_t float_save_buf[(C_W + 6) * (CARD_H + 6)];
+static uint16_t float_save_buf[(C_W + 8) * (CARD_H + 8)];
 static void save_rect_pixels(int x, int y, int w, int h, uint16_t *buf) {
     for (int ry = 0; ry < h; ry++) {
         int py = y + ry;
@@ -1405,16 +1405,52 @@ static void restore_rect_non_overlap(int ox, int oy, int w, int h, const uint16_
     }
 }
 
-/* Smooth float animation from (sx, sy) to (tx, ty) without erasing overlapping pixels */
+/* Pixel thought bubble with animated "..." while AI draws a card */
+static void draw_ai_thought_bubble(int dot_count, uint16_t bg_color) {
+    int bx = (SCREEN_W - 54) / 2;
+    int by = 16;
+    int bw = 54;
+    int bh = 18;
+    uint16_t bubble_bg = RGB15(2, 3, 7);
+    uint16_t rim = RGB15(31, 10, 24);
+    uint16_t dot_col = RGB15(31, 28, 12);
+
+    fill_rect(bx + 18, by + bh + 1, 5, 5, bubble_bg);
+    draw_rect_outline(bx + 18, by + bh + 1, 5, 5, rim);
+    fill_rect(bx + 14, by + bh + 7, 3, 3, bubble_bg);
+    draw_rect_outline(bx + 14, by + bh + 7, 3, 3, rim);
+
+    fill_rect(bx, by, bw, bh, bubble_bg);
+    draw_rect_outline(bx, by, bw, bh, rim);
+
+    for (int d = 0; d < 3; d++) {
+        int dx = bx + 11 + d * 12;
+        int dy = by + 7 - ((d < dot_count) ? 1 : 0);
+        uint16_t col = (d < dot_count) ? dot_col : RGB15(8, 9, 13);
+        fill_rect(dx, dy, 4, 4, col);
+    }
+    (void)bg_color;
+}
+
+static void erase_ai_thought_bubble(uint16_t bg_color) {
+    int bx = (SCREEN_W - 54) / 2;
+    int by = 16;
+    int bw = 54;
+    int bh = 18;
+    fill_rect(bx - 1, by - 1, bw + 2, bh + 13, bg_color);
+}
+
+/* Smooth float animation from (sx, sy) to (tx, ty) with full glow-margin save/restore */
 static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone,
                                uint16_t bg_color, uint16_t zone_neon,
                                uint16_t glow_outer, uint16_t glow_inner,
                                int frames) {
-    int save_w = w + 4, save_h = h + 4;
-    int px = sx - 2, py = sy - 2;
+    const int pad = 3;
+    int save_w = w + pad * 2, save_h = h + pad * 2;
+    int px = sx - pad, py = sy - pad;
     int saved_bgs = bgs_on;
-    bgs_on = 0; /* Pause star writes during flight so saved pixels stay exact */
+    bgs_on = 0;
 
     for (int f = 1; f <= frames; f++) {
         int inv = frames - f;
@@ -1422,10 +1458,10 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
         int den = frames * frames;
         int cx = sx + (int)idiv_s32((int32_t)(tx - sx) * num, den);
         int cy = sy + (int)idiv_s32((int32_t)(ty - sy) * num, den);
-        int arc = (int)idiv_s32(4 * f * (frames - f) * 6, den);
+        int arc = (int)idiv_s32(4 * f * (frames - f) * 5, den);
         cy -= arc;
 
-        int nx = cx - 2, ny = cy - 2;
+        int nx = cx - pad, ny = cy - pad;
         vsync();
         if (f > 1) {
             restore_rect_non_overlap(px, py, save_w, save_h, float_save_buf, nx, ny);
@@ -1449,15 +1485,24 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     int opp_start_x = (SCREEN_W - CARD_W) / 2;
     int opp_start_y = -CARD_H - 2;
 
+    for (int d = 1; d <= 3; d++) {
+        vsync();
+        draw_ai_thought_bubble(d, bg_color);
+        wait_frames(7);
+    }
+    vsync();
+    erase_ai_thought_bubble(bg_color);
+    bgs_draw_current();
+
     if (c.kind == CARD_CREATURE) {
         int slot = pick_center_outward_creature_slot(opp_cre);
         if (slot >= 0) {
             c.active = 1; c.exhausted = (c.flags & FLAG_RUSH) ? 0 : 1; c.gear_slot = -1;
             int tx = C_START_X + slot * (C_W + C_GAP);
-            animate_card_float(opp_start_x, opp_start_y, tx, OPP_CREATURE_Y, C_W, C_H, &c, 1, bg_color, creature_col, glow_outer, glow_inner, 14);
+            animate_card_float(opp_start_x, opp_start_y, tx, OPP_CREATURE_Y, C_W, C_H, &c, 1, bg_color, creature_col, glow_outer, glow_inner, 20);
             copy_card(&opp_cre[slot], &c);
             vsync(); draw_creature_slot_at(tx, OPP_CREATURE_Y, 1, 0, &opp_cre[slot], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-            wait_frames(14);
+            wait_frames(15);
             vsync(); draw_creature_slot_at(tx, OPP_CREATURE_Y, 0, 0, &opp_cre[slot], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
         } else (*ai_gy)++;
     } else if (c.kind == CARD_GEAR) {
@@ -1466,41 +1511,40 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             c.active = 1; c.exhausted = 0; c.gear_slot = (int8_t)ally;
             int ax = C_START_X + ally * (C_W + C_GAP);
             int tx = T_START_X + tslot * (T_W + T_GAP);
-            /* Tap creature first, pause briefly, then go to trap field */
-            animate_card_float(opp_start_x, opp_start_y, ax, OPP_CREATURE_Y, C_W, C_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 14);
+            animate_card_float(opp_start_x, opp_start_y, ax, OPP_CREATURE_Y, C_W, C_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 20);
             opp_cre[ally].gear_slot = (int8_t)tslot;
             opp_cre[ally].atk = (int8_t)(opp_cre[ally].atk + c.atk);
             opp_cre[ally].hp = (int8_t)(opp_cre[ally].hp + c.hp);
             vsync(); draw_creature_slot_at(ax, OPP_CREATURE_Y, 1, 0, &opp_cre[ally], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-            wait_frames(10);
-            animate_card_float(ax, OPP_CREATURE_Y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 12);
+            wait_frames(13);
+            animate_card_float(ax, OPP_CREATURE_Y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 16);
             copy_card(&opp_trap[tslot], &c);
             vsync();
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
             draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
-            wait_frames(10);
+            wait_frames(12);
         } else (*ai_gy)++;
     } else if (c.kind == CARD_SPELL) {
         int tx = (SCREEN_W - CARD_W) / 2, ty = (SCREEN_H - CARD_H) / 2 - 12;
         c.active = 1;
-        animate_card_float(opp_start_x, opp_start_y, tx, ty, CARD_W, CARD_H, &c, 0, bg_color, RGB15(4,30,31), glow_outer, glow_inner, 14);
-        wait_frames(14);
+        animate_card_float(opp_start_x, opp_start_y, tx, ty, CARD_W, CARD_H, &c, 0, bg_color, RGB15(4,30,31), glow_outer, glow_inner, 20);
+        wait_frames(16);
         if (c.spell_effect == SPELL_HEAL) {
             int heal_amt = (c.hp > 0) ? c.hp : 2;
             for (int z = 0; z < ZONE_COUNT; z++) if (opp_cre[z].active) { int h = opp_cre[z].hp + heal_amt; if (h > MAX_HP) h = MAX_HP; opp_cre[z].hp = (int8_t)h; }
         } else { *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0; }
         (*ai_gy)++;
         vsync(); draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
-        wait_frames(10);
+        wait_frames(12);
     } else {
         int tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
         if (tslot >= 0) {
             c.active = 1; c.exhausted = 0; c.gear_slot = -1;
             int tx = T_START_X + tslot * (T_W + T_GAP);
-            animate_card_float(opp_start_x, opp_start_y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 14);
+            animate_card_float(opp_start_x, opp_start_y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 20);
             copy_card(&opp_trap[tslot], &c);
             vsync(); draw_trap_slot_at(tx, OPP_TRAP_Y, 1, &opp_trap[tslot], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
-            wait_frames(12);
+            wait_frames(14);
             vsync(); draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
         } else (*ai_gy)++;
     }
@@ -1510,7 +1554,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
         if (!opp_cre[i].active || opp_cre[i].exhausted) continue;
         int ax = C_START_X + i * (C_W + C_GAP);
         vsync(); draw_creature_slot_at(ax, OPP_CREATURE_Y, 1, 1, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-        wait_frames(10);
+        wait_frames(13);
         int target = pick_aligned_creature(plr_cre, creature_center_x(i), -1);
         if (target >= 0) {
             int px = C_START_X + target * (C_W + C_GAP);
@@ -1522,13 +1566,13 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             draw_creature_slot_at(px, PLR_CREATURE_Y, 0, 0, &plr_cre[target], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
             draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
-            wait_frames(8);
+            wait_frames(11);
         } else {
             *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
             vsync();
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
             draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
-            wait_frames(8);
+            wait_frames(11);
             if (*plr_hp <= 0) break;
         }
     }
@@ -2003,12 +2047,12 @@ reset_duel:
                         redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
                         if (gear_tap_ally >= 0) {
                             int ax = C_START_X + gear_tap_ally * (C_W + C_GAP);
-                            animate_card_float(start_card_x, start_card_y, ax, PLR_CREATURE_Y, C_W, C_H, &played, 0, bg_color, anim_neon, glow_outer, glow_inner, 12);
+                            animate_card_float(start_card_x, start_card_y, ax, PLR_CREATURE_Y, C_W, C_H, &played, 0, bg_color, anim_neon, glow_outer, glow_inner, 15);
                             vsync(); draw_creature_slot_at(ax, PLR_CREATURE_Y, 1, 0, &plr_cre[gear_tap_ally], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             wait_frames(10);
-                            animate_card_float(ax, PLR_CREATURE_Y, anim_tx, anim_ty, anim_w, anim_h, &played, 0, bg_color, anim_neon, glow_outer, glow_inner, 10);
+                            animate_card_float(ax, PLR_CREATURE_Y, anim_tx, anim_ty, anim_w, anim_h, &played, 0, bg_color, anim_neon, glow_outer, glow_inner, 13);
                         } else {
-                            animate_card_float(start_card_x, start_card_y, anim_tx, anim_ty, anim_w, anim_h, &played, anim_is_cre, bg_color, anim_neon, glow_outer, glow_inner, 14);
+                            animate_card_float(start_card_x, start_card_y, anim_tx, anim_ty, anim_w, anim_h, &played, anim_is_cre, bg_color, anim_neon, glow_outer, glow_inner, 18);
                         }
                         vsync();
                         if (played.spell_effect == SPELL_BLACKHOLE) {
