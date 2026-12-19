@@ -140,8 +140,7 @@ const uint8_t gba_header[0xC0] = {
 #define RGB15(r, g, b) \
     ((uint16_t)(((r) & 31) | (((g) & 31) << 5) | (((b) & 31) << 10)))
 
-/* Place large zero-initialized buffers in EWRAM (256 KB) instead of IWRAM (32 KB) */
-#define EWRAM_BSS __attribute__((section(".ewram")))
+#define EWRAM_BSS __attribute__((section(".sbss")))
 
 enum FocusRow {
     FOCUS_HAND = 0, FOCUS_PLR_TRAP = 1, FOCUS_PLR_CREATURE = 2, FOCUS_OPP_CREATURE = 3, FOCUS_OPP_TRAP = 4
