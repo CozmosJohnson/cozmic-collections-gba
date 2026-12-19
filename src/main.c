@@ -545,11 +545,10 @@ static int bgs_bg_count = 0;
 static uint8_t bgs_cnt[TITLE_STAR_COUNT];
 static uint8_t bgs_skip[TITLE_STAR_COUNT];
 /* Place large buffers in GBA EWRAM (256 KB at 0x02000000) to avoid overflowing 32 KB IWRAM .bss */
-typedef uint16_t (*ewram_arr6_t)[6];
-#define EWRAM_PTR(type, addr) ((type)(uintptr_t)(addr))
-static ewram_arr6_t const bgs_idx   = EWRAM_PTR(ewram_arr6_t, 0x02012C00u);
-static ewram_arr6_t const bgs_col   = EWRAM_PTR(ewram_arr6_t, 0x02014DC0u);
-static ewram_arr6_t const bgs_under = EWRAM_PTR(ewram_arr6_t, 0x02016F80u);
+#define EWRAM_PTR(type, addr) ((type *)(addr))
+static uint16_t (*const bgs_idx)[6]   = EWRAM_PTR(uint16_t (*)[6], 0x02012C00u);
+static uint16_t (*const bgs_col)[6]   = EWRAM_PTR(uint16_t (*)[6], 0x02014DC0u);
+static uint16_t (*const bgs_under)[6] = EWRAM_PTR(uint16_t (*)[6], 0x02016F80u);
 static uint32_t bgs_recip[BGS_Z_MAX + 1];
 static uint16_t bgs_lut[7][3];
 static uint8_t bgs_mod7[TITLE_STAR_COUNT + 8];
@@ -1387,7 +1386,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
     reset_hovered_card_name_hud(); bgs_draw_current();
 }
 
-static uint16_t *const float_bg_snapshot = EWRAM_PTR(uint16_t *, 0x02000000u);
+static uint16_t *const float_bg_snapshot = EWRAM_PTR(uint16_t, 0x02000000u);
 static void restore_rect_from_snapshot(int x, int y, int w, int h) {
     for (int ry = 0; ry < h; ry++) {
         int py = y + ry; if (py < 0 || py >= SCREEN_H) continue;
@@ -1527,7 +1526,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
 static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     (void)bg_color; (void)bar_color; (void)glow_inner;
     if (mode == VIEW_FULL_ART) {
-        int art_w = 88, art_h = 88, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
+        int art_w = 88, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
         if (art_side == ART_FRONT) { fill_rect(art_x, art_y, art_w, art_h, RGB15(6,4,2)); draw_rect_outline(art_x, art_y, art_w, art_h, RGB15(31,26,6)); update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer); }
         else draw_prismatic_card_back(art_x, art_y, art_w, art_h);
     } else {
