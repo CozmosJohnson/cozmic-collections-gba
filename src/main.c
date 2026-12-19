@@ -344,19 +344,23 @@ static void draw_two_digits_3x5(int x, int y, int val, uint16_t color) {
     draw_digit_3x5(x, y, tens, color);
     draw_digit_3x5(x + 4, y, v, color);
 }
-/* 7x7 stat icons: kind 0 = sword (ATK), 1 = shield (DEF), 2 = heart (HP) */
+static uint32_t prism_icon_phase = 0;
+/* 7x7 stat icons: kind 0 = sword (ATK), 2 = heart (HP) — shield/DEF removed, prismatic animated */
 static void draw_stat_icon(int x, int y, int kind, int scale) {
     static const char *const spr[3][7] = {
         { ".....##", "....###", "...###.", "o.###..", ".o##...", ".oo....", "oo....." },
-        { "#######", "#o#####", "#o#####", "#o#####", ".#####.", "..###..", "...#..." },
+        { ".......", ".......", ".......", ".......", ".......", ".......", "......." },
         { ".##.##.", "#o#####", "#######", "#######", ".#####.", "..###..", "...#..." }
     };
-    static const uint16_t main_c[3] = { RGB15(26,28,31), RGB15(6,14,31), RGB15(31,6,10) };
-    static const uint16_t alt_c[3]  = { RGB15(24,14,4),  RGB15(18,26,31), RGB15(31,24,26) };
+    static const uint16_t prism[7] = {
+        RGB15(31, 6, 12), RGB15(31, 20, 4), RGB15(31, 31, 6),
+        RGB15(6, 31, 16), RGB15(4, 28, 31), RGB15(18, 10, 31), RGB15(31, 10, 28)
+    };
+    if (kind == 1) return; /* shield removed */
     for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
         char ch = spr[kind][r][c];
         if (ch == '.') continue;
-        uint16_t col = (ch == '#') ? main_c[kind] : alt_c[kind];
+        uint16_t col = (ch == 'o') ? RGB15(31, 31, 28) : prism[(prism_icon_phase + (uint32_t)(r + c + (kind ? 3 : 0))) % 7u];
         for (int sy = 0; sy < scale; sy++) for (int sx = 0; sx < scale; sx++) {
             int px = x + c * scale + sx, py = y + r * scale + sy;
             if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) VRAM[py * SCREEN_W + px] = col;
@@ -1090,7 +1094,7 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
     draw_line_15(cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, rim_col);
-    fill_rect(cx - 16, cy - 9, 33, 19, center_bg);
+    (void)center_bg;
     draw_two_digits(cx - 12, cy - 7, val, 2, num_col);
 }
 
@@ -1502,8 +1506,14 @@ static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
     shuffle_deck_30(plr_deck, seed);
     shuffle_deck_30(ai_deck_pool, seed);
 }
+static uint32_t g_shuffle_seed = 0x9E3779B9u;
 static int draw_one_from_deck(struct Card deck[DECK_SIZE], int *deck_pos, struct Card hand[MAX_HAND], int *hand_count, int *gy_count) {
-    if (*deck_pos >= DECK_SIZE) return 0;
+    if (*deck_pos >= DECK_SIZE) {
+        /* Reshuffle all graveyard cards back into deck so match continues */
+        shuffle_deck_30(deck, &g_shuffle_seed);
+        *deck_pos = 0;
+        *gy_count = 0;
+    }
     if (*hand_count >= MAX_HAND) { (*deck_pos)++; (*gy_count)++; return 0; }
     copy_card(&hand[*hand_count], &deck[*deck_pos]);
     hand[*hand_count].origin_hand = -1; hand[*hand_count].exhausted = 0; hand[*hand_count].gear_slot = -1;
@@ -1538,8 +1548,13 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             fill_rect(art_x + 1, art_y + 1, art_w - 2, 2, (selected || armed) ? glow_inner : frame_col);
             /* CR/SP/TR/GR text badges removed for cleaner card art */
             if (is_creature_zone) {
-                draw_two_digits_3x5(x + 2, y + h - 6, card->atk, card->exhausted ? tapped_rim : RGB15(31,24,6));
-                draw_two_digits_3x5(x + w - 9, y + h - 6, card->hp, card->exhausted ? tapped_rim : RGB15(8,31,18));
+                if (w >= CARD_W && h >= CARD_H) {
+                    draw_two_digits(x + 1, y + h - 9, card->atk, 1, card->exhausted ? tapped_rim : RGB15(31,24,6));
+                    draw_two_digits(x + w - 13, y + h - 9, card->hp, 1, card->exhausted ? tapped_rim : RGB15(8,31,18));
+                } else {
+                    draw_two_digits_3x5(x + 2, y + h - 6, card->atk, card->exhausted ? tapped_rim : RGB15(31,24,6));
+                    draw_two_digits_3x5(x + w - 9, y + h - 6, card->hp, card->exhausted ? tapped_rim : RGB15(8,31,18));
+                }
             } else if (card->kind == CARD_TRAP) draw_two_digits(x + w / 2 - 6, y + h - 8, card->def, 1, RGB15(24,12,31));
             else if (card->kind == CARD_GEAR) draw_two_digits(x + w / 2 - 6, y + h - 8, card->atk, 1, RGB15(31,24,6));
             else if (card->spell_effect == SPELL_HEAL) draw_two_digits(x + w / 2 - 6, y + h - 8, card->hp, 1, RGB15(4,31,8));
@@ -1605,6 +1620,7 @@ static void animate_hud_hearts_tick(uint16_t bg_color) {
     hp_anim_tick++;
     if ((hp_anim_tick & 3u) != 0u) return;
     uint32_t ph = hp_anim_tick >> 2;
+    prism_icon_phase = ph;
     fill_rect(191, 1, 12, 12, bg_color);
     draw_prismatic_heart_big(192, 2, ph);
     fill_rect(191, 147, 12, 12, bg_color);
@@ -1621,9 +1637,7 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     fill_rect(188, 1, 45, 13, bg_color);
     draw_prismatic_heart_big(192, 2, heart_phase);
     draw_two_digits(206, 4, a_hp, 1, RGB15(31,20,22));
-    fill_rect(2, 147, 76, 13, bg_color);
-    draw_text_5x7(4, 150, "GY", 1, RGB15(22,14,30));
-    draw_two_digits(20, 150, plr_gy, 1, RGB15(26,20,31));
+    (void)plr_gy;
     (void)ai_gy;
     fill_rect(188, 147, 45, 13, bg_color);
     draw_prismatic_heart_big(192, 148, heart_phase + 3u);
@@ -1633,7 +1647,7 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static const struct Card *last_card = (const struct Card *)-1;
     static uint8_t last_active = 255;
     static uint8_t last_id = 255;
-    const int bx = 82, by = 148, bw = 104, bh = 11;
+    const int bx = 18, by = 148, bw = 166, bh = 11;
     uint8_t act = (card && card->active) ? 1 : 0;
     uint8_t cid = act ? card->card_id : 0;
     if (card == last_card && act == last_active && cid == last_id) return;
@@ -1910,16 +1924,16 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
         if ((step < 0 && show < new_hp) || (step > 0 && show > new_hp)) show = new_hp;
         vsync();
         fill_rect(hx - 2, hy - 1, 25, 11, bg_color);
-        draw_stat_icon(hx - 9, hy, 2, 1);
-        draw_two_digits(hx, hy, show, 1, RGB15(31, 28, 12));
+        draw_prismatic_heart_big(192, is_ai_hp_target ? 2 : 148, prism_icon_phase + (uint32_t)r);
+        draw_two_digits(206, hy, show, 1, RGB15(31, 28, 12));
         for (int d = 0; d < delay; d++) wait_vblank_only();
         if (show == new_hp) break;
     }
     /* final settle */
     vsync();
     fill_rect(hx - 2, hy - 1, 25, 11, bg_color);
-    draw_stat_icon(hx - 9, hy, 2, 1);
-    draw_two_digits(hx, hy, new_hp, 1, RGB15(31, 20, 22));
+    draw_prismatic_heart_big(192, is_ai_hp_target ? 2 : 148, prism_icon_phase + (is_ai_hp_target ? 0u : 3u));
+    draw_two_digits(206, hy, new_hp, 1, is_ai_hp_target ? RGB15(31, 20, 22) : RGB15(18, 31, 22));
     bgs_on = saved_bgs;
 }
 
@@ -1976,21 +1990,18 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             wait_frames(10);
         } else (*ai_gy)++;
     } else if (c.kind == CARD_GEAR) {
-        int ally = pick_aligned_creature(opp_cre, SCREEN_W / 2, -1), tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
-        if (ally >= 0 && tslot >= 0) {
-            c.active = 1; c.exhausted = 0; c.gear_slot = (int8_t)ally;
-            int ax = C_START_X + ally * (C_W + C_GAP), tx = T_START_X + tslot * (T_W + T_GAP);
-            animate_card_float(opp_start_x, opp_start_y, ax, OPP_CREATURE_Y, C_W, C_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 28);
-            opp_cre[ally].gear_slot = (int8_t)tslot; opp_cre[ally].atk = clamp_stat_35(opp_cre[ally].atk + c.atk); opp_cre[ally].def = clamp_stat_35(opp_cre[ally].def + c.def); opp_cre[ally].hp = clamp_stat_35(opp_cre[ally].hp + c.hp);
+        int ally = pick_aligned_creature(opp_cre, SCREEN_W / 2, -1);
+        if (ally >= 0) {
+            c.active = 1; c.exhausted = 0; c.gear_slot = -1;
+            int ax = C_START_X + ally * (C_W + C_GAP);
+            animate_card_float(opp_start_x, opp_start_y, ax, OPP_CREATURE_Y, C_W, C_H, &c, 0, bg_color, RGB15(31,22,4), glow_outer, glow_inner, 28);
+            opp_cre[ally].gear_slot = -1;
+            opp_cre[ally].atk = clamp_stat_35(opp_cre[ally].atk + c.atk);
+            opp_cre[ally].hp  = clamp_stat_35(opp_cre[ally].hp + c.hp);
+            (*ai_gy)++;
             vsync();
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
             draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
-            wait_frames(12);
-            animate_card_float(ax, OPP_CREATURE_Y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 24);
-            copy_card(&opp_trap[tslot], &c);
-            vsync();
-            draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
-            draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
             bgs_draw_current();
             wait_frames(8);
         } else (*ai_gy)++;
@@ -2182,19 +2193,16 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         draw_rect_outline(art_x + 8, art_y + 18, art_w - 16, art_h - 46, glow_outer);
         const char *badge = card_type_badge(card);
         draw_text_5x7(art_x + (art_w - 12 * 2) / 2, art_y + 18 + (art_h - 46 - 14) / 2, badge, 2, (card && card->active) ? card_neon_color(card->kind, glow_outer) : RGB15(12,14,18));
-        /* Bottom stats bar: sword ATK / shield DEF / heart HP */
+        /* Bottom stats bar: sword ATK / heart HP only (DEF & shield removed) */
         fill_rect(art_x + 4, art_y + art_h - 24, art_w - 8, 20, RGB15(1,2,4));
         draw_rect_outline(art_x + 4, art_y + art_h - 24, art_w - 8, 20, gold_txt);
         int atk = (card && card->active) ? card->atk : 0;
-        int def = (card && card->active) ? card->def : 0;
         int hp  = (card && card->active) ? card->hp  : 0;
         int by = art_y + art_h - 21;
-        draw_stat_icon(art_x + 8, by + 4, 0, 1);
-        draw_two_digits(art_x + 17, by, atk, 2, soft_txt);
-        draw_stat_icon(art_x + 41, by + 4, 1, 1);
-        draw_two_digits(art_x + 50, by, def, 2, soft_txt);
-        draw_stat_icon(art_x + 74, by + 4, 2, 1);
-        draw_two_digits(art_x + 83, by, hp, 2, soft_txt);
+        draw_stat_icon(art_x + 14, by + 4, 0, 1);
+        draw_two_digits(art_x + 24, by, atk, 2, soft_txt);
+        draw_stat_icon(art_x + 62, by + 4, 2, 1);
+        draw_two_digits(art_x + 72, by, hp, 2, soft_txt);
         if (card && (card->flags & FLAG_RUSH)) draw_text_5x7(art_x + 12, art_y + art_h - 38, "RUSH", 1, glow_outer);
         else if (card && (card->flags & FLAG_REGEN)) draw_text_5x7(art_x + 12, art_y + art_h - 38, "REGEN", 1, glow_outer);
         else if (card && (card->flags & FLAG_TAUNT)) draw_text_5x7(art_x + 12, art_y + art_h - 38, "TAUNT", 1, glow_outer);
@@ -2215,17 +2223,17 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         fill_rect(px + 8, py + 8, pw - 16, 14, (focus_row >= FOCUS_OPP_CREATURE) ? RGB15(26,6,18) : RGB15(4,16,22));
         int nlen = str_len_simple(nm);
         draw_text_5x7(px + (pw - nlen * 6) / 2, py + 11, nm, 1, 0x7FFF);
-        int vals[3] = { (card && card->active) ? card->atk : 0, (card && card->active) ? card->def : 0, (card && card->active) ? card->hp : 0 };
-        static const int kinds[3] = { 0, 1, 2 };
-        uint16_t cols[3] = { RGB15(22,26,31), RGB15(6,14,31), RGB15(31,6,10) };
-        for (int s = 0; s < 3; s++) {
-            int sy = py + 34 + s * 34;
-            fill_rect(px + 12, sy, pw - 24, 26, panel_bg);
-            draw_rect_outline(px + 12, sy, pw - 24, 26, RGB15(2,14,16));
-            draw_stat_icon(px + 20, sy + 6, kinds[s], 2);
-            draw_two_digits(px + 42, sy + 6, vals[s], 2, 0x7FFF);
+        int vals[2] = { (card && card->active) ? card->atk : 0, (card && card->active) ? card->hp : 0 };
+        static const int kinds[2] = { 0, 2 };
+        uint16_t cols[2] = { RGB15(22,26,31), RGB15(31,6,10) };
+        for (int s = 0; s < 2; s++) {
+            int sy = py + 44 + s * 44;
+            fill_rect(px + 12, sy, pw - 24, 28, panel_bg);
+            draw_rect_outline(px + 12, sy, pw - 24, 28, RGB15(2,14,16));
+            draw_stat_icon(px + 20, sy + 7, kinds[s], 2);
+            draw_two_digits(px + 42, sy + 7, vals[s], 2, 0x7FFF);
             int bw = vals[s] * 12; if (bw < 0) bw = 0; if (bw > max_bw) bw = max_bw;
-            if (bw > 0) fill_rect(px + 76, sy + 9, bw, 8, cols[s]);
+            if (bw > 0) fill_rect(px + 76, sy + 10, bw, 8, cols[s]);
         }
     }
     (void)focus_row; (void)slot_index;
@@ -2780,24 +2788,39 @@ static void draw_slot_sprite_2x(int x, int y, int sym) {
 
 static void draw_slots_screen(void) {
     static const int bets[4] = { 1, 3, 5, 10 };
+    static int last_slot_phase = -1;
+    static int last_reels[3] = { -1, -1, -1 };
     uint16_t bg_col = RGB15(0, 0, 1), gold = RGB15(31, 26, 6);
-    if (slot_phase != 1) {
+    int full = (slot_phase != 1) || (last_slot_phase != 1);
+    if (full) {
         title_star_prev_valid = 0;
         bgs_set(bg_col);
         clear_vram_fast(bg_col);
         draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, RGB15(4, 30, 31));
         draw_text_5x7(16, 12, "SLOTS", 2, gold);
         draw_prismatic_mana_wallet(SCREEN_W - 60, 10);
+        fill_rect(34, 42, 172, 54, RGB15(2, 2, 5));
+        draw_rect_outline(34, 42, 172, 54, gold);
+        for (int i = 0; i < 3; i++) {
+            int rx = 44 + i * 54, ry = 50;
+            draw_rect_outline(rx - 2, ry - 2, 36, 36, RGB15(4, 30, 31));
+            draw_slot_sprite_2x(rx, ry, slot_reels[i]);
+            last_reels[i] = slot_reels[i];
+        }
+        fill_rect(20, 104, SCREEN_W - 40, 44, bg_col);
+    } else {
+        for (int i = 0; i < 3; i++) {
+            if (slot_reels[i] != last_reels[i]) {
+                int rx = 44 + i * 54, ry = 50;
+                draw_slot_sprite_2x(rx, ry, slot_reels[i]);
+                last_reels[i] = slot_reels[i];
+            }
+        }
+        last_slot_phase = slot_phase;
+        bgs_draw_current();
+        return;
     }
-    /* Slot machine cabinet */
-    fill_rect(34, 42, 172, 54, RGB15(2, 2, 5));
-    draw_rect_outline(34, 42, 172, 54, gold);
-    for (int i = 0; i < 3; i++) {
-        int rx = 44 + i * 54, ry = 50;
-        draw_rect_outline(rx - 2, ry - 2, 36, 36, RGB15(4, 30, 31));
-        draw_slot_sprite_2x(rx, ry, slot_reels[i]);
-    }
-    fill_rect(20, 104, SCREEN_W - 40, 44, bg_col);
+    last_slot_phase = slot_phase;
     if (slot_phase == 0) {
         draw_text_5x7((SCREEN_W - 5 * 6) / 2, 106, "WAGER", 1, RGB15(24, 26, 30));
         for (int i = 0; i < 4; i++) {
@@ -3756,12 +3779,18 @@ reset_duel:
                             copy_card(&plr_cre[slot], &played); creatures_summoned_this_turn++; plr_cre_sel = mem_plr_cre_sel = slot; next_row = FOCUS_PLR_CREATURE; touched_plr = slot; placed = 1;
                         }
                     } else if (played.kind == CARD_GEAR) {
-                        int ally = pick_aligned_creature(plr_cre, src_x, mem_plr_cre_sel), slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
-                        if (ally >= 0 && slot >= 0) {
-                            played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = (int8_t)ally;
-                            anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
-                            gear_tap_ally = ally;
-                            copy_card(&plr_trap[slot], &played); plr_cre[ally].gear_slot = -1; plr_cre[ally].atk = clamp_stat_35(plr_cre[ally].atk + played.atk); plr_cre[ally].def = clamp_stat_35(plr_cre[ally].def + played.def); plr_cre[ally].hp = clamp_stat_35(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; touched_plr = ally; placed = 1;
+                        int ally = pick_aligned_creature(plr_cre, src_x, mem_plr_cre_sel);
+                        if (ally >= 0) {
+                            anim_tx = C_START_X + ally * (C_W + C_GAP); anim_ty = PLR_CREATURE_Y; anim_w = C_W; anim_h = C_H; anim_is_cre = 0; anim_neon = RGB15(31,22,4);
+                            plr_cre[ally].atk = clamp_stat_35(plr_cre[ally].atk + played.atk);
+                            plr_cre[ally].hp  = clamp_stat_35(plr_cre[ally].hp + played.hp);
+                            plr_cre[ally].gear_slot = -1;
+                            plr_gy++;
+                            plr_cre_sel = mem_plr_cre_sel = ally;
+                            next_row = FOCUS_PLR_CREATURE;
+                            touched_plr = ally;
+                            placed = 1;
+                            need_hud_refresh = 1;
                         }
                     } else if (played.kind == CARD_SPELL && can_play_spell(&played, plr_cre, opp_cre)) {
                         anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,16,31);
