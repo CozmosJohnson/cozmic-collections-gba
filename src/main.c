@@ -3371,8 +3371,12 @@ reset_duel:
                     bj_shuffle(&rng_seed);
                     duel_phase = PHASE_CASINO_BJ;
                     vsync(); draw_blackjack_screen();
+                } else if (cas_sel == 2) {
+                    slot_phase = 0; slot_bet_idx = 0; slot_won_amt = 0; slot_spin_timer = 0;
+                    slot_reels[0] = 0; slot_reels[1] = 1; slot_reels[2] = 2;
+                    duel_phase = PHASE_CASINO_SLOTS;
+                    vsync(); draw_slots_screen();
                 } else {
-                    /* placeholder mini-games */
                     vsync(); draw_casino_menu(cas_sel);
                 }
             } else vsync();
@@ -3481,6 +3485,63 @@ reset_duel:
                 if (pressed & KEY_A) { bj_phase = 0; vsync(); draw_blackjack_screen(); }
                 else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; vsync(); draw_casino_menu(cas_sel); }
                 else vsync();
+            }
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_CASINO_SLOTS) {
+            static const int bets[4] = { 1, 3, 5, 10 };
+            if (slot_phase == 0) {
+                if (pressed & KEY_LEFT) {
+                    slot_bet_idx = (slot_bet_idx - 1 < 0) ? 3 : slot_bet_idx - 1;
+                    vsync(); draw_slots_screen();
+                } else if (pressed & KEY_RIGHT) {
+                    slot_bet_idx = (slot_bet_idx + 1 > 3) ? 0 : slot_bet_idx + 1;
+                    vsync(); draw_slots_screen();
+                } else if (pressed & KEY_B) {
+                    duel_phase = PHASE_CASINO;
+                    vsync(); draw_casino_menu(cas_sel);
+                } else if (pressed & (KEY_A | KEY_START)) {
+                    int wager = bets[slot_bet_idx];
+                    if (prismatic_mana >= (uint32_t)wager) {
+                        prismatic_mana -= (uint32_t)wager;
+                        slot_phase = 1;
+                        slot_spin_timer = 45;
+                        slot_won_amt = 0;
+                    }
+                    vsync(); draw_slots_screen();
+                } else vsync();
+            } else if (slot_phase == 1) {
+                slot_spin_timer--;
+                if ((slot_spin_timer & 3) == 0) {
+                    if (slot_spin_timer > 24) slot_reels[0] = (int)umod_u32(lcg_next(&rng_seed) >> 16, SLOT_SYM_COUNT);
+                    if (slot_spin_timer > 12) slot_reels[1] = (int)umod_u32(lcg_next(&rng_seed) >> 16, SLOT_SYM_COUNT);
+                    if (slot_spin_timer > 0)  slot_reels[2] = (int)umod_u32(lcg_next(&rng_seed) >> 16, SLOT_SYM_COUNT);
+                }
+                if (slot_spin_timer <= 0) {
+                    int wager = bets[slot_bet_idx];
+                    if (slot_reels[0] == slot_reels[1] && slot_reels[1] == slot_reels[2]) {
+                        slot_won_amt = wager * 10;
+                    } else if (slot_reels[0] == slot_reels[1] || slot_reels[1] == slot_reels[2] || slot_reels[0] == slot_reels[2]) {
+                        slot_won_amt = wager * 2;
+                    } else {
+                        slot_won_amt = 0;
+                    }
+                    if (slot_won_amt > 0) {
+                        if (prismatic_mana + (uint32_t)slot_won_amt > MANA_MAX_DISPLAY) prismatic_mana = MANA_MAX_DISPLAY;
+                        else prismatic_mana += (uint32_t)slot_won_amt;
+                    }
+                    slot_phase = 2;
+                }
+                vsync(); draw_slots_screen();
+            } else {
+                if (pressed & (KEY_A | KEY_START)) {
+                    slot_phase = 0;
+                    slot_won_amt = 0;
+                    vsync(); draw_slots_screen();
+                } else if (pressed & KEY_B) {
+                    duel_phase = PHASE_CASINO;
+                    vsync(); draw_casino_menu(cas_sel);
+                } else vsync();
             }
             prev_keys = keys; continue;
         }
