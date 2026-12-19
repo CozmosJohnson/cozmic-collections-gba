@@ -300,6 +300,7 @@ static void wait_vblank_only(void) {
     sfx_tick();
 }
 static void vsync(void) { wait_vblank_only(); bgs_tick(); }
+static void wait_frames(int n) __attribute__((unused));
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 static void clear_vram_fast(uint16_t color) {
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
@@ -336,7 +337,9 @@ static uint16_t scale_rgb15_pct(uint16_t c, uint32_t pct) {
     uint32_t r = ((c & 31u) * pct + 50u) / 100u;
     uint32_t g = (((c >> 5) & 31u) * pct + 50u) / 100u;
     uint32_t b = (((c >> 10) & 31u) * pct + 50u) / 100u;
-    if (r > 31u) r = 31u; if (g > 31u) g = 31u; if (b > 31u) b = 31u;
+    if (r > 31u) r = 31u;
+    if (g > 31u) g = 31u;
+    if (b > 31u) b = 31u;
     return RGB15(r, g, b);
 }
 
@@ -541,9 +544,11 @@ static uint16_t bgs_bg[BGS_MAX_BG];
 static int bgs_bg_count = 0;
 static uint8_t bgs_cnt[TITLE_STAR_COUNT];
 static uint8_t bgs_skip[TITLE_STAR_COUNT];
-static uint16_t bgs_idx[TITLE_STAR_COUNT][BGS_MAX_PX];
-static uint16_t bgs_col[TITLE_STAR_COUNT][BGS_MAX_PX];
-static uint16_t bgs_under[TITLE_STAR_COUNT][BGS_MAX_PX];
+/* Place large buffers in GBA EWRAM (256 KB at 0x02000000) to avoid overflowing 32 KB IWRAM .bss */
+#define EWRAM_PTR(type, addr) ((type *)(addr))
+static uint16_t (*const bgs_idx)[6]   = EWRAM_PTR(uint16_t (*)[6], 0x02012C00u);
+static uint16_t (*const bgs_col)[6]   = EWRAM_PTR(uint16_t (*)[6], 0x02014DC0u);
+static uint16_t (*const bgs_under)[6] = EWRAM_PTR(uint16_t (*)[6], 0x02016F80u);
 static uint32_t bgs_recip[BGS_Z_MAX + 1];
 static uint16_t bgs_lut[7][3];
 static uint8_t bgs_mod7[TITLE_STAR_COUNT + 8];
@@ -813,9 +818,15 @@ static void draw_title_frame(uint32_t *seed) {
 
 static int mana_digit_count(uint32_t v) {
     if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
-    if (v < 10u) return 1; if (v < 100u) return 2; if (v < 1000u) return 3;
-    if (v < 10000u) return 4; if (v < 100000u) return 5; if (v < 1000000u) return 6;
-    if (v < 10000000u) return 7; if (v < 100000000u) return 8; return 9;
+    if (v < 10u) return 1;
+    if (v < 100u) return 2;
+    if (v < 1000u) return 3;
+    if (v < 10000u) return 4;
+    if (v < 100000u) return 5;
+    if (v < 1000000u) return 6;
+    if (v < 10000000u) return 7;
+    if (v < 100000000u) return 8;
+    return 9;
 }
 static int prismatic_mana_wallet_width(void) {
     uint32_t v = (prismatic_mana > MANA_MAX_DISPLAY) ? MANA_MAX_DISPLAY : prismatic_mana;
@@ -1187,13 +1198,17 @@ static int step_hand_horizontal_wrap(int hand_count, int cur_idx, int dir) {
     return (dir > 0) ? ((cur_idx + 1 >= hand_count) ? 0 : cur_idx + 1) : ((cur_idx - 1 < 0) ? hand_count - 1 : cur_idx - 1);
 }
 static uint16_t card_neon_color(uint8_t kind, uint16_t fallback) {
-    if (kind == CARD_TRAP) return RGB15(20,8,31); if (kind == CARD_GEAR) return RGB15(31,22,4);
-    if (kind == CARD_SPELL) return RGB15(4,16,31); if (kind == CARD_CREATURE) return RGB15(18,11,5);
+    if (kind == CARD_TRAP) return RGB15(20,8,31);
+    if (kind == CARD_GEAR) return RGB15(31,22,4);
+    if (kind == CARD_SPELL) return RGB15(4,16,31);
+    if (kind == CARD_CREATURE) return RGB15(18,11,5);
     return fallback;
 }
 static const char *card_type_badge(const struct Card *card) {
     if (!card || !card->active) return "--";
-    if (card->kind == CARD_CREATURE) return "CR"; if (card->kind == CARD_TRAP) return "TR"; if (card->kind == CARD_GEAR) return "GR";
+    if (card->kind == CARD_CREATURE) return "CR";
+    if (card->kind == CARD_TRAP) return "TR";
+    if (card->kind == CARD_GEAR) return "GR";
     if (card->kind == CARD_SPELL) return (card->spell_effect == SPELL_BLACKHOLE) ? "BH" : "SP";
     return "--";
 }
@@ -1371,7 +1386,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
     reset_hovered_card_name_hud(); bgs_draw_current();
 }
 
-static uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
+static uint16_t *const float_bg_snapshot = EWRAM_PTR(uint16_t, 0x02000000u);
 static void restore_rect_from_snapshot(int x, int y, int w, int h) {
     for (int ry = 0; ry < h; ry++) {
         int py = y + ry; if (py < 0 || py >= SCREEN_H) continue;
@@ -1497,7 +1512,7 @@ static void draw_prismatic_card_back(int art_x, int art_y, int art_w, int art_h)
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer) {
     const char *nm = card_name(card);
     if (mode == VIEW_FULL_ART && art_side == ART_FRONT) {
-        int art_w = 88, art_h = 104, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
+        int art_w = 88, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
         fill_rect(art_x + 3, art_y + 3, art_w - 6, 12, RGB15(1,2,4));
         draw_text_5x7(art_x + (art_w - str_len_simple(nm) * 6) / 2, art_y + 5, nm, 1, RGB15(31,26,6));
         draw_text_5x7(art_x + (art_w - 12 * 2) / 2, art_y + 40, card_type_badge(card), 2, glow_outer);
@@ -1511,7 +1526,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
 static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     (void)bg_color; (void)bar_color; (void)glow_inner;
     if (mode == VIEW_FULL_ART) {
-        int art_w = 88, art_h = 104, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
+        int art_w = 88, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
         if (art_side == ART_FRONT) { fill_rect(art_x, art_y, art_w, art_h, RGB15(6,4,2)); draw_rect_outline(art_x, art_y, art_w, art_h, RGB15(31,26,6)); update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer); }
         else draw_prismatic_card_back(art_x, art_y, art_w, art_h);
     } else {
@@ -1654,6 +1669,7 @@ static void calc_press_btn(int idx) {
     if (!calc_new_entry && calc_op != 0) calc_apply_op(); else if (calc_op == 0) calc_acc = calc_entry;
     calc_op = lbl[0]; calc_new_entry = 1; calc_dirty = 1;
 }
+static void draw_filled_circle(int cx, int cy, int r, uint16_t col) __attribute__((unused));
 static void draw_filled_circle(int cx, int cy, int r, uint16_t col) {
     int r2 = r * r;
     for (int dy = -r; dy <= r; dy++) { int py = cy + dy; if (py < 0 || py >= SCREEN_H) continue; for (int dx = -r; dx <= r; dx++) { int px = cx + dx; if (px >= 0 && px < SCREEN_W && dx * dx + dy * dy <= r2) VRAM[py * SCREEN_W + px] = col; } }
@@ -1679,8 +1695,15 @@ static void draw_calc_overlay(void) {
 static int widget_mode = 0, piano_active_key = -1, piano_key_frames = 0, select_hold_closed = 0;
 static uint32_t select_hold_frames = 0;
 static int piano_key_from_mask(uint16_t m) {
-    if (m & KEY_LEFT) return 0; if (m & KEY_DOWN) return 1; if (m & KEY_UP) return 2; if (m & KEY_RIGHT) return 3;
-    if (m & KEY_L) return 4; if (m & KEY_B) return 5; if (m & KEY_A) return 6; if (m & KEY_R) return 7; if (m & KEY_START) return 8;
+    if (m & KEY_LEFT) return 0;
+    if (m & KEY_DOWN) return 1;
+    if (m & KEY_UP) return 2;
+    if (m & KEY_RIGHT) return 3;
+    if (m & KEY_L) return 4;
+    if (m & KEY_B) return 5;
+    if (m & KEY_A) return 6;
+    if (m & KEY_R) return 7;
+    if (m & KEY_START) return 8;
     return -1;
 }
 static void draw_piano_gba_overlay(void) {
@@ -1714,11 +1737,11 @@ int main(void) {
     memset(title_fg_mask, 0, sizeof(title_fg_mask));
     memset(bgs_cnt, 0, sizeof(bgs_cnt));
     memset(bgs_skip, 0, sizeof(bgs_skip));
-    memset(bgs_idx, 0, sizeof(bgs_idx));
-    memset(bgs_col, 0, sizeof(bgs_col));
-    memset(bgs_under, 0, sizeof(bgs_under));
+    memset(bgs_idx, 0, TITLE_STAR_COUNT * BGS_MAX_PX * sizeof(uint16_t));
+    memset(bgs_col, 0, TITLE_STAR_COUNT * BGS_MAX_PX * sizeof(uint16_t));
+    memset(bgs_under, 0, TITLE_STAR_COUNT * BGS_MAX_PX * sizeof(uint16_t));
     memset(bgs_recip, 0, sizeof(bgs_recip));
-    memset(float_bg_snapshot, 0, sizeof(float_bg_snapshot));
+    memset(float_bg_snapshot, 0, SCREEN_W * SCREEN_H * sizeof(uint16_t));
 
     /* Paint a non-white boot color into VRAM before unblanking LCD */
     clear_vram_fast(RGB15(0, 0, 1));
