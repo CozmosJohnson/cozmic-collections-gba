@@ -193,6 +193,27 @@ static int32_t idiv_s32(int32_t num, int32_t den) {
     return neg ? -(int32_t)q : (int32_t)q;
 }
 
+/* Freestanding helpers (no libc / no libgcc soft-float div). */
+void *memcpy(void *dst, const void *src, unsigned int n) {
+    unsigned char *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    while (n--) *d++ = *s++;
+    return dst;
+}
+
+/* AAPCS: struct {quot,rem} returns in r0/r1 — matches __aeabi_uidivmod. */
+typedef struct { unsigned int q; unsigned int r; } aeabi_uldivmod_t;
+aeabi_uldivmod_t __aeabi_uidivmod(unsigned int num, unsigned int den) {
+    aeabi_uldivmod_t out;
+    out.q = udiv_u32(num, den);
+    out.r = num - out.q * den;
+    return out;
+}
+
+unsigned int __aeabi_uidiv(unsigned int num, unsigned int den) {
+    return udiv_u32(num, den);
+}
+
 static void bgm_silence_all(void) {
     REG_SOUND1CNT_L = 0x0000u;
     REG_SOUND1CNT_H = 0x0000u;
@@ -318,24 +339,6 @@ static void draw_two_digits(int x, int y, int val, int scale, uint16_t color) {
     char buf[3] = { (char)('0' + tens), (char)('0' + v), '\0' };
     draw_text_5x7(x, y, buf, scale, color);
 }
-static void draw_star_pct_value(int x, int y, int val, uint16_t color) {
-    int v = (val < 0) ? 0 : ((val > 1000) ? 1000 : val);
-    char buf[6];
-    int pos = 0;
-    if (v >= 1000) {
-        buf[pos++] = '1'; buf[pos++] = '0'; buf[pos++] = '0'; buf[pos++] = '0';
-    } else {
-        int h = (int)udiv_u32((uint32_t)v, 100u);
-        int rem = v - h * 100;
-        int t = (int)udiv_u32((uint32_t)rem, 10u);
-        int o = rem - t * 10;
-        if (h > 0) buf[pos++] = (char)('0' + h);
-        if (h > 0 || t > 0) buf[pos++] = (char)('0' + t);
-        buf[pos++] = (char)('0' + o);
-    }
-    buf[pos] = '\0';
-    draw_text_5x7(x, y, buf, 1, color);
-}
 
 static uint32_t lcg_next(uint32_t *state) { *state = (*state * 1664525u) + 1013904223u; return *state; }
 static int roll_d20_1_to_20(uint32_t seed) {
@@ -441,17 +444,12 @@ static int bgs_tables_ready = 0;
 static int star_period_frames = 2;
 static uint16_t star_last_step_tick = 0;
 static int star_clock_have_step = 0;
-static uint16_t star_clock_last_title_tick = 0;
-static int star_clock_have_title = 0;
-static int star_clock_title_intervals = 0;
 static void star_clock_init(void) {
     REG_TM0CNT_H = 0;
     REG_TM0CNT_L = 0;
     REG_TM0CNT_H = 0x0083u;
     star_last_step_tick = 0;
     star_clock_have_step = 0;
-    star_clock_have_title = 0;
-    star_clock_title_intervals = 0;
 }
 static uint16_t star_clock_now(void) { return REG_TM0CNT_L; }
 static int star_clock_due(void) {
@@ -1621,7 +1619,6 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
     restore_rect_from_snapshot(hx - 20, hy - 8, 48, 24);
 
     /* Dramatic counter roll from old_hp down to new_hp */
-    int cur = old_hp;
     int step = (old_hp > new_hp) ? -1 : 1;
     if (old_hp == new_hp) step = 0;
     int rolls = (old_hp > new_hp) ? (old_hp - new_hp) : (new_hp - old_hp);
