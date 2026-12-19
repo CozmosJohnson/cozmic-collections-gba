@@ -33,6 +33,18 @@ const uint8_t gba_header[0xC0] = {
     0x0C, 0
 };
 
+/* Freestanding GBA entry stub at 0x080000C0 (matches 0xEA00002E in gba_header) */
+__attribute__((section(".crt0"), naked, used))
+void _start(void) {
+    __asm__ volatile (
+        "ldr sp, =0x03007F00\n"
+        "mov r0, #0\n"
+        "mov r1, #0\n"
+        "bl main\n"
+        "1: b 1b\n"
+    );
+}
+
 #define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
 #define REG_VCOUNT   (*(volatile uint16_t *)0x04000006)
 #define REG_BLDCNT   (*(volatile uint16_t *)0x04000050)
@@ -141,7 +153,7 @@ const uint8_t gba_header[0xC0] = {
     ((uint16_t)(((r) & 31) | (((g) & 31) << 5) | (((b) & 31) << 10)))
 
 /* Place large zero-initialized buffers in EWRAM (256 KB) instead of IWRAM (32 KB) */
-#define EWRAM_BSS __attribute__((section(".ewram")))
+#define EWRAM_BSS __attribute__((section(".ewram"), noload))
 
 enum FocusRow {
     FOCUS_HAND = 0, FOCUS_PLR_TRAP = 1, FOCUS_PLR_CREATURE = 2, FOCUS_OPP_CREATURE = 3, FOCUS_OPP_TRAP = 4
@@ -891,7 +903,7 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
     }
 }
 static void draw_title_frame(uint32_t *seed) {
-    if (!star_clock_due()) return;
+    if (title_star_prev_valid && !star_clock_due()) return;
     star_clock_mark_step();
     step_and_draw_starfield_3d_title(seed);
 }
@@ -2843,7 +2855,7 @@ int main(void) {
     sram_load();
     bgm_enabled = 1;
     sfx_init_hw();
-    REG_DISPCNT = MODE_3 | BG2_ENABLE;
+    REG_DISPCNT = (uint16_t)((MODE_3 | BG2_ENABLE) & ~0x0080u);
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
     uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
     uint16_t card_fill = RGB15(1,2,4), card_border = RGB15(4,30,31), glow_outer = RGB15(31,26,4), glow_inner = RGB15(31,31,24);
