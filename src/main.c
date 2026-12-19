@@ -1742,16 +1742,13 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
                                    uint16_t bg_color, uint16_t creature_col, uint16_t cre_occ_fill,
                                    uint16_t trap_col, uint16_t trap_occ_fill, uint16_t mid_col,
                                    uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
-    bgs_set3(bg_color, RGB15(1,2,4), RGB15(2,3,6));
-    bgs_active_count = 120;
-    bgs_clip_board = 1;
+    /* Duels use a clean, flat background: no board-back panels or starfield. */
+    bgs_off();
     clear_vram_fast(bg_color);
     draw_board_inplace_after_ai(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                  plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, phase,
                                  bg_color, creature_col, cre_occ_fill, trap_col, trap_occ_fill, mid_col, card_fill, card_border, glow_outer, glow_inner);
-    fill_rect(BOARD_X0, 0, 1, SCREEN_H, RGB15(3,20,22));
-    fill_rect(BOARD_X1 - 1, 0, 1, SCREEN_H, RGB15(3,20,22));
-    bgs_draw_current();
+    /* Keep the duel background unobstructed and starfield-free. */
 }
 
 /* Full-screen snapshot buffer for zero-afterimage card float animations */
@@ -2267,7 +2264,11 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
         }
     } else {
         int px = 8, py = 6, pw = SCREEN_W - 16, ph = 148;
-        fill_rect(6, 4, SCREEN_W - 12, 152, bg_color); fill_rect(px, py, pw, ph, panel_bg); draw_rect_outline(px, py, pw, ph, (detail_side == DETAIL_DESC) ? glow_outer : accent_b);
+        fill_rect(6, 4, SCREEN_W - 12, 152, bg_color);
+        fill_rect(px, py, pw, ph, panel_bg);
+        /* Match the L-button details panel to the gold double frame on the R-button card. */
+        draw_rect_outline(px, py, pw, ph, gold_txt);
+        draw_rect_outline(px + 1, py + 1, pw - 2, ph - 2, RGB15(20, 15, 4));
         if (detail_side == DETAIL_STATS) {
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
         } else {
