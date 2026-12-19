@@ -293,8 +293,9 @@ static const uint8_t *glyph_5x7(char ch) {
         g_a[7]={14,17,17,31,17,17,17},g_b[7]={30,17,17,30,17,17,30},g_c[7]={14,17,16,16,16,17,14},
         g_d[7]={30,17,17,17,17,17,30},g_e[7]={31,16,16,30,16,16,31},g_f[7]={31,16,16,28,16,16,16},
         g_g[7]={14,17,16,23,17,17,15},g_h[7]={17,17,17,31,17,17,17},g_i[7]={14,4,4,4,4,4,14},
-        g_k[7]={17,18,20,24,20,18,17},g_l[7]={16,16,16,16,16,16,31},g_m[7]={17,27,21,21,17,17,17},
-        g_n[7]={17,25,21,19,17,17,17},g_o[7]={14,17,17,17,17,17,14},g_p[7]={30,17,17,30,16,16,16},
+        g_j[7]={7,2,2,2,18,18,12},g_k[7]={17,18,20,24,20,18,17},g_l[7]={16,16,16,16,16,16,31},
+        g_m[7]={17,27,21,21,17,17,17},g_n[7]={17,25,21,19,17,17,17},g_o[7]={14,17,17,17,17,17,14},
+        g_p[7]={30,17,17,30,16,16,16},g_q[7]={14,17,17,17,21,18,13},
         g_r[7]={30,17,17,30,20,18,17},g_s[7]={15,16,16,14,1,1,30},g_t[7]={31,4,4,4,4,4,4},
         g_u[7]={17,17,17,17,17,17,14},g_v[7]={17,17,17,17,17,10,4},g_w[7]={17,17,17,21,21,27,17},
         g_y[7]={17,17,17,14,4,4,4},g_z[7]={31,1,2,4,8,16,31},
@@ -309,9 +310,9 @@ static const uint8_t *glyph_5x7(char ch) {
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
         case 'C':return g_c;case 'D':return g_d;case 'E':return g_e;case 'F':return g_f;
-        case 'G':return g_g;case 'H':return g_h;case 'I':return g_i;case 'K':return g_k;
+        case 'G':return g_g;case 'H':return g_h;case 'I':return g_i;case 'J':return g_j;case 'K':return g_k;
         case 'L':return g_l;case 'M':return g_m;case 'N':return g_n;case 'O':return g_o;
-        case 'P':return g_p;case 'R':return g_r;case 'S':return g_s;case 'T':return g_t;
+        case 'P':return g_p;case 'Q':return g_q;case 'R':return g_r;case 'S':return g_s;case 'T':return g_t;
         case 'U':return g_u;case 'V':return g_v;case 'W':return g_w;case 'Y':return g_y;
         case 'Z':return g_z;case '0':return g_0;case '1':return g_1;case '2':return g_2;
         case '3':return g_3;case '4':return g_4;case '5':return g_5;case '6':return g_6;
@@ -1330,6 +1331,53 @@ static const char *card_type_badge(const struct Card *card) {
     if (card->kind == CARD_SPELL) return (card->spell_effect == SPELL_BLACKHOLE) ? "BH" : "SP";
     return "--";
 }
+static const char *card_name(const struct Card *card) {
+    if (!card || !card->active) return "EMPTY";
+    switch (card->card_id) {
+        case 1: return "STAR IMP";
+        case 2: return "NEON FOX";
+        case 3: return "VOID OX";
+        case 4: return "NOVA LION";
+        case 5: return "ASTRO REX";
+        case 6: return "BOLT HAWK";
+        case 7: return "MOON OWL";
+        case 8: return "SOLAR CAT";
+        case 9: return "GALA BEAR";
+        case 10: return "DUST BUG";
+        case 11: return "ION BLADE";
+        case 12: return "STAR MAIL";
+        case 13: return "FIREBOLT";
+        case 14: return "HEAL RAY";
+        case 15: return "NOVA BLAST";
+        case 16: return "BLACK HOLE";
+        case 17: return "VOID WALL";
+        case 18: return "ECHO TRAP";
+        case 101: return "DARK IMP";
+        case 102: return "ASH WOLF";
+        case 103: return "PYRO BAT";
+        case 104: return "IRON ORC";
+        case 105: return "HEX CROW";
+        case 106: return "MAGMA GOLEM";
+        case 107: return "BYTE RAT";
+        case 108: return "GRIM HOG";
+        case 109: return "DREAD WYRM";
+        case 110: return "ROT SHADE";
+        case 111: return "RUST AXE";
+        case 112: return "BONE ARMOR";
+        case 113: return "DOOM BOLT";
+        case 114: return "HEX SPARK";
+        case 115: return "ASH FLARE";
+        case 116: return "DARK MEND";
+        case 117: return "BONE PIT";
+        case 118: return "HEX SNARE";
+        default: return "UNKNOWN";
+    }
+}
+static int str_len_simple(const char *s) {
+    int n = 0;
+    while (s && s[n] != '\0') n++;
+    return n;
+}
 static void card_short_desc(const struct Card *card, const char **line1, const char **line2) {
     if (!card || !card->active) { *line1 = "EMPTY SLOT"; *line2 = "NO CARD HERE"; return; }
     if (card->kind == CARD_CREATURE) {
@@ -1420,7 +1468,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             fill_rect(art_x + 1, art_y + 1, art_w - 2, 2, (selected || armed) ? glow_inner : frame_col);
             int badge_x = art_x + (art_w - 11) / 2, badge_y = art_y + 4;
             if (badge_y + 7 <= art_y + art_h) {
-                fill_rect(badge_x - 1, badge_y - 1, 13, 8, RGB15(0,0,0));
+                fill_rect(badge_x - 1, badge_y - 1, 13, 8, art_well);
                 draw_text_5x7(badge_x, badge_y, card_type_badge(card), 1, card->exhausted ? tapped_rim : frame_col);
             }
             if (is_creature_zone) {
@@ -1479,6 +1527,20 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     fill_rect(188, 148, 46, 11, bg_color);
     draw_text_5x7(190, 150, "HP", 1, RGB15(8,31,18));
     draw_two_digits(208, 150, p_hp, 1, RGB15(18,31,22));
+}
+static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_color) {
+    const int bx = 54, by = 148, bw = 130, bh = 11;
+    fill_rect(bx, by, bw, bh, bg_color);
+    if (card && card->active) {
+        uint16_t rim = card_neon_color(card->kind, RGB15(4,30,31));
+        fill_rect(bx, by, bw, bh, RGB15(1,2,4));
+        draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
+        const char *nm = card_name(card);
+        int len = str_len_simple(nm);
+        int tx = bx + (bw - len * 6) / 2;
+        if (tx < bx + 3) tx = bx + 3;
+        draw_text_5x7(tx, by + 2, nm, 1, RGB15(31,31,24));
+    }
 }
 static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_sel, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
                                        int plr_trap_sel, int plr_cre_sel, int opp_cre_sel, int opp_trap_sel, int armed_cre_idx,
@@ -1820,8 +1882,10 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
             animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, bg_color);
         }
+        fill_rect(tx - 4, ty - 4, CARD_W + 8, CARD_H + 8, bg_color);
         (*ai_gy)++;
         vsync(); draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
+        bgs_draw_current();
         wait_frames(8);
     } else {
         int tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
@@ -1887,56 +1951,173 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     reset_creature_exhaustion(opp_cre);
 }
 
+static void draw_prismatic_card_back(int art_x, int art_y, int art_w, int art_h) {
+    uint16_t bg_brown = RGB15(7, 4, 2);
+    uint16_t gold_hi  = RGB15(31, 27, 10);
+    uint16_t gold_mid = RGB15(24, 18, 4);
+    uint16_t gold_dk  = RGB15(12, 8, 2);
+    static const uint16_t spiral_pal[6] = {
+        RGB15(31, 30, 18), RGB15(31, 18, 4), RGB15(29, 7, 6),
+        RGB15(4, 26, 28),  RGB15(14, 31, 18), RGB15(24, 12, 31)
+    };
+    /* Base leather-bronze back */
+    fill_rect(art_x, art_y, art_w, art_h, bg_brown);
+    /* Ornate double gold frame */
+    draw_rect_outline(art_x, art_y, art_w, art_h, gold_mid);
+    draw_rect_outline(art_x + 2, art_y + 2, art_w - 4, art_h - 4, gold_hi);
+    draw_rect_outline(art_x + 5, art_y + 5, art_w - 10, art_h - 10, gold_dk);
+    draw_rect_outline(art_x + 6, art_y + 6, art_w - 12, art_h - 12, gold_mid);
+    /* Corner flourishes */
+    int cx_pts[4] = { art_x + 8, art_x + art_w - 14, art_x + 8, art_x + art_w - 14 };
+    int cy_pts[4] = { art_y + 8, art_y + 8, art_y + art_h - 14, art_y + art_h - 14 };
+    for (int i = 0; i < 4; i++) {
+        draw_rect_outline(cx_pts[i], cy_pts[i], 6, 6, gold_hi);
+        fill_rect(cx_pts[i] + 2, cy_pts[i] + 2, 2, 2, gold_mid);
+    }
+    /* Central prismatic spiral vortex */
+    int ox = art_x + art_w / 2;
+    int oy = art_y + art_h / 2;
+    for (int arm = 0; arm < 6; arm++) {
+        uint16_t col = spiral_pal[arm];
+        int base_a = arm * 60;
+        for (int step = 0; step < 26; step++) {
+            int r = 2 + step;
+            int ang = (base_a + step * 11) % 360;
+            /* Fast quadrant approximation for smooth spiral arm */
+            int quad = ang / 90;
+            int sub = ang % 90;
+            int s_val = sub;
+            int c_val = 90 - sub;
+            int dx = 0, dy = 0;
+            if (quad == 0) { dx = (r * c_val) / 90; dy = (r * s_val) / 90; }
+            else if (quad == 1) { dx = -(r * s_val) / 90; dy = (r * c_val) / 90; }
+            else if (quad == 2) { dx = -(r * c_val) / 90; dy = -(r * s_val) / 90; }
+            else { dx = (r * s_val) / 90; dy = -(r * c_val) / 90; }
+            int px = ox + dx;
+            int py = oy + dy;
+            if (px > art_x + 7 && px < art_x + art_w - 8 && py > art_y + 7 && py < art_y + art_h - 8) {
+                VRAM[py * SCREEN_W + px] = col;
+                if (step < 16) {
+                    VRAM[py * SCREEN_W + (px + 1)] = (step < 7) ? RGB15(31, 31, 24) : col;
+                    VRAM[(py + 1) * SCREEN_W + px] = dim_rgb15(col, 1);
+                }
+            }
+        }
+    }
+    /* Glowing core */
+    for (int dy = -3; dy <= 3; dy++) {
+        for (int dx = -3; dx <= 3; dx++) {
+            if (dx * dx + dy * dy <= 9) {
+                VRAM[(oy + dy) * SCREEN_W + (ox + dx)] = (dx * dx + dy * dy <= 4) ? 0x7FFF : RGB15(31, 28, 12);
+            }
+        }
+    }
+}
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer) {
     uint16_t art_bg = RGB15(2,4,8), panel_bg = RGB15(1,2,4);
+    uint16_t gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
+    const char *nm = card_name(card);
     if (mode == VIEW_FULL_ART && art_side == ART_FRONT) {
-        int art_w = 72, art_x = (SCREEN_W - art_w) / 2, art_y = 28, max_w = art_w - 12;
-        int stat_val = (card && card->active) ? ((card->kind == CARD_TRAP) ? card->def : card->atk) : 1;
-        int badge_w = 12 + stat_val * 6; if (badge_w > max_w) badge_w = max_w;
-        fill_rect(art_x + 6, art_y + 8, badge_w, 8, glow_outer);
-        if (badge_w < max_w) fill_rect(art_x + 6 + badge_w, art_y + 8, max_w - badge_w, 8, art_bg);
+        int art_w = 88, art_h = 104, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
+        /* Name banner */
+        fill_rect(art_x + 3, art_y + 3, art_w - 6, 12, RGB15(1,2,4));
+        int nlen = str_len_simple(nm);
+        int tx = art_x + (art_w - nlen * 6) / 2;
+        if (tx < art_x + 4) tx = art_x + 4;
+        draw_text_5x7(tx, art_y + 5, nm, 1, gold_txt);
+        /* Art window */
+        fill_rect(art_x + 8, art_y + 18, art_w - 16, art_h - 46, art_bg);
+        draw_rect_outline(art_x + 8, art_y + 18, art_w - 16, art_h - 46, glow_outer);
+        const char *badge = card_type_badge(card);
+        draw_text_5x7(art_x + (art_w - 12 * 2) / 2, art_y + 40, badge, 2, (card && card->active) ? card_neon_color(card->kind, glow_outer) : RGB15(12,14,18));
+        /* Bottom stats bar: ATK / DEF / HP */
+        fill_rect(art_x + 4, art_y + art_h - 24, art_w - 8, 20, RGB15(1,2,4));
+        draw_rect_outline(art_x + 4, art_y + art_h - 24, art_w - 8, 20, gold_txt);
+        int atk = (card && card->active) ? card->atk : 0;
+        int def = (card && card->active) ? card->def : 0;
+        int hp  = (card && card->active) ? card->hp  : 0;
+        draw_text_5x7(art_x + 8, art_y + art_h - 21, "A", 1, RGB15(31,24,6));
+        draw_two_digits(art_x + 15, art_y + art_h - 21, atk, 1, soft_txt);
+        draw_text_5x7(art_x + 34, art_y + art_h - 21, "D", 1, RGB15(31,12,28));
+        draw_two_digits(art_x + 41, art_y + art_h - 21, def, 1, soft_txt);
+        draw_text_5x7(art_x + 60, art_y + art_h - 21, "H", 1, RGB15(8,31,18));
+        draw_two_digits(art_x + 67, art_y + art_h - 21, hp, 1, soft_txt);
+        draw_text_5x7(art_x + 12, art_y + art_h - 11, (card && (card->flags & FLAG_RUSH)) ? "RUSH" : "CARD", 1, glow_outer);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_STATS) {
-        int px = 16, py = 26, pw = SCREEN_W - 32, max_bw = pw - 28;
-        int widths[3] = { 16 + ((card && card->active) ? card->atk : 0) * 14, 16 + ((card && card->active) ? card->def : 0) * 14, 16 + ((card && card->active) ? card->hp : 0) * 14 };
-        uint16_t cols[3] = { RGB15(4,30,31), RGB15(31,8,28), RGB15(8,31,18) };
-        for (int s = 0; s < 3; s++) { int sy = py + 32 + s * 20, bw = widths[s]; if (bw < 0) bw = 0; if (bw > max_bw) bw = max_bw; fill_rect(px + 14, sy + 2, bw, 8, cols[s]); if (bw < max_bw) fill_rect(px + 14 + bw, sy + 2, max_bw - bw, 8, panel_bg); }
+        int px = 16, py = 26, pw = SCREEN_W - 32, max_bw = pw - 74;
+        /* Header with card name */
+        fill_rect(px + 8, py + 8, pw - 16, 14, (focus_row >= FOCUS_OPP_CREATURE) ? RGB15(26,6,18) : RGB15(4,16,22));
+        int nlen = str_len_simple(nm);
+        draw_text_5x7(px + (pw - nlen * 6) / 2, py + 11, nm, 1, 0x7FFF);
+        int vals[3] = { (card && card->active) ? card->atk : 0, (card && card->active) ? card->def : 0, (card && card->active) ? card->hp : 0 };
+        const char *lbls[3] = { "ATK", "DEF", "HP " };
+        uint16_t cols[3] = { RGB15(31,24,6), RGB15(31,8,28), RGB15(8,31,18) };
+        for (int s = 0; s < 3; s++) {
+            int sy = py + 32 + s * 22;
+            fill_rect(px + 12, sy, pw - 24, 14, panel_bg);
+            draw_rect_outline(px + 12, sy, pw - 24, 14, RGB15(10,14,22));
+            draw_text_5x7(px + 16, sy + 3, lbls[s], 1, cols[s]);
+            draw_two_digits(px + 38, sy + 3, vals[s], 1, 0x7FFF);
+            int bw = vals[s] * 14; if (bw < 0) bw = 0; if (bw > max_bw) bw = max_bw;
+            if (bw > 0) fill_rect(px + 56, sy + 3, bw, 8, cols[s]);
+        }
     }
     (void)focus_row; (void)slot_index;
 }
 static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
-    uint16_t panel_bg = RGB15(1,2,4), art_bg = RGB15(2,4,8), back_bg = RGB15(0,0,0), accent_b = RGB15(4,30,31), gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
+    uint16_t panel_bg = RGB15(1,2,4), accent_b = RGB15(4,30,31), gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
     if (mode == VIEW_FULL_ART) {
-        int art_w = 72, art_h = 96, art_x = (SCREEN_W - art_w) / 2, art_y = 28;
-        if (art_side == ART_FRONT) { fill_rect(art_x, art_y, art_w, art_h, art_bg); fill_rect(art_x + 12, art_y + 24, art_w - 24, art_h - 40, (focus_row >= FOCUS_OPP_CREATURE) ? RGB15(24,6,18) : RGB15(4,20,28)); update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer); }
-        else { fill_rect(art_x, art_y, art_w, art_h, back_bg); draw_rect_outline(art_x + 8, art_y + 8, art_w - 16, art_h - 16, gold_txt); }
+        int art_w = 88, art_h = 104, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
+        if (art_side == ART_FRONT) {
+            fill_rect(art_x, art_y, art_w, art_h, RGB15(6, 4, 2));
+            draw_rect_outline(art_x, art_y, art_w, art_h, gold_txt);
+            draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, RGB15(20, 15, 4));
+            update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
+        } else {
+            draw_prismatic_card_back(art_x, art_y, art_w, art_h);
+        }
     } else {
-        int px = 16, py = 26, pw = SCREEN_W - 32, ph = 104;
-        fill_rect(14, 24, SCREEN_W - 28, 108, bg_color); fill_rect(px, py, pw, ph, panel_bg); draw_rect_outline(px, py, pw, ph, (detail_side == DETAIL_DESC) ? glow_outer : accent_b);
+        int px = 16, py = 26, pw = SCREEN_W - 32, ph = 108;
+        fill_rect(14, 24, SCREEN_W - 28, 112, bg_color); fill_rect(px, py, pw, ph, panel_bg); draw_rect_outline(px, py, pw, ph, (detail_side == DETAIL_DESC) ? glow_outer : accent_b);
         if (detail_side == DETAIL_STATS) {
-            fill_rect(px + 8, py + 10, pw - 16, 12, (focus_row >= FOCUS_OPP_CREATURE) ? RGB15(26,6,18) : bar_color);
-            for (int s = 0; s < 3; s++) { int sy = py + 32 + s * 20; fill_rect(px + 12, sy, pw - 24, 12, panel_bg); draw_rect_outline(px + 12, sy, pw - 24, 12, RGB15(10,14,22)); }
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
         } else {
             const char *d1 = "", *d2 = "";
+            const char *nm = card_name(card);
             card_short_desc(card, &d1, &d2);
-            fill_rect(px + 8, py + 10, pw - 16, 12, RGB15(26,16,4));
-            fill_rect(px + 14, py + 30, pw - 28, 52, panel_bg);
-            draw_text_5x7(px + 18, py + 36, d1, 1, gold_txt);
-            draw_text_5x7(px + 18, py + 52, d2, 1, soft_txt);
+            fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26,16,4));
+            int nlen = str_len_simple(nm);
+            draw_text_5x7(px + (pw - nlen * 6) / 2, py + 11, nm, 1, 0x7FFF);
+            fill_rect(px + 14, py + 28, pw - 28, 48, panel_bg);
+            draw_text_5x7(px + 18, py + 34, d1, 1, gold_txt);
+            draw_text_5x7(px + 18, py + 50, d2, 1, soft_txt);
+            /* Compact stat readout at bottom of description */
+            int atk = (card && card->active) ? card->atk : 0;
+            int def = (card && card->active) ? card->def : 0;
+            int hp  = (card && card->active) ? card->hp  : 0;
+            draw_text_5x7(px + 18, py + 86, "ATK", 1, RGB15(31,24,6));
+            draw_two_digits(px + 38, py + 86, atk, 1, 0x7FFF);
+            draw_text_5x7(px + 72, py + 86, "DEF", 1, RGB15(31,12,28));
+            draw_two_digits(px + 92, py + 86, def, 1, 0x7FFF);
+            draw_text_5x7(px + 126, py + 86, "HP", 1, RGB15(8,31,18));
+            draw_two_digits(px + 142, py + 86, hp, 1, 0x7FFF);
         }
     }
-    (void)glow_inner;
+    (void)bar_color; (void)glow_inner;
 }
 static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, uint16_t glow_outer) {
     uint16_t panel_bg = RGB15(1,2,4), accent_b = RGB15(4,30,31);
     fill_rect(8, 6, SCREEN_W - 16, 14, panel_bg); draw_rect_outline(8, 6, SCREEN_W - 16, 14, glow_outer);
-    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : RGB15(3,4,8)); fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : RGB15(3,4,8));
+    fill_rect(14, 9, 98, 8, (mode == VIEW_FULL_ART) ? bar_color : RGB15(3,4,8));
+    draw_text_5x7(44, 9, "R ART", 1, (mode == VIEW_FULL_ART) ? RGB15(0,0,1) : RGB15(20,24,28));
+    fill_rect(128, 9, 98, 8, (mode == VIEW_DETAILS) ? accent_b : RGB15(3,4,8));
+    draw_text_5x7(156, 9, "L INFO", 1, (mode == VIEW_DETAILS) ? RGB15(0,0,1) : RGB15(20,24,28));
 }
 static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     uint16_t panel_bg = RGB15(1,2,4);
     bgs_set4(bg_color, panel_bg, RGB15(2,4,8), RGB15(0,0,0));
     clear_vram_fast(bg_color); draw_inspection_tabs_only(mode, bar_color, glow_outer);
-    if (mode == VIEW_FULL_ART) { int art_w = 72, art_h = 96, art_x = (SCREEN_W - art_w) / 2, art_y = 28; draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer); draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner); }
+    if (mode == VIEW_FULL_ART) { int art_w = 88, art_h = 104, art_x = (SCREEN_W - art_w) / 2, art_y = 26; draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer); draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner); }
     draw_inspection_card_body(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner);
     fill_rect(12, SCREEN_H - 18, SCREEN_W - 24, 10, panel_bg); draw_rect_outline(12, SCREEN_H - 18, SCREEN_W - 24, 10, RGB15(12,24,30));
     bgs_draw_current();
@@ -2121,7 +2302,9 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
 
 /* === RETRO SCREENSAVER CALCULATOR (SELECT to summon / dismiss) === */
 static int calc_open = 0;
-static int calc_cursor = 12; /* default on '=' or '5' (row 2 col 1 = 5) -> let's use 5 */
+static int calc_cursor = 12;
+static int calc_prev_cursor = -1;
+static int calc_full_redraw = 1;
 static int32_t calc_acc = 0;
 static int32_t calc_entry = 0;
 static char calc_op = 0;
@@ -2224,7 +2407,60 @@ static void draw_filled_circle(int cx, int cy, int r, uint16_t col) {
     }
 }
 
+static void draw_calc_button(int idx, int is_sel) {
+    uint16_t c_yellow = RGB15(31, 28, 6);
+    uint16_t c_yel_hi = RGB15(31, 31, 20);
+    uint16_t c_yel_lo = RGB15(22, 18, 2);
+    uint16_t c_white  = 0x7FFF;
+    int body_x = 56, body_y = 6;
+    int gx0 = body_x + 12, gy0 = body_y + 52;
+    int bw = 24, bh = 14, gapx = 3, gapy = 2;
+    int r = idx / 4, c = idx % 4;
+    int bx = gx0 + c * (bw + gapx);
+    int by = gy0 + r * (bh + gapy);
+    uint16_t fill = is_sel ? c_yel_hi : c_yellow;
+    fill_rect(bx + 2, by, bw - 4, bh, fill);
+    fill_rect(bx, by + 2, bw, bh - 4, fill);
+    draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, is_sel ? c_white : c_yel_lo);
+    const char *lbl = calc_labels[idx];
+    int llen = 0; while (lbl[llen] != '\0') llen++;
+    int lx = bx + (bw - llen * 6 + 1) / 2;
+    int ly = by + 4;
+    draw_text_5x7(lx, ly, lbl, 1, RGB15(2, 2, 2));
+}
+static void draw_calc_lcd(void) {
+    uint16_t c_lcd = RGB15(19, 25, 17);
+    uint16_t c_lcd_rim = RGB15(9, 13, 9);
+    uint16_t c_lcd_txt = RGB15(1, 3, 2);
+    int body_x = 56, body_y = 6, body_w = 128;
+    int lcd_x = body_x + 12, lcd_y = body_y + 18, lcd_w = body_w - 24, lcd_h = 26;
+    fill_rect(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd);
+    draw_rect_outline(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd_rim);
+    if (calc_op != 0 && !calc_err) {
+        char opbuf[2] = { calc_op, '\0' };
+        draw_text_5x7(lcd_x + 3, lcd_y + 3, opbuf, 1, c_lcd_txt);
+    }
+    char numbuf[12];
+    int32_t show_val = calc_new_entry ? calc_acc : calc_entry;
+    calc_format_val(show_val, numbuf);
+    int nlen = 0; while (numbuf[nlen] != '\0') nlen++;
+    int sc = (nlen <= 8) ? 2 : 1;
+    int tw = nlen * 6 * sc - sc;
+    int tx = lcd_x + lcd_w - 4 - tw;
+    int ty = (sc == 2) ? (lcd_y + 6) : (lcd_y + 9);
+    draw_text_5x7(tx, ty, numbuf, sc, c_lcd_txt);
+}
 static void draw_calc_overlay(void) {
+    if (!calc_full_redraw) {
+        draw_calc_lcd();
+        if (calc_prev_cursor >= 0 && calc_prev_cursor != calc_cursor) {
+            draw_calc_button(calc_prev_cursor, 0);
+        }
+        draw_calc_button(calc_cursor, 1);
+        calc_prev_cursor = calc_cursor;
+        calc_dirty = 0;
+        return;
+    }
     /* Palette inspired by retro 90s purple/blue/pink-cloud/yellow/lime calculator */
     uint16_t c_purple   = RGB15(11, 5, 20);
     uint16_t c_purp_hi  = RGB15(17, 9, 28);
@@ -2282,46 +2518,13 @@ static void draw_calc_overlay(void) {
     fill_rect(lcd_x - 3, lcd_y - 3, lcd_w + 6, lcd_h + 6, c_pink);
 
     /* Big readable LCD screen */
-    fill_rect(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd);
-    draw_rect_outline(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd_rim);
-
-    /* Active operator hint in top-left of LCD */
-    if (calc_op != 0 && !calc_err) {
-        char opbuf[2] = { calc_op, '\0' };
-        draw_text_5x7(lcd_x + 3, lcd_y + 3, opbuf, 1, c_lcd_txt);
-    }
-
-    /* Right-aligned big scale-2 digits */
-    char numbuf[12];
-    int32_t show_val = calc_new_entry ? calc_acc : calc_entry;
-    calc_format_val(show_val, numbuf);
-    int nlen = 0; while (numbuf[nlen] != '\0') nlen++;
-    int sc = (nlen <= 8) ? 2 : 1;
-    int tw = nlen * 6 * sc - sc;
-    int tx = lcd_x + lcd_w - 4 - tw;
-    int ty = (sc == 2) ? (lcd_y + 6) : (lcd_y + 9);
-    draw_text_5x7(tx, ty, numbuf, sc, c_lcd_txt);
-
+    draw_calc_lcd();
     /* 4x5 Yellow Oval Button Grid */
-    int gx0 = body_x + 12, gy0 = body_y + 52;
-    int bw = 24, bh = 14, gapx = 3, gapy = 2;
-    for (int r = 0; r < 5; r++) {
-        for (int c = 0; c < 4; c++) {
-            int idx = r * 4 + c;
-            int bx = gx0 + c * (bw + gapx);
-            int by = gy0 + r * (bh + gapy);
-            int is_sel = (idx == calc_cursor);
-            uint16_t fill = is_sel ? c_yel_hi : c_yellow;
-            fill_rect(bx + 2, by, bw - 4, bh, fill);
-            fill_rect(bx, by + 2, bw, bh - 4, fill);
-            draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, is_sel ? c_white : c_yel_lo);
-            const char *lbl = calc_labels[idx];
-            int llen = 0; while (lbl[llen] != '\0') llen++;
-            int lx = bx + (bw - llen * 6 + 1) / 2;
-            int ly = by + 4;
-            draw_text_5x7(lx, ly, lbl, 1, RGB15(2, 2, 2));
-        }
+    for (int idx = 0; idx < 20; idx++) {
+        draw_calc_button(idx, idx == calc_cursor);
     }
+    calc_prev_cursor = calc_cursor;
+    calc_full_redraw = 0;
     calc_dirty = 0;
 }
 
@@ -2340,8 +2543,8 @@ int main(void) {
     bgs_init_tables();
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(8,31,18);
-    uint16_t cre_occ_fill = RGB15(0,0,0), trap_color = RGB15(31,8,28), trap_occ_fill = RGB15(0,0,0), mid_color = RGB15(10,26,31);
-    uint16_t card_fill = RGB15(0,0,0), card_border = RGB15(4,30,31), glow_outer = RGB15(31,26,4), glow_inner = RGB15(31,31,24);
+    uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(31,8,28), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
+    uint16_t card_fill = RGB15(1,2,4), card_border = RGB15(4,30,31), glow_outer = RGB15(31,26,4), glow_inner = RGB15(31,31,24);
     uint32_t rng_seed = 0x5A17C029u;
     int skip_title = 0;
     int unload_to_menu = 0; /* 1 = casino unload lands on main menu instead of title */
@@ -2402,6 +2605,7 @@ reset_duel:
         if (ui_hidden_ss) {
             if (pressed & KEY_SELECT) {
                 calc_open = !calc_open;
+                calc_full_redraw = 1;
                 calc_dirty = 1;
                 if (!calc_open) {
                     title_star_prev_valid = 0;
@@ -2441,6 +2645,7 @@ reset_duel:
         if (duel_phase == PHASE_TITLE) {
             if (title_screensaver_mode && (pressed & KEY_SELECT)) {
                 calc_open = !calc_open;
+                calc_full_redraw = 1;
                 calc_dirty = 1;
                 if (!calc_open) {
                     title_star_prev_valid = 0;
@@ -3087,6 +3292,9 @@ reset_duel:
                     }
                 }
             }
+        }
+        if (view_mode == VIEW_BOARD) {
+            draw_hovered_card_name_hud(active_card, bg_color);
         }
         bgs_draw_current();
         prev_view_mode = view_mode; prev_focus_row = focus_row; prev_hand_sel = hand_sel; prev_plr_trap_sel = plr_trap_sel;
