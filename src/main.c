@@ -545,7 +545,7 @@ static int bgs_bg_count = 0;
 static uint8_t bgs_cnt[TITLE_STAR_COUNT];
 static uint8_t bgs_skip[TITLE_STAR_COUNT];
 /* Place large buffers in GBA EWRAM (256 KB at 0x02000000) to avoid overflowing 32 KB IWRAM .bss */
-#define EWRAM_PTR(type, addr) ((type *)(addr))
+#define EWRAM_PTR(type, addr) ((type)(addr))
 static uint16_t (*const bgs_idx)[6]   = EWRAM_PTR(uint16_t (*)[6], 0x02012C00u);
 static uint16_t (*const bgs_col)[6]   = EWRAM_PTR(uint16_t (*)[6], 0x02014DC0u);
 static uint16_t (*const bgs_under)[6] = EWRAM_PTR(uint16_t (*)[6], 0x02016F80u);
@@ -1526,7 +1526,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
 static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     (void)bg_color; (void)bar_color; (void)glow_inner;
     if (mode == VIEW_FULL_ART) {
-        int art_w = 88, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
+        int art_w = 88, art_h = 108, art_x = (SCREEN_W - art_w) / 2, art_y = 26;
         if (art_side == ART_FRONT) { fill_rect(art_x, art_y, art_w, art_h, RGB15(6,4,2)); draw_rect_outline(art_x, art_y, art_w, art_h, RGB15(31,26,6)); update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer); }
         else draw_prismatic_card_back(art_x, art_y, art_w, art_h);
     } else {
