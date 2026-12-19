@@ -140,6 +140,8 @@ const uint8_t gba_header[0xC0] = {
 #define RGB15(r, g, b) \
     ((uint16_t)(((r) & 31) | (((g) & 31) << 5) | (((b) & 31) << 10)))
 
+#define EWRAM_BSS __attribute__((section(".sbss")))
+
 enum FocusRow {
     FOCUS_HAND = 0, FOCUS_PLR_TRAP = 1, FOCUS_PLR_CREATURE = 2, FOCUS_OPP_CREATURE = 3, FOCUS_OPP_TRAP = 4
 };
@@ -381,7 +383,7 @@ static void respawn_star_3d(struct Star3D *st, uint32_t *seed, uint32_t idx) {
     st->color = prismatic_star_color(idx + (lcg_next(seed) & 7u), 2);
 }
 static struct Star3D *get_starfield_3d(void) {
-    static struct Star3D stars[TITLE_STAR_COUNT];
+    EWRAM_BSS static struct Star3D stars[TITLE_STAR_COUNT];
     static int initialized = 0;
     if (!initialized) {
         uint32_t s = 0xC021C05Bu;
@@ -424,10 +426,10 @@ static uint16_t bgs_bg[BGS_MAX_BG];
 static int bgs_bg_count = 0;
 static uint8_t bgs_cnt[TITLE_STAR_COUNT];
 static uint8_t bgs_skip[TITLE_STAR_COUNT];
-static uint16_t bgs_idx[TITLE_STAR_COUNT][BGS_MAX_PX];
-static uint16_t bgs_col[TITLE_STAR_COUNT][BGS_MAX_PX];
-static uint16_t bgs_under[TITLE_STAR_COUNT][BGS_MAX_PX];
-static uint32_t bgs_recip[BGS_Z_MAX + 1];
+EWRAM_BSS static uint16_t bgs_idx[TITLE_STAR_COUNT][BGS_MAX_PX];
+EWRAM_BSS static uint16_t bgs_col[TITLE_STAR_COUNT][BGS_MAX_PX];
+EWRAM_BSS static uint16_t bgs_under[TITLE_STAR_COUNT][BGS_MAX_PX];
+EWRAM_BSS static uint32_t bgs_recip[BGS_Z_MAX + 1];
 static uint16_t bgs_lut[7][3];
 static uint8_t bgs_mod7[TITLE_STAR_COUNT + 8];
 static int bgs_tables_ready = 0;
@@ -723,7 +725,7 @@ static void draw_star_osd(void) {
 static void step_and_draw_starfield_3d_title(uint32_t *seed) {
     struct Star3D *stars = get_starfield_3d();
     bgs_off();
-    static int16_t prev_sx[TITLE_STAR_COUNT], prev_sy[TITLE_STAR_COUNT]; static uint8_t prev_sz[TITLE_STAR_COUNT];
+    EWRAM_BSS static int16_t prev_sx[TITLE_STAR_COUNT], prev_sy[TITLE_STAR_COUNT]; static uint8_t prev_sz[TITLE_STAR_COUNT];
     if (!title_screensaver_mode && !title_mask_ready) build_title_text_mask();
     if (!title_star_prev_valid) {
         clear_vram_fast(RGB15(0, 0, 0));
@@ -1469,7 +1471,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
 }
 
 /* Full-screen snapshot buffer for zero-afterimage card float animations */
-static uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
+EWRAM_BSS static uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
 static uint16_t float_save_buf[(C_W + 10) * (CARD_H + 10)];
 
 static void save_rect_pixels(int x, int y, int w, int h, uint16_t *buf) {
