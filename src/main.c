@@ -152,7 +152,7 @@ struct Card {
     int8_t atk, def, hp, origin_hand;
     uint8_t exhausted, flags;
     int8_t gear_slot;
-    uint8_t spell_effect, pad;
+    uint8_t spell_effect, foil; /* foil=1: static prismatic frame on board/hand */
 };
 struct Star3D { int16_t x, y, z; uint8_t speed, pad; uint16_t color; };
 struct LoadBarPalette { uint16_t bg, tube_dark, glass, rim, gas_core, gas_glow, plasma, spark; };
@@ -1030,6 +1030,7 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 
 #define CARD_CATALOG_SIZE 1250
 #define DECK_SLOT_COUNT   10
+#define DECK_POOL_SIZE    60   /* cards available in the deck builder pool browser */
 
 struct CardDef {
     uint8_t id, kind;
@@ -1038,7 +1039,7 @@ struct CardDef {
     const char *name;
 };
 
-/* First 250 balanced cards stored in ROM (const) — zero IWRAM/EWRAM cost */
+/* Procedural name table (ROM) — zero IWRAM/EWRAM cost */
 static const char *const cat_prefixes[25] = {
     "STAR", "NEON", "VOID", "NOVA", "ASTRO",
     "BOLT", "MOON", "SOLAR", "GALA", "DUST",
@@ -1050,20 +1051,38 @@ static const char *const cat_suffixes[10] = {
     "IMP", "FOX", "OX", "LION", "REX",
     "HAWK", "OWL", "CAT", "BEAR", "BUG"
 };
+
+/* 10 save slots: each holds up to 30 catalog indices (0..DECK_POOL_SIZE-1) */
 EWRAM_BSS static uint8_t deck_slots[DECK_SLOT_COUNT][DECK_SIZE];
-static int active_deck_slot = 0;
+EWRAM_BSS static uint8_t deck_counts[DECK_SLOT_COUNT];
+static int active_deck_slot = 0;   /* which slot is used when a duel starts */
 static int deck_slots_inited = 0;
 static int gallery_idx = 0;
-static int deck_cursor_idx = 0;
-static int deck_view_slot = 0;
+static int deck_view_slot = 0;     /* slot currently being edited (0..9) */
+static int deck_focus_pane = 0;    /* 0 = deck list, 1 = pool browser */
+static int deck_list_cursor = 0;   /* index into current deck (0..count-1) */
+static int deck_pool_cursor = 0;   /* index into DECK_POOL_SIZE catalog */
+
+/* Default legal 30-card starter as catalog indices into pool 0..59 */
+static const uint8_t k_starter_indices[DECK_SIZE] = {
+    0, 1, 2, 2, 2, 5, 5, 5, 8, 9,
+    10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+    20, 21, 27, 27, 37, 28, 38, 48, 29, 39
+};
 
 static void init_deck_slots(void) {
     if (deck_slots_inited) return;
     for (int s = 0; s < DECK_SLOT_COUNT; s++) {
-        for (int i = 0; i < DECK_SIZE; i++) {
-            deck_slots[s][i] = (uint8_t)((s * 7 + i) % 30);
-        }
+        deck_counts[s] = 0;
+        for (int i = 0; i < DECK_SIZE; i++) deck_slots[s][i] = 0;
     }
+    /* Slot 0 starts as the legal starter deck (30/30) so duels work out of the box */
+    for (int i = 0; i < DECK_SIZE; i++) {
+        deck_slots[0][i] = k_starter_indices[i];
+    }
+    deck_counts[0] = DECK_SIZE;
+    active_deck_slot = 0;
+    deck_view_slot = 0;
     deck_slots_inited = 1;
 }
 
@@ -1072,12 +1091,13 @@ static void get_catalog_card(int idx, struct Card *out) {
     if (idx < 0) idx = 0;
     if (idx >= CARD_CATALOG_SIZE) idx = CARD_CATALOG_SIZE - 1;
     out->active = 1;
-    out->card_id = (uint8_t)(idx + 1);
+    out->card_id = (uint8_t)((idx % 250) + 1); /* keep card_id in uint8 range */
     out->origin_hand = -1;
     out->gear_slot = -1;
+    /* ~1 in 12 cards are foil (static prismatic frame) */
+    out->foil = (uint8_t)((idx % 12) == 0 ? 1 : 0);
     int m = idx % 10;
     if (m <= 6) {
-        /* Creature (70% of catalog): balanced curve, ~30% vanilla (no effect) */
         out->kind = CARD_CREATURE;
         out->atk = (int8_t)(1 + (idx % 5));
         out->hp  = (int8_t)(1 + ((idx / 3) % 6));
@@ -1101,6 +1121,59 @@ static void get_catalog_card(int idx, struct Card *out) {
     }
 }
 
+static int deck_count_copies(int slot, uint8_t cat_idx) {
+    int n = 0;
+    int lim = deck_counts[slot];
+    if (lim > DECK_SIZE) lim = DECK_SIZE;
+    for (int i = 0; i < lim; i++) if (deck_slots[slot][i] == cat_idx) n++;
+    return n;
+}
+
+static int deck_try_add(int slot, uint8_t cat_idx) {
+    if (slot < 0 || slot >= DECK_SLOT_COUNT) return 0;
+    if (deck_counts[slot] >= DECK_SIZE) return 0;
+    if (cat_idx >= DECK_POOL_SIZE) return 0;
+    if (deck_count_copies(slot, cat_idx) >= MAX_COPIES_PER_CARD) return 0;
+    deck_slots[slot][deck_counts[slot]] = cat_idx;
+    deck_counts[slot]++;
+    return 1;
+}
+
+static int deck_try_remove_at(int slot, int list_idx) {
+    if (slot < 0 || slot >= DECK_SLOT_COUNT) return 0;
+    if (list_idx < 0 || list_idx >= deck_counts[slot]) return 0;
+    for (int i = list_idx; i < deck_counts[slot] - 1; i++)
+        deck_slots[slot][i] = deck_slots[slot][i + 1];
+    deck_counts[slot]--;
+    if (deck_list_cursor >= deck_counts[slot] && deck_list_cursor > 0)
+        deck_list_cursor = deck_counts[slot] - 1;
+    return 1;
+}
+
+static void deck_fill_starter(int slot) {
+    if (slot < 0 || slot >= DECK_SLOT_COUNT) return;
+    for (int i = 0; i < DECK_SIZE; i++) deck_slots[slot][i] = k_starter_indices[i];
+    deck_counts[slot] = DECK_SIZE;
+}
+
+static void deck_clear(int slot) {
+    if (slot < 0 || slot >= DECK_SLOT_COUNT) return;
+    deck_counts[slot] = 0;
+    deck_list_cursor = 0;
+}
+
+static void catalog_short_name(int idx, char *buf, int buflen) {
+    /* "STAR IMP" style into buf (max ~9 chars usable) */
+    if (buflen < 10) { if (buflen > 0) buf[0] = 0; return; }
+    const char *pre = cat_prefixes[(idx / 10) % 25];
+    const char *suf = cat_suffixes[idx % 10];
+    int p = 0;
+    for (int i = 0; pre[i] && p < 4; i++) buf[p++] = pre[i];
+    buf[p++] = ' ';
+    for (int i = 0; suf[i] && p < 9; i++) buf[p++] = suf[i];
+    buf[p] = 0;
+}
+
 static void draw_card_gallery_screen(int idx) {
     struct Card c;
     get_catalog_card(idx, &c);
@@ -1108,7 +1181,6 @@ static void draw_card_gallery_screen(int idx) {
     clear_vram_fast(bg_col);
     draw_rect_outline(10, 8, SCREEN_W - 20, SCREEN_H - 16, cyan);
     draw_text_5x7(18, 14, "CARD GALLERY", 1, RGB15(31,26,6));
-    /* Card index # */
     char nbuf[16];
     int v = idx + 1, p = 0;
     char rev[8]; int r = 0;
@@ -1118,48 +1190,109 @@ static void draw_card_gallery_screen(int idx) {
     while (r > 0) nbuf[p++] = rev[--r];
     nbuf[p++] = '/'; nbuf[p++] = '1'; nbuf[p++] = '2'; nbuf[p++] = '5'; nbuf[p++] = '0'; nbuf[p] = '\0';
     draw_text_5x7(166, 14, nbuf, 1, cyan);
-    /* Preview card */
     draw_mini_full_card_frame(28, 42, 42, 54, 1, 0, &c, (c.kind == CARD_CREATURE), bg_col, cyan, cyan, cyan);
     draw_text_5x7(86, 44, cat_prefixes[(idx / 10) % 25], 1, RGB15(31,31,24));
     draw_text_5x7(126, 44, cat_suffixes[idx % 10], 1, RGB15(31,31,24));
     draw_text_5x7(86, 60, card_type_badge(&c), 1, card_neon_color(c.kind, cyan));
     draw_text_5x7(110, 60, flag_label(c.flags), 1, RGB15(26,28,31));
     if (c.flags) draw_flag_icon(146, 59, c.flags, 1);
-    draw_stat_icon(86, 80, 0, 1);
-    draw_two_digits(98, 80, c.atk, 1, RGB15(31,24,6));
-    draw_stat_icon(126, 80, 2, 1);
-    draw_two_digits(138, 80, c.hp, 1, RGB15(8,31,18));
+    if (c.foil) draw_text_5x7(86, 72, "FOIL", 1, RGB15(31,8,31));
+    draw_stat_icon(86, 88, 0, 1);
+    draw_two_digits(98, 88, c.atk, 1, RGB15(31,24,6));
+    draw_stat_icon(126, 88, 2, 1);
+    draw_two_digits(138, 88, c.hp, 1, RGB15(8,31,18));
     draw_text_5x7(20, 132, "L/R CARD  U/D +10  B BACK", 1, RGB15(18,22,31));
 }
 
+/* Dark Duel Stories style two-pane deck builder */
 static void draw_deck_builder_screen(int slot, int cat_idx) {
+    (void)cat_idx;
     init_deck_slots();
-    struct Card c;
-    get_catalog_card(cat_idx, &c);
-    uint16_t bg_col = RGB15(0,0,1), cyan = RGB15(4,30,31);
+    if (slot < 0) slot = 0;
+    if (slot >= DECK_SLOT_COUNT) slot = DECK_SLOT_COUNT - 1;
+    uint16_t bg_col = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6), dim = RGB15(14,16,20);
+    uint16_t pane_hi = RGB15(4,28,31), pane_lo = RGB15(8,10,14);
     clear_vram_fast(bg_col);
-    draw_rect_outline(10, 8, SCREEN_W - 20, SCREEN_H - 16, cyan);
-    draw_text_5x7(18, 14, "DECK SLOT", 1, RGB15(31,26,6));
-    draw_two_digits(78, 14, slot + 1, 1, cyan);
-    draw_text_5x7(102, 14, "/10  30/30", 1, RGB15(20,24,28));
-    draw_text_5x7(20, 34, "CATALOG:", 1, cyan);
-    draw_text_5x7(74, 34, cat_prefixes[(cat_idx / 10) % 25], 1, RGB15(31,31,24));
-    draw_text_5x7(114, 34, cat_suffixes[cat_idx % 10], 1, RGB15(31,31,24));
-    if (c.flags) draw_flag_icon(166, 33, c.flags, 1);
-    draw_stat_icon(20, 52, 0, 1);
-    draw_two_digits(32, 52, c.atk, 1, RGB15(31,24,6));
-    draw_stat_icon(60, 52, 2, 1);
-    draw_two_digits(72, 52, c.hp, 1, RGB15(8,31,18));
-    draw_text_5x7(20, 74, "A: SET ACTIVE DECK", 1, RGB15(8,31,18));
-    draw_text_5x7(20, 88, "L/R: SLOT  U/D: CARD", 1, RGB15(24,26,30));
-    draw_text_5x7(20, 132, "B: BACK TO MENU", 1, cyan);
+    draw_rect_outline(4, 4, SCREEN_W - 8, SCREEN_H - 8, cyan);
+
+    /* Header: slot + count + active marker */
+    draw_text_5x7(10, 8, "DECK", 1, gold);
+    draw_two_digits(40, 8, slot + 1, 1, cyan);
+    draw_text_5x7(58, 8, "/10", 1, dim);
+    {
+        int cnt = deck_counts[slot];
+        draw_two_digits(90, 8, cnt, 1, (cnt == DECK_SIZE) ? RGB15(8,31,14) : RGB15(31,20,6));
+        draw_text_5x7(108, 8, "/30", 1, dim);
+    }
+    if (slot == active_deck_slot)
+        draw_text_5x7(140, 8, "ACTIVE", 1, RGB15(8,31,18));
+    else
+        draw_text_5x7(140, 8, "START=SET", 1, dim);
+
+    /* Left pane: deck contents (up to 8 visible rows) */
+    int left_x = 8, left_y = 22, row_h = 10;
+    draw_text_5x7(left_x, left_y, (deck_focus_pane == 0) ? ">DECK" : " DECK", 1,
+                  (deck_focus_pane == 0) ? pane_hi : pane_lo);
+    {
+        int cnt = deck_counts[slot];
+        int vis = 8;
+        int start = 0;
+        if (deck_list_cursor >= vis) start = deck_list_cursor - vis + 1;
+        if (start < 0) start = 0;
+        for (int r = 0; r < vis; r++) {
+            int li = start + r;
+            int y = left_y + 12 + r * row_h;
+            if (li >= cnt) {
+                draw_text_5x7(left_x, y, "--", 1, RGB15(6,8,10));
+                continue;
+            }
+            int selected = (deck_focus_pane == 0 && li == deck_list_cursor);
+            if (selected) fill_rect(left_x - 2, y - 1, 110, 9, RGB15(1,4,8));
+            char nm[12];
+            catalog_short_name(deck_slots[slot][li], nm, 12);
+            draw_text_5x7(left_x, y, nm, 1, selected ? RGB15(31,31,24) : RGB15(20,22,26));
+            struct Card tmp;
+            get_catalog_card(deck_slots[slot][li], &tmp);
+            if (tmp.foil) draw_text_5x7(left_x + 72, y, "F", 1, RGB15(31,8,31));
+        }
+    }
+
+    /* Right pane: pool browser */
+    int right_x = 126;
+    draw_text_5x7(right_x, left_y, (deck_focus_pane == 1) ? ">POOL" : " POOL", 1,
+                  (deck_focus_pane == 1) ? pane_hi : pane_lo);
+    {
+        struct Card c;
+        get_catalog_card(deck_pool_cursor, &c);
+        draw_mini_full_card_frame(right_x + 8, 36, 36, 44, 1, 0, &c,
+                                  (c.kind == CARD_CREATURE), bg_col, cyan, cyan, cyan);
+        char nm[12];
+        catalog_short_name(deck_pool_cursor, nm, 12);
+        draw_text_5x7(right_x, 84, nm, 1, RGB15(31,31,24));
+        draw_text_5x7(right_x, 96, card_type_badge(&c), 1, card_neon_color(c.kind, cyan));
+        if (c.foil) draw_text_5x7(right_x + 24, 96, "FOIL", 1, RGB15(31,8,31));
+        draw_stat_icon(right_x, 108, 0, 1);
+        draw_two_digits(right_x + 12, 108, c.atk, 1, RGB15(31,24,6));
+        draw_stat_icon(right_x + 36, 108, 2, 1);
+        draw_two_digits(right_x + 48, 108, c.hp, 1, RGB15(8,31,18));
+        {
+            int copies = deck_count_copies(slot, (uint8_t)deck_pool_cursor);
+            draw_text_5x7(right_x, 120, "IN DECK", 1, dim);
+            draw_two_digits(right_x + 48, 120, copies, 1, (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,8,8) : cyan);
+            draw_text_5x7(right_x + 64, 120, "/2", 1, dim);
+        }
+    }
+
+    /* Footer help */
+    draw_text_5x7(8, 140, "SEL:PANE  A:ADD/RM  L/R:SLOT", 1, RGB15(16,18,22));
+    draw_text_5x7(8, 150, "U/D:MOVE  START:ACTIVE  B:BACK", 1, RGB15(16,18,22));
 }
 
 static void draw_sub_menu_stub(enum SubMenuKind kind) {
     if (kind == SUB_DECK || kind == SUB_CARDS) {
         title_star_prev_valid = 0;
         bgs_set(RGB15(0,0,1));
-        if (kind == SUB_DECK) draw_deck_builder_screen(deck_view_slot, deck_cursor_idx);
+        if (kind == SUB_DECK) draw_deck_builder_screen(deck_view_slot, deck_pool_cursor);
         else draw_card_gallery_screen(gallery_idx);
         return;
     }
@@ -1693,8 +1826,20 @@ static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         {1,CARD_TRAP,118,0,2,2,-1,0,0,-1,0,0}
     };
     for (int i = 0; i < DECK_SIZE; i++) {
-        copy_card(&plr_deck[i], &plr_starter[i]);
         copy_card(&ai_deck_pool[i], &ai_starter[i]);
+    }
+    /* Prefer the player's ACTIVE saved deck (must be exactly 30 cards) */
+    init_deck_slots();
+    if (active_deck_slot >= 0 && active_deck_slot < DECK_SLOT_COUNT &&
+        deck_counts[active_deck_slot] == DECK_SIZE) {
+        for (int i = 0; i < DECK_SIZE; i++) {
+            get_catalog_card((int)deck_slots[active_deck_slot][i], &plr_deck[i]);
+            plr_deck[i].origin_hand = -1;
+            plr_deck[i].exhausted = 0;
+            plr_deck[i].gear_slot = -1;
+        }
+    } else {
+        for (int i = 0; i < DECK_SIZE; i++) copy_card(&plr_deck[i], &plr_starter[i]);
     }
     shuffle_deck_30(plr_deck, seed);
     shuffle_deck_30(ai_deck_pool, seed);
@@ -1717,23 +1862,53 @@ static void init_starter_cards(struct Card plr_deck[DECK_SIZE], int *plr_deck_po
     for (int t = 0; t < TRAP_COUNT; t++) { plr_trap[t].active = 0; opp_trap[t].active = 0; }
 }
 
+static void draw_foil_prismatic_outline(int x, int y, int w, int h) {
+    /* Static (non-moving) prismatic rim: cyan / magenta / gold / green segments */
+    uint16_t c0 = RGB15(4, 31, 31);
+    uint16_t c1 = RGB15(31, 6, 31);
+    uint16_t c2 = RGB15(31, 26, 4);
+    uint16_t c3 = RGB15(6, 31, 14);
+    /* Outer glow */
+    draw_rect_outline(x - 2, y - 2, w + 4, h + 4, dim_rgb15(c0, 1));
+    /* Segmented rim */
+    fill_rect(x, y, w / 2, 1, c0);
+    fill_rect(x + w / 2, y, w - w / 2, 1, c1);
+    fill_rect(x, y + h - 1, w / 2, 1, c2);
+    fill_rect(x + w / 2, y + h - 1, w - w / 2, 1, c3);
+    fill_rect(x, y, 1, h / 2, c0);
+    fill_rect(x, y + h / 2, 1, h - h / 2, c2);
+    fill_rect(x + w - 1, y, 1, h / 2, c1);
+    fill_rect(x + w - 1, y + h / 2, 1, h - h / 2, c3);
+    /* Inner bright corners */
+    if (w > 4 && h > 4) {
+        VRAM[y * SCREEN_W + x] = c0;
+        VRAM[y * SCREEN_W + (x + w - 1)] = c1;
+        VRAM[(y + h - 1) * SCREEN_W + x] = c2;
+        VRAM[(y + h - 1) * SCREEN_W + (x + w - 1)] = c3;
+    }
+}
+
 static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, int armed, const struct Card *card,
                                   int is_creature_zone, uint16_t bg_color, uint16_t zone_neon, uint16_t glow_outer, uint16_t glow_inner) {
     (void)glow_outer;
     /* Empty slots use deep navy (not pure black) so leftover anim pixels / star underpaint don't read as solid black squares */
-    /* Never pure black — pure black leftover pixels look like "black card squares" when animations desync */
     uint16_t slot_back = (card && card->active) ? RGB15(0,1,2) : RGB15(1,2,4);
     uint16_t art_well = RGB15(2,3,6), tapped_rim = RGB15(9,10,13);
+    int is_foil = (card && card->active && card->foil);
     draw_rect_outline(x - 1, y - 1, w + 2, h + 2, armed ? RGB15(31,8,12) : (selected ? RGB15(4,30,31) : bg_color));
     uint16_t frame_col = (card && card->active) ? (card->exhausted ? tapped_rim : card_neon_color(card->kind, zone_neon)) : zone_neon;
-    fill_rect(x, y, w, h, slot_back); draw_rect_outline(x, y, w, h, frame_col);
+    fill_rect(x, y, w, h, slot_back);
+    if (is_foil && !card->exhausted) {
+        draw_foil_prismatic_outline(x, y, w, h);
+    } else {
+        draw_rect_outline(x, y, w, h, frame_col);
+    }
     if (h >= 16) {
         int art_x = x + 3, art_y = y + 3, art_w = w - 6, art_h = h - 10;
         fill_rect(art_x, art_y, art_w, art_h, art_well);
-        draw_rect_outline(art_x, art_y, art_w, art_h, (card && card->active) ? frame_col : RGB15(6,8,12));
+        draw_rect_outline(art_x, art_y, art_w, art_h, (card && card->active) ? (is_foil ? RGB15(31,26,4) : frame_col) : RGB15(6,8,12));
         if (card && card->active) {
-            fill_rect(art_x + 1, art_y + 1, art_w - 2, 2, (selected || armed) ? glow_inner : frame_col);
-            /* CR/SP/TR/GR text badges removed for cleaner card art */
+            fill_rect(art_x + 1, art_y + 1, art_w - 2, 2, (selected || armed) ? glow_inner : (is_foil ? RGB15(31,8,31) : frame_col));
             if (is_creature_zone) {
                 draw_two_digits_3x5(x + 2, y + h - 6, card->atk, card->exhausted ? tapped_rim : RGB15(31,24,6));
                 draw_two_digits_3x5(x + w - 9, y + h - 6, card->hp, card->exhausted ? tapped_rim : RGB15(8,31,18));
@@ -1830,21 +2005,40 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static const struct Card *last_card = (const struct Card *)-1;
     static uint8_t last_active = 255;
     static uint8_t last_id = 255;
+    static uint8_t last_foil = 255;
     const int bx = 82, by = 148, bw = 104, bh = 11;
     uint8_t act = (card && card->active) ? 1 : 0;
     uint8_t cid = act ? card->card_id : 0;
-    if (card == last_card && act == last_active && cid == last_id) return;
-    last_card = card; last_active = act; last_id = cid;
+    uint8_t fl = act ? card->foil : 0;
+    if (card == last_card && act == last_active && cid == last_id && fl == last_foil) return;
+    last_card = card; last_active = act; last_id = cid; last_foil = fl;
     fill_rect(bx, by, bw, bh, bg_color);
     if (act) {
-        uint16_t rim = card_neon_color(card->kind, RGB15(4,30,31));
+        uint16_t rim = card->foil ? RGB15(31, 8, 31) : card_neon_color(card->kind, RGB15(4,30,31));
         fill_rect(bx, by, bw, bh, RGB15(1,2,4));
-        draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
+        if (card->foil) {
+            /* Static prismatic name bar rim */
+            draw_rect_outline(bx, by, bw, bh, RGB15(4, 31, 31));
+            fill_rect(bx + 1, by, bw - 2, 1, RGB15(31, 6, 31));
+            fill_rect(bx + 1, by + bh - 1, bw - 2, 1, RGB15(31, 26, 4));
+        } else {
+            draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
+        }
         const char *nm = card_name(card);
         int len = str_len_simple(nm);
-        int tx = bx + (bw - len * 6) / 2;
-        if (tx < bx + 3) tx = bx + 3;
-        draw_text_5x7(tx, by + 2, nm, 1, RGB15(31,31,24));
+        if (card->foil) {
+            /* "F " prefix for foil */
+            draw_text_5x7(bx + 3, by + 2, "F", 1, RGB15(31, 8, 31));
+            int tx = bx + 12;
+            int maxw = bw - 22;
+            if (len * 6 > maxw) len = maxw / 6;
+            (void)len;
+            draw_text_5x7(tx, by + 2, nm, 1, RGB15(31, 28, 10));
+        } else {
+            int tx = bx + (bw - len * 6) / 2;
+            if (tx < bx + 3) tx = bx + 3;
+            draw_text_5x7(tx, by + 2, nm, 1, RGB15(31,31,24));
+        }
         if (card->flags) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
     }
 }
@@ -3498,11 +3692,70 @@ reset_duel:
                 else if (pressed & KEY_UP) { gallery_idx = (gallery_idx + 10) % CARD_CATALOG_SIZE; vsync(); draw_card_gallery_screen(gallery_idx); }
                 else if (pressed & KEY_DOWN) { gallery_idx = (gallery_idx + CARD_CATALOG_SIZE - 10) % CARD_CATALOG_SIZE; vsync(); draw_card_gallery_screen(gallery_idx); }
             } else if (sub_menu_kind == SUB_DECK) {
-                if (pressed & KEY_R) { deck_view_slot = (deck_view_slot + 1) % DECK_SLOT_COUNT; vsync(); draw_deck_builder_screen(deck_view_slot, deck_cursor_idx); }
-                else if (pressed & KEY_L) { deck_view_slot = (deck_view_slot + DECK_SLOT_COUNT - 1) % DECK_SLOT_COUNT; vsync(); draw_deck_builder_screen(deck_view_slot, deck_cursor_idx); }
-                else if (pressed & KEY_UP) { deck_cursor_idx = (deck_cursor_idx + 1) % CARD_CATALOG_SIZE; vsync(); draw_deck_builder_screen(deck_view_slot, deck_cursor_idx); }
-                else if (pressed & KEY_DOWN) { deck_cursor_idx = (deck_cursor_idx + CARD_CATALOG_SIZE - 1) % CARD_CATALOG_SIZE; vsync(); draw_deck_builder_screen(deck_view_slot, deck_cursor_idx); }
-                else if (pressed & KEY_A) { active_deck_slot = deck_view_slot; vsync(); draw_deck_builder_screen(deck_view_slot, deck_cursor_idx); }
+                init_deck_slots();
+                int redraw = 0;
+                if (pressed & KEY_SELECT) { deck_focus_pane = 1 - deck_focus_pane; redraw = 1; }
+                else if (pressed & KEY_RIGHT) {
+                    if (deck_focus_pane == 0) {
+                        deck_view_slot = (deck_view_slot + 1) % DECK_SLOT_COUNT;
+                        deck_list_cursor = 0;
+                    } else {
+                        deck_pool_cursor = (deck_pool_cursor + 1) % DECK_POOL_SIZE;
+                    }
+                    redraw = 1;
+                } else if (pressed & KEY_LEFT) {
+                    if (deck_focus_pane == 0) {
+                        deck_view_slot = (deck_view_slot + DECK_SLOT_COUNT - 1) % DECK_SLOT_COUNT;
+                        deck_list_cursor = 0;
+                    } else {
+                        deck_pool_cursor = (deck_pool_cursor + DECK_POOL_SIZE - 1) % DECK_POOL_SIZE;
+                    }
+                    redraw = 1;
+                } else if (pressed & KEY_UP) {
+                    if (deck_focus_pane == 0) {
+                        if (deck_counts[deck_view_slot] > 0) {
+                            if (deck_list_cursor > 0) deck_list_cursor--;
+                            else deck_list_cursor = deck_counts[deck_view_slot] - 1;
+                        }
+                    } else {
+                        deck_pool_cursor = (deck_pool_cursor + DECK_POOL_SIZE - 1) % DECK_POOL_SIZE;
+                    }
+                    redraw = 1;
+                } else if (pressed & KEY_DOWN) {
+                    if (deck_focus_pane == 0) {
+                        if (deck_counts[deck_view_slot] > 0) {
+                            deck_list_cursor++;
+                            if (deck_list_cursor >= deck_counts[deck_view_slot]) deck_list_cursor = 0;
+                        }
+                    } else {
+                        deck_pool_cursor = (deck_pool_cursor + 1) % DECK_POOL_SIZE;
+                    }
+                    redraw = 1;
+                } else if (pressed & KEY_A) {
+                    if (deck_focus_pane == 1) {
+                        /* Add from pool (max 2 copies, max 30 cards) */
+                        deck_try_add(deck_view_slot, (uint8_t)deck_pool_cursor);
+                    } else {
+                        /* Remove selected card from deck list */
+                        if (deck_counts[deck_view_slot] > 0)
+                            deck_try_remove_at(deck_view_slot, deck_list_cursor);
+                    }
+                    redraw = 1;
+                } else if (pressed & KEY_START) {
+                    /* Set this slot as the active duel deck */
+                    active_deck_slot = deck_view_slot;
+                    redraw = 1;
+                } else if (pressed & KEY_R) {
+                    /* Quick-fill current slot with legal starter */
+                    deck_fill_starter(deck_view_slot);
+                    deck_list_cursor = 0;
+                    redraw = 1;
+                } else if (pressed & KEY_L) {
+                    /* Clear current slot */
+                    deck_clear(deck_view_slot);
+                    redraw = 1;
+                }
+                if (redraw) { vsync(); draw_deck_builder_screen(deck_view_slot, deck_pool_cursor); }
             }
             if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
