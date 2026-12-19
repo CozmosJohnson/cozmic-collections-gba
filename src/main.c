@@ -402,6 +402,10 @@ static int star_speed_pct = 85;
 static int star_qty_pct = 83;
 static int star_spd_acc = 0;       /* fixed-point speed accumulator */
 
+/* Universal prismatic mana droplets wallet (session-persistent, max display for flex) */
+static uint32_t prismatic_mana = 0;
+#define MANA_MAX_DISPLAY 999999999u  /* 9 digits, as big as cleanly fits */
+
 static int star_qty_to_count(int pct) {
     if (pct <= STAR_PCT_MIN) return 1;
     if (pct >= STAR_PCT_MAX) return TITLE_STAR_COUNT;
@@ -699,6 +703,40 @@ static void draw_title_frame(uint32_t *seed) {
     step_and_draw_starfield_3d_title(seed);
 }
 
+static void draw_prismatic_mana_wallet(int x, int y) {
+    /* Compact prismatic droplet icon + large digit readout (max 9 digits) */
+    uint16_t drop_cols[6] = {
+        RGB15(4,30,31), RGB15(31,8,28), RGB15(31,26,4),
+        RGB15(8,31,18), RGB15(20,10,31), RGB15(31,14,10)
+    };
+    /* tiny droplet (5x7-ish) */
+    fill_rect(x + 2, y + 1, 3, 1, drop_cols[0]);
+    fill_rect(x + 1, y + 2, 5, 2, drop_cols[1]);
+    fill_rect(x + 2, y + 4, 3, 2, drop_cols[2]);
+    fill_rect(x + 3, y + 6, 1, 1, drop_cols[3]);
+    draw_text_5x7(x + 10, y, "MANA", 1, RGB15(18, 31, 31));
+    /* value right-aligned-ish under / beside */
+    uint32_t v = prismatic_mana;
+    if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
+    char buf[12];
+    int pos = 0;
+    if (v == 0) {
+        buf[pos++] = '0';
+    } else {
+        char tmp[12]; int t = 0;
+        uint32_t n = v;
+        while (n > 0 && t < 10) { tmp[t++] = (char)('0' + (n % 10u)); n /= 10u; }
+        while (t > 0) buf[pos++] = tmp[--t];
+    }
+    buf[pos] = '\0';
+    int digit_w = pos * 6;
+    draw_text_5x7(x + 10, y + 9, buf, 1, RGB15(31, 28, 12));
+    /* prismatic underline */
+    for (int i = 0; i < digit_w && i < 60; i++) {
+        VRAM[(y + 17) * SCREEN_W + (x + 10 + i)] = drop_cols[i % 6];
+    }
+}
+
 static void draw_main_menu_shell(void) {
     uint16_t bg_col = RGB15(0,0,1), frame_col = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
@@ -706,6 +744,8 @@ static void draw_main_menu_shell(void) {
     clear_vram_fast(bg_col);
     draw_rect_outline(16, 10, SCREEN_W - 32, SCREEN_H - 20, frame_col);
     draw_text_5x7((SCREEN_W - (9 * 6 * 2 - 2)) / 2, 16, "MAIN MENU", 2, gold);
+    /* Wallet top-right, show-off size */
+    draw_prismatic_mana_wallet(152, 14);
 }
 
 static int menu_fill_width_px(int fill_val) {
@@ -1075,7 +1115,10 @@ static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
     draw_text_5x7(bx + (bw - (go_len * 6 * 2 - 2)) / 2, by + 14, go_title, 2, player_won ? win_col : lose_col);
     draw_text_5x7(bx + 24, by + 48, "PLR", 1, win_col); draw_two_digits(bx + 50, by + 46, plr_hp, 2, txt_col);
     draw_text_5x7(bx + 114, by + 48, "AI", 1, lose_col); draw_two_digits(bx + 134, by + 46, ai_hp, 2, txt_col);
-    draw_text_5x7(bx + 30, by + 82, "PRESS START TO RETRY", 1, gold_col);
+    if (player_won) {
+        draw_text_5x7(bx + 36, by + 72, "+1 MANA DROPLET", 1, RGB15(4, 30, 31));
+    }
+    draw_text_5x7(bx + 28, by + 90, "START FOR MENU", 1, gold_col);
     bgs_draw_current();
 }
 
@@ -1477,6 +1520,110 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
     bgs_on = saved_bgs;
 }
 
+/* Prismatic slash particles + dramatic HP counter roll when life points are hit */
+static void draw_prismatic_slash(int cx, int cy, int frame, int max_frames) {
+    static const uint16_t slash_cols[8] = {
+        RGB15(31,31,24), RGB15(4,30,31), RGB15(31,8,28), RGB15(31,26,4),
+        RGB15(8,31,18), RGB15(20,10,31), RGB15(31,14,10), RGB15(18,31,31)
+    };
+    int life = max_frames - frame;
+    if (life <= 0) return;
+    int len = 4 + (frame * 3);
+    if (len > 18) len = 18;
+    for (int i = -len; i <= len; i++) {
+        int px = cx + i;
+        int py = cy + (i * (frame & 1 ? 1 : -1)) / 3;
+        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+            uint16_t col = slash_cols[(unsigned)(i + frame + 4) % 8];
+            VRAM[py * SCREEN_W + px] = col;
+            if (py + 1 < SCREEN_H) VRAM[(py + 1) * SCREEN_W + px] = dim_rgb15(col, 1);
+        }
+    }
+    /* spark tips */
+    for (int s = 0; s < 4; s++) {
+        int ox = ((s & 1) ? 1 : -1) * (6 + (frame % 5));
+        int oy = ((s & 2) ? 1 : -1) * (3 + (frame % 4));
+        int sx = cx + ox, sy = cy + oy;
+        if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
+            VRAM[sy * SCREEN_W + sx] = slash_cols[(s + frame) % 8];
+    }
+}
+
+static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
+                                    int old_hp, int new_hp, uint16_t bg_color) {
+    /* is_ai_hp_target: 1 = damage AI (top-right HP), 0 = damage player (bottom-right) */
+    int hx = 208, hy = is_ai_hp_target ? 4 : 150;
+    int frames = 22;
+    int saved_bgs = bgs_on;
+    bgs_on = 0;
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+
+    int px = -999, py = -999;
+    const int pad = 6, pw = 12, ph = 12;
+    for (int f = 1; f <= frames; f++) {
+        int inv = frames - f;
+        int num = frames * frames - inv * inv;
+        int den = frames * frames;
+        int cx = from_x + (int)idiv_s32((int32_t)(hx - from_x) * num, den);
+        int cy = from_y + (int)idiv_s32((int32_t)(hy - from_y) * num, den);
+        int arc = (int)idiv_s32(6 * f * (frames - f) * 4, den);
+        cy -= arc;
+        vsync();
+        if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
+        /* prismatic orb projectile */
+        static const uint16_t orb[6] = {
+            RGB15(31,31,24), RGB15(4,30,31), RGB15(31,8,28),
+            RGB15(31,26,4), RGB15(8,31,18), RGB15(20,10,31)
+        };
+        for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+            if (dx * dx + dy * dy <= 5) {
+                int qx = cx + dx, qy = cy + dy;
+                if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H)
+                    VRAM[qy * SCREEN_W + qx] = orb[(f + dx + dy + 3) % 6];
+            }
+        }
+        px = cx; py = cy;
+    }
+    vsync();
+    if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
+
+    /* Slash impact frames */
+    for (int s = 0; s < 10; s++) {
+        vsync();
+        restore_rect_from_snapshot(hx - 20, hy - 8, 48, 24);
+        draw_prismatic_slash(hx + 8, hy + 4, s, 10);
+        if (s > 3) {
+            /* flash the HP digits area */
+            fill_rect(hx - 2, hy - 1, 28, 11, (s & 1) ? RGB15(31, 8, 12) : bg_color);
+        }
+    }
+    restore_rect_from_snapshot(hx - 20, hy - 8, 48, 24);
+
+    /* Dramatic counter roll from old_hp down to new_hp */
+    int cur = old_hp;
+    int step = (old_hp > new_hp) ? -1 : 1;
+    if (old_hp == new_hp) step = 0;
+    int rolls = (old_hp > new_hp) ? (old_hp - new_hp) : (new_hp - old_hp);
+    if (rolls > 24) rolls = 24; /* cap animation length */
+    int delay = (rolls > 8) ? 2 : 3;
+    for (int r = 0; r <= rolls; r++) {
+        int show = old_hp + step * r;
+        if ((step < 0 && show < new_hp) || (step > 0 && show > new_hp)) show = new_hp;
+        vsync();
+        fill_rect(hx - 2, hy - 1, 30, 11, bg_color);
+        draw_text_5x7(hx - 18, hy, "HP", 1, is_ai_hp_target ? RGB15(31,8,18) : RGB15(8,31,18));
+        draw_two_digits(hx, hy, show, 1, RGB15(31, 28, 12));
+        for (int d = 0; d < delay; d++) wait_vblank_only();
+        if (show == new_hp) break;
+    }
+    /* final settle */
+    vsync();
+    fill_rect(hx - 2, hy - 1, 30, 11, bg_color);
+    draw_text_5x7(hx - 18, hy, "HP", 1, is_ai_hp_target ? RGB15(31,8,18) : RGB15(8,31,18));
+    draw_two_digits(hx, hy, new_hp, 1, RGB15(31, 20, 22));
+    bgs_on = saved_bgs;
+}
+
 static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT],
                          struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT], int *plr_hp, int *ai_hp, int *plr_gy, int *ai_gy,
                          uint16_t bg_color, uint16_t creature_col, uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
@@ -1509,22 +1656,37 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             wait_frames(13);
             animate_card_float(ax, OPP_CREATURE_Y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 16);
             copy_card(&opp_trap[tslot], &c);
-            vsync(); draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-            draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
-            wait_frames(12);
+            /* Full redraw of gear path zones to erase any transient black squares */
+            vsync();
+            draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+            for (int t = 0; t < TRAP_COUNT; t++) {
+                int ttx = T_START_X + t * (T_W + T_GAP);
+                draw_trap_slot_at(ttx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
+            }
+            wait_frames(10);
         } else (*ai_gy)++;
     } else if (c.kind == CARD_SPELL) {
         int tx = (SCREEN_W - CARD_W) / 2, ty = (SCREEN_H - CARD_H) / 2 - 12;
         c.active = 1;
         animate_card_float(opp_start_x, opp_start_y, tx, ty, CARD_W, CARD_H, &c, 0, bg_color, RGB15(4,30,31), glow_outer, glow_inner, 20);
-        wait_frames(16);
+        wait_frames(12);
+        /* Explicitly clear center play area so no residual black / card pixels remain */
+        fill_rect(tx - 4, ty - 4, CARD_W + 8, CARD_H + 8, bg_color);
         if (c.spell_effect == SPELL_HEAL) {
             int heal_amt = (c.hp > 0) ? c.hp : 2;
-            for (int z = 0; z < ZONE_COUNT; z++) if (opp_cre[z].active) { int h = opp_cre[z].hp + heal_amt; if (h > MAX_HP) h = MAX_HP; opp_cre[z].hp = (int8_t)h; }
-        } else { *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0; }
+            for (int z = 0; z < ZONE_COUNT; z++) if (opp_cre[z].active) {
+                int h = opp_cre[z].hp + heal_amt; if (h > MAX_HP) h = MAX_HP; opp_cre[z].hp = (int8_t)h;
+                int zx = C_START_X + z * (C_W + C_GAP);
+                vsync(); draw_creature_slot_at(zx, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+            }
+        } else {
+            int old = *plr_hp;
+            *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
+            animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, bg_color);
+        }
         (*ai_gy)++;
         vsync(); draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
-        wait_frames(12);
+        wait_frames(8);
     } else {
         int tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
         if (tslot >= 0) {
@@ -1537,6 +1699,13 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             vsync(); draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
         } else (*ai_gy)++;
     }
+
+    /* Safety: redraw all opp trap slots to kill any residual black square near center trap zone */
+    for (int t = 0; t < TRAP_COUNT; t++) {
+        int tx = T_START_X + t * (T_W + T_GAP);
+        draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
+    }
+    bgs_draw_current();
 
     if (*plr_hp <= 0 || *ai_hp <= 0) return;
     for (int i = 0; i < ZONE_COUNT; i++) {
@@ -1557,11 +1726,13 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
             wait_frames(11);
         } else {
+            int old = *plr_hp;
             *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
+            animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, bg_color);
             vsync();
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
             draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
-            wait_frames(11);
+            wait_frames(8);
             if (*plr_hp <= 0) break;
         }
     }
@@ -1734,9 +1905,8 @@ reset_duel:
                 
                 vsync();
                 if (duel_phase == PHASE_GAME_OVER) {
-                    duel_paused = 1; pause_sel = 1;
+                    duel_paused = 0;
                     draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp);
-                    draw_pause_menu_overlay(pause_sel, 1);
                 } else {
                     draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand,
                                            plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
@@ -1861,11 +2031,15 @@ reset_duel:
             bgm_silence_all();
             if (pressed & KEY_UP) { pause_sel = (pause_sel - 1 < min_sel) ? max_sel : pause_sel - 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
             else if (pressed & KEY_DOWN) { pause_sel = (pause_sel + 1 > max_sel) ? min_sel : pause_sel + 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
-            else if ((pressed & (KEY_B | KEY_START)) && !is_game_over) {
+            else if (pressed & (KEY_B | KEY_START)) {
                 duel_paused = 0; vsync();
-                draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
-                                       plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
-                                       bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
+                if (is_game_over) {
+                    draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp);
+                } else {
+                    draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                           plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
+                                           bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
+                }
             } else if (pressed & KEY_A) {
                 if (pause_sel == 0 && !is_game_over) {
                     duel_paused = 0; vsync();
@@ -1888,8 +2062,17 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (pressed & KEY_START) {
-            if (duel_phase == PHASE_GAME_OVER) { duel_paused = 1; pause_sel = 1; vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); draw_pause_menu_overlay(pause_sel, 1); prev_keys = keys; continue; }
-            if (duel_phase == PHASE_PLR_TURN || duel_phase == PHASE_AI_TURN) { duel_paused = 1; pause_sel = 0; vsync(); draw_pause_menu_overlay(pause_sel, 0); prev_keys = keys; continue; }
+            if (duel_phase == PHASE_GAME_OVER) {
+                duel_paused = 1; pause_sel = 1;
+                vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp);
+                draw_pause_menu_overlay(pause_sel, 1);
+                prev_keys = keys; continue;
+            }
+            if (duel_phase == PHASE_PLR_TURN || duel_phase == PHASE_AI_TURN) {
+                duel_paused = 1; pause_sel = 0;
+                vsync(); draw_pause_menu_overlay(pause_sel, 0);
+                prev_keys = keys; continue;
+            }
         }
         if (duel_phase == PHASE_GAME_OVER) { bgm_silence_all(); vsync(); prev_keys = keys; continue; }
 
@@ -1923,7 +2106,13 @@ reset_duel:
                     REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
                     ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy,
                                  bg_color, creature_color, trap_color, glow_outer, glow_inner);
-                    if (plr_hp <= 0 || ai_hp <= 0) { duel_phase = PHASE_GAME_OVER; duel_paused = 1; pause_sel = 1; vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); draw_pause_menu_overlay(pause_sel, 1); prev_keys = keys; continue; }
+                    if (plr_hp <= 0 || ai_hp <= 0) {
+                        int won = (ai_hp <= 0);
+                        if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                        duel_phase = PHASE_GAME_OVER; duel_paused = 0;
+                        vsync(); draw_game_over_overlay(won, plr_hp, ai_hp);
+                        prev_keys = keys; continue;
+                    }
                     duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
                     if (!plr_first_turn_skip_draw) draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
                 }
@@ -1949,7 +2138,13 @@ reset_duel:
             vsync(); draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color); bgs_draw_current();
             ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy,
                          bg_color, creature_color, trap_color, glow_outer, glow_inner);
-            if (plr_hp <= 0 || ai_hp <= 0) { duel_phase = PHASE_GAME_OVER; duel_paused = 1; pause_sel = 1; vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); draw_pause_menu_overlay(pause_sel, 1); prev_keys = keys; continue; }
+            if (plr_hp <= 0 || ai_hp <= 0) {
+                int won = (ai_hp <= 0);
+                if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                duel_phase = PHASE_GAME_OVER; duel_paused = 0;
+                vsync(); draw_game_over_overlay(won, plr_hp, ai_hp);
+                prev_keys = keys; continue;
+            }
             duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
             if (plr_first_turn_skip_draw) plr_first_turn_skip_draw = 0; else draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
             if (hand_count > 0) { focus_row = FOCUS_HAND; hand_sel = 0; mem_hand_sel = 0; }
@@ -2006,7 +2201,7 @@ reset_duel:
                         anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,30,31);
                         if (played.spell_effect == SPELL_FIREBOLT) { int target = pick_aligned_creature(opp_cre, src_x, mem_opp_cre_sel); if (target >= 0) { anim_tx = C_START_X + target * (C_W + C_GAP); anim_ty = OPP_CREATURE_Y; opp_cre[target].hp = (int8_t)(opp_cre[target].hp - played.atk); if (opp_cre[target].hp <= 0) destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); opp_cre_sel = mem_opp_cre_sel = target; next_row = FOCUS_OPP_CREATURE; touched_opp = target; } }
                         else if (played.spell_effect == SPELL_HEAL) { int heal_amt = (played.hp > 0) ? played.hp : 2; for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { int h = plr_cre[z].hp + heal_amt; if (h > MAX_HP) h = MAX_HP; plr_cre[z].hp = (int8_t)h; } healed_all = 1; next_row = FOCUS_PLR_CREATURE; }
-                        else if (played.spell_effect == SPELL_DIRECT) { ai_hp -= played.atk; if (ai_hp < 0) ai_hp = 0; next_row = FOCUS_PLR_CREATURE; }
+                        else if (played.spell_effect == SPELL_DIRECT) { next_row = FOCUS_PLR_CREATURE; /* damage applied after float anim */ }
                         else if (played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } next_row = FOCUS_PLR_CREATURE; }
                         plr_gy++; placed = 1; need_hud_refresh = 1;
                     } else if (played.kind == CARD_TRAP) {
@@ -2039,7 +2234,12 @@ reset_duel:
                             for (int z = 0; z < ZONE_COUNT; z++) { int x = C_START_X + z * (C_W + C_GAP); draw_creature_slot_at(x, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); draw_creature_slot_at(x, PLR_CREATURE_Y, 0, 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
                             for (int t = 0; t < TRAP_COUNT; t++) { int tx = T_START_X + t * (T_W + T_GAP); draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); draw_trap_slot_at(tx, PLR_TRAP_Y, 0, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
                         } else if (healed_all) { for (int z = 0; z < ZONE_COUNT; z++) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == z), (armed_cre_idx == z), &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
-                        else {
+                        else if (played.spell_effect == SPELL_DIRECT) {
+                            int old = ai_hp;
+                            ai_hp -= played.atk; if (ai_hp < 0) ai_hp = 0;
+                            animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, bg_color);
+                            fill_rect(anim_tx - 4, anim_ty - 4, CARD_W + 8, CARD_H + 8, bg_color);
+                        } else {
                             if (touched_opp >= 0) draw_creature_slot_at(C_START_X + touched_opp * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && opp_cre_sel == touched_opp), 0, &opp_cre[touched_opp], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             if (touched_plr >= 0) draw_creature_slot_at(C_START_X + touched_plr * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == touched_plr), (armed_cre_idx == touched_plr), &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             if (touched_trap >= 0) draw_trap_slot_at(T_START_X + touched_trap * (T_W + T_GAP), PLR_TRAP_Y, (focus_row == FOCUS_PLR_TRAP && plr_trap_sel == touched_trap), &plr_trap[touched_trap], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner);
@@ -2056,9 +2256,15 @@ reset_duel:
                         if (opp_cre[target].hp <= 0) { destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); need_hud_refresh = 1; }
                         if (plr_cre[atk_idx].hp <= 0) { destroy_creature_and_gear(plr_cre, atk_idx, plr_trap, &plr_gy); need_hud_refresh = 1; }
                         draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && opp_cre_sel == target), 0, &opp_cre[target], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                    } else { ai_hp -= atk_dmg; if (ai_hp < 0) ai_hp = 0; need_hud_refresh = 1; }
+                    } else {
+                        int old = ai_hp;
+                        ai_hp -= atk_dmg; if (ai_hp < 0) ai_hp = 0;
+                        animate_direct_hp_attack(C_START_X + atk_idx * (C_W + C_GAP) + C_W / 2, PLR_CREATURE_Y + C_H / 2, 1, old, ai_hp, bg_color);
+                        need_hud_refresh = 1;
+                    }
                     draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, (plr_cre_sel == atk_idx), 0, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                     if (plr_cre_sel != atk_idx) draw_creature_slot_at(C_START_X + plr_cre_sel * (C_W + C_GAP), PLR_CREATURE_Y, 1, 0, &plr_cre[plr_cre_sel], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                    if (need_hud_refresh) draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color);
                     bgs_draw_current();
                 }
             } else if (pressed & KEY_UP) {
@@ -2084,7 +2290,13 @@ reset_duel:
             }
         }
 
-        if (ai_hp <= 0 || plr_hp <= 0) { duel_phase = PHASE_GAME_OVER; duel_paused = 1; pause_sel = 1; bgm_silence_all(); vsync(); draw_game_over_overlay(ai_hp <= 0, plr_hp, ai_hp); draw_pause_menu_overlay(pause_sel, 1); prev_keys = keys; continue; }
+        if (ai_hp <= 0 || plr_hp <= 0) {
+            int won = (ai_hp <= 0);
+            if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+            duel_phase = PHASE_GAME_OVER; duel_paused = 0;
+            bgm_silence_all(); vsync(); draw_game_over_overlay(won, plr_hp, ai_hp);
+            prev_keys = keys; continue;
+        }
         prev_keys = keys;
 
         for (int i = 0; i < MAX_HAND; i++) { int target = (i < hand_count && view_mode == VIEW_BOARD && focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0; if (lift[i] < target) lift[i]++; else if (lift[i] > target) lift[i]--; }
