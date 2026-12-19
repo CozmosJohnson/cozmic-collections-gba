@@ -30,7 +30,7 @@ const uint8_t gba_header[0xC0] = {
     0x96,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0,
-    0, 0
+    0x0C, 0
 };
 
 #define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
@@ -2819,6 +2819,25 @@ static void calc_handle_input(uint16_t pressed) {
 }
 
 int main(void) {
+    /* Explicit zero-init for EWRAM buffers in case the linker script omits .ewram startup clearing */
+    {
+        uint8_t *p = title_fg_mask;
+        for (unsigned int i = 0; i < sizeof(title_fg_mask); i++) p[i] = 0;
+        p = (uint8_t *)bgs_cnt;
+        for (unsigned int i = 0; i < sizeof(bgs_cnt); i++) p[i] = 0;
+        p = (uint8_t *)bgs_skip;
+        for (unsigned int i = 0; i < sizeof(bgs_skip); i++) p[i] = 0;
+        p = (uint8_t *)bgs_idx;
+        for (unsigned int i = 0; i < sizeof(bgs_idx); i++) p[i] = 0;
+        p = (uint8_t *)bgs_col;
+        for (unsigned int i = 0; i < sizeof(bgs_col); i++) p[i] = 0;
+        p = (uint8_t *)bgs_under;
+        for (unsigned int i = 0; i < sizeof(bgs_under); i++) p[i] = 0;
+        p = (uint8_t *)bgs_recip;
+        for (unsigned int i = 0; i < sizeof(bgs_recip); i++) p[i] = 0;
+        p = (uint8_t *)float_bg_snapshot;
+        for (unsigned int i = 0; i < sizeof(float_bg_snapshot); i++) p[i] = 0;
+    }
     star_clock_init();
     bgs_init_tables();
     sram_load();
