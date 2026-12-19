@@ -95,8 +95,8 @@ const uint8_t gba_header[0xC0] = {
 #define TRAP_COUNT           3
 #define CARD_W               28
 #define CARD_H               28
-#define HAND_BASE_Y          115
-#define ELEVATE_PX           5
+#define HAND_BASE_Y          120
+#define ELEVATE_PX           4
 #define LOAD_MIN_FRAMES      28
 #define LOAD_MAX_FRAMES      240
 #define UNLOAD_FRAMES        48
@@ -111,10 +111,10 @@ const uint8_t gba_header[0xC0] = {
 #define MENU_SAND_GRAINS     8
 
 #define TITLE_STAR_COUNT     720
-#define DUEL_STAR_COUNT      180 /* 25% of 720 stars behind the duel board */
+#define DUEL_STAR_COUNT      60  /* fixed star count across the whole game */
 #define STAR_PCT_MIN         1
 #define STAR_PCT_MAX         1000
-#define STAR_OSD_FRAMES      150 /* ~2.5s at 60 FPS */
+/* starfield controls + OSD bars removed; fixed 85% speed / 60 stars */
 
 #define LOAD_BAR_X           26
 #define LOAD_BAR_Y           108
@@ -397,12 +397,9 @@ static struct Star3D *get_starfield_3d(void) {
     return stars;
 }
 
-/* Persistent global starfield controls (saved across entire game) */
-static int star_speed_pct = 100;   /* 1% .. 1000% */
-static int star_qty_pct = 100;     /* 1% (1 star) .. 1000% (720 stars) */
-static int star_osd_timer = 0;     /* auto-hides after ~2.5s (150 frames) */
-static int star_osd_was_vis = 0;
-static int star_hold_frames = 0;   /* ramps tap->hold: 1 -> 4 -> 10% per frame */
+/* Fixed starfield: 85% speed, ~60 stars (qty_pct=83 maps to 60 of 720) across whole game */
+static int star_speed_pct = 85;
+static int star_qty_pct = 83;
 static int star_spd_acc = 0;       /* fixed-point speed accumulator */
 
 static int star_qty_to_count(int pct) {
@@ -648,81 +645,6 @@ static void draw_title_banner_solid(void) {
     draw_text_5x7(PROMPT_X, PROMPT_Y, PROMPT_STR, PROMPT_SCALE, RGB15(31, 28, 10));
 }
 
-/* Global starfield controls:
- * LEFT/RIGHT adjust QTY (1 star .. 720 stars, stored as 1%..1000%)
- * UP/DOWN adjust SPD (1% .. 1000%)
- * Tap = 1% nudge; Hold ramps 1 -> 4 -> 10% per frame */
-static void step_starfield_controls(uint16_t keys, uint16_t pressed) {
-    int any_dpad = (keys & KEY_DPAD_MASK) != 0;
-    int any_tap  = (pressed & KEY_DPAD_MASK) != 0;
-    if (!any_dpad) {
-        star_hold_frames = 0;
-        if (star_osd_timer > 0) star_osd_timer--;
-        return;
-    }
-    int step = 0;
-    if (any_tap) {
-        step = 1;
-        star_hold_frames = 0;
-    } else {
-        star_hold_frames++;
-        if (star_hold_frames < 12) step = 0;
-        else if (star_hold_frames < 36) step = 1;
-        else if (star_hold_frames < 70) step = 4;
-        else step = 10;
-    }
-    if (step > 0) {
-        if (keys & KEY_LEFT)  { star_qty_pct -= step; if (star_qty_pct < STAR_PCT_MIN) star_qty_pct = STAR_PCT_MIN; }
-        if (keys & KEY_RIGHT) { star_qty_pct += step; if (star_qty_pct > STAR_PCT_MAX) star_qty_pct = STAR_PCT_MAX; }
-        if (keys & KEY_UP)    { star_speed_pct += step; if (star_speed_pct > STAR_PCT_MAX) star_speed_pct = STAR_PCT_MAX; }
-        if (keys & KEY_DOWN)  { star_speed_pct -= step; if (star_speed_pct < STAR_PCT_MIN) star_speed_pct = STAR_PCT_MIN; }
-    }
-    star_osd_timer = STAR_OSD_FRAMES;
-}
-
-#define OSD_X 8
-#define OSD_Y 140
-#define OSD_W (SCREEN_W - 16)
-#define OSD_H 18
-
-static void erase_star_osd(void) {
-    if (!star_osd_was_vis) return;
-    fill_rect(OSD_X, OSD_Y, OSD_W, OSD_H, RGB15(0, 0, 0));
-    star_osd_was_vis = 0;
-}
-
-static void draw_star_osd(void) {
-    if (star_osd_timer <= 0) {
-        erase_star_osd();
-        return;
-    }
-    uint16_t bg = RGB15(1, 2, 4), rim = RGB15(4, 30, 31), track = RGB15(3, 5, 9);
-    uint16_t spd_col = RGB15(4, 30, 31), qty_col = RGB15(31, 26, 4), txt = RGB15(30, 31, 31);
-    fill_rect(OSD_X, OSD_Y, OSD_W, OSD_H, bg);
-    draw_rect_outline(OSD_X, OSD_Y, OSD_W, OSD_H, rim);
-
-    /* SPD gauge (left half) */
-    draw_text_5x7(OSD_X + 4, OSD_Y + 5, "SPD", 1, spd_col);
-    int gx1 = OSD_X + 24, gw = 48, gy = OSD_Y + 6, gh = 6;
-    fill_rect(gx1, gy, gw, gh, track);
-    int fw1 = (int)udiv_u32((uint32_t)star_speed_pct * (uint32_t)gw, (uint32_t)STAR_PCT_MAX);
-    if (fw1 < 1) fw1 = 1;
-    fill_rect(gx1, gy, fw1, gh, spd_col);
-    draw_star_pct_value(gx1 + gw + 3, OSD_Y + 5, star_speed_pct, txt);
-
-    /* QTY gauge (right half) */
-    int mid_x = OSD_X + OSD_W / 2 + 2;
-    draw_text_5x7(mid_x, OSD_Y + 5, "QTY", 1, qty_col);
-    int gx2 = mid_x + 20;
-    fill_rect(gx2, gy, gw, gh, track);
-    int fw2 = (int)udiv_u32((uint32_t)star_qty_pct * (uint32_t)gw, (uint32_t)STAR_PCT_MAX);
-    if (fw2 < 1) fw2 = 1;
-    fill_rect(gx2, gy, fw2, gh, qty_col);
-    draw_star_pct_value(gx2 + gw + 3, OSD_Y + 5, star_qty_pct, txt);
-
-    star_osd_was_vis = 1;
-}
-
 static void step_and_draw_starfield_3d_title(uint32_t *seed) {
     struct Star3D *stars = get_starfield_3d();
     bgs_off();
@@ -768,27 +690,10 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
         if (tier == 2 && sy > 1 && !title_mask_test(sx, sy - 1)) VRAM[(sy - 1) * SCREEN_W + sx] = prismatic_star_color((uint32_t)i + 4u, 2);
         prev_sx[i] = (int16_t)sx; prev_sy[i] = (int16_t)sy; prev_sz[i] = (uint8_t)sz;
     }
-    if (title_screensaver_mode) draw_star_osd();
 }
 static void draw_title_frame(uint32_t *seed) {
-    uint16_t now = star_clock_now();
-    if (!title_screensaver_mode) {
-        if (star_clock_have_title) {
-            uint16_t elapsed = (uint16_t)(now - star_clock_last_title_tick);
-            int frames = ((int)elapsed + STAR_FRAME_TICKS / 2) / STAR_FRAME_TICKS;
-            star_clock_title_intervals++;
-            if (star_clock_title_intervals >= 2 && frames >= 1 && frames <= 4)
-                star_period_frames = frames;
-        }
-        star_clock_last_title_tick = now;
-        star_clock_have_title = 1;
-        star_last_step_tick = now;
-        star_clock_have_step = 1;
-        step_and_draw_starfield_3d_title(seed);
-        return;
-    }
-    star_clock_have_title = 0;
-    star_clock_title_intervals = 0;
+    /* Fixed period (no adaptive calibration) so star speed stays consistent
+     * across title, duel, victory, and screensaver. Always clock-gated. */
     if (!star_clock_due()) return;
     star_clock_mark_step();
     step_and_draw_starfield_3d_title(seed);
@@ -1405,7 +1310,10 @@ static void erase_card_delta_strips(int index, int hand_count, int old_lift, int
     }
 }
 static void redraw_hand_row_smooth(int new_count, int hand_sel, int focus_row, int lift[MAX_HAND], int prev_lift[MAX_HAND], const struct Card hand[MAX_HAND], uint16_t bg_color, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
-    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 2, SCREEN_W, CARD_H + ELEVATE_PX + 5, bg_color);
+    int ey = HAND_BASE_Y - ELEVATE_PX - 2;
+    int eh = CARD_H + ELEVATE_PX + 5;
+    if (ey + eh > 147) eh = 147 - ey; /* leave bottom HP/GY hud intact */
+    if (eh > 0) fill_rect(0, ey, SCREEN_W, eh, bg_color);
     for (int i = 0; i < new_count; i++) {
         draw_hand_card(i, new_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner);
         prev_lift[i] = lift[i];
@@ -1451,7 +1359,12 @@ static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_
         draw_trap_slot_at(tx, OPP_TRAP_Y, (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel), &opp_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner);
         draw_trap_slot_at(tx, PLR_TRAP_Y, (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel), &plr_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner);
     }
-    fill_rect(0, HAND_BASE_Y - ELEVATE_PX - 3, SCREEN_W, CARD_H + ELEVATE_PX + 7, bg_color);
+    {
+        int ey = HAND_BASE_Y - ELEVATE_PX - 3;
+        int eh = CARD_H + ELEVATE_PX + 7;
+        if (ey + eh > 147) eh = 147 - ey; /* leave bottom HP/GY hud intact */
+        if (eh > 0) fill_rect(0, ey, SCREEN_W, eh, bg_color);
+    }
     for (int i = 0; i < hand_count; i++) draw_hand_card(i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner);
 }
 static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
@@ -1832,7 +1745,6 @@ reset_duel:
                                            card_fill, card_border, glow_outer, glow_inner);
                 }
             } else {
-                step_starfield_controls(keys, pressed);
                 vsync();
                 draw_title_frame(&rng_seed);
             }
@@ -1850,7 +1762,6 @@ reset_duel:
                 draw_loading_bar_step_ex(duel_phase, 0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
                 bgs_draw_current();
             } else {
-                step_starfield_controls(keys, pressed);
                 vsync(); draw_title_frame(&rng_seed); bgm_step_scene(duel_phase);
             }
             prev_keys = keys; continue;
