@@ -230,9 +230,94 @@ static void bgm_silence_all(void) {
     REG_SOUNDCNT_X  = 0x0000u;
 }
 
+/* === 8-bit PSG Chiptune Music Engine (Megalovania-style D minor riff) === */
+static int bgm_enabled = 1;
+static int bgm_started = 0;
+static uint32_t bgm_frame_acc = 0;
+static uint32_t bgm_step_idx = 0;
+
+#define N_REST 0
+#define N_D3   1156
+#define N_C3   1046
+#define N_B2   986
+#define N_Bb2  924
+#define N_A2   858
+#define N_G2   714
+#define N_D4   1602
+#define N_C4   1547
+#define N_B3   1517
+#define N_Bb3  1486
+#define N_A3   1453
+#define N_G3   1379
+#define N_F3   1297
+#define N_E3   1253
+#define N_D5   1825
+#define N_C5   1797
+#define N_B4   1782
+#define N_Bb4  1767
+#define N_A4   1750
+#define N_G4   1713
+#define N_F4   1672
+#define N_E4   1650
+#define N_Gs4  1732
+
+static const uint16_t bgm_lead[64] = {
+    N_D4, N_D4, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
+    N_C4, N_C4, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
+    N_B3, N_B3, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST,
+    N_Bb3, N_Bb3, N_D5, N_REST, N_A4, N_REST, N_REST, N_Gs4, N_REST, N_G4, N_REST, N_F4, N_D4, N_F4, N_G4, N_REST
+};
+static const uint16_t bgm_bass[64] = {
+    N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_D3, N_REST, N_A2, N_REST, N_D3, N_REST,
+    N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_C3, N_REST, N_G2, N_REST, N_C3, N_REST,
+    N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_B2, N_REST, N_G2, N_REST, N_B2, N_REST,
+    N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_Bb2, N_REST, N_A2, N_REST, N_A2, N_REST
+};
+static const uint8_t bgm_drum[64] = {
+    1,0,3,0, 2,0,3,0, 1,0,1,0, 2,0,3,0,
+    1,0,3,0, 2,0,3,0, 1,0,1,0, 2,0,3,0,
+    1,0,3,0, 2,0,3,0, 1,0,1,0, 2,0,3,0,
+    1,0,3,0, 2,0,3,0, 1,0,2,0, 2,1,2,3
+};
+
+static void bgm_init_hw(void) {
+    REG_SOUNDCNT_X = 0x0080u;
+    REG_SOUNDCNT_L = 0xBB77u;
+    REG_SOUNDCNT_H = 0x0002u;
+    bgm_started = 1;
+}
+static void bgm_play_lead(uint16_t rate) {
+    if (rate == 0) { REG_SOUND1CNT_H = 0x0000u; return; }
+    REG_SOUND1CNT_L = 0x0000u;
+    REG_SOUND1CNT_H = 0xA280u;
+    REG_SOUND1CNT_X = (uint16_t)(0x8000u | (rate & 0x07FFu));
+}
+static void bgm_play_bass(uint16_t rate) {
+    if (rate == 0) { REG_SOUND2CNT_L = 0x0000u; return; }
+    REG_SOUND2CNT_L = 0x7140u;
+    REG_SOUND2CNT_H = (uint16_t)(0x8000u | (rate & 0x07FFu));
+}
+static void bgm_play_drum(uint8_t d) {
+    if (d == 1) { REG_SOUND4CNT_L = 0x9100u; REG_SOUND4CNT_H = 0x8056u; }
+    else if (d == 2) { REG_SOUND4CNT_L = 0x8200u; REG_SOUND4CNT_H = 0x8032u; }
+    else if (d == 3) { REG_SOUND4CNT_L = 0x4100u; REG_SOUND4CNT_H = 0x8010u; }
+}
+static void bgm_tick(void) {
+    if (!bgm_enabled) { if (bgm_started) { bgm_silence_all(); bgm_started = 0; } return; }
+    if (!bgm_started) bgm_init_hw();
+    bgm_frame_acc++;
+    if (bgm_frame_acc >= 7u) {
+        bgm_frame_acc = 0;
+        uint32_t s = bgm_step_idx & 63u;
+        bgm_play_lead(bgm_lead[s]);
+        bgm_play_bass(bgm_bass[s]);
+        if (bgm_drum[s]) bgm_play_drum(bgm_drum[s]);
+        bgm_step_idx = (bgm_step_idx + 1u) & 63u;
+    }
+}
 static void bgm_step_scene(enum DuelPhase phase) {
     (void)phase;
-    bgm_silence_all();
+    bgm_tick();
 }
 
 static void zero_card(struct Card *c) {
@@ -245,7 +330,7 @@ static void copy_card(struct Card *dst, const struct Card *src) {
     for (unsigned int i = 0; i < sizeof(struct Card); i++) d[i] = s[i];
 }
 static void bgs_tick(void);
-static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} bgs_tick(); }
+static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} bgs_tick(); bgm_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 static void clear_vram_fast(uint16_t color) {
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
@@ -1123,7 +1208,7 @@ static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, i
 
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     int frames = 36, die_cy = 74;
-    title_star_prev_valid = 0; bgm_silence_all(); vsync();
+    title_star_prev_valid = 0; /* bgm continues */ vsync();
     if (!d20_skip_shell_redraw) draw_d20_static_shell(next_phase);
     d20_skip_shell_redraw = 0;
     for (int f = 0; f <= frames; f++) {
@@ -1132,7 +1217,7 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
         else if (f < 33) { a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
         vsync(); draw_d20_dynamic_only(p_show, a_show, die_cy, f, (f >= 34), (f == 0 || f == 34), next_phase);
     }
-    bgm_silence_all();
+    /* bgm continues */
 }
 
 static void play_prismatic_portal_load(uint32_t *seed) {
@@ -1150,7 +1235,7 @@ static void play_prismatic_portal_load(uint32_t *seed) {
 
 static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     const int menu_fade_frames = 120, dice_fade_frames = 60;
-    bgm_silence_all(); title_star_prev_valid = 0;
+    /* bgm continues */ title_star_prev_valid = 0;
     REG_BLDCNT = 0x00E4u;
     for (int frame = 0; frame < menu_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)((frame * 16) / (menu_fade_frames - 1)); }
     REG_BLDY = 16u; draw_d20_static_shell(next_phase); draw_d20_dynamic_only(plr_final, ai_final, 74, 0, 0, 1, next_phase);
@@ -1166,7 +1251,7 @@ static void animate_victory_mana_and_rockets(uint32_t *seed) {
     uint32_t end_v = prismatic_mana;
     uint32_t start_v = (end_v > 0) ? end_v - 1u : 0u;
     int frames = 40;
-    bgm_silence_all();
+    /* bgm continues */
     bgs_set(RGB15(0, 0, 2));
     clear_vram_fast(RGB15(0, 0, 2));
     draw_text_5x7((SCREEN_W - (8 * 6 * 2 - 2)) / 2, 28, "YOU WIN!", 2, RGB15(8, 31, 18));
@@ -1196,7 +1281,7 @@ static void animate_victory_mana_and_rockets(uint32_t *seed) {
         }
         bgs_draw_current();
     }
-    bgm_silence_all();
+    /* bgm continues */
 }
 
 static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
@@ -1317,10 +1402,10 @@ static int step_hand_horizontal_wrap(int hand_count, int cur_idx, int dir) {
     return (dir > 0) ? ((cur_idx + 1 >= hand_count) ? 0 : cur_idx + 1) : ((cur_idx - 1 < 0) ? hand_count - 1 : cur_idx - 1);
 }
 static uint16_t card_neon_color(uint8_t kind, uint16_t fallback) {
-    if (kind == CARD_TRAP) return RGB15(31,8,28);
+    if (kind == CARD_TRAP) return RGB15(20,8,31);
     if (kind == CARD_GEAR) return RGB15(31,22,4);
-    if (kind == CARD_SPELL) return RGB15(4,30,31);
-    if (kind == CARD_CREATURE) return RGB15(8,31,18);
+    if (kind == CARD_SPELL) return RGB15(4,16,31);
+    if (kind == CARD_CREATURE) return RGB15(18,11,5);
     return fallback;
 }
 static const char *card_type_badge(const struct Card *card) {
@@ -1397,9 +1482,7 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         *line1 = "UNKNOWN CARD"; *line2 = "NO EFFECT";
     }
 }
-static void build_deck_from_pool(const struct Card pool[POOL_SIZE], struct Card deck[DECK_SIZE], uint32_t *seed) {
-    int filled = 0;
-    for (int i = 0; i < POOL_SIZE && filled < DECK_SIZE; i++) for (int c = 0; c < MAX_COPIES_PER_CARD && filled < DECK_SIZE; c++) copy_card(&deck[filled++], &pool[i]);
+static void shuffle_deck_30(struct Card deck[DECK_SIZE], uint32_t *seed) {
     for (int i = DECK_SIZE - 1; i > 0; i--) {
         int j = (int)(((lcg_next(seed) >> 16) * (uint32_t)(i + 1)) >> 16);
         if (j > i) j = i;
@@ -1407,30 +1490,77 @@ static void build_deck_from_pool(const struct Card pool[POOL_SIZE], struct Card 
     }
 }
 static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Card ai_deck_pool[DECK_SIZE], uint32_t *seed) {
-    static const struct Card plr_pool[POOL_SIZE] = {
-        {1,CARD_CREATURE,1,1,1,1,-1,0,FLAG_RUSH,-1,0,0},{1,CARD_CREATURE,2,2,2,2,-1,0,FLAG_RUSH,-1,0,0},
-        {1,CARD_CREATURE,3,3,3,3,-1,0,0,-1,0,0},{1,CARD_CREATURE,4,4,4,4,-1,0,0,-1,0,0},
-        {1,CARD_CREATURE,5,5,5,5,-1,0,0,-1,0,0},{1,CARD_CREATURE,6,6,4,5,-1,0,FLAG_RUSH,-1,0,0},
-        {1,CARD_CREATURE,7,2,3,3,-1,0,0,-1,0,0},{1,CARD_CREATURE,8,3,2,2,-1,0,0,-1,0,0},
-        {1,CARD_CREATURE,9,4,5,6,-1,0,0,-1,0,0},{1,CARD_CREATURE,10,1,2,2,-1,0,0,-1,0,0},
-        {1,CARD_GEAR,11,2,2,2,-1,0,0,-1,0,0},{1,CARD_GEAR,12,3,3,3,-1,0,0,-1,0,0},
-        {1,CARD_SPELL,13,4,1,1,-1,0,0,-1,SPELL_FIREBOLT,0},{1,CARD_SPELL,14,0,1,2,-1,0,0,-1,SPELL_HEAL,0},
-        {1,CARD_SPELL,15,3,1,1,-1,0,0,-1,SPELL_DIRECT,0},{1,CARD_SPELL,16,0,1,1,-1,0,0,-1,SPELL_BLACKHOLE,0},
-        {1,CARD_TRAP,17,0,4,2,-1,0,0,-1,0,0},{1,CARD_TRAP,18,0,2,3,-1,0,0,-1,0,0}
+    /* Balanced 30-card starter deck: 22 mostly weak monsters, 3 Gear, 3 Spells, 2 Traps */
+    static const struct Card plr_starter[DECK_SIZE] = {
+        {1,CARD_CREATURE,10,1,1,1,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,10,1,1,1,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,1,1,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,1,1,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,1,1,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,2,2,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,2,2,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,2,2,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,7,1,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,7,1,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,7,1,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,8,2,2,2,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,8,2,2,2,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,8,2,2,2,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,3,2,3,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,3,2,3,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,3,2,3,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,4,3,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,4,3,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,9,3,3,4,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,9,3,3,4,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,5,4,3,4,-1,0,0,-1,0,0},
+        {1,CARD_GEAR,11,1,0,1,-1,0,0,-1,0,0},
+        {1,CARD_GEAR,11,1,0,1,-1,0,0,-1,0,0},
+        {1,CARD_GEAR,12,0,2,2,-1,0,0,-1,0,0},
+        {1,CARD_SPELL,13,3,0,0,-1,0,0,-1,SPELL_FIREBOLT,0},
+        {1,CARD_SPELL,14,0,0,2,-1,0,0,-1,SPELL_HEAL,0},
+        {1,CARD_SPELL,15,2,0,0,-1,0,0,-1,SPELL_DIRECT,0},
+        {1,CARD_TRAP,17,0,2,1,-1,0,0,-1,0,0},
+        {1,CARD_TRAP,18,0,2,2,-1,0,0,-1,0,0}
     };
-    static const struct Card ai_pool[POOL_SIZE] = {
-        {1,CARD_CREATURE,101,1,1,1,-1,0,FLAG_RUSH,-1,0,0},{1,CARD_CREATURE,102,2,2,2,-1,0,0,-1,0,0},
-        {1,CARD_CREATURE,103,2,2,2,-1,0,FLAG_RUSH,-1,0,0},{1,CARD_CREATURE,104,3,3,3,-1,0,0,-1,0,0},
-        {1,CARD_CREATURE,105,3,2,2,-1,0,0,-1,0,0},{1,CARD_CREATURE,106,4,4,4,-1,0,0,-1,0,0},
-        {1,CARD_CREATURE,107,1,2,2,-1,0,0,-1,0,0},{1,CARD_CREATURE,108,2,3,3,-1,0,0,-1,0,0},
-        {1,CARD_CREATURE,109,5,4,4,-1,0,0,-1,0,0},{1,CARD_CREATURE,110,3,3,3,-1,0,0,-1,0,0},
-        {1,CARD_GEAR,111,2,2,2,-1,0,0,-1,0,0},{1,CARD_GEAR,112,2,3,2,-1,0,0,-1,0,0},
-        {1,CARD_SPELL,113,3,1,1,-1,0,0,-1,SPELL_DIRECT,0},{1,CARD_SPELL,114,2,1,1,-1,0,0,-1,SPELL_DIRECT,0},
-        {1,CARD_SPELL,115,3,1,1,-1,0,0,-1,SPELL_FIREBOLT,0},{1,CARD_SPELL,116,0,1,2,-1,0,0,-1,SPELL_HEAL,0},
-        {1,CARD_TRAP,117,0,3,2,-1,0,0,-1,0,0},{1,CARD_TRAP,118,0,2,2,-1,0,0,-1,0,0}
+    static const struct Card ai_starter[DECK_SIZE] = {
+        {1,CARD_CREATURE,107,1,1,1,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,107,1,1,1,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,101,1,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,101,1,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,101,1,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,103,2,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,103,2,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,103,2,1,2,-1,0,FLAG_RUSH,-1,0,0},
+        {1,CARD_CREATURE,108,1,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,108,1,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,108,1,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,102,2,2,2,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,102,2,2,2,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,102,2,2,2,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,105,2,2,2,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,105,2,2,2,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,104,2,3,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,104,2,3,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,110,3,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,110,3,2,3,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,106,3,3,4,-1,0,0,-1,0,0},
+        {1,CARD_CREATURE,109,4,3,4,-1,0,0,-1,0,0},
+        {1,CARD_GEAR,111,1,0,1,-1,0,0,-1,0,0},
+        {1,CARD_GEAR,111,1,0,1,-1,0,0,-1,0,0},
+        {1,CARD_GEAR,112,0,2,2,-1,0,0,-1,0,0},
+        {1,CARD_SPELL,115,3,0,0,-1,0,0,-1,SPELL_FIREBOLT,0},
+        {1,CARD_SPELL,116,0,0,2,-1,0,0,-1,SPELL_HEAL,0},
+        {1,CARD_SPELL,113,2,0,0,-1,0,0,-1,SPELL_DIRECT,0},
+        {1,CARD_TRAP,117,0,2,1,-1,0,0,-1,0,0},
+        {1,CARD_TRAP,118,0,2,2,-1,0,0,-1,0,0}
     };
-    build_deck_from_pool(plr_pool, plr_deck, seed);
-    build_deck_from_pool(ai_pool, ai_deck_pool, seed);
+    for (int i = 0; i < DECK_SIZE; i++) {
+        copy_card(&plr_deck[i], &plr_starter[i]);
+        copy_card(&ai_deck_pool[i], &ai_starter[i]);
+    }
+    shuffle_deck_30(plr_deck, seed);
+    shuffle_deck_30(ai_deck_pool, seed);
 }
 static int draw_one_from_deck(struct Card deck[DECK_SIZE], int *deck_pos, struct Card hand[MAX_HAND], int *hand_count, int *gy_count) {
     if (*deck_pos >= DECK_SIZE) return 0;
@@ -1474,11 +1604,11 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             if (is_creature_zone) {
                 draw_two_digits(x + 3, y + h - 8, card->atk, 1, card->exhausted ? tapped_rim : RGB15(31,24,6));
                 draw_two_digits(x + w - 15, y + h - 8, card->hp, 1, card->exhausted ? tapped_rim : RGB15(8,31,18));
-            } else if (card->kind == CARD_TRAP) draw_two_digits(x + w / 2 - 6, y + h - 8, card->def, 1, RGB15(31,12,30));
+            } else if (card->kind == CARD_TRAP) draw_two_digits(x + w / 2 - 6, y + h - 8, card->def, 1, RGB15(24,12,31));
             else if (card->kind == CARD_GEAR) draw_two_digits(x + w / 2 - 6, y + h - 8, card->atk, 1, RGB15(31,24,6));
-            else if (card->spell_effect == SPELL_HEAL) draw_two_digits(x + w / 2 - 6, y + h - 8, card->hp, 1, RGB15(8,31,18));
+            else if (card->spell_effect == SPELL_HEAL) draw_two_digits(x + w / 2 - 6, y + h - 8, card->hp, 1, RGB15(4,31,8));
             else if (card->spell_effect == SPELL_BLACKHOLE) draw_text_5x7(x + w / 2 - 6, y + h - 8, "BH", 1, RGB15(24,14,31));
-            else draw_two_digits(x + w / 2 - 6, y + h - 8, card->atk, 1, RGB15(6,30,31));
+            else draw_two_digits(x + w / 2 - 6, y + h - 8, card->atk, 1, RGB15(31,6,6));
         } else if (art_h >= 12) draw_text_5x7(art_x + (art_w - 11) / 2, art_y + 3, "--", 1, RGB15(7,9,14));
     }
 }
@@ -1820,7 +1950,12 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             vsync();
             draw_ai_thought_bubble(1 + ((f / 12) % 3), bg_color);
         }
-        vsync(); erase_ai_thought_bubble(bg_color); bgs_draw_current();
+        vsync(); erase_ai_thought_bubble(bg_color);
+            for (int t = 0; t < TRAP_COUNT; t++) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
+            for (int z = 0; z < ZONE_COUNT; z++) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+        for (int t = 0; t < TRAP_COUNT; t++) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
+        for (int z = 0; z < ZONE_COUNT; z++) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+        bgs_draw_current();
     }
 
     if (c.kind == CARD_CREATURE) {
@@ -1858,7 +1993,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     } else if (c.kind == CARD_SPELL) {
         int tx = (SCREEN_W - CARD_W) / 2, ty = (SCREEN_H - CARD_H) / 2 - 12;
         c.active = 1;
-        animate_card_float(opp_start_x, opp_start_y, tx, ty, CARD_W, CARD_H, &c, 0, bg_color, RGB15(4,30,31), glow_outer, glow_inner, 28);
+        animate_card_float(opp_start_x, opp_start_y, tx, ty, CARD_W, CARD_H, &c, 0, bg_color, RGB15(4,16,31), glow_outer, glow_inner, 28);
         wait_frames(12);
         vsync();
         draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -2042,7 +2177,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         draw_two_digits(art_x + 41, art_y + art_h - 21, def, 1, soft_txt);
         draw_text_5x7(art_x + 60, art_y + art_h - 21, "H", 1, RGB15(8,31,18));
         draw_two_digits(art_x + 67, art_y + art_h - 21, hp, 1, soft_txt);
-        draw_text_5x7(art_x + 12, art_y + art_h - 11, (card && (card->flags & FLAG_RUSH)) ? "RUSH" : "CARD", 1, glow_outer);
+        if (card && (card->flags & FLAG_RUSH)) draw_text_5x7(art_x + 12, art_y + art_h - 11, "RUSH", 1, glow_outer);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_STATS) {
         int px = 16, py = 26, pw = SCREEN_W - 32, max_bw = pw - 74;
         /* Header with card name */
@@ -2167,7 +2302,7 @@ static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
 static void draw_options_menu_overlay(int opt_sel) {
     static const char *opts[5] = { "SOUND", "STARFIELD", "CONTROLS", "CREDITS", "BACK" };
     uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(18,22,31), rim_inner = RGB15(31,26,6);
-    int bw = 128, bh = 102, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+    int bw = 136, bh = 102, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     fill_rect(bx, by, bw, bh, box_bg);
     draw_rect_outline(bx, by, bw, bh, rim_outer);
     draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(10,14,22));
@@ -2180,7 +2315,18 @@ static void draw_options_menu_overlay(int opt_sel) {
         fill_rect(bx + 10, oy - 2, bw - 20, 11, bg);
         if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, rim_outer);
         const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
-        draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
+        if (i == 0) {
+            int tx = bx + 18;
+            draw_text_5x7(tx, oy, "SOUND MUTE", 1, fg);
+            int cb_x = bx + bw - 24, cb_y = oy - 1;
+            fill_rect(cb_x, cb_y, 9, 9, RGB15(0,0,1));
+            draw_rect_outline(cb_x, cb_y, 9, 9, is_sel ? RGB15(31,31,24) : rim_outer);
+            if (!bgm_enabled) {
+                fill_rect(cb_x + 2, cb_y + 2, 5, 5, RGB15(31,8,8));
+            }
+        } else {
+            draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
+        }
     }
 }
 
@@ -2542,8 +2688,8 @@ int main(void) {
     star_clock_init();
     bgs_init_tables();
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
-    uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(8,31,18);
-    uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(31,8,28), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
+    uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
+    uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
     uint16_t card_fill = RGB15(1,2,4), card_border = RGB15(4,30,31), glow_outer = RGB15(31,26,4), glow_inner = RGB15(31,31,24);
     uint32_t rng_seed = 0x5A17C029u;
     int skip_title = 0;
@@ -2593,7 +2739,7 @@ reset_duel:
         title_screensaver_mode = 0; title_mask_ready = 0; title_star_prev_valid = 0;
         draw_title_frame(&rng_seed); bgm_step_scene(PHASE_TITLE);
     } else {
-        bgm_silence_all();
+        /* bgm continues */
         animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
     }
 
@@ -2660,7 +2806,7 @@ reset_duel:
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
             } else if (pressed & (KEY_START | KEY_A)) {
-                bgm_silence_all();
+                /* bgm continues */
                 calc_open = 0;
                 title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
                 load_pal = roll_load_palette(&rng_seed); active_load_frames = roll_load_frames(&rng_seed);
@@ -2673,7 +2819,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_LOADING) {
-            bgm_silence_all(); load_frame++;
+            /* bgm continues */ load_frame++;
             load_bar_present(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             if (load_frame >= active_load_frames) {
                 duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
@@ -2690,7 +2836,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_MAIN_MENU) {
-            bgm_silence_all();
+            /* bgm continues */
             if (pressed & KEY_DOWN) menu_sel = (menu_sel + 1 >= MENU_BTN_COUNT) ? 0 : menu_sel + 1;
             else if (pressed & KEY_UP) menu_sel = (menu_sel - 1 < 0) ? (MENU_BTN_COUNT - 1) : menu_sel - 1;
             else if (pressed & KEY_B) {
@@ -2794,7 +2940,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_SUB_MENU) {
-            bgm_silence_all();
+            /* bgm continues */
             if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
@@ -2805,7 +2951,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_OPTIONS) {
-            bgm_silence_all();
+            /* bgm continues */
             if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 4 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & (KEY_B | KEY_A | KEY_START)) {
@@ -2815,6 +2961,10 @@ reset_duel:
                     vsync(); draw_main_menu_shell();
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; draw_menu_particles(menu_sparks, menu_sand); bgs_draw_current();
+                } else if (opt_sel == 0) {
+                    bgm_enabled = !bgm_enabled;
+                    if (!bgm_enabled) { bgm_silence_all(); bgm_started = 0; }
+                    vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
                     /* Placeholder actions - just flash selection for now */
                     vsync(); draw_options_menu_overlay(opt_sel);
@@ -2823,7 +2973,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_CASINO_LOAD) {
-            bgm_silence_all();
+            /* bgm continues */
             load_frame++;
             load_bar_present(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             if (load_frame >= active_load_frames) {
@@ -2835,7 +2985,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_CASINO) {
-            bgm_silence_all();
+            /* bgm continues */
             if (pressed & KEY_DOWN) { cas_sel = (cas_sel + 1 > 3) ? 0 : cas_sel + 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_UP) { cas_sel = (cas_sel - 1 < 0) ? 3 : cas_sel - 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_B || (pressed & (KEY_A | KEY_START) && cas_sel == 3)) {
@@ -2862,7 +3012,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_CASINO_50) {
-            bgm_silence_all();
+            /* bgm continues */
             static const int bets[4] = {1, 3, 5, 10};
             if (coin_phase == 0) {
                 if ((pressed & KEY_UP) || (pressed & KEY_DOWN)) {
@@ -2913,7 +3063,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_UNLOADING) {
-            bgm_silence_all(); title_star_prev_valid = 0;
+            /* bgm continues */ title_star_prev_valid = 0;
             load_frame--; if (load_frame < 0) load_frame = 0;
             load_bar_present(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
             if (load_frame <= 0) {
@@ -2941,7 +3091,7 @@ reset_duel:
         if (duel_paused) {
             int is_game_over = (duel_phase == PHASE_GAME_OVER);
             int min_sel = is_game_over ? 1 : 0, max_sel = 3;
-            bgm_silence_all();
+            /* bgm continues */
             if (pressed & KEY_UP) { pause_sel = (pause_sel - 1 < min_sel) ? max_sel : pause_sel - 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
             else if (pressed & KEY_DOWN) { pause_sel = (pause_sel + 1 > max_sel) ? min_sel : pause_sel + 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
             else if (pressed & (KEY_B | KEY_START)) {
@@ -2987,10 +3137,10 @@ reset_duel:
                 prev_keys = keys; continue;
             }
         }
-        if (duel_phase == PHASE_GAME_OVER) { bgm_silence_all(); vsync(); prev_keys = keys; continue; }
+        if (duel_phase == PHASE_GAME_OVER) { /* bgm continues */ vsync(); prev_keys = keys; continue; }
 
         if (duel_phase == PHASE_D20_ROLL) {
-            bgm_silence_all();
+            /* bgm continues */
             if (pressed & KEY_B) {
                 REG_BLDCNT = 0x00E4u;
                 for (int frame = 0; frame < 60; frame++) { vsync(); REG_BLDY = (uint16_t)((frame * 16) / 59); }
@@ -3008,7 +3158,7 @@ reset_duel:
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0u; prev_keys = keys; continue;
             }
             if (pressed & KEY_A) {
-                bgm_silence_all();
+                /* bgm continues */
                 /* Short prismatic loading bar instead of long blank starfield portal */
                 {
                     struct LoadBarPalette d20_pal = roll_load_palette(&rng_seed);
@@ -3056,7 +3206,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
 
-        bgm_silence_all();
+        /* bgm continues */
 
         if (view_mode == VIEW_BOARD && (pressed & KEY_SELECT)) {
             armed_cre_idx = -1; reset_creature_exhaustion(plr_cre); duel_phase = PHASE_AI_TURN;
@@ -3124,7 +3274,7 @@ reset_duel:
                             copy_card(&plr_trap[slot], &played); plr_cre[ally].gear_slot = (int8_t)slot; plr_cre[ally].atk = (int8_t)(plr_cre[ally].atk + played.atk); plr_cre[ally].hp = (int8_t)(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; touched_plr = ally; placed = 1;
                         }
                     } else if (played.kind == CARD_SPELL && can_play_spell(&played, plr_cre, opp_cre)) {
-                        anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,30,31);
+                        anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,16,31);
                         if (played.spell_effect == SPELL_FIREBOLT) { int target = pick_aligned_creature(opp_cre, src_x, mem_opp_cre_sel); if (target >= 0) { anim_tx = C_START_X + target * (C_W + C_GAP); anim_ty = OPP_CREATURE_Y; opp_cre[target].hp = (int8_t)(opp_cre[target].hp - played.atk); if (opp_cre[target].hp <= 0) destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); opp_cre_sel = mem_opp_cre_sel = target; next_row = FOCUS_OPP_CREATURE; touched_opp = target; } }
                         else if (played.spell_effect == SPELL_HEAL) { int heal_amt = (played.hp > 0) ? played.hp : 2; for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { int h = plr_cre[z].hp + heal_amt; if (h > MAX_HP) h = MAX_HP; plr_cre[z].hp = (int8_t)h; } healed_all = 1; next_row = FOCUS_PLR_CREATURE; }
                         else if (played.spell_effect == SPELL_DIRECT) { next_row = FOCUS_PLR_CREATURE; /* damage applied after float anim */ }
@@ -3246,7 +3396,7 @@ reset_duel:
             int won = (ai_hp <= 0);
             if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
             duel_phase = PHASE_GAME_OVER; duel_paused = 0;
-            bgm_silence_all();
+            /* bgm continues */
             if (won) animate_victory_mana_and_rockets(&rng_seed);
             else { vsync(); draw_game_over_overlay(0, plr_hp, ai_hp); }
             prev_keys = keys; continue;
