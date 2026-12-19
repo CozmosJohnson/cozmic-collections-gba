@@ -174,6 +174,16 @@ static uint32_t umod_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
     return num - udiv_u32(num, den) * den;
 }
+static int32_t idiv_s32(int32_t num, int32_t den) {
+    if (den == 0) return 0;
+    int neg = 0;
+    uint32_t un = (num < 0) ? (uint32_t)(-(num + 1)) + 1u : (uint32_t)num;
+    uint32_t ud = (den < 0) ? (uint32_t)(-(den + 1)) + 1u : (uint32_t)den;
+    if ((num < 0) ^ (den < 0)) neg = 1;
+    uint32_t q = udiv_u32(un, ud);
+    return neg ? -(int32_t)q : (int32_t)q;
+}
+
 
 static void bgm_silence_all(void) {
     REG_SOUND1CNT_L = 0x0000u;
@@ -367,14 +377,6 @@ static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
 static int d20_skip_shell_redraw = 0;
 
-/* Persistent global starfield controls (hidden screensaver options menu) */
-static int user_star_count = TITLE_STAR_COUNT; /* Range: 0..TITLE_STAR_COUNT */
-static int user_star_speed = 100;              /* Percent multiplier: 25..300 */
-static int star_step_delta(int base_speed) {
-    int dz = (base_speed * user_star_speed + 50) / 100;
-    return (dz < 1) ? 1 : dz;
-}
-
 #define BGS_MAX_PX 6
 #define BGS_Z_MAX  340
 #define BGS_MAX_BG 4
@@ -437,7 +439,7 @@ static void bgs_init_tables(void) {
 static void bgs_clear_records(void) {
     for (int i = 0; i < TITLE_STAR_COUNT; i++) { bgs_cnt[i] = 0; bgs_skip[i] = 0; }
     bgs_clip_load_bar = 0;
-    bgs_active_count = user_star_count;
+    bgs_active_count = TITLE_STAR_COUNT;
 }
 static void bgs_set(uint16_t bg) { bgs_bg[0] = bg; bgs_bg_count = 1; bgs_on = 1; bgs_clear_records(); }
 static void bgs_set2(uint16_t bg, uint16_t panel) { bgs_bg[0] = bg; bgs_bg[1] = panel; bgs_bg_count = 2; bgs_on = 1; bgs_clear_records(); }
@@ -481,7 +483,6 @@ static void bgs_draw_current(void) {
     bgs_init_tables();
     struct Star3D *stars = get_starfield_3d();
     int limit = bgs_active_count;
-    if (limit > user_star_count) limit = user_star_count;
     for (int i = 0; i < limit; i++) {
         if (bgs_skip[i]) continue;
         struct Star3D *st = &stars[i];
@@ -509,10 +510,9 @@ static void bgs_tick(void) {
         bgs_skip[i] = 0;
     }
     int limit = bgs_active_count;
-    if (limit > user_star_count) limit = user_star_count;
     for (int i = 0; i < limit; i++) {
         struct Star3D *st = &stars[i];
-        st->z -= (int16_t)star_step_delta(st->speed);
+        st->z -= st->speed;
         if (st->z <= 8) respawn_star_3d(st, &seed, (uint32_t)i);
         int sx, sy;
         if (!bgs_project(st, &sx, &sy)) { respawn_star_3d(st, &seed, (uint32_t)i); bgs_skip[i] = 1; }
@@ -618,14 +618,12 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
                 fill_rect_masked_erase(px, py, psz, psz, RGB15(0, 0, 0));
                 if (px > 1 && !title_mask_test(px - 1, py)) VRAM[py * SCREEN_W + (px - 1)] = RGB15(0, 0, 0);
                 if (py > 1 && !title_mask_test(px, py - 1)) VRAM[(py - 1) * SCREEN_W + px] = RGB15(0, 0, 0);
-                prev_sx[i] = -1; prev_sy[i] = -1;
             }
         }
     }
-    int limit = user_star_count;
-    for (int i = 0; i < limit; i++) {
+    for (int i = 0; i < TITLE_STAR_COUNT; i++) {
         struct Star3D *st = &stars[i];
-        st->z -= (int16_t)star_step_delta(st->speed);
+        st->z -= st->speed;
         if (st->z <= 8) respawn_star_3d(st, seed, (uint32_t)i);
         int z = st->z;
         int sx = (SCREEN_W / 2) + (int)udiv_u32((uint32_t)(st->x < 0 ? -st->x : st->x) * 90u, (uint32_t)z);
@@ -1304,7 +1302,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
                                    uint16_t trap_col, uint16_t trap_occ_fill, uint16_t mid_col,
                                    uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
     bgs_set3(bg_color, RGB15(0,0,0), RGB15(2,3,6));
-    bgs_active_count = (user_star_count + 3) / 4; /* ~25% of user star count behind the duel board */
+    bgs_active_count = DUEL_STAR_COUNT; /* Only 25% of stars behind the duel board */
     clear_vram_fast(bg_color);
     draw_board_inplace_after_ai(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                  plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, phase,
@@ -1350,10 +1348,10 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
         int inv = frames - f;
         int num = frames * frames - inv * inv;
         int den = frames * frames;
-        int cx = sx + ((tx - sx) * num) / den;
-        int cy = sy + ((ty - sy) * num) / den;
+        int cx = sx + (int)idiv_s32((int32_t)(tx - sx) * num, den);
+        int cy = sy + (int)idiv_s32((int32_t)(ty - sy) * num, den);
         /* Subtle upward arc on the way to the slot */
-        int arc = (4 * f * (frames - f) * 6) / den;
+        int arc = (int)idiv_s32(4 * f * (frames - f) * 6, den);
         cy -= arc;
 
         int nx = cx - 2, ny = cy - 2;
@@ -1590,19 +1588,9 @@ reset_duel:
         uint16_t keys = ~REG_KEYINPUT, pressed = keys & ~prev_keys;
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
 
-        /* In-game screensaver mode: D-pad tunes stars globally; any other key restores UI */
+        /* In-game screensaver mode: hides UI while keeping duel state intact; any key restores UI */
         if (ui_hidden_ss) {
-            if (keys & KEY_UP) {
-                if (user_star_count < TITLE_STAR_COUNT) user_star_count++;
-            } else if (keys & KEY_DOWN) {
-                if (user_star_count > 0) user_star_count--;
-            }
-            if (keys & KEY_RIGHT) {
-                if (user_star_speed < 300) user_star_speed += 2;
-            } else if (keys & KEY_LEFT) {
-                if (user_star_speed > 25) user_star_speed -= 2;
-            }
-            if (pressed & (KEY_ANY_MASK & ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT))) {
+            if (pressed & KEY_ANY_MASK) {
                 ui_hidden_ss = 0;
                 title_screensaver_mode = 0;
                 title_star_prev_valid = 0;
@@ -1621,18 +1609,6 @@ reset_duel:
         }
 
         if (duel_phase == PHASE_TITLE) {
-            if (title_screensaver_mode) {
-                if (keys & KEY_UP) {
-                    if (user_star_count < TITLE_STAR_COUNT) user_star_count++;
-                } else if (keys & KEY_DOWN) {
-                    if (user_star_count > 0) user_star_count--;
-                }
-                if (keys & KEY_RIGHT) {
-                    if (user_star_speed < 300) user_star_speed += 2;
-                } else if (keys & KEY_LEFT) {
-                    if (user_star_speed > 25) user_star_speed -= 2;
-                }
-            }
             if (pressed & (KEY_START | KEY_A)) {
                 bgm_silence_all();
                 title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
@@ -1756,7 +1732,7 @@ reset_duel:
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else if (pause_sel == 3 && !is_game_over) {
-                    /* Hide UI only — stay in the duel; any non-D-pad key restores it */
+                    /* Hide UI only — stay in the duel; any key restores it */
                     duel_paused = 0;
                     ui_hidden_ss = 1;
                     title_screensaver_mode = 1;
@@ -1987,7 +1963,7 @@ reset_duel:
                 }
                 for (int t = 0; t < TRAP_COUNT; t++) {
                     if (focus_row != prev_focus_row || opp_trap_sel != prev_opp_trap_sel) { int was_a = (prev_focus_row == FOCUS_OPP_TRAP && t == prev_opp_trap_sel), now_a = (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel); if (was_a != now_a) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), OPP_TRAP_Y, now_a, &opp_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
-                    if (focus_row != prev_focus_row || plr_trap_sel != prev_opp_trap_sel) { int was_a = (prev_focus_row == FOCUS_PLR_TRAP && t == prev_plr_trap_sel), now_a = (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel); if (was_a != now_a) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), PLR_TRAP_Y, now_a, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
+                    if (focus_row != prev_focus_row || plr_trap_sel != prev_plr_trap_sel) { int was_a = (prev_focus_row == FOCUS_PLR_TRAP && t == prev_plr_trap_sel), now_a = (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel); if (was_a != now_a) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), PLR_TRAP_Y, now_a, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
                 }
                 for (int i = 0; i < hand_count; i++) { int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel), now_sel = (focus_row == FOCUS_HAND && i == hand_sel); if (lift[i] != prev_lift[i] || was_sel != now_sel) erase_card_only_bbox(i, hand_count, prev_lift[i], bg_color); }
                 for (int i = 0; i < hand_count; i++) { int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel), now_sel = (focus_row == FOCUS_HAND && i == hand_sel); if (lift[i] != prev_lift[i] || was_sel != now_sel) { draw_hand_card(i, hand_count, lift[i], now_sel, &hand[i], card_fill, card_border, glow_outer, glow_inner); prev_lift[i] = lift[i]; } }
