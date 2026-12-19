@@ -101,7 +101,7 @@ const uint8_t gba_header[0xC0] = {
 #define LOAD_MAX_FRAMES      240
 #define UNLOAD_FRAMES        48
 
-#define MENU_BTN_COUNT       5
+#define MENU_BTN_COUNT       6
 #define MENU_FILL_MAX        120
 #define MENU_FILL_ACC_ADD    9
 #define MENU_FILL_ACC_MOD    4
@@ -702,43 +702,22 @@ static void draw_title_frame(uint32_t *seed) {
     step_and_draw_starfield_3d_title(seed);
 }
 
-static void draw_gold_coin_frame(int cx, int cy) {
-    /* Sideways Mario-style gold coin: thick outer ring, hollow center, classic ridges */
-    uint16_t gold_hi = RGB15(31, 28, 8);
-    uint16_t gold_md = RGB15(28, 22, 4);
-    uint16_t gold_lo = RGB15(18, 12, 2);
-    uint16_t rim_hi  = RGB15(31, 31, 18);
-    /* Outer disc approx radius 9 */
-    for (int dy = -9; dy <= 9; dy++) {
-        for (int dx = -9; dx <= 9; dx++) {
-            int d2 = dx * dx + dy * dy;
-            if (d2 > 81) continue;
-            int px = cx + dx, py = cy + dy;
-            if (px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) continue;
-            if (d2 >= 64) { /* outer rim */
-                VRAM[py * SCREEN_W + px] = (d2 >= 72) ? rim_hi : gold_hi;
-            } else if (d2 >= 36) { /* mid ring body */
-                VRAM[py * SCREEN_W + px] = gold_md;
-            }
-            /* hollow center (d2 < 36) left transparent / background */
-        }
-    }
-    /* Simple vertical ridge lines for coin edge detail */
-    for (int r = -6; r <= 6; r += 3) {
-        int px = cx + r;
-        if (px >= 0 && px < SCREEN_W) {
-            if (cy - 5 >= 0) VRAM[(cy - 5) * SCREEN_W + px] = gold_lo;
-            if (cy + 5 < SCREEN_H) VRAM[(cy + 5) * SCREEN_W + px] = gold_lo;
-        }
-    }
+/* Digit count for mana display (1..9) */
+static int mana_digit_count(uint32_t v) {
+    if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
+    if (v < 10u) return 1;
+    if (v < 100u) return 2;
+    if (v < 1000u) return 3;
+    if (v < 10000u) return 4;
+    if (v < 100000u) return 5;
+    if (v < 1000000u) return 6;
+    if (v < 10000000u) return 7;
+    if (v < 100000000u) return 8;
+    return 9;
 }
 
+/* Expandable gold capsule: grows sideways with digit count; bold number inside */
 static void draw_prismatic_mana_wallet(int x, int y) {
-    /* Gold coin frame (left) + big bright mana numbers off to the side */
-    int coin_cx = x + 10;
-    int coin_cy = y + 10;
-    draw_gold_coin_frame(coin_cx, coin_cy);
-    /* Big scale-2 numbers to the right of the coin */
     uint32_t v = prismatic_mana;
     if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
     char buf[12];
@@ -752,8 +731,33 @@ static void draw_prismatic_mana_wallet(int x, int y) {
         while (t > 0) buf[pos++] = tmp[--t];
     }
     buf[pos] = '\0';
-    /* scale 2 for visibility, bright gold-white */
-    draw_text_5x7(x + 24, y + 4, buf, 2, RGB15(31, 31, 20));
+    int digits = pos > 0 ? pos : 1;
+    /* scale-2 glyph width ~12px per digit; pad inside capsule */
+    int text_w = digits * 12 - 2;
+    int cap_h = 22;
+    int cap_w = text_w + 16; /* side padding grows with digits */
+    if (cap_w < 36) cap_w = 36;
+    int cx = x, cy = y;
+    uint16_t gold_hi = RGB15(31, 28, 8);
+    uint16_t gold_md = RGB15(28, 22, 4);
+    uint16_t gold_lo = RGB15(18, 12, 2);
+    uint16_t rim_hi  = RGB15(31, 31, 20);
+    uint16_t hole    = RGB15(2, 2, 0);
+    /* Outer gold capsule (rounded rect) */
+    fill_rect(cx + 2, cy, cap_w - 4, cap_h, gold_md);
+    fill_rect(cx, cy + 2, cap_w, cap_h - 4, gold_md);
+    fill_rect(cx + 1, cy + 1, cap_w - 2, cap_h - 2, gold_hi);
+    /* Bright rim */
+    draw_rect_outline(cx, cy, cap_w, cap_h, rim_hi);
+    draw_rect_outline(cx + 1, cy + 1, cap_w - 2, cap_h - 2, gold_lo);
+    /* Dark well for digits */
+    fill_rect(cx + 4, cy + 3, cap_w - 8, cap_h - 6, hole);
+    /* Bold number: draw twice offset for thickness, bright gold-white */
+    int tx = cx + (cap_w - text_w) / 2;
+    int ty = cy + 4;
+    draw_text_5x7(tx + 1, ty, buf, 2, RGB15(20, 14, 2)); /* soft shadow */
+    draw_text_5x7(tx, ty, buf, 2, RGB15(31, 31, 18));
+    draw_text_5x7(tx, ty + 1, buf, 2, RGB15(31, 28, 10)); /* vertical bold */
 }
 
 static void draw_main_menu_shell(void) {
@@ -762,9 +766,9 @@ static void draw_main_menu_shell(void) {
     bgs_set2(bg_col, RGB15(1,2,4));
     clear_vram_fast(bg_col);
     draw_rect_outline(16, 10, SCREEN_W - 32, SCREEN_H - 20, frame_col);
+    /* Title centered; wallet sits top-left so it never covers the title */
     draw_text_5x7((SCREEN_W - (9 * 6 * 2 - 2)) / 2, 16, "MAIN MENU", 2, gold);
-    /* Gold coin + big mana numbers top-right */
-    draw_prismatic_mana_wallet(148, 8);
+    draw_prismatic_mana_wallet(20, 12);
 }
 
 static int menu_fill_width_px(int fill_val) {
@@ -798,12 +802,12 @@ static void erase_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
 
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining;
-    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS" };
+    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS", "MANA +" };
     static const uint16_t neon_cols[MENU_BTN_COUNT] = {
-        RGB15(4,30,31), RGB15(8,31,18), RGB15(31,8,28), RGB15(31,26,6), RGB15(18,22,31)
+        RGB15(4,30,31), RGB15(8,31,18), RGB15(31,8,28), RGB15(31,26,6), RGB15(18,22,31), RGB15(31,28,8)
     };
     uint16_t tube_bg = RGB15(1,2,4), cap_col = RGB15(22,24,29), spark_hot = RGB15(31,31,26);
-    int bw = 148, bh = 18, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 38;
+    int bw = 148, bh = 16, gap = 3, bx = (SCREEN_W - bw) / 2, start_y = 36;
     int by = start_y + i * (bh + gap);
     int is_sel = (i == selected_idx);
     uint16_t neon = neon_cols[i];
@@ -827,13 +831,13 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     }
     const char *lbl = labels[i];
     int len = 0; while (lbl[len] != '\0') len++;
-    draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, lbl, 1, is_sel ? spark_hot : RGB15(24,26,30));
+    draw_text_5x7(bx + (bw - len * 6) / 2, by + 4, lbl, 1, is_sel ? spark_hot : RGB15(24,26,30));
 }
 
 static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int new_w, int fill_val) {
-    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS" };
-    static const uint16_t neon_cols[MENU_BTN_COUNT] = { RGB15(4,30,31), RGB15(8,31,18), RGB15(31,8,28), RGB15(31,26,6), RGB15(18,22,31) };
-    const int bw = 148, bh = 18, gap = 4, bx = (SCREEN_W - bw) / 2, by = 38 + i * (bh + gap);
+    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS", "MANA +" };
+    static const uint16_t neon_cols[MENU_BTN_COUNT] = { RGB15(4,30,31), RGB15(8,31,18), RGB15(31,8,28), RGB15(31,26,6), RGB15(18,22,31), RGB15(31,28,8) };
+    const int bw = 148, bh = 16, gap = 3, bx = (SCREEN_W - bw) / 2, by = 36 + i * (bh + gap);
     const int inner_x = bx + 2, inner_y = by + 2, inner_h = bh - 4, is_sel = (i == selected_idx);
     const uint16_t neon = neon_cols[i], tube_bg = RGB15(1,2,4);
     const uint16_t sludge_dark = dim_rgb15(neon, is_sel ? 1 : 2), sludge_mid = is_sel ? neon : dim_rgb15(neon, 1);
@@ -849,7 +853,7 @@ static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int ne
         fill_rect(inner_x + new_w - tip_w, inner_y + 1, tip_w, inner_h - 2, RGB15(31,31,26));
     }
     int len = 0; while (labels[i][len] != '\0') len++;
-    draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, labels[i], 1, is_sel ? RGB15(31,31,26) : RGB15(24,26,30));
+    draw_text_5x7(bx + (bw - len * 6) / 2, by + 4, labels[i], 1, is_sel ? RGB15(31,31,26) : RGB15(24,26,30));
 }
 
 static void draw_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3], struct SandGrain sand[MENU_BTN_COUNT][MENU_SAND_GRAINS]) {
@@ -1606,17 +1610,38 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
     vsync();
     if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
 
-    /* Slash impact frames */
-    for (int s = 0; s < 10; s++) {
-        vsync();
-        restore_rect_from_snapshot(hx - 20, hy - 8, 48, 24);
-        draw_prismatic_slash(hx + 8, hy + 4, s, 10);
-        if (s > 3) {
-            /* flash the HP digits area */
-            fill_rect(hx - 2, hy - 1, 28, 11, (s & 1) ? RGB15(31, 8, 12) : bg_color);
+    /* Firework / spark impact — no solid white/black squares on the HUD */
+    {
+        static const uint16_t spark_cols[8] = {
+            RGB15(31,31,24), RGB15(31,26,4), RGB15(31,8,12), RGB15(4,30,31),
+            RGB15(31,14,28), RGB15(8,31,18), RGB15(31,20,6), RGB15(20,10,31)
+        };
+        int ix = hx + 6, iy = hy + 4;
+        for (int s = 0; s < 14; s++) {
+            vsync();
+            restore_rect_from_snapshot(hx - 24, hy - 12, 56, 32);
+            draw_prismatic_slash(ix, iy, s, 14);
+            /* radial firework sparks */
+            for (int p = 0; p < 10; p++) {
+                int ang = p * 36 + s * 8;
+                int dist = 2 + s + (p & 3);
+                /* cheap sin/cos via quadrant table */
+                int qx = ((ang / 90) & 1) ? -1 : 1;
+                int qy = ((ang / 90) == 1 || (ang / 90) == 2) ? -1 : 1;
+                int ax = (ang % 90);
+                int dx = (dist * (90 - ax)) / 90;
+                int dy = (dist * ax) / 90;
+                int sx = ix + qx * dx;
+                int sy = iy + qy * dy;
+                if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
+                    VRAM[sy * SCREEN_W + sx] = spark_cols[(p + s) & 7];
+                if (sx + 1 < SCREEN_W && sy >= 0 && sy < SCREEN_H)
+                    VRAM[sy * SCREEN_W + (sx + 1)] = spark_cols[(p + s + 3) & 7];
+            }
+            /* Keep HP label/digits visible from snapshot — never paint opaque white box */
         }
+        restore_rect_from_snapshot(hx - 24, hy - 12, 56, 32);
     }
-    restore_rect_from_snapshot(hx - 20, hy - 8, 48, 24);
 
     /* Dramatic counter roll from old_hp down to new_hp */
     int step = (old_hp > new_hp) ? -1 : 1;
@@ -1649,8 +1674,17 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     struct Card c; copy_card(&c, &ai_deck[(*ai_deck_pos)++]);
     int opp_start_x = (SCREEN_W - CARD_W) / 2, opp_start_y = -CARD_H - 2;
 
-    for (int d = 1; d <= 3; d++) { vsync(); draw_ai_thought_bubble(d, bg_color); wait_frames(7); }
-    vsync(); erase_ai_thought_bubble(bg_color); bgs_draw_current();
+    /* Human-like think: 1..3 seconds with animated ... before every action */
+    {
+        static uint32_t think_seed = 0xC0FFEE01u;
+        uint32_t tr = lcg_next(&think_seed) ^ (uint32_t)REG_VCOUNT;
+        int think_frames = 60 + (int)(tr % 121u); /* 60..180 frames ~= 1..3s */
+        for (int f = 0; f < think_frames; f++) {
+            vsync();
+            draw_ai_thought_bubble(1 + ((f / 12) % 3), bg_color);
+        }
+        vsync(); erase_ai_thought_bubble(bg_color); bgs_draw_current();
+    }
 
     if (c.kind == CARD_CREATURE) {
         int slot = pick_center_outward_creature_slot(opp_cre);
@@ -1659,9 +1693,17 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             int tx = C_START_X + slot * (C_W + C_GAP);
             animate_card_float(opp_start_x, opp_start_y, tx, OPP_CREATURE_Y, C_W, C_H, &c, 1, bg_color, creature_col, glow_outer, glow_inner, 28);
             copy_card(&opp_cre[slot], &c);
-            vsync(); draw_creature_slot_at(tx, OPP_CREATURE_Y, 1, 0, &opp_cre[slot], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-            wait_frames(15);
-            vsync(); draw_creature_slot_at(tx, OPP_CREATURE_Y, 0, 0, &opp_cre[slot], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+            /* Wipe float path leftovers then redraw all opp creature slots */
+            vsync();
+            fill_rect(0, OPP_CREATURE_Y - 4, SCREEN_W, C_H + 8, bg_color);
+            for (int z = 0; z < ZONE_COUNT; z++) {
+                int zx = C_START_X + z * (C_W + C_GAP);
+                draw_creature_slot_at(zx, OPP_CREATURE_Y, (z == slot), 0, &opp_cre[z], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+            }
+            bgs_draw_current();
+            wait_frames(12);
+            vsync();
+            draw_creature_slot_at(tx, OPP_CREATURE_Y, 0, 0, &opp_cre[slot], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
         } else (*ai_gy)++;
     } else if (c.kind == CARD_GEAR) {
         int ally = pick_aligned_creature(opp_cre, SCREEN_W / 2, -1), tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
@@ -1712,8 +1754,14 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             int tx = T_START_X + tslot * (T_W + T_GAP);
             animate_card_float(opp_start_x, opp_start_y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 28);
             copy_card(&opp_trap[tslot], &c);
-            vsync(); draw_trap_slot_at(tx, OPP_TRAP_Y, 1, &opp_trap[tslot], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
-            wait_frames(18);
+            vsync();
+            fill_rect(0, OPP_TRAP_Y - 4, SCREEN_W, T_H + 8, bg_color);
+            for (int t = 0; t < TRAP_COUNT; t++) {
+                int ttx = T_START_X + t * (T_W + T_GAP);
+                draw_trap_slot_at(ttx, OPP_TRAP_Y, (t == tslot), &opp_trap[t], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
+            }
+            bgs_draw_current();
+            wait_frames(12);
             vsync(); draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(0,0,0), glow_outer, glow_inner);
         } else (*ai_gy)++;
     }
@@ -1728,9 +1776,16 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     if (*plr_hp <= 0 || *ai_hp <= 0) return;
     for (int i = 0; i < ZONE_COUNT; i++) {
         if (!opp_cre[i].active || opp_cre[i].exhausted) continue;
+        /* brief think before each attack so it feels deliberate */
+        {
+            static uint32_t atk_think = 0xA11CE11u;
+            int tf = 20 + (int)(lcg_next(&atk_think) % 40u); /* ~0.3..1.0s */
+            for (int f = 0; f < tf; f++) { vsync(); draw_ai_thought_bubble(1 + ((f / 10) % 3), bg_color); }
+            vsync(); erase_ai_thought_bubble(bg_color);
+        }
         int ax = C_START_X + i * (C_W + C_GAP);
         vsync(); draw_creature_slot_at(ax, OPP_CREATURE_Y, 1, 1, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-        wait_frames(13);
+        wait_frames(10);
         int target = pick_aligned_creature(plr_cre, creature_center_x(i), -1);
         if (target >= 0) {
             int px = C_START_X + target * (C_W + C_GAP);
@@ -1881,7 +1936,7 @@ static void draw_casino_menu(int cas_sel) {
     clear_vram_fast(bg_col);
     draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, frame_col);
     draw_text_5x7((SCREEN_W - 6 * 6 * 2) / 2, 20, "CASINO", 2, gold);
-    draw_prismatic_mana_wallet(148, 8);
+    draw_prismatic_mana_wallet(20, 12);
     int bw = 140, bh = 18, gap = 6, bx = (SCREEN_W - bw) / 2, start_y = 52;
     for (int i = 0; i < 4; i++) {
         int by = start_y + i * (bh + gap);
@@ -1906,7 +1961,7 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
     clear_vram_fast(bg_col);
     draw_rect_outline(16, 8, SCREEN_W - 32, SCREEN_H - 16, gold);
     draw_text_5x7((SCREEN_W - 5 * 6 * 2) / 2, 14, "50/50", 2, gold);
-    draw_prismatic_mana_wallet(148, 8);
+    draw_prismatic_mana_wallet(20, 12);
     if (phase == 0) {
         draw_text_5x7(30, 40, "PICK SIDE", 1, RGB15(24,26,30));
         draw_text_5x7(40, 56, side_sel == 0 ? "> HEADS" : "  HEADS", 1, side_sel == 0 ? RGB15(31,31,20) : RGB15(18,20,22));
@@ -1976,7 +2031,7 @@ reset_duel:
     int duel_paused = 0, pause_sel = 0, ui_hidden_ss = 0;
     int opt_sel = 0, cas_sel = 0, coin_bet = 0, coin_side = 0, coin_phase = 0, coin_result = 0, coin_won = 0, coin_flip_timer = 0;
     int menu_fill[MENU_BTN_COUNT] = { 0 };
-    int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1 };
+    int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1, -1 };
     int menu_fill_acc[MENU_BTN_COUNT] = { 0 }, menu_drain_acc[MENU_BTN_COUNT] = { 0 }, menu_draining[MENU_BTN_COUNT] = { 0 }, menu_spark[MENU_BTN_COUNT] = { 0 };
     struct MenuSparkPt menu_sparks[MENU_BTN_COUNT][3];
     struct SandGrain menu_sand[MENU_BTN_COUNT][MENU_SAND_GRAINS];
@@ -2069,11 +2124,18 @@ reset_duel:
                 draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
                 bgs_draw_current(); prev_keys = keys; continue;
             } else if (pressed & (KEY_A | KEY_START)) {
-                if (menu_sel == 0) {
+                if (menu_sel == 5) {
+                    /* MANA+: single tap adds 1; hold handled below while keys held */
+                    if (prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                    vsync();
+                    fill_rect(18, 10, 120, 26, RGB15(0,0,1));
+                    draw_prismatic_mana_wallet(20, 12);
+                    bgs_draw_current();
+                    prev_keys = keys; continue;
+                } else if (menu_sel == 0) {
                     duel_phase = PHASE_D20_ROLL; skip_title = 1;
                     transition_duel_to_d20_smooth(plr_d20, ai_d20, first_turn_phase, &rng_seed);
                 } else if (menu_sel == 3) {
-                    /* Casino: matching load screen then unload into casino */
                     duel_phase = PHASE_CASINO_LOAD;
                     load_pal = roll_load_palette(&rng_seed);
                     active_load_frames = roll_load_frames(&rng_seed);
@@ -2081,7 +2143,6 @@ reset_duel:
                     vsync(); draw_loading_bar_init(0, &load_pal);
                     bgs_draw_current();
                 } else if (menu_sel == 4) {
-                    /* Options popup */
                     duel_phase = PHASE_OPTIONS; opt_sel = 0;
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
@@ -2090,7 +2151,34 @@ reset_duel:
                 }
                 prev_keys = keys; continue;
             }
-            int bw = 148, bh = 18, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 38;
+            /* Hold A on MANA+: accelerate add the longer you hold */
+            {
+                static int mana_hold_frames = 0;
+                static int mana_hold_acc = 0;
+                if (menu_sel == 5 && (keys & KEY_A)) {
+                    mana_hold_frames++;
+                    int rate = 1 + mana_hold_frames / 20; /* speeds up over time */
+                    if (rate > 12) rate = 12;
+                    mana_hold_acc += rate;
+                    int added = 0;
+                    while (mana_hold_acc >= 8) {
+                        mana_hold_acc -= 8;
+                        if (prismatic_mana < MANA_MAX_DISPLAY) { prismatic_mana++; added = 1; }
+                    }
+                    if (added || (mana_hold_frames & 3) == 0) {
+                        /* redraw expanding wallet */
+                        int dig = mana_digit_count(prismatic_mana);
+                        int wipe_w = 36 + dig * 12 + 20;
+                        if (wipe_w > 140) wipe_w = 140;
+                        fill_rect(18, 10, wipe_w, 26, RGB15(0,0,1));
+                        draw_prismatic_mana_wallet(20, 12);
+                    }
+                } else {
+                    mana_hold_frames = 0;
+                    mana_hold_acc = 0;
+                }
+            }
+            int bw = 148, bh = 16, gap = 3, bx = (SCREEN_W - bw) / 2, start_y = 36;
             for (int i = 0; i < MENU_BTN_COUNT; i++) {
                 if (menu_spark[i] > 0) menu_spark[i]--;
                 int left_cap_x = bx - 5, right_cap_x = bx + bw + 5, cap_y = start_y + i * (bh + gap) + bh / 2;
@@ -2481,24 +2569,50 @@ reset_duel:
                         bgs_draw_current();
                     }
                 } else if (focus_row == FOCUS_PLR_CREATURE && plr_cre[plr_cre_sel].active && !plr_cre[plr_cre_sel].exhausted) {
-                    int atk_idx = plr_cre_sel, atk_dmg = plr_cre[atk_idx].atk, target = pick_nearest_creature(opp_cre, atk_idx);
-                    plr_cre[atk_idx].exhausted = 1; armed_cre_idx = -1; plr_cre_sel = mem_plr_cre_sel = pick_next_ready_creature(plr_cre, atk_idx);
-                    vsync();
-                    if (target >= 0) {
-                        opp_cre[target].hp = (int8_t)(opp_cre[target].hp - atk_dmg); plr_cre[atk_idx].hp = (int8_t)(plr_cre[atk_idx].hp - opp_cre[target].atk);
-                        if (opp_cre[target].hp <= 0) { destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); need_hud_refresh = 1; }
-                        if (plr_cre[atk_idx].hp <= 0) { destroy_creature_and_gear(plr_cre, atk_idx, plr_trap, &plr_gy); need_hud_refresh = 1; }
-                        draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && opp_cre_sel == target), 0, &opp_cre[target], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                    } else {
-                        int old = ai_hp;
-                        ai_hp -= atk_dmg; if (ai_hp < 0) ai_hp = 0;
-                        animate_direct_hp_attack(C_START_X + atk_idx * (C_W + C_GAP) + C_W / 2, PLR_CREATURE_Y + C_H / 2, 1, old, ai_hp, bg_color);
+                    int enemy_on_field = count_active_creatures(opp_cre);
+                    /* Hold A with empty enemy field: auto-cycle every ready monster into enemy HP */
+                    if (enemy_on_field == 0 && (keys & KEY_A)) {
+                        for (int z = 0; z < ZONE_COUNT; z++) {
+                            if (!plr_cre[z].active || plr_cre[z].exhausted) continue;
+                            int atk_idx = z, atk_dmg = plr_cre[atk_idx].atk;
+                            plr_cre[atk_idx].exhausted = 1;
+                            int old = ai_hp;
+                            ai_hp -= atk_dmg; if (ai_hp < 0) ai_hp = 0;
+                            vsync();
+                            draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 1, 1, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            animate_direct_hp_attack(C_START_X + atk_idx * (C_W + C_GAP) + C_W / 2, PLR_CREATURE_Y + C_H / 2, 1, old, ai_hp, bg_color);
+                            draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 0, 0, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color);
+                            bgs_draw_current();
+                            if (ai_hp <= 0) break;
+                            wait_frames(4);
+                        }
+                        armed_cre_idx = -1;
+                        plr_cre_sel = mem_plr_cre_sel = pick_next_ready_creature(plr_cre, plr_cre_sel);
+                        if (plr_cre_sel >= 0 && plr_cre[plr_cre_sel].active)
+                            draw_creature_slot_at(C_START_X + plr_cre_sel * (C_W + C_GAP), PLR_CREATURE_Y, 1, 0, &plr_cre[plr_cre_sel], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                         need_hud_refresh = 1;
+                    } else {
+                        /* Enemy monsters present (or single tap): attack one target only */
+                        int atk_idx = plr_cre_sel, atk_dmg = plr_cre[atk_idx].atk, target = pick_nearest_creature(opp_cre, atk_idx);
+                        plr_cre[atk_idx].exhausted = 1; armed_cre_idx = -1; plr_cre_sel = mem_plr_cre_sel = pick_next_ready_creature(plr_cre, atk_idx);
+                        vsync();
+                        if (target >= 0) {
+                            opp_cre[target].hp = (int8_t)(opp_cre[target].hp - atk_dmg); plr_cre[atk_idx].hp = (int8_t)(plr_cre[atk_idx].hp - opp_cre[target].atk);
+                            if (opp_cre[target].hp <= 0) { destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); need_hud_refresh = 1; }
+                            if (plr_cre[atk_idx].hp <= 0) { destroy_creature_and_gear(plr_cre, atk_idx, plr_trap, &plr_gy); need_hud_refresh = 1; }
+                            draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && opp_cre_sel == target), 0, &opp_cre[target], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        } else {
+                            int old = ai_hp;
+                            ai_hp -= atk_dmg; if (ai_hp < 0) ai_hp = 0;
+                            animate_direct_hp_attack(C_START_X + atk_idx * (C_W + C_GAP) + C_W / 2, PLR_CREATURE_Y + C_H / 2, 1, old, ai_hp, bg_color);
+                            need_hud_refresh = 1;
+                        }
+                        draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, (plr_cre_sel == atk_idx), 0, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        if (plr_cre_sel != atk_idx) draw_creature_slot_at(C_START_X + plr_cre_sel * (C_W + C_GAP), PLR_CREATURE_Y, 1, 0, &plr_cre[plr_cre_sel], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        if (need_hud_refresh) draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color);
+                        bgs_draw_current();
                     }
-                    draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, (plr_cre_sel == atk_idx), 0, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                    if (plr_cre_sel != atk_idx) draw_creature_slot_at(C_START_X + plr_cre_sel * (C_W + C_GAP), PLR_CREATURE_Y, 1, 0, &plr_cre[plr_cre_sel], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                    if (need_hud_refresh) draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color);
-                    bgs_draw_current();
                 }
             } else if (pressed & KEY_UP) {
                 int idx;
