@@ -46,6 +46,7 @@ void _start(void) {
 }
 
 #define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
+#define REG_WAITCNT  (*(volatile uint16_t *)0x04000204)
 #define REG_VCOUNT   (*(volatile uint16_t *)0x04000006)
 #define REG_BLDCNT   (*(volatile uint16_t *)0x04000050)
 #define REG_BLDY     (*(volatile uint16_t *)0x04000054)
@@ -153,7 +154,7 @@ void _start(void) {
     ((uint16_t)(((r) & 31) | (((g) & 31) << 5) | (((b) & 31) << 10)))
 
 /* Place large zero-initialized buffers in EWRAM (256 KB) instead of IWRAM (32 KB) */
-#define EWRAM_BSS __attribute__((section(".ewram"), noload))
+#define EWRAM_BSS __attribute__((section(".ewram")))
 
 enum FocusRow {
     FOCUS_HAND = 0, FOCUS_PLR_TRAP = 1, FOCUS_PLR_CREATURE = 2, FOCUS_OPP_CREATURE = 3, FOCUS_OPP_TRAP = 4
@@ -2850,12 +2851,13 @@ int main(void) {
         p = (uint8_t *)float_bg_snapshot;
         for (unsigned int i = 0; i < sizeof(float_bg_snapshot); i++) p[i] = 0;
     }
+    REG_WAITCNT = 0x4317u;
+    REG_DISPCNT = (uint16_t)((MODE_3 | BG2_ENABLE) & ~0x0080u);
     star_clock_init();
     bgs_init_tables();
     sram_load();
     bgm_enabled = 1;
     sfx_init_hw();
-    REG_DISPCNT = (uint16_t)((MODE_3 | BG2_ENABLE) & ~0x0080u);
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
     uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
     uint16_t card_fill = RGB15(1,2,4), card_border = RGB15(4,30,31), glow_outer = RGB15(31,26,4), glow_inner = RGB15(31,31,24);
@@ -2872,8 +2874,8 @@ reset_duel:
     int plr_first_turn_skip_draw = (first_turn_phase == PHASE_PLR_TURN) ? 1 : 0;
 
     int hand_count = 0, plr_deck_pos = 0, ai_deck_pos = 0;
-    struct Card plr_deck[DECK_SIZE], hand[MAX_HAND], ai_deck[DECK_SIZE];
-    struct Card plr_cre[ZONE_COUNT], plr_trap[TRAP_COUNT], opp_cre[ZONE_COUNT], opp_trap[TRAP_COUNT];
+    static struct Card plr_deck[DECK_SIZE], hand[MAX_HAND], ai_deck[DECK_SIZE];
+    static struct Card plr_cre[ZONE_COUNT], plr_trap[TRAP_COUNT], opp_cre[ZONE_COUNT], opp_trap[TRAP_COUNT];
     init_starter_cards(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy, ai_deck, &ai_deck_pos, plr_cre, plr_trap, opp_cre, opp_trap, &rng_seed);
 
     enum ViewMode view_mode = VIEW_BOARD, prev_view_mode = VIEW_BOARD;
