@@ -1225,6 +1225,22 @@ static int pick_aligned_hand(int hand_count, int target_x, int memory_idx) {
     }
     return best_idx;
 }
+static int pick_aligned_creature(const struct Card slots[ZONE_COUNT], int target_x, int memory_idx) {
+    int best_idx = -1, best_score = 999999;
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        if (!slots[i].active) continue;
+        int score = abs_i(creature_center_x(i) - target_x) * 4 + ((memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0);
+        if (score < best_score) { best_score = score; best_idx = i; }
+    }
+    return best_idx;
+}
+static int count_active_creatures(const struct Card slots[ZONE_COUNT]) { int n = 0; for (int i = 0; i < ZONE_COUNT; i++) if (slots[i].active) n++; return n; }
+static int pick_nearest_creature(const struct Card slots[ZONE_COUNT], int src_idx) {
+    if (src_idx >= 0 && src_idx < ZONE_COUNT && slots[src_idx].active) return src_idx;
+    int best_idx = -1, best_dist = 999999, src_x = creature_center_x(src_idx);
+    for (int i = 0; i < ZONE_COUNT; i++) if (slots[i].active) { int d = abs_i(creature_center_x(i) - src_x); if (d < best_dist) { best_dist = d; best_idx = i; } }
+    return best_idx;
+}
 static int pick_taunt_or_aligned_creature(const struct Card slots[ZONE_COUNT], int target_x, int memory_idx) {
     int best_taunt = -1, best_score = 999999;
     for (int i = 0; i < ZONE_COUNT; i++) {
@@ -1244,22 +1260,6 @@ static int pick_taunt_or_nearest_creature(const struct Card slots[ZONE_COUNT], i
     }
     if (best_taunt >= 0) return best_taunt;
     return pick_nearest_creature(slots, src_idx);
-}
-static int pick_aligned_creature(const struct Card slots[ZONE_COUNT], int target_x, int memory_idx) {
-    int best_idx = -1, best_score = 999999;
-    for (int i = 0; i < ZONE_COUNT; i++) {
-        if (!slots[i].active) continue;
-        int score = abs_i(creature_center_x(i) - target_x) * 4 + ((memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0);
-        if (score < best_score) { best_score = score; best_idx = i; }
-    }
-    return best_idx;
-}
-static int count_active_creatures(const struct Card slots[ZONE_COUNT]) { int n = 0; for (int i = 0; i < ZONE_COUNT; i++) if (slots[i].active) n++; return n; }
-static int pick_nearest_creature(const struct Card slots[ZONE_COUNT], int src_idx) {
-    if (src_idx >= 0 && src_idx < ZONE_COUNT && slots[src_idx].active) return src_idx;
-    int best_idx = -1, best_dist = 999999, src_x = creature_center_x(src_idx);
-    for (int i = 0; i < ZONE_COUNT; i++) if (slots[i].active) { int d = abs_i(creature_center_x(i) - src_x); if (d < best_dist) { best_dist = d; best_idx = i; } }
-    return best_idx;
 }
 static int pick_next_ready_creature(const struct Card slots[ZONE_COUNT], int cur_idx) {
     int idx = cur_idx;
