@@ -77,6 +77,8 @@ const uint8_t gba_header[0xC0] = {
 #define KEY_R       (1 << 8)
 #define KEY_L       (1 << 9)
 #define KEY_ANY_MASK (0x03FFu)
+#define KEY_DPAD_MASK (KEY_RIGHT | KEY_LEFT | KEY_UP | KEY_DOWN)
+#define KEY_NON_DPAD_MASK (KEY_ANY_MASK & ~KEY_DPAD_MASK)
 
 #define VRAM        ((volatile uint16_t *)0x06000000)
 #define VRAM32      ((volatile uint32_t *)0x06000000)
@@ -1366,22 +1368,6 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
     bgs_on = saved_bgs;
 }
 
-static void animate_deal_opening_hand(int hand_count, int hand_sel, int focus_row, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
-                                      uint16_t bg_color, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
-    for (int i = 0; i < hand_count; i++) {
-        int target_x = hand_card_x(i, hand_count);
-        int target_y = HAND_BASE_Y - ((focus_row == FOCUS_HAND && i == hand_sel) ? lift[i] : 0);
-        int start_x = -CARD_W - 4;
-        animate_card_float(start_x, target_y, target_x, target_y, CARD_W, CARD_H,
-                           &hand[i], (hand[i].kind == CARD_CREATURE),
-                           bg_color, card_border, glow_outer, glow_inner, 10);
-        vsync();
-        draw_hand_card_at(target_x, target_y, (focus_row == FOCUS_HAND && i == hand_sel),
-                          &hand[i], card_fill, card_border, glow_outer, glow_inner);
-        bgs_draw_current();
-    }
-}
-
 static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT],
                          struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT], int *plr_hp, int *ai_hp, int *plr_gy, int *ai_gy,
                          uint16_t bg_color, uint16_t creature_col, uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
@@ -1590,7 +1576,7 @@ reset_duel:
 
         /* In-game screensaver mode: hides UI while keeping duel state intact; any key restores UI */
         if (ui_hidden_ss) {
-            if (pressed & KEY_ANY_MASK) {
+            if (pressed & KEY_NON_DPAD_MASK) {
                 ui_hidden_ss = 0;
                 title_screensaver_mode = 0;
                 title_star_prev_valid = 0;
@@ -1787,12 +1773,11 @@ reset_duel:
                 plr_first_turn_skip_draw = 0;
                 for (int i = 0; i < MAX_HAND; i++) lift[i] = (i < hand_count && focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0;
                 vsync();
-                draw_full_board_screen(focus_row, 0, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                        plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                        bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
-                animate_deal_opening_hand(hand_count, hand_sel, focus_row, lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
-                for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
+for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
                 prev_view_mode = VIEW_BOARD; prev_focus_row = focus_row; prev_hand_sel = hand_sel; prev_plr_trap_sel = plr_trap_sel;
                 prev_plr_cre_sel = plr_cre_sel; prev_opp_cre_sel = opp_cre_sel; prev_opp_trap_sel = opp_trap_sel;
             } else vsync();
