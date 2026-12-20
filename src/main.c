@@ -2276,10 +2276,19 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
     }
 }
 static void shuffle_deck_30(struct Card deck[DECK_SIZE], uint32_t *seed) {
-    for (int i = DECK_SIZE - 1; i > 0; i--) {
-        int j = (int)(((lcg_next(seed) >> 16) * (uint32_t)(i + 1)) >> 16);
-        if (j > i) j = i;
-        struct Card tmp; copy_card(&tmp, &deck[i]); copy_card(&deck[i], &deck[j]); copy_card(&deck[j], &tmp);
+    /* Mix hardware timer + vcount + keyinput entropy before shuffling */
+    uint32_t ent = ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u) ^ ((uint32_t)REG_KEYINPUT * 1103515245u);
+    *seed ^= ent;
+    lcg_next(seed);
+    lcg_next(seed);
+    /* Multi-pass Fisher-Yates shuffle for a genuinely new deck order every match */
+    for (int pass = 0; pass < 3; pass++) {
+        *seed ^= (uint32_t)REG_TM0CNT_L * 2246822519u;
+        for (int i = DECK_SIZE - 1; i > 0; i--) {
+            uint32_t r = lcg_next(seed);
+            int j = (int)umod_u32(r ^ (r >> 11), (uint32_t)(i + 1));
+            struct Card tmp; copy_card(&tmp, &deck[i]); copy_card(&deck[i], &deck[j]); copy_card(&deck[j], &tmp);
+        }
     }
 }
 static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Card ai_deck_pool[DECK_SIZE], uint32_t *seed) {
@@ -5548,8 +5557,8 @@ static void fireplace_sim_step(void) {
     static const int8_t drop[7] = {36, 15, 5, 0, 5, 15, 36};
     uint32_t sf = fp_sim_frame++;
     int cx[7], strength[7];
-    int sf_div3 = (int)((sf / 3u) & 63u);
-    int sf_sh2 = (int)((sf >> 2) & 63u);
+    int sf_div3 = (int)(sf & 63u);
+    int sf_sh2 = (int)((sf >> 1) & 63u);
     for (int k = 0; k < 7; k++) {
         cx[k] = centers[k] + (fp_sin[(sf_div3 + k * 11) & 63] >> 6);
         strength[k] = 238 + (fp_sin[(sf_sh2 + k * 17) & 63] >> 3) - drop[k];
@@ -5576,7 +5585,7 @@ static void fireplace_sim_step(void) {
         base[x] = (uint8_t)((l + fp_base_row[x] * 2 + r) >> 2);
     }
     int adv_noise0 = (int)((sf * 7u) & 255u);
-    int wind2_sv = fp_sin[((sf >> 4) + 18u) & 63u];
+    int wind2_sv = fp_sin[((sf >> 2) + 18u) & 63u];
     for (int y = FP_GRID_H - 2; y >= 0; y--) {
         int height = (FP_GRID_H - 1) - y;
         int sv = fp_sin[(sf_sh2 + y * 3) & 63];
@@ -5869,9 +5878,7 @@ static void fireplace_tick(void) {
     if (!fireplace_active) return;
     fireplace_frame++;
     fireplace_sim_step();
-    /* Speed fire animation up by ~50%: one extra sim step every other frame,
-     * while sparks keep their own pace in fireplace_draw_sparks(). */
-    if ((fireplace_frame & 1u) == 0) fireplace_sim_step();
+    fireplace_sim_step();
     fireplace_draw_dynamic();
 }
 
@@ -6592,7 +6599,7 @@ int main(void) {
     int unload_to_menu = 0; /* 1 = casino unload lands on main menu instead of title */
 
 reset_duel:
-    rng_seed ^= (uint32_t)REG_VCOUNT * 2654435761u + 1u;
+    rng_seed ^= ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u + 1u) ^ ((uint32_t)REG_KEYINPUT * 2246822519u);
     int plr_hp = MAX_HP, ai_hp = MAX_HP, plr_gy = 0, ai_gy = 0, creatures_summoned_this_turn = 0;
     int plr_mana = 0, plr_max_mana = 0, ai_mana = 0, ai_max_mana = 0;
     (void)ai_mana; (void)ai_max_mana;
