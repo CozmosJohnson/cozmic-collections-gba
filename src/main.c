@@ -1767,7 +1767,12 @@ static int card_list_compare(int a, int b, int mode) {
 }
 static void card_list_build_order(void) {
     if (card_list_order_ready) return;
-    for (int i = 0; i < CARD_CATALOG_SIZE; i++) card_list_order[i] = i;
+    int out = 0;
+    for (int i = 0; i < CARD_CATALOG_SIZE; i++) {
+        if (i == 0) continue; /* hide Mana Coin from Cards menu */
+        card_list_order[out++] = i;
+    }
+    card_list_order[out] = 0;
     card_list_last_sort = 0;
     card_list_order_ready = 1;
 }
@@ -1800,10 +1805,10 @@ static void draw_card_list_screen(void) {
         int selected = (pos == card_list_cursor);
         if (selected) fill_rect(8, y - 1, 224, 12, RGB15(2,10,16));
         char line[16];
-        if (pos < CARD_CATALOG_SIZE) catalog_short_name(card_list_order[pos], line, 16);
+        if (pos < (CARD_CATALOG_SIZE - 1)) catalog_short_name(card_list_order[pos], line, 16);
         else { line[0]='?';line[1]='?';line[2]='?';line[3]='?';line[4]='?';line[5]='?';line[6]='?';line[7]=0; }
         draw_text_5x7(12, y, line, 1, selected ? gold : RGB15(20,23,27));
-        if (pos < CARD_CATALOG_SIZE) {
+        if (pos < (CARD_CATALOG_SIZE - 1)) {
             uint16_t cnt = card_inv_count(card_list_order[pos]);
             char qbuf[8]; int qp = 0;
             qbuf[qp++] = 'X';
@@ -9691,17 +9696,17 @@ reset_duel:
                         card_list_view_mode = 0;
                         card_list_shell_drawn = 0;
                         vsync(); draw_card_list_screen();
-                    } else if ((pressed & KEY_R) && card_list_cursor < CARD_CATALOG_SIZE) {
+                    } else if ((pressed & KEY_R) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         card_list_view_mode = 1;
                         vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
-                    } else if ((pressed & KEY_L) && card_list_cursor < CARD_CATALOG_SIZE) {
+                    } else if ((pressed & KEY_L) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         card_list_view_mode = 2;
                         vsync(); draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, DETAIL_DESC, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
                     } else {
                         vsync();
-                        if (card_list_view_mode == 1 && card_list_cursor < CARD_CATALOG_SIZE) {
+                        if (card_list_view_mode == 1 && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                             struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                             if (cc.card_id == 1)
                                 update_inspection_slot_only(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(4,30,31));
@@ -9719,11 +9724,11 @@ reset_duel:
                         card_list_order_ready = 0;
                         card_list_hold_frames = 0;
                         vsync(); draw_card_list_screen();
-                    } else if ((pressed & KEY_R) && card_list_cursor < CARD_CATALOG_SIZE) {
+                    } else if ((pressed & KEY_R) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         card_list_view_mode = 1;
                         vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
-                    } else if ((pressed & KEY_L) && card_list_cursor < CARD_CATALOG_SIZE) {
+                    } else if ((pressed & KEY_L) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         card_list_view_mode = 2;
                         vsync(); draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, DETAIL_DESC, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
@@ -9737,11 +9742,9 @@ reset_duel:
                             if (dir != card_list_hold_dir) { card_list_hold_frames = 0; card_list_hold_dir = dir; }
                             else {
                                 card_list_hold_frames++;
-                                if (card_list_hold_frames >= 16) {
-                                    if ((card_list_hold_frames % 3) == 0) {
-                                        step = 1 + (card_list_hold_frames - 16) / 10;
-                                        if (step > 50) step = 50;
-                                    }
+                                if (card_list_hold_frames >= 10) {
+                                    step = 1 + (card_list_hold_frames - 10) / 8;
+                                    if (step > 50) step = 50;
                                 }
                             }
                         } else {
@@ -10556,8 +10559,8 @@ reset_duel:
                     draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                            plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                            bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
-                    ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy,
-                                 bg_color, creature_color, trap_color, glow_outer, glow_inner);
+                    /* Enemy ends their first turn immediately without playing a move */
+                    wait_frames(18);
                     if (plr_hp <= 0 || ai_hp <= 0) {
                         int won = (ai_hp <= 0);
                         if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
