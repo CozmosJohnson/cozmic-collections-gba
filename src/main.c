@@ -5271,6 +5271,8 @@ static void portal_tick(void) {
     int t = (int)portal_frame;
     int moved = 0, rf = 0, st = pr_state;
     pr_timer++;
+    /* Reset BG2 affine viewport during VBlank before heavy bitmap writes. */
+    pr_view(256, 0, 0);
 
     switch (pr_state) {
     case PR_S_INTRO:
@@ -5321,7 +5323,11 @@ static void portal_tick(void) {
         int N = 20, f = pr_timer;
         int R = 36 + ((124 * f * (2 * N - f) * 163) >> 16); if (R > 160 || f >= N) R = 160;
         pr_zoom = 256 - ((f * 34 * 205) >> 12); pr_amp = 4 + (f >> 3);
-        pr_band((pr_R - 26 < 0) ? -1 : (pr_R - 26) * (pr_R - 26), R, R, 0);
+        {
+            int rin = pr_R - 26;
+            if (rin < PR_VR) rin = PR_VR;
+            pr_band(rin * rin, R, R, 0);
+        }
         pr_draw_vortex(t);
         pr_R = R;
         if (f >= N) { pr_state = PR_S_FLASH; pr_timer = 0; }
@@ -5337,7 +5343,11 @@ static void portal_tick(void) {
         int R = 160 - ((125 * f * f * 114) >> 16);
         if (R < PR_VR || f >= N) R = PR_VR;
         pr_band(R * R, pr_R, R, 1);
-        pr_band((R - 25 < 0) ? -1 : (R - 25) * (R - 25), R, R, 0);
+        {
+            int rin = R - 25;
+            if (rin < PR_VR) rin = PR_VR;
+            pr_band(rin * rin, R, R, 0);
+        }
         pr_draw_vortex(t);
         pr_R = R; rf = R;
         pr_zoom = 222 + ((f * 34 * 171) >> 12); if (pr_zoom > 256) pr_zoom = 256; pr_amp = 5 - (f >> 3);
@@ -5372,8 +5382,7 @@ static void portal_tick(void) {
         }
     }
 
-    /* Keep the mode-3 bitmap viewport stable; the radial surge supplies impact. */
-    pr_view(256, 0, 0);
+    /* Viewport already reset at start of VBlank to avoid tearing on lower half. */
 
     if (st != PR_S_CLOSE) pr_stars_step(t, 1);
     if (st == PR_S_IN) pr_force_overlay(rf);
