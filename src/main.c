@@ -2921,7 +2921,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 
 /* Turn a broken bubble shield into drifting cyan/white dust particles */
 /* Green mist power-up with lots of particles that rise and fade off */
-static void animate_regen_green_mist(int cx, int cy) {
+static __attribute__((unused)) void animate_regen_green_mist(int cx, int cy) {
     static const int8_t px_off[16] = { -10,-7,-4,-1,2,5,8,10,-8,-3,1,6,-6,0,4,9 };
     static const int8_t py_off[16] = { 10,8,12,6,11,7,9,13,2,4,1,5,-3,0,-2,3 };
     for (int f = 0; f < 16; f++) {
@@ -8574,7 +8574,7 @@ int main(void) {
 
 reset_duel:
     rng_seed ^= ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u + 1u) ^ ((uint32_t)REG_KEYINPUT * 2246822519u);
-    int plr_hp = MAX_HP, ai_hp = MAX_HP, plr_gy = 0, ai_gy = 0, creatures_summoned_this_turn = 0;
+    int plr_hp = MAX_HP, ai_hp = MAX_HP, plr_gy = 0, ai_gy = 0, creatures_summoned_this_turn = 0; (void)creatures_summoned_this_turn;
     int plr_mana = 0, plr_max_mana = 0, ai_mana = 0, ai_max_mana = 0;
     (void)ai_mana; (void)ai_max_mana;
     int plr_temp_mana = 0; /* The Coin / Innervate style temporary mana */
