@@ -4916,6 +4916,7 @@ static void fireplace_tick(void) {
 #define PR_UNITS     252         /* ring angle units per full turn (36 glyphs x 7, 7 locks x 36) */
 #define PR_GLYPHS    36
 #define PR_LOCKS     7
+#define PR_CHEVRON_ROT 36   /* rotate the lock pattern so chevron 7 sits at 12 o'clock */
 #define PR_STARS     96
 #define PR_MAXR      160
 #define PR_IDX_W     73
@@ -5188,7 +5189,7 @@ static void pr_glyph_put(int j, int off, uint16_t col, int erase) {
 static void pr_draw_gem(int k) {
     static const uint16_t body[4] = { RGB15(2, 5, 7), RGB15(3, 24, 27), RGB15(30, 31, 31), RGB15(10, 31, 31) };
     static const uint16_t core[4] = { RGB15(1, 2, 3), RGB15(22, 31, 31), RGB15(31, 31, 31), RGB15(31, 31, 31) };
-    int a = k * 36, lv = pr_gem_lvl[k];
+    int a = pr_wrap(k * 36 + PR_CHEVRON_ROT), lv = pr_gem_lvl[k];
     int gx = PR_CX + ((pr_sinv(a) * PR_GEM_R) >> 7), gy = PR_CY - ((pr_cos(a) * PR_GEM_R) >> 7);
     uint16_t frame = (lv >= 2) ? RGB15(24, 28, 31) : RGB15(11, 13, 18);
     for (int dy = -4; dy <= 4; dy++) for (int dx = -4; dx <= 4; dx++) {
@@ -5199,7 +5200,7 @@ static void pr_draw_gem(int k) {
 }
 static void pr_draw_latch(int k) {
     int st = pr_latch[k]; if (!st) return;
-    int a = k * 36, sv = pr_sinv(a), cv = pr_cos(a);
+    int a = pr_wrap(k * 36 + PR_CHEVRON_ROT), sv = pr_sinv(a), cv = pr_cos(a);
     int hx = ((sv < 0 ? -sv : sv) < (cv < 0 ? -cv : cv)) ? 1 : 0;
     for (int r = 51; r >= (st >= 2 ? 46 : 49); r--) {
         int x = PR_CX + ((sv * r) >> 7), y = PR_CY - ((cv * r) >> 7);
@@ -5245,7 +5246,7 @@ static void pr_reset_sequence(void) {
     pr_draw_scene();
 }
 static void pr_start_spin(int k) {
-    int g = pr_addr[k], tgt = pr_wrap(k * 36 - g * 7);
+    int g = pr_addr[k], tgt = pr_wrap(k * 36 + PR_CHEVRON_ROT - g * 7);
     pr_dir = (k & 1) ? -1 : 1;
     int d = pr_dir > 0 ? tgt - pr_off : pr_off - tgt;
     d = pr_wrap(d);
@@ -5308,14 +5309,20 @@ static void portal_tick(void) {
         if (pr_timer == 1) { pr_glyph_lit[pr_addr[6]] = 1; pr_gem_lvl[6] = 2; pr_latch[6] = 2; pr_prev_off = pr_off; moved = 1; }
         pr_amp = 7 - (pr_timer >> 1); if (pr_amp < 3) pr_amp = 3;
         if (pr_timer == 6) pr_gem_lvl[6] = 1;
-        if (pr_timer >= 14) { pr_state = PR_S_OUT; pr_timer = 0; pr_R = PR_VR + 1; }
+        if (pr_timer >= 14) {
+            pr_state = PR_S_OUT; pr_timer = 0; pr_R = PR_VR + 1;
+            /* Start the burst from a freshly composed gate, not the last
+               impact frame; this prevents stale lower-screen afterimages. */
+            pr_view(256, 0, 0);
+            pr_draw_scene();
+        }
         break;
     case PR_S_OUT: {
         int N = 20, f = pr_timer;
         int R = 36 + ((124 * f * (2 * N - f) * 163) >> 16); if (R > 160 || f >= N) R = 160;
         pr_zoom = 256 - ((f * 34 * 205) >> 12); pr_amp = 4 + (f >> 3);
         pr_band((pr_R - 26 < 0) ? -1 : (pr_R - 26) * (pr_R - 26), R, R, 0);
-        if (!(f & 1)) pr_draw_vortex(t);
+        pr_draw_vortex(t);
         pr_R = R;
         if (f >= N) { pr_state = PR_S_FLASH; pr_timer = 0; }
     } break;
@@ -5331,7 +5338,7 @@ static void portal_tick(void) {
         if (R < PR_VR || f >= N) R = PR_VR;
         pr_band(R * R, pr_R, R, 1);
         pr_band((R - 25 < 0) ? -1 : (R - 25) * (R - 25), R, R, 0);
-        if (!(f & 1)) pr_draw_vortex(t);
+        pr_draw_vortex(t);
         pr_R = R; rf = R;
         pr_zoom = 222 + ((f * 34 * 171) >> 12); if (pr_zoom > 256) pr_zoom = 256; pr_amp = 5 - (f >> 3);
         if (f >= N) { pr_state = PR_S_FLARE; pr_timer = 0; pr_R = PR_VR; rf = 0; pr_overlay_dirty = 1; }
@@ -5443,6 +5450,14 @@ static void snow_tick(void) {
             continue;
         }
         int sz = (z < 90) ? 2 : 1;
+        /* Do not draw a partially clipped flake at the top edge: fill_rect()
+           clips y=-1 but the old position cannot be erased on the next tick. */
+        if (sy < 0 || sy + sz > SCREEN_H) {
+            snow_prev_sx[i] = -1;
+            snow_prev_sy[i] = -1;
+            snow_prev_sz[i] = (uint8_t)sz;
+            continue;
+        }
         uint16_t col = (z < 90) ? RGB15(31, 31, 31) : ((z < 170) ? RGB15(21, 22, 26) : RGB15(12, 13, 18));
         fill_rect(sx, sy, sz, sz, col);
         snow_prev_sx[i] = (int16_t)sx;
