@@ -2494,15 +2494,49 @@ static void erase_card_delta_strips(int index, int hand_count, int old_lift, int
         fill_rect(x, old_y, w, new_y - old_y, bg_color);
     }
 }
-static void redraw_hand_row_smooth(int new_count, int hand_sel, int focus_row, int lift[MAX_HAND], int prev_lift[MAX_HAND], const struct Card hand[MAX_HAND], uint16_t bg_color, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
-    int ey = HAND_BASE_Y - ELEVATE_PX - 2;
-    int eh = CARD_H + ELEVATE_PX + 5;
-    if (ey + eh > 147) eh = 147 - ey; /* leave bottom HP/GY hud intact */
-    if (eh > 0) fill_rect(BOARD_X0 + 1, ey, SCREEN_W - 2 * BOARD_X0 - 2, eh, bg_color);
-    for (int i = 0; i < new_count; i++) {
-        draw_hand_card(i, new_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner);
-        prev_lift[i] = lift[i];
+/* Paint the new hand FIRST, directly over the old one, and only then erase
+ * the strips no card covers (gaps, above/below each card). The old order
+ * wiped the whole hand band to near-black bg_color before repainting, and
+ * because Mode 3 writes go straight to the scanned-out framebuffer, the
+ * scanout caught that erased band for a frame whenever the repaint ran past
+ * VBlank -- most visibly at start of turn, when mana goes up and the whole
+ * board + hand is redrawn after the AI turn. Final pixels are identical;
+ * there is just never a moment where the cards are black. */
+static void draw_hand_row_no_flash(int hand_count, int hand_sel, int focus_row, const int lift[MAX_HAND], const struct Card hand[MAX_HAND], uint16_t bg_color, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
+    const int ey = HAND_BASE_Y - ELEVATE_PX - 3;
+    const int bottom = 147; /* leave bottom HP/mana HUD intact */
+    const int left = BOARD_X0 + 1;
+    const int right = SCREEN_W - BOARD_X0 - 1;
+    if (hand_count <= 0) {
+        fill_rect(left, ey, right - left, bottom - ey, bg_color);
+        return;
     }
+    for (int i = 0; i < hand_count; i++)
+        draw_hand_card(i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner);
+    /* Cleanup: everything in the band that is not a card footprint
+     * (footprint includes the 1px selection outline on every side). */
+    const int top_strip_bottom = HAND_BASE_Y - ELEVATE_PX - 1;
+    if (top_strip_bottom > ey)
+        fill_rect(left, ey, right - left, top_strip_bottom - ey, bg_color);
+    int cursor = left;
+    for (int i = 0; i < hand_count; i++) {
+        int cx = hand_card_x(i, hand_count) - 1;
+        if (cx > cursor) fill_rect(cursor, ey, cx - cursor, bottom - ey, bg_color);
+        if (cx + CARD_W + 2 > cursor) cursor = cx + CARD_W + 2;
+    }
+    if (cursor < right) fill_rect(cursor, ey, right - cursor, bottom - ey, bg_color);
+    for (int i = 0; i < hand_count; i++) {
+        int cx = hand_card_x(i, hand_count) - 1;
+        int cy = HAND_BASE_Y - lift[i] - 1;
+        if (cy > top_strip_bottom)
+            fill_rect(cx, top_strip_bottom, CARD_W + 2, cy - top_strip_bottom, bg_color);
+        if (cy + CARD_H + 2 < bottom)
+            fill_rect(cx, cy + CARD_H + 2, CARD_W + 2, bottom - (cy + CARD_H + 2), bg_color);
+    }
+}
+static void redraw_hand_row_smooth(int new_count, int hand_sel, int focus_row, int lift[MAX_HAND], int prev_lift[MAX_HAND], const struct Card hand[MAX_HAND], uint16_t bg_color, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
+    draw_hand_row_no_flash(new_count, hand_sel, focus_row, lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
+    for (int i = 0; i < new_count; i++) prev_lift[i] = lift[i];
 }
 __attribute__((unused)) static void draw_prismatic_heart_big(int x, int y, uint32_t phase) {
     static const char *const spr[7] = {
@@ -2654,8 +2688,12 @@ static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_
                                        uint16_t bg_color, uint16_t creature_col, uint16_t cre_occ_fill,
                                        uint16_t trap_col, uint16_t trap_occ_fill, uint16_t mid_col,
                                        uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
-    draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, phase, bg_color);
     (void)mid_col;
+    /* Hand first, while still in/near VBlank, and never erased to black:
+     * this is the start-of-turn redraw (mana just went up), and painting
+     * HUD/zones first is what let scanout reach an erased hand band. */
+    draw_hand_row_no_flash(hand_count, hand_sel, focus_row, lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
+    draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, phase, bg_color);
     for (int i = 0; i < ZONE_COUNT; i++) {
         int x = C_START_X + i * (C_W + C_GAP);
         draw_creature_slot_at(x, OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && i == opp_cre_sel), 0, &opp_cre[i], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
@@ -2666,21 +2704,6 @@ static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_
         draw_trap_slot_at(tx, OPP_TRAP_Y, (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel), &opp_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner);
         draw_trap_slot_at(tx, PLR_TRAP_Y, (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel), &plr_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner);
     }
-    /* Erase + redraw hand without a full-band black flash: per-card footprints only */
-    {
-        int ey = HAND_BASE_Y - ELEVATE_PX - 3;
-        int eh = CARD_H + ELEVATE_PX + 7;
-        if (ey + eh > 147) eh = 147 - ey;
-        /* Soft wipe limited to board margins so HUD/chrome never go black for a frame */
-        if (eh > 0) {
-            for (int hx = BOARD_X0 + 1; hx < SCREEN_W - BOARD_X0 - 1; hx += 32) {
-                int ww = 32;
-                if (hx + ww > SCREEN_W - BOARD_X0 - 1) ww = (SCREEN_W - BOARD_X0 - 1) - hx;
-                if (ww > 0) fill_rect(hx, ey, ww, eh, bg_color);
-            }
-        }
-    }
-    for (int i = 0; i < hand_count; i++) draw_hand_card(i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner);
 }
 static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
                                    int plr_trap_sel, int plr_cre_sel, int opp_cre_sel, int opp_trap_sel, int armed_cre_idx,
@@ -4751,149 +4774,640 @@ static void draw_widget_stub(const char *title) {
     draw_text_5x7((SCREEN_W - 6 * 6) / 2, 120, "B BACK", 1, cyan);
     bgs_draw_current();
 }
+/* === FIREPLACE SCREENSAVER ===
+ * Stone chimney breast, arched firebox, mantel clutter, crossed logs behind
+ * an iron grate, and an 80x41 heat grid rendered at 2px per cell (the old
+ * fire was 45x22 at 4px, hence the chunky blocks). Seven wandering flame
+ * tongues feed the base; advection with height-varying wind, tip pinch-off
+ * and low-diffusion tendrils make the tips wisp and detach instead of
+ * forming a wall. The body of the flame uses a natural ember-to-white ramp,
+ * but as heat falls in the upper fire the color blends into a slowly
+ * cycling prismatic hue, so only the wispy tips go prismatic. Sparks,
+ * pulsing coals, candle flames, crystal sparkle and firelight spill on the
+ * jambs, hearth and rug are layered on top. Unchanged cells are not
+ * repainted, and the scene is built unseen behind a fade-in.
+ */
 static int fireplace_active = 0;
 static uint32_t fireplace_frame = 0;
-#define FP_GRID_W 45
-#define FP_GRID_H 22
-#define FP_X0     30
-#define FP_Y0     24
-static uint8_t fire_heat[FP_GRID_W * FP_GRID_H];
+#define FP_GRID_W 80
+#define FP_GRID_H 41
+#define FP_X0     40
+#define FP_Y0     32
+#define FP_SPARKS 40
+EWRAM_BSS static uint8_t fire_heat[FP_GRID_W * FP_GRID_H];
+EWRAM_BSS static uint8_t fp_prev[FP_GRID_W * FP_GRID_H];
+static uint8_t fp_base_row[FP_GRID_W];
+static uint16_t fp_pal[256];
+static uint16_t fp_tip_pal[32];
+static uint16_t fp_back[FP_GRID_H];
+static uint8_t fp_noise[256];
+static int fp_tables_ready = 0;
+static const int8_t fp_sin[64] = {
+    0, 12, 25, 37, 49, 60, 71, 81, 90, 98, 106, 112, 117, 122, 125, 126,
+    127, 126, 125, 122, 117, 112, 106, 98, 90, 81, 71, 60, 49, 37, 25, 12,
+    0, -12, -25, -37, -49, -60, -71, -81, -90, -98, -106, -112, -117, -122, -125, -126,
+    -127, -126, -125, -122, -117, -112, -106, -98, -90, -81, -71, -60, -49, -37, -25, -12
+};
+struct FpSpark { int16_t x, y; int8_t vx; uint8_t life, hue; };
+static struct FpSpark fp_sparks[FP_SPARKS];
 
-static void fireplace_draw_static(void) {
-    /* Deep stone wall and a broad, inset firebox. */
-    clear_vram_fast(RGB15(2, 2, 5));
-    fill_rect(0, 0, SCREEN_W, 160, RGB15(3, 3, 7));
-    for (int y = 0; y < 132; y += 14) {
-        fill_rect(0, y, 16, 1, RGB15(7, 7, 12));
-        fill_rect(SCREEN_W - 16, y, 16, 1, RGB15(7, 7, 12));
-    }
-    /* Stone mantel and side pillars. */
-    fill_rect(10, 8, 220, 9, RGB15(10, 10, 16));
-    fill_rect(7, 15, 226, 4, RGB15(18, 14, 14));
-    fill_rect(14, 19, 12, 109, RGB15(11, 9, 12));
-    fill_rect(214, 19, 12, 109, RGB15(11, 9, 12));
-    draw_rect_outline(15, 18, 210, 112, RGB15(24, 19, 17));
-    draw_rect_outline(18, 21, 204, 106, RGB15(7, 7, 10));
-    /* Shadowed firebox with warm reflected light low on the back wall. */
-    fill_rect(25, 25, 190, 88, RGB15(1, 2, 5));
-    for (int y = 25; y < 113; y++) {
-        int d = y - 25;
-        uint16_t c = (d < 34) ? RGB15(2, 3, 7) : ((d < 65) ? RGB15(4, 3, 6) : RGB15(9, 3, 3));
-        fill_rect(26, y, 188, 1, c);
-    }
-    fill_rect(18, 115, 204, 8, RGB15(13, 10, 10));
-    fill_rect(14, 123, 212, 7, RGB15(21, 16, 13));
-    fill_rect(10, 130, 220, 4, RGB15(7, 6, 8));
-    draw_rect_outline(10, 123, 220, 11, RGB15(29, 22, 17));
-    /* Subtle prismatic inlay on the hearth, not in the flame. */
-    static const uint16_t inlay[6] = {
-        RGB15(4, 22, 25), RGB15(13, 7, 24), RGB15(26, 9, 20),
-        RGB15(25, 17, 5), RGB15(7, 22, 12), RGB15(5, 14, 26)
-    };
-    for (int x = 20, k = 0; x < 220; x += 20, k++)
-        fill_rect(x, 127, 10, 1, inlay[k % 6]);
-    /* Coal bed under the logs. */
-    fill_rect(52, 113, 136, 6, RGB15(18, 5, 2));
-    for (int x = 57; x < 186; x += 9) {
-        if (((x / 9) & 1) == 0) fill_rect(x, 114, 3, 2, RGB15(31, 11, 2));
+static uint32_t fp_hash(int x, int y) {
+    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h >> 24;
+}
+static uint16_t fp_mix(uint16_t a, uint16_t b, int t) { /* t: 0..256, weight of b */
+    int r = ((int)(a & 31) * (256 - t) + (int)(b & 31) * t) >> 8;
+    int g = ((int)((a >> 5) & 31) * (256 - t) + (int)((b >> 5) & 31) * t) >> 8;
+    int bl = ((int)((a >> 10) & 31) * (256 - t) + (int)((b >> 10) & 31) * t) >> 8;
+    return RGB15(r, g, bl);
+}
+static void fp_fill_tri(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t col) {
+    int lo_x = x0, hi_x = x0, lo_y = y0, hi_y = y0;
+    if (x1 < lo_x) lo_x = x1; if (x1 > hi_x) hi_x = x1;
+    if (x2 < lo_x) lo_x = x2; if (x2 > hi_x) hi_x = x2;
+    if (y1 < lo_y) lo_y = y1; if (y1 > hi_y) hi_y = y1;
+    if (y2 < lo_y) lo_y = y2; if (y2 > hi_y) hi_y = y2;
+    for (int y = lo_y; y <= hi_y; y++) for (int x = lo_x; x <= hi_x; x++) {
+        int d0 = (x - x0) * (y1 - y0) - (y - y0) * (x1 - x0);
+        int d1 = (x - x1) * (y2 - y1) - (y - y1) * (x2 - x1);
+        int d2 = (x - x2) * (y0 - y2) - (y - y2) * (x0 - x2);
+        if ((d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0))
+            VRAM[y * SCREEN_W + x] = col;
     }
 }
+static void fp_diamond(int cx, int cy, int r, uint16_t col) {
+    for (int dy = -r; dy <= r; dy++) {
+        int w = r - (dy < 0 ? -dy : dy);
+        fill_rect(cx - w, cy + dy, 2 * w + 1, 1, col);
+    }
+}
+static void fp_open_span(int y, int *x0, int *x1) {
+    if (y < 28)      { *x0 = 74; *x1 = 166; }
+    else if (y < 30) { *x0 = 62; *x1 = 178; }
+    else if (y < 32) { *x0 = 54; *x1 = 186; }
+    else if (y < 34) { *x0 = 48; *x1 = 192; }
+    else if (y < 36) { *x0 = 43; *x1 = 197; }
+    else if (y < 38) { *x0 = 38; *x1 = 202; }
+    else if (y < 40) { *x0 = 35; *x1 = 205; }
+    else             { *x0 = 34; *x1 = 206; }
+}
+static uint16_t fp_breast_color_at(int x, int y) {
+    int course = y / 11;
+    int off = (course & 1) ? 14 : 0;
+    if ((y % 11) == 0 || ((x + off) % 28) == 0) return RGB15(5, 5, 8);
+    uint32_t h = fp_hash((x + off) / 28, course);
+    int r = 10 + (int)(h & 3), g = 9 + (int)((h >> 2) & 3), b = 13 + (int)((h >> 4) & 3);
+    if (y > 88) r += 2;
+    if (x < 34 || x > 205) r += (y > 60) ? 3 : 1; /* firelight on the pillars */
+    int row_in = y % 11;
+    if (row_in == 1) { r += 3; g += 3; b += 3; }
+    if (row_in == 10) { r -= 3; g -= 3; b -= 2; }
+    if (r > 31) r = 31; if (r < 0) r = 0;
+    if (g > 31) g = 31; if (g < 0) g = 0;
+    if (b > 31) b = 31; if (b < 0) b = 0;
+    return RGB15(r, g, b);
+}
+static void fireplace_build_tables(void) {
+    if (fp_tables_ready) return;
+    fp_tables_ready = 1;
+    static const uint8_t sh[11] = {0, 18, 36, 58, 84, 112, 142, 172, 202, 228, 255};
+    static const uint8_t sr[11] = {3, 7, 16, 28, 31, 31, 31, 31, 31, 31, 31};
+    static const uint8_t sg[11] = {2, 2, 3, 5, 10, 16, 22, 27, 30, 31, 31};
+    static const uint8_t sb[11] = {6, 7, 6, 2, 1, 2, 4, 8, 15, 22, 28};
+    for (int h = 0; h < 256; h++) {
+        int s = 0;
+        while (s < 9 && h > sh[s + 1]) s++;
+        int span = sh[s + 1] - sh[s], t = h - sh[s];
+        fp_pal[h] = RGB15((sr[s] * (span - t) + sr[s + 1] * t) / span,
+                          (sg[s] * (span - t) + sg[s + 1] * t) / span,
+                          (sb[s] * (span - t) + sb[s + 1] * t) / span);
+    }
+    for (int i = 0; i < 32; i++) {
+        int h6 = i * 6, sector = h6 >> 5, f = ((h6 & 31) * 31) >> 5;
+        int up = f, down = 31 - f, r = 0, g = 0, b = 0;
+        if (sector == 0)      { r = 31; g = up; }
+        else if (sector == 1) { r = down; g = 31; }
+        else if (sector == 2) { g = 31; b = up; }
+        else if (sector == 3) { g = down; b = 31; }
+        else if (sector == 4) { r = up; b = 31; }
+        else                  { r = 31; b = down; }
+        /* Lift the floor so hues read prismatic, not neon. */
+        fp_tip_pal[i] = RGB15(4 + (r * 27) / 31, 4 + (g * 27) / 31, 4 + (b * 27) / 31);
+    }
+    uint32_t seed = 0x12345678u;
+    for (int i = 0; i < 256; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        fp_noise[i] = (uint8_t)(seed >> 24);
+    }
+    for (int y = 0; y < FP_GRID_H; y++)
+        fp_back[y] = RGB15(2 + y * 11 / 40, 2 + y * 2 / 40, 7 - y * 4 / 40);
+}
 
+static void fireplace_draw_static(void) {
+    /* Room wall with a faint damask dot pattern. */
+    for (int y = 0; y < 134; y++)
+        fill_rect(0, y, SCREEN_W, 1, RGB15(3 + y / 44, 3, 8 - y / 66));
+    for (int y = 6; y < 134; y += 12)
+        for (int x = ((y / 12) & 1) ? 8 : 16; x < SCREEN_W; x += 16) {
+            VRAM[y * SCREEN_W + x] = RGB15(9, 8, 15);
+            VRAM[(y + 1) * SCREEN_W + x] = RGB15(7, 6, 12);
+        }
+    /* Floor planks. */
+    static const uint8_t plank_y[5] = {134, 139, 145, 152, 160};
+    for (int p = 0; p < 4; p++) {
+        for (int y = plank_y[p]; y < plank_y[p + 1]; y++)
+            fill_rect(0, y, SCREEN_W, 1, RGB15(7 + p, 4 + p / 2, 3));
+        fill_rect(0, plank_y[p], SCREEN_W, 1, RGB15(3, 2, 2));
+        for (int x = (p & 1) ? 30 : 74; x < SCREEN_W; x += 88)
+            fill_rect(x, plank_y[p], 1, plank_y[p + 1] - plank_y[p], RGB15(3, 2, 2));
+    }
+    /* Rug, widening toward the viewer. */
+    for (int y = 138; y < 159; y++) {
+        int half = 58 + (y - 138) * 14 / 20;
+        fill_rect(120 - half, y, 2 * half, 1, RGB15(13, 4, 8));
+        fill_rect(120 - half, y, 2, 1, RGB15(20, 12, 6));
+        fill_rect(120 + half - 2, y, 2, 1, RGB15(20, 12, 6));
+    }
+    fill_rect(62, 138, 116, 2, RGB15(20, 12, 6));
+    fill_rect(48, 157, 144, 2, RGB15(20, 12, 6));
+    fp_diamond(60, 148, 4, RGB15(6, 22, 25));
+    fp_diamond(180, 148, 4, RGB15(24, 8, 22));
+    fp_diamond(60, 148, 2, RGB15(26, 18, 6));
+    fp_diamond(180, 148, 2, RGB15(26, 18, 6));
+    /* Stone chimney breast, one course at a time. */
+    for (int y = 0; y < 120; y++) {
+        int course = y / 11, off = (course & 1) ? 14 : 0, x = 22;
+        while (x < 218) {
+            int next = ((x + off) / 28 + 1) * 28 - off;
+            if (next <= x) next = x + 1;
+            if (next > 218) next = 218;
+            if (x < 34 && next > 34) next = 34;
+            if (x < 206 && next > 206) next = 206;
+            fill_rect(x, y, next - x, 1, fp_breast_color_at(x, y));
+            x = next;
+        }
+    }
+    /* Firebox interior and warm inner jambs. */
+    for (int y = 26; y < 118; y++) {
+        int x0, x1, row = y - FP_Y0;
+        fp_open_span(y, &x0, &x1);
+        if (row < 0) row = 0;
+        if (row > FP_GRID_H - 1) row = FP_GRID_H - 1;
+        fill_rect(x0, y, x1 - x0, 1, fp_back[row]);
+    }
+    static const uint8_t jamb_r[6] = {4, 7, 10, 13, 16, 12};
+    for (int y = 40; y < 118; y++) {
+        int warm = (y - 40) / 14;
+        if (warm > 5) warm = 5;
+        for (int k = 0; k < 6; k++) {
+            uint16_t c = RGB15(jamb_r[k] + warm, 3 + k / 2, 6 - k / 2);
+            VRAM[y * SCREEN_W + 34 + k] = c;
+            VRAM[y * SCREEN_W + 205 - k] = c;
+        }
+    }
+    /* Arch trim, voussoir ticks and a hanging keystone. */
+    for (int y = 26; y < 42; y++) {
+        int x0, x1;
+        fp_open_span(y, &x0, &x1);
+        fill_rect(x0 - 3, y, 3, 1, RGB15(26, 21, 18));
+        fill_rect(x1, y, 3, 1, RGB15(26, 21, 18));
+    }
+    static const int8_t tick_x[8] = {74, 62, 54, 48, 43, 38, 35, 34};
+    static const int8_t tick_y[8] = {26, 28, 30, 32, 34, 36, 38, 42};
+    for (int k = 0; k < 8; k++) {
+        draw_line_15(tick_x[k] - 3, tick_y[k] - 1, tick_x[k] - 7, tick_y[k] - 4, RGB15(10, 9, 12));
+        draw_line_15(242 - tick_x[k], tick_y[k] - 1, 246 - tick_x[k], tick_y[k] - 4, RGB15(10, 9, 12));
+    }
+    fill_rect(113, 23, 14, 7, RGB15(23, 19, 17));
+    draw_rect_outline(113, 23, 14, 7, RGB15(5, 5, 8));
+    fp_diamond(120, 26, 2, RGB15(10, 24, 28));
+    /* Pillar capitals and bases. */
+    fill_rect(20, 40, 16, 6, RGB15(16, 13, 14));
+    fill_rect(204, 40, 16, 6, RGB15(16, 13, 14));
+    fill_rect(20, 110, 16, 10, RGB15(14, 11, 12));
+    fill_rect(204, 110, 16, 10, RGB15(14, 11, 12));
+    draw_rect_outline(20, 40, 16, 6, RGB15(5, 5, 8));
+    draw_rect_outline(204, 40, 16, 6, RGB15(5, 5, 8));
+    draw_rect_outline(20, 110, 16, 10, RGB15(5, 5, 8));
+    draw_rect_outline(204, 110, 16, 10, RGB15(5, 5, 8));
+    /* Hearth slab with prismatic inlay. */
+    fill_rect(18, 118, 204, 7, RGB15(16, 13, 14));
+    fill_rect(18, 118, 204, 1, RGB15(26, 20, 17));
+    for (int x = 42; x < 222; x += 24) fill_rect(x, 118, 1, 7, RGB15(6, 5, 7));
+    static const uint16_t inlay[5] = {
+        RGB15(4, 22, 25), RGB15(24, 8, 22), RGB15(25, 17, 5),
+        RGB15(7, 22, 12), RGB15(13, 7, 24)
+    };
+    for (int k = 0; k < 5; k++) fp_diamond(42 + k * 39, 122, 2, inlay[k]);
+    fill_rect(14, 125, 212, 8, RGB15(11, 9, 11));
+    fill_rect(14, 125, 212, 1, RGB15(22, 17, 15));
+    for (int x = 42; x < 226; x += 28) fill_rect(x, 125, 1, 8, RGB15(5, 4, 6));
+    draw_rect_outline(14, 125, 212, 8, RGB15(4, 3, 5));
+    fill_rect(14, 133, 212, 1, RGB15(2, 2, 3));
+    /* Wooden mantel shelf on corbels. */
+    fill_rect(28, 23, 9, 8, RGB15(12, 7, 4));
+    fill_rect(203, 23, 9, 8, RGB15(12, 7, 4));
+    draw_rect_outline(28, 23, 9, 8, RGB15(5, 3, 2));
+    draw_rect_outline(203, 23, 9, 8, RGB15(5, 3, 2));
+    fill_rect(12, 16, 216, 2, RGB15(24, 15, 8));
+    fill_rect(12, 18, 216, 4, RGB15(16, 9, 5));
+    for (int x = 16; x < 226; x += 4) {
+        if (fp_hash(x, 3) < 90) VRAM[19 * SCREEN_W + x] = RGB15(10, 5, 3);
+        if (fp_hash(x, 9) < 70) VRAM[21 * SCREEN_W + x] = RGB15(21, 13, 7);
+    }
+    fill_rect(12, 22, 216, 1, RGB15(6, 3, 2));
+    draw_rect_outline(12, 16, 216, 7, RGB15(5, 3, 2));
+    /* Mantel clutter: crystal cluster. */
+    fill_rect(27, 13, 26, 3, RGB15(8, 7, 11));
+    fp_fill_tri(36, 13, 40, 2, 40, 13, RGB15(20, 12, 31));
+    fp_fill_tri(40, 2, 44, 13, 40, 13, RGB15(14, 8, 26));
+    fp_fill_tri(29, 13, 31, 6, 35, 13, RGB15(6, 24, 31));
+    fp_fill_tri(44, 13, 48, 7, 48, 13, RGB15(28, 8, 24));
+    fp_fill_tri(48, 7, 51, 13, 48, 13, RGB15(24, 10, 20));
+    fp_fill_tri(33, 13, 36, 8, 38, 13, RGB15(8, 28, 24));
+    draw_line_15(36, 13, 40, 2, RGB15(28, 24, 31));
+    draw_line_15(29, 13, 31, 6, RGB15(20, 31, 31));
+    draw_line_15(44, 13, 48, 7, RGB15(31, 20, 28));
+    /* Stack of books. */
+    fill_rect(58, 13, 26, 3, RGB15(16, 5, 8));
+    fill_rect(60, 10, 22, 3, RGB15(4, 16, 18));
+    fill_rect(62, 7, 18, 3, RGB15(14, 6, 20));
+    draw_rect_outline(58, 13, 26, 3, RGB15(6, 2, 3));
+    draw_rect_outline(60, 10, 22, 3, RGB15(2, 7, 8));
+    draw_rect_outline(62, 7, 18, 3, RGB15(6, 3, 9));
+    VRAM[14 * SCREEN_W + 62] = RGB15(28, 20, 7);
+    VRAM[14 * SCREEN_W + 78] = RGB15(28, 20, 7);
+    VRAM[11 * SCREEN_W + 64] = RGB15(28, 20, 7);
+    VRAM[8 * SCREEN_W + 66] = RGB15(28, 20, 7);
+    fill_rect(74, 10, 2, 6, RGB15(24, 6, 10)); /* bookmark ribbon */
+    /* Framed mimic-egg portrait over the mantel. */
+    fill_rect(103, 1, 34, 15, RGB15(20, 13, 6));
+    fill_rect(106, 4, 28, 9, RGB15(4, 4, 10));
+    VRAM[5 * SCREEN_W + 109] = RGB15(24, 26, 28);
+    VRAM[11 * SCREEN_W + 130] = RGB15(18, 22, 28);
+    VRAM[6 * SCREEN_W + 128] = RGB15(28, 20, 24);
+    draw_filled_circle(120, 9, 4, RGB15(27, 24, 20));
+    draw_filled_circle(120, 6, 3, RGB15(27, 24, 20));
+    VRAM[5 * SCREEN_W + 117] = RGB15(10, 24, 28);
+    VRAM[8 * SCREEN_W + 124] = RGB15(24, 8, 22);
+    VRAM[11 * SCREEN_W + 118] = RGB15(25, 17, 5);
+    for (int k = 0; k < 9; k++)
+        VRAM[(10 - (k & 1)) * SCREEN_W + 116 + k] = RGB15(8, 5, 8); /* jagged mouth */
+    VRAM[6 * SCREEN_W + 120] = RGB15(24, 18, 4); /* gold eye, glints in tick */
+    draw_rect_outline(103, 1, 34, 15, RGB15(28, 20, 7));
+    draw_rect_outline(106, 4, 28, 9, RGB15(10, 7, 3));
+    /* Potion flasks. */
+    draw_filled_circle(160, 11, 4, RGB15(10, 20, 26));
+    fill_rect(158, 4, 4, 4, RGB15(16, 24, 28));
+    fill_rect(158, 3, 4, 2, RGB15(20, 14, 7));
+    VRAM[9 * SCREEN_W + 157] = RGB15(24, 31, 31);
+    draw_filled_circle(170, 12, 3, RGB15(22, 7, 24));
+    fill_rect(169, 6, 3, 4, RGB15(18, 14, 24));
+    fill_rect(169, 5, 3, 2, RGB15(20, 14, 7));
+    VRAM[10 * SCREEN_W + 168] = RGB15(31, 22, 28);
+    /* Candles in brass holders (flames are drawn per frame). */
+    fill_rect(188, 14, 12, 2, RGB15(20, 15, 5));
+    fill_rect(201, 14, 12, 2, RGB15(20, 15, 5));
+    fill_rect(191, 8, 5, 6, RGB15(28, 25, 20));
+    fill_rect(204, 10, 5, 4, RGB15(26, 23, 19));
+    fill_rect(191, 8, 1, 6, RGB15(31, 29, 24));
+    fill_rect(204, 10, 1, 4, RGB15(29, 27, 22));
+    VRAM[10 * SCREEN_W + 195] = RGB15(28, 25, 20); /* wax drips */
+    VRAM[11 * SCREEN_W + 195] = RGB15(28, 25, 20);
+    VRAM[12 * SCREEN_W + 208] = RGB15(26, 23, 19);
+    VRAM[7 * SCREEN_W + 193] = RGB15(5, 4, 4);     /* wicks */
+    VRAM[9 * SCREEN_W + 206] = RGB15(5, 4, 4);
+}
+
+static void fp_draw_log_diag(int x0, int y0, int x1, int y1, int seed) {
+    int step = ((y1 - y0) << 8) / (x1 - x0);
+    int yfp = y0 << 8;
+    for (int x = x0; x <= x1; x++) {
+        int yc = yfp >> 8;
+        yfp += step;
+        for (int dy = -3; dy <= 3; dy++) {
+            uint16_t c;
+            uint8_t n = fp_noise[(x * 13 + (dy + 3) * 29 + seed) & 255];
+            if (dy == -3)      c = RGB15(24, 13, 6);
+            else if (dy == -2) c = RGB15(18, 9, 4);
+            else if (dy == 3)  c = RGB15(5, 2, 2);
+            else if (dy == 2)  c = RGB15(9, 4, 2);
+            else c = (n < 42) ? RGB15(7, 3, 2) : ((n > 228) ? RGB15(22, 12, 6) : RGB15(13, 6, 3));
+            VRAM[(yc + dy) * SCREEN_W + x] = c;
+        }
+    }
+    /* Cut ends with growth rings. */
+    draw_filled_circle(x0, y0, 4, RGB15(20, 13, 7));
+    draw_filled_circle(x0, y0, 3, RGB15(26, 19, 11));
+    draw_filled_circle(x0, y0, 2, RGB15(19, 12, 6));
+    VRAM[y0 * SCREEN_W + x0] = RGB15(28, 22, 14);
+    draw_filled_circle(x1, y1, 4, RGB15(20, 13, 7));
+    draw_filled_circle(x1, y1, 3, RGB15(26, 19, 11));
+    draw_filled_circle(x1, y1, 2, RGB15(19, 12, 6));
+    VRAM[y1 * SCREEN_W + x1] = RGB15(28, 22, 14);
+}
+static uint16_t fp_ember_color(int x) {
+    int pulse = (fp_sin[((fireplace_frame >> 2) + (uint32_t)x) & 63u] + 127) >> 5;
+    if (pulse < 2) return RGB15(16, 3, 1);
+    if (pulse < 4) return RGB15(26, 7, 1);
+    if (pulse < 6) return RGB15(31, 14, 2);
+    return RGB15(31, 22, 5);
+}
 static void fireplace_draw_logs(void) {
-    /* Repainted after each flame frame so the logs stay in the foreground. */
-    fill_rect(45, 107, 150, 7, RGB15(9, 4, 3));
-    fill_rect(52, 104, 136, 5, RGB15(16, 8, 4));
-    draw_line_15(50, 109, 187, 107, RGB15(26, 14, 7));
-    draw_line_15(55, 112, 190, 110, RGB15(4, 3, 4));
-    draw_line_15(68, 104, 176, 103, RGB15(22, 11, 5));
-    /* Small glowing cracks between the logs. */
-    for (int x = 68; x < 182; x += 17) {
-        uint32_t r = fireplace_frame * 1664525u + (uint32_t)x * 1013904223u;
-        if ((r & 7u) < 3u) {
-            VRAM[115 * SCREEN_W + x] = RGB15(31, 18, 3);
-            VRAM[116 * SCREEN_W + x + 1] = RGB15(25, 7, 1);
+    fp_draw_log_diag(56, 108, 184, 106, 11); /* back log */
+    for (int x = 54; x < 188; x += 6) {      /* pulsing ember bed */
+        int cy = 112 + (int)(fp_hash(x, 7) & 3u);
+        uint16_t c = ((fp_hash(x, 21) & 3u) == 0) ? RGB15(8, 3, 2) : fp_ember_color(x);
+        fill_rect(x, cy, 5, 2, c);
+    }
+    fp_draw_log_diag(50, 114, 126, 104, 47);  /* crossed front logs */
+    fp_draw_log_diag(114, 104, 190, 114, 83);
+    for (int k = 0; k < 28; k++) {            /* glowing cracks */
+        uint32_t h = fp_hash(k, 19);
+        int x = 58 + (int)(h % 124u), y = 106 + (int)((h >> 8) % 9u);
+        if (fp_noise[(k * 37 + (int)(fireplace_frame >> 2)) & 255] < 150) {
+            VRAM[y * SCREEN_W + x] = RGB15(31, 18, 3);
+            VRAM[y * SCREEN_W + x + 1] = RGB15(25, 7, 1);
+        }
+    }
+    for (int x = 64; x < 178; x += 9)         /* front embers */
+        fill_rect(x, 116 + (int)(fp_hash(x, 13) & 1u), 6, 2, fp_ember_color(x + 40));
+}
+static void fireplace_draw_grate(void) {
+    uint16_t iron = RGB15(3, 3, 5), hi = RGB15(15, 15, 19);
+    fill_rect(60, 99, 121, 2, iron);
+    fill_rect(60, 99, 121, 1, hi);
+    fill_rect(60, 115, 121, 2, iron);
+    for (int x = 66; x <= 174; x += 18) {
+        fill_rect(x, 100, 2, 17, iron);
+        fill_rect(x, 100, 1, 17, hi);
+        draw_filled_circle(x + 1, 98, 2, iron);
+        VRAM[97 * SCREEN_W + x + 1] = hi;
+    }
+    fill_rect(58, 117, 8, 2, iron);
+    fill_rect(174, 117, 8, 2, iron);
+}
+
+static void fireplace_sim_step(void) {
+    static const int8_t centers[7] = {9, 20, 31, 40, 49, 60, 71};
+    static const int8_t drop[7] = {36, 15, 5, 0, 5, 15, 36};
+    int cx[7], strength[7];
+    for (int k = 0; k < 7; k++) {
+        cx[k] = centers[k] + (fp_sin[((fireplace_frame / 3u) + (uint32_t)k * 11u) & 63u] >> 6);
+        strength[k] = 238 + (fp_sin[((fireplace_frame >> 2) + (uint32_t)k * 17u) & 63u] >> 3) - drop[k];
+    }
+    for (int x = 0; x < FP_GRID_W; x++) {
+        int best = 24;
+        for (int k = 0; k < 7; k++) {
+            int d = x - cx[k];
+            if (d < 0) d = -d;
+            int v = strength[k] - d * 11;
+            if (v > best) best = v;
+        }
+        best += (fp_noise[(x * 37 + (int)(fireplace_frame * 13u)) & 255] >> 4) - 8;
+        int edge = (x < FP_GRID_W - 1 - x) ? x : FP_GRID_W - 1 - x;
+        if (edge < 7) best -= (7 - edge) * 11;
+        fp_base_row[x] = (uint8_t)(best < 0 ? 0 : (best > 255 ? 255 : best));
+    }
+    uint8_t *base = &fire_heat[(FP_GRID_H - 1) * FP_GRID_W];
+    for (int x = 0; x < FP_GRID_W; x++) {
+        int l = fp_base_row[x > 0 ? x - 1 : 0];
+        int r = fp_base_row[x < FP_GRID_W - 1 ? x + 1 : FP_GRID_W - 1];
+        base[x] = (uint8_t)((l + fp_base_row[x] * 2 + r) >> 2);
+    }
+    for (int y = FP_GRID_H - 2; y >= 0; y--) {
+        int height = (FP_GRID_H - 1) - y;
+        int sv = fp_sin[((fireplace_frame >> 2) + (uint32_t)y * 3u) & 63u];
+        int wind = (sv > 92) ? 1 : ((sv < -92) ? -1 : 0);
+        if (y < 14) {
+            int sv2 = fp_sin[((fireplace_frame >> 4) + 18u) & 63u];
+            if (sv2 > 100) wind++;
+            else if (sv2 < -100) wind--;
+        }
+        uint8_t *src = &fire_heat[(y + 1) * FP_GRID_W];
+        uint8_t *dst = &fire_heat[y * FP_GRID_W];
+        for (int x = 0; x < FP_GRID_W; x++) {
+            int sx = x + wind;
+            if (sx < 0) sx = 0;
+            if (sx > FP_GRID_W - 1) sx = FP_GRID_W - 1;
+            int xl = (sx > 0) ? sx - 1 : 0;
+            int xr = (sx < FP_GRID_W - 1) ? sx + 1 : FP_GRID_W - 1;
+            int c = src[sx];
+            /* Low heat diffuses less, so tendrils stay thin and wispy. */
+            int avg = (c < 115) ? ((src[xl] + c * 6 + src[xr]) >> 3)
+                                : ((src[xl] + c * 2 + src[xr]) >> 2);
+            uint8_t n = fp_noise[((uint32_t)(x * 17 + y * 29) + fireplace_frame * 7u) & 255u];
+            int cool = 3 + (height >> 5) + (n >> 6);
+            if (y < 10) cool++;
+            avg -= cool;
+            /* Pinch-off: tips break into detached wisps. */
+            if (avg > 26 && avg < 92 && y < 25) {
+                if (n < 12) avg -= 16;
+                else if (n > 244) avg += 9;
+            }
+            dst[x] = (uint8_t)(avg < 0 ? 0 : (avg > 255 ? 255 : avg));
         }
     }
 }
-
+static void fireplace_render(void) {
+    for (int y = 0; y < FP_GRID_H; y++) {
+        int inset = (y == 0) ? 4 : ((y == 1) ? 2 : 0); /* arch curve */
+        int py = FP_Y0 + y * 2;
+        for (int x = inset; x < FP_GRID_W - inset; x++) {
+            int idx = y * FP_GRID_W + x;
+            int h = fire_heat[idx], bucket = h >> 2;
+            int tip = (h >= 22 && h < 128 && y < 28);
+            if (fp_prev[idx] == bucket && !(tip && ((fireplace_frame & 15u) == 0))) continue;
+            fp_prev[idx] = (uint8_t)bucket;
+            uint16_t col = (h < 36) ? fp_mix(fp_back[y], fp_pal[h], h * 7) : fp_pal[h];
+            if (tip) {
+                /* Prismatic only where the flame is cooling into a tip;
+                 * the cap fades the blend out at the bottom of the zone
+                 * so there is no visible horizontal seam. */
+                int blend = (125 - h) * 2 + (26 - y) * 3;
+                int cap = (28 - y) * 11;
+                uint8_t n = fp_noise[(x * 23 + y * 41) & 255];
+                if (blend > cap) blend = cap;
+                blend += (n >> 3) - 16;
+                if (blend < 0) blend = 0;
+                if (blend > 215) blend = 215;
+                uint16_t tc = fp_tip_pal[((x >> 2) + (y >> 3) +
+                                          (int)(fireplace_frame >> 4) + (n >> 7)) & 31];
+                int bright = 120 + h;
+                tc = RGB15(((tc & 31) * bright) >> 8,
+                           (((tc >> 5) & 31) * bright) >> 8,
+                           (((tc >> 10) & 31) * bright) >> 8);
+                col = fp_mix(col, tc, blend);
+            } else if (h > 205 &&
+                       fp_noise[((uint32_t)(x * 31 + y * 17) + fireplace_frame * 3u) & 255u] > 248) {
+                col = RGB15(31, 31, 28); /* white-hot fleck in the core */
+                fp_prev[idx] = 0xFF;     /* force repaint next frame */
+            }
+            int px = FP_X0 + x * 2;
+            uint32_t pair = ((uint32_t)col << 16) | (uint32_t)col;
+            VRAM32[(py * SCREEN_W + px) >> 1] = pair;
+            VRAM32[((py + 1) * SCREEN_W + px) >> 1] = pair;
+        }
+    }
+}
+static void fireplace_draw_sparks(void) {
+    for (int i = 0; i < FP_SPARKS; i++) {
+        struct FpSpark *s = &fp_sparks[i];
+        if (s->life) {
+            int cellx = (s->x - FP_X0) >> 1, celly = (s->y - FP_Y0) >> 1;
+            if (cellx >= 0 && cellx < FP_GRID_W && celly >= 0 && celly < FP_GRID_H)
+                fp_prev[celly * FP_GRID_W + cellx] = 0xFF; /* erase trail next render */
+            s->life--;
+            s->y = (int16_t)(s->y - ((s->life & 1) ? 1 : 2));
+            if ((fireplace_frame & 3u) == 0) s->x = (int16_t)(s->x + s->vx);
+            int sway = fp_sin[((fireplace_frame >> 2) + s->hue) & 63u];
+            if (sway > 96) s->x++;
+            else if (sway < -96) s->x--;
+            if (s->y < 38 || s->x < 42 || s->x > 198) s->life = 0;
+        }
+        if (!s->life) {
+            uint32_t h = fp_hash(i, (int)fireplace_frame);
+            if ((h & 3u) != 0) continue;
+            s->x = (int16_t)(58 + (int)((h >> 8) % 124u));
+            s->y = (int16_t)(106 + (int)((h >> 16) & 7u));
+            s->vx = (int8_t)((int)((h >> 20) % 3u) - 1);
+            s->life = (uint8_t)(34 + ((h >> 24) & 31u));
+            s->hue = (uint8_t)(h & 31u);
+        }
+        uint16_t tc = fp_tip_pal[(s->hue + (fireplace_frame >> 4)) & 31u];
+        int bright = 110 + s->life * 2;
+        if (bright > 255) bright = 255;
+        tc = RGB15(((tc & 31) * bright) >> 8,
+                   (((tc >> 5) & 31) * bright) >> 8,
+                   (((tc >> 10) & 31) * bright) >> 8);
+        if (s->life > 44) tc = fp_mix(tc, RGB15(31, 31, 26), 120);
+        VRAM[s->y * SCREEN_W + s->x] = tc;
+        if (s->life > 40 && s->y > 40)
+            VRAM[(s->y + 1) * SCREEN_W + s->x] = fp_mix(tc, RGB15(0, 0, 0), 140);
+    }
+}
+static void fp_candle_flame(int cx, int base_y, int phase) {
+    for (int y = base_y - 7; y < base_y; y++)
+        for (int x = cx - 3; x <= cx + 3; x++)
+            VRAM[y * SCREEN_W + x] = fp_breast_color_at(x, y);
+    int sway = fp_sin[((fireplace_frame >> 2) + (uint32_t)phase) & 63u] >> 6;
+    if (sway > 1) sway = 1;
+    static const int8_t wdt[5] = {1, 1, 1, 0, 0};
+    for (int r = 0; r < 5; r++) {
+        int y = base_y - 1 - r, w = wdt[r];
+        uint16_t c = (r < 2) ? RGB15(31, 24, 6) : RGB15(31, 16, 2);
+        for (int dx = -w; dx <= w; dx++)
+            VRAM[y * SCREEN_W + cx + sway * (r >> 1) + dx] = c;
+    }
+    VRAM[(base_y - 2) * SCREEN_W + cx] = RGB15(31, 31, 20);
+}
+static void fireplace_draw_extras(void) {
+    int bl = (fp_sin[(fireplace_frame >> 3) & 63u] + 127) >> 6;
+    if (bl > 3) bl = 3;
+    /* Firelight breathing on the inner jambs and hearth edge. */
+    static const uint16_t jamb_glow[4] = {
+        RGB15(11, 5, 3), RGB15(13, 6, 3), RGB15(16, 8, 4), RGB15(19, 10, 4)
+    };
+    for (int band = 0; band < 3; band++) {
+        int lvl = bl + band - 1;
+        if (lvl < 0) lvl = 0;
+        if (lvl > 3) lvl = 3;
+        fill_rect(39, 52 + band * 22, 1, 22, jamb_glow[lvl]);
+        fill_rect(200, 52 + band * 22, 1, 22, jamb_glow[lvl]);
+    }
+    static const uint16_t hearth_glow[4] = {
+        RGB15(18, 9, 4), RGB15(22, 12, 5), RGB15(26, 15, 6), RGB15(29, 19, 8)
+    };
+    for (int x = 64; x < 178; x += 16) {
+        int lvl = bl + ((x >> 4) & 1);
+        if (lvl > 3) lvl = 3;
+        fill_rect(x, 118, 14, 2, hearth_glow[lvl]);
+    }
+    /* Shimmering reflection streaks on the rug. */
+    for (int y = 139; y < 155; y++) fill_rect(70, y, 101, 1, RGB15(13, 4, 8));
+    for (int k = 0; k < 10; k++) {
+        uint8_t n = fp_noise[(k * 41 + (int)(fireplace_frame >> 4)) & 255];
+        int x = 76 + k * 10 + (n & 3), len = 4 + ((n >> 4) & 5) + bl;
+        uint16_t c = (k & 1)
+            ? fp_mix(fp_tip_pal[(k * 3 + (int)(fireplace_frame >> 4)) & 31], RGB15(13, 4, 8), 185)
+            : RGB15(17 + bl, 7 + (bl >> 1), 5);
+        fill_rect(x, 140, 2, len, c);
+    }
+    fp_candle_flame(193, 7, 0);
+    fp_candle_flame(206, 9, 23);
+    /* Crystal sparkle, one facet at a time. */
+    static const struct { uint8_t x, y; uint16_t col; } pts[6] = {
+        {39, 5, RGB15(20, 12, 31)}, {32, 9, RGB15(6, 24, 31)},
+        {47, 10, RGB15(28, 8, 24)}, {41, 10, RGB15(14, 8, 26)},
+        {35, 11, RGB15(8, 28, 24)}, {49, 12, RGB15(24, 10, 20)}
+    };
+    static int prev_pt = -1;
+    int pt = (int)((fireplace_frame >> 4) % 6u);
+    if (prev_pt >= 0 && prev_pt != pt)
+        VRAM[pts[prev_pt].y * SCREEN_W + pts[prev_pt].x] = pts[prev_pt].col;
+    if ((fireplace_frame & 15u) < 10u) {
+        VRAM[pts[pt].y * SCREEN_W + pts[pt].x] = RGB15(31, 31, 28);
+        prev_pt = pt;
+    } else if (prev_pt >= 0) {
+        VRAM[pts[prev_pt].y * SCREEN_W + pts[prev_pt].x] = pts[prev_pt].col;
+        prev_pt = -1;
+    }
+    /* Bubble rising in the blue potion. */
+    static int bub_prev_y = -1;
+    int bub_y = 13 - (int)((fireplace_frame >> 3) % 5u);
+    int bub_x = 160 + (int)((fireplace_frame >> 3) & 1u);
+    if (bub_prev_y >= 0) {
+        VRAM[bub_prev_y * SCREEN_W + 160] = RGB15(10, 20, 26);
+        VRAM[bub_prev_y * SCREEN_W + 161] = RGB15(10, 20, 26);
+    }
+    VRAM[bub_y * SCREEN_W + bub_x] = RGB15(22, 31, 31);
+    bub_prev_y = bub_y;
+    /* The portrait's gold eye glints now and then. */
+    VRAM[6 * SCREEN_W + 120] = ((fireplace_frame >> 5) & 1u)
+        ? RGB15(31, 28, 10) : RGB15(24, 18, 4);
+}
+static void fireplace_draw_dynamic(void) {
+    fireplace_render();
+    fireplace_draw_logs();
+    fireplace_draw_sparks();
+    fireplace_draw_grate();
+    fireplace_draw_extras();
+}
 static void fireplace_init(void) {
     fireplace_active = 1;
     fireplace_frame = 0;
-    for (int i = 0; i < FP_GRID_W * FP_GRID_H; i++) fire_heat[i] = 0;
+    fireplace_build_tables();
+    for (int i = 0; i < FP_GRID_W * FP_GRID_H; i++) {
+        fire_heat[i] = 0;
+        fp_prev[i] = 0xFF;
+    }
+    for (int i = 0; i < FP_SPARKS; i++) fp_sparks[i].life = 0;
     bgs_off();
     title_star_prev_valid = 0;
+    REG_BLDCNT = 0x00E4u;
+    REG_BLDY = 16u; /* build the scene unseen, then fade in */
     fireplace_draw_static();
+    for (int i = 0; i < 55; i++) { /* prewarm: full fire on first visible frame */
+        fireplace_frame++;
+        fireplace_sim_step();
+    }
+    fireplace_draw_dynamic();
+    for (int fade = 15; fade >= 0; fade--) {
+        vsync();
+        REG_BLDY = (uint16_t)fade;
+        fireplace_frame++;
+        fireplace_sim_step();
+        fireplace_draw_dynamic();
+    }
+    REG_BLDCNT = 0x0000u;
+    REG_BLDY = 0x0000u;
 }
-
-static uint16_t fireplace_heat_color(int heat) {
-    /* Natural ember-to-flame ramp: no rainbow cycling or harsh black speckles. */
-    if (heat < 12)  return RGB15(1, 2, 4);
-    if (heat < 34)  return RGB15(5, 2, 3);
-    if (heat < 62)  return RGB15(15, 3, 1);
-    if (heat < 94)  return RGB15(25, 5, 1);
-    if (heat < 128) return RGB15(31, 10, 1);
-    if (heat < 164) return RGB15(31, 17, 2);
-    if (heat < 198) return RGB15(31, 24, 5);
-    if (heat < 229) return RGB15(31, 29, 13);
-    return RGB15(31, 31, 23);
-}
-
 static void fireplace_tick(void) {
     if (!fireplace_active) return;
     fireplace_frame++;
-
-    /* Three overlapping flame tongues feed the base. Clamp before storing in
-       uint8_t; the old 218 + random value could wrap to zero and flash black. */
-    for (int x = 0; x < FP_GRID_W; x++) {
-        int d1 = x - 10; if (d1 < 0) d1 = -d1;
-        int d2 = x - 23; if (d2 < 0) d2 = -d2;
-        int d3 = x - 35; if (d3 < 0) d3 = -d3;
-        int nearest = d1 < d2 ? d1 : d2;
-        if (d3 < nearest) nearest = d3;
-        uint32_t r = fireplace_frame * 1664525u + (uint32_t)x * 1013904223u;
-        int base = 232 - nearest * 7;
-        if (base < 35) base = 35;
-        int variation = (int)((r >> 27) & 15u) - 5;
-        base += variation;
-        if (base > 255) base = 255;
-        if (base < 0) base = 0;
-        fire_heat[(FP_GRID_H - 1) * FP_GRID_W + x] = (uint8_t)base;
-    }
-
-    /* Smooth upward advection and cooling make tall, connected flame tongues. */
-    for (int y = FP_GRID_H - 2; y >= 0; y--) {
-        for (int x = 0; x < FP_GRID_W; x++) {
-            int xl = (x > 0) ? x - 1 : 0;
-            int xr = (x < FP_GRID_W - 1) ? x + 1 : FP_GRID_W - 1;
-            int sum = fire_heat[(y + 1) * FP_GRID_W + xl]
-                    + fire_heat[(y + 1) * FP_GRID_W + x] * 2
-                    + fire_heat[(y + 1) * FP_GRID_W + xr];
-            int avg = sum >> 2;
-            uint32_t r = fireplace_frame * 1103515245u + (uint32_t)(x + y * FP_GRID_W) * 12345u;
-            int cool = 7 + (int)((r >> 9) & 7u);
-            /* A slow lateral shimmer prevents the flames looking like a static wall. */
-            if (((r >> 18) & 7u) == 0u && x > 0) avg = (avg + fire_heat[(y + 1) * FP_GRID_W + xl]) >> 1;
-            avg -= cool;
-            if (avg < 0) avg = 0;
-            if (avg > 255) avg = 255;
-            fire_heat[y * FP_GRID_W + x] = (uint8_t)avg;
-        }
-    }
-
-    /* Each heat cell is a crisp 4x4 pixel cluster, constrained to the firebox. */
-    for (int y = 0; y < FP_GRID_H; y++) {
-        int py = FP_Y0 + y * 4;
-        for (int x = 0; x < FP_GRID_W; x++) {
-            int px = FP_X0 + x * 4;
-            int h = fire_heat[y * FP_GRID_W + x];
-            uint16_t col = fireplace_heat_color(h);
-            fill_rect(px, py, 4, 4, col);
-            /* Fine amber highlight on the hotter side of each flame tongue. */
-            if (h > 164 && ((x + (int)(fireplace_frame >> 2)) & 3) == 0)
-                VRAM[(py + 1) * SCREEN_W + px + 1] = RGB15(31, 31, 20);
-        }
-    }
-    fireplace_draw_logs();
+    fireplace_sim_step();
+    fireplace_draw_dynamic();
 }
 
 /* === PORTAL RING SCREENSAVER (original ring-gate dial + surge + vortex) ===
@@ -6472,6 +6986,12 @@ reset_duel:
             draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
             draw_enemy_mana_hud(g_ai_mana + g_ai_temp_mana, g_ai_max_mana, bg_color);
             bgs_draw_current();
+            /* Board was just fully redrawn above; sync the partial-redraw
+             * trackers so the fallthrough below does not repaint the hand
+             * a second time against stale pre-AI-turn selection/lift. */
+            prev_view_mode = VIEW_BOARD; prev_focus_row = focus_row; prev_hand_sel = hand_sel;
+            prev_plr_trap_sel = plr_trap_sel; prev_plr_cre_sel = plr_cre_sel;
+            prev_opp_cre_sel = opp_cre_sel; prev_opp_trap_sel = opp_trap_sel;
         } else if (pressed & KEY_R) {
             if (view_mode == VIEW_FULL_ART) { art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT; need_body_flip = 1; }
             else { view_mode = VIEW_FULL_ART; art_side = ART_FRONT; need_full_overlay = 1; }
