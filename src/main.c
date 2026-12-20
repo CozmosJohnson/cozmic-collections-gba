@@ -1227,7 +1227,7 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 }
 
 
-#define CARD_CATALOG_SIZE 100
+#define CARD_CATALOG_SIZE 2000
 #define DECK_SLOT_COUNT   10
 #define DECK_POOL_SIZE    100  /* first 100 balanced cards in the deck builder pool */
 
@@ -1402,89 +1402,145 @@ static void init_deck_slots(void) {
     deck_slots_inited = 1;
 }
 
+static uint8_t compute_balanced_mana_cost(const struct Card *c) {
+    if (!c || !c->active) return 0;
+    if (c->card_id == 1) return 0; /* The Coin */
+    int effect_count = 0;
+    if (c->kind == CARD_CREATURE) {
+        if (c->flags & FLAG_RUSH) effect_count++;
+        if (c->flags & FLAG_REGEN) effect_count++;
+        if (c->flags & FLAG_TAUNT) effect_count++;
+        if (c->flags & FLAG_SHIELD) effect_count++;
+        int cost;
+        if (c->atk <= 1 && c->hp <= 1) {
+            cost = (effect_count > 0) ? 1 : 0;
+        } else if (c->atk <= 2 && c->hp <= 2) {
+            cost = (effect_count > 0) ? 3 : 2;
+        } else {
+            int stat_sum = (int)c->atk + (int)c->hp;
+            cost = (stat_sum + 2) / 3;
+            if (cost < 2) cost = 2;
+            if (effect_count > 0) cost += 1;
+        }
+        if (c->flags & FLAG_SHIELD) {
+            if (cost < 2) cost = 2;
+        }
+        if (effect_count >= 2) cost += 1;
+        if (cost < 0) cost = 0;
+        if (cost > MAX_MANA) cost = MAX_MANA;
+        return (uint8_t)cost;
+    }
+    if (c->kind == CARD_SPELL) {
+        int base = (c->spell_effect == SPELL_BLACKHOLE) ? 6 : ((c->spell_effect == SPELL_HEAL) ? 2 : (1 + (int)c->atk / 3));
+        if (base < 1) base = 1;
+        if (base > MAX_MANA) base = MAX_MANA;
+        return (uint8_t)base;
+    }
+    if (c->kind == CARD_TRAP) {
+        int base = 2;
+        if (c->spell_effect == SPELL_BLACKHOLE) base = 5;
+        else if (c->spell_effect == SPELL_HEAL) base = 3;
+        else if (c->spell_effect == SPELL_FIREBOLT || c->spell_effect == SPELL_DIRECT) base = 3;
+        return (uint8_t)base;
+    }
+    /* GEAR */
+    int gcost = 1 + (int)c->atk / 2;
+    if (gcost < 1) gcost = 1;
+    if (gcost > MAX_MANA) gcost = MAX_MANA;
+    return (uint8_t)gcost;
+}
+
 static void get_catalog_card(int idx, struct Card *out) {
-    /* Balanced first-100 set, Hearthstone-inspired curve.
-     * ~60% minions, 20% spells, 12% weapons, 8% secrets. No foil. No DEF. */
+    /* First 2000 space/Mimic slots: monsters, spells, secrets, and gear
+     * with balanced mana costs (0 for 1/1 plain, 1 for 1/1 effect, 2 for
+     * 2/2 plain or Shield base, 3 for 2/2 effect, +1 for 2+ effects). */
     zero_card(out);
     if (idx < 0) idx = 0;
     if (idx >= CARD_CATALOG_SIZE) idx = CARD_CATALOG_SIZE - 1;
     out->active = 1;
-    out->card_id = (uint8_t)(idx + 1);
+    out->card_id = (uint8_t)(((idx) % 250) + 1);
     out->origin_hand = -1;
     out->gear_slot = -1;
     out->foil = 0;
 
-    int tier = idx % 10;
-    int cost = idx / 10;
-    if (cost > 10) cost = 10;
-    if (idx >= 90) cost = 9 + (idx % 2);
-    out->cost = (uint8_t)cost;
-
-    /* The Coin */
     if (idx == 0) {
         out->kind = CARD_SPELL;
         out->spell_effect = SPELL_DIRECT;
         out->atk = 0; out->hp = 0; out->cost = 0;
         return;
     }
-    /* Secrets (~8%) */
-    if (tier == 9) {
-        out->kind = CARD_TRAP;
-        out->atk = 0; out->hp = 1; out->flags = 0;
-        return;
-    }
-    /* Weapons (~12%) */
-    if (tier == 7 || tier == 8) {
-        out->kind = CARD_GEAR;
-        out->atk = (int8_t)(1 + cost / 2 + (tier & 1));
-        if (out->atk < 1) out->atk = 1;
-        if (out->atk > 7) out->atk = 7;
-        out->hp = (int8_t)(2 + (cost >= 5 ? 1 : 0));
-        return;
-    }
-    /* Spells (~20%) */
-    if (tier == 5 || tier == 6) {
-        out->kind = CARD_SPELL;
-        int se = 1 + (idx % 4);
-        out->spell_effect = (uint8_t)se;
-        if (se == SPELL_HEAL) {
-            out->atk = 0;
-            out->hp = (int8_t)(2 + cost);
-        } else if (se == SPELL_BLACKHOLE) {
-            out->atk = 0; out->hp = 0;
-            out->cost = (uint8_t)(cost < 4 ? 4 : cost);
-        } else {
-            out->atk = (int8_t)(1 + cost + (tier == 6 ? 1 : 0));
-            if (out->atk > 10) out->atk = 10;
-            out->hp = 0;
+
+    /* Named signature Mimics at indices 1..10 */
+    if (idx >= 1 && idx <= 10) {
+        out->kind = CARD_CREATURE;
+        switch (idx) {
+            case 1:  out->atk = 1; out->hp = 1; out->flags = 0; break; /* Baby Mimic */
+            case 2:  out->atk = 2; out->hp = 2; out->flags = FLAG_SHIELD; break; /* Onion Mimic */
+            case 3:  out->atk = 3; out->hp = 2; out->flags = FLAG_REGEN; break; /* Bonsai Mimic */
+            case 4:  out->atk = 1; out->hp = 2; out->flags = FLAG_SHIELD | FLAG_REGEN; break; /* Egg Mimic */
+            case 5:  out->atk = 7; out->hp = 7; out->flags = FLAG_TAUNT; break; /* Treasure Mimic */
+            case 6:  out->atk = 3; out->hp = 15; out->flags = FLAG_TAUNT; break; /* Planet Mimic */
+            case 7:  out->atk = 2; out->hp = 3; out->flags = FLAG_REGEN | FLAG_TAUNT; break; /* Pumpkin Mimic */
+            case 8:  out->atk = 1; out->hp = 1; out->flags = FLAG_RUSH; break; /* Roomba Mimic */
+            case 9:  out->atk = 3; out->hp = 2; out->flags = FLAG_RUSH; break; /* Pitbull Mimic */
+            case 10: out->atk = 5; out->hp = 2; out->flags = FLAG_RUSH; break; /* Drone Mimic */
         }
+        out->cost = compute_balanced_mana_cost(out);
         return;
     }
-    /* Minions (~60%) */
+
+    int slot_mod = idx % 20;
+    if (slot_mod == 17 || slot_mod == 18) {
+        /* Secrets (carry spell_effect marks for direct/AOE dmg, wipe, heal) */
+        out->kind = CARD_TRAP;
+        out->atk = 0; out->hp = 1;
+        int sm = (idx / 20) % 5;
+        if (sm == 0) { out->spell_effect = SPELL_DIRECT; out->atk = 2; }
+        else if (sm == 1) { out->spell_effect = SPELL_FIREBOLT; out->atk = 2; }
+        else if (sm == 2) { out->spell_effect = SPELL_BLACKHOLE; out->atk = 0; }
+        else if (sm == 3) { out->spell_effect = SPELL_HEAL; out->hp = 3; }
+        else { out->spell_effect = SPELL_HEAL; out->atk = 2; out->hp = 2; }
+        out->cost = compute_balanced_mana_cost(out);
+        return;
+    }
+    if (slot_mod == 15 || slot_mod == 16) {
+        /* Spells: direct dmg, AOE dmg, boardwipe, AOE heal, single-target heal */
+        out->kind = CARD_SPELL;
+        int sm = (idx / 15) % 5;
+        if (sm == 0) { out->spell_effect = SPELL_DIRECT; out->atk = 2 + (idx % 4); out->hp = 0; }
+        else if (sm == 1) { out->spell_effect = SPELL_FIREBOLT; out->atk = 1 + (idx % 4); out->hp = 0; }
+        else if (sm == 2) { out->spell_effect = SPELL_BLACKHOLE; out->atk = 0; out->hp = 0; }
+        else if (sm == 3) { out->spell_effect = SPELL_HEAL; out->atk = 0; out->hp = 2 + (idx % 4); }
+        else { out->spell_effect = SPELL_HEAL; out->atk = 2 + (idx % 3); out->hp = 2 + (idx % 3); }
+        out->cost = compute_balanced_mana_cost(out);
+        return;
+    }
+    if (slot_mod == 19) {
+        /* Space Gear / Module */
+        out->kind = CARD_GEAR;
+        out->atk = (int8_t)(1 + (idx % 5));
+        out->hp = (int8_t)(1 + ((idx / 7) % 4));
+        out->cost = compute_balanced_mana_cost(out);
+        return;
+    }
+
+    /* Generous space Mimic creatures (~75% of catalog) */
     out->kind = CARD_CREATURE;
-    int atk = cost;
-    int hp  = cost + ((tier & 1) ? 1 : 0);
-    if (cost == 0) { atk = 1; hp = 1; }
-    if (cost == 1) { atk = 1 + (tier % 2); hp = 2 - (tier % 2); }
-    if (cost >= 2 && cost <= 4) {
-        atk = cost - ((tier % 3) == 0 ? 1 : 0);
-        hp  = cost + 1 - ((tier % 3) == 1 ? 1 : 0);
-        if (atk < 1) atk = 1;
-    }
-    if (cost >= 5) {
-        atk = cost - 1 + (tier % 2);
-        hp  = cost + (tier % 3);
-    }
-    if (atk > 12) atk = 12;
-    if (hp > 12) hp = 12;
+    int band = (idx / 20) % 8;
+    int atk = 1, hp = 1;
+    uint8_t flags = 0;
+    if (band == 0) { atk = 1; hp = 1; flags = (idx % 3 == 0) ? FLAG_RUSH : 0; }
+    else if (band == 1) { atk = 2; hp = 2; flags = (idx % 4 == 0) ? FLAG_SHIELD : ((idx % 3 == 0) ? FLAG_RUSH : 0); }
+    else if (band == 2) { atk = 2; hp = 3; flags = (idx % 2 == 0) ? FLAG_REGEN : FLAG_TAUNT; }
+    else if (band == 3) { atk = 3; hp = 2; flags = (idx % 2 == 0) ? FLAG_RUSH : FLAG_SHIELD; }
+    else if (band == 4) { atk = 3; hp = 4; flags = FLAG_TAUNT | ((idx % 3 == 0) ? FLAG_REGEN : 0); }
+    else if (band == 5) { atk = 4; hp = 5; flags = FLAG_SHIELD | ((idx % 4 == 0) ? FLAG_TAUNT : 0); }
+    else if (band == 6) { atk = 6; hp = 6; flags = FLAG_TAUNT | ((idx % 3 == 0) ? FLAG_RUSH : 0); }
+    else { atk = 5; hp = 9; flags = FLAG_TAUNT | FLAG_REGEN; }
     out->atk = (int8_t)atk;
-    out->hp  = (int8_t)hp;
-    static const uint8_t fl_cycle[7] = { 0, FLAG_TAUNT, 0, FLAG_RUSH, FLAG_SHIELD, 0, FLAG_REGEN };
-    out->flags = fl_cycle[idx % 7];
-    if (out->flags & (FLAG_TAUNT | FLAG_SHIELD | FLAG_RUSH)) {
-        if (out->atk > 1 && (idx & 1)) out->atk--;
-        else if (out->hp > 1) out->hp--;
-    }
+    out->hp = (int8_t)hp;
+    out->flags = flags;
+    out->cost = compute_balanced_mana_cost(out);
 }
 
 static int deck_count_copies(int slot, uint8_t cat_idx) {
@@ -1530,62 +1586,50 @@ static __attribute__((unused)) void deck_clear(int slot) {
 
 static void catalog_short_name(int idx, char *buf, int buflen) {
     if (buflen < 10) { if (buflen > 0) buf[0] = 0; return; }
-    if (idx == 0) {
-        const char *c = "MANA COIN";
-        int i = 0; while (c[i] && i < buflen - 1) { buf[i] = c[i]; i++; }
-        buf[i] = 0; return;
-    }
-    int tier = idx % 10;
-    int cost = idx / 10;
-    if (cost > 10) cost = 10;
-    const char *full = 0;
-    const char *pre = "";
-    const char *suf = "";
-    if (tier == 9) {
-        static const char *const sec_names[6] = {
-            "VOID TRAP", "HEX WARD", "STAR SNARE", "RUNE SEAL", "MIRROR NET", "WARD VEIL"
-        };
-        full = sec_names[(idx / 10 + cost) % 6];
-    } else if (tier == 7 || tier == 8) {
-        static const char *const wpn_names[6] = {
-            "IRON BLADE", "VOLT AXE", "PYRO SCYTHE", "VOID SPEAR", "APEX HAMMER", "STAR SABER"
-        };
-        full = wpn_names[(cost + (tier & 1)) % 6];
-    } else if (tier == 5 || tier == 6) {
-        int se = 1 + (idx % 4);
-        if (se == SPELL_FIREBOLT) {
-            static const char *const fb_names[4] = { "FIREBOLT", "SOLAR RAY", "COMET SHOT", "VOID LANCE" };
-            full = fb_names[cost & 3];
-        } else if (se == SPELL_HEAL) {
-            static const char *const hl_names[4] = { "MEND WAVE", "STAR BALM", "LIFE PULSE", "AURA MEND" };
-            full = hl_names[cost & 3];
-        } else if (se == SPELL_BLACKHOLE) {
-            static const char *const sw_names[4] = { "BLACKHOLE", "HURRICANE", "EARTHQUAKE", "SUPERNOVA" };
-            full = sw_names[cost & 3];
-        } else {
-            static const char *const dr_names[4] = { "NOVA BLAST", "STAR BURST", "METEOR HIT", "ION STRIKE" };
-            full = dr_names[cost & 3];
-        }
+    static const char *const named_mimics[11] = {
+        "MANA COIN", "BABY MIMIC", "ONION MIMIC", "BONSAI MIMIC", "EGG MIMIC",
+        "TREASURE MIM", "PLANET MIMIC", "PUMPKIN MIM", "ROOMBA MIMIC",
+        "PITBULL MIM", "DRONE MIMIC"
+    };
+    const char *src_name = 0;
+    if (idx >= 0 && idx <= 10) {
+        src_name = named_mimics[idx];
     } else {
-        static const uint8_t fl_cycle[7] = { 0, FLAG_TAUNT, 0, FLAG_RUSH, FLAG_SHIELD, 0, FLAG_REGEN };
-        uint8_t fl = fl_cycle[idx % 7];
-        if (fl & FLAG_RUSH)        { static const char *const rp[4] = { "SWIFT", "BLITZ", "DASH", "FLASH" }; pre = rp[cost & 3]; }
-        else if (fl & FLAG_TAUNT)  { static const char *const tp[4] = { "IRON", "STONE", "GUARD", "AEGIS" }; pre = tp[cost & 3]; }
-        else if (fl & FLAG_SHIELD) { static const char *const sp[4] = { "PRISM", "WARD", "SHELL", "BUBBLE" }; pre = sp[cost & 3]; }
-        else if (fl & FLAG_REGEN)  { static const char *const gp[4] = { "BLOOM", "MOSS", "VITAL", "LIFE" }; pre = gp[cost & 3]; }
-        else                       pre = cat_prefixes[(idx / 10) % 25];
-        suf = cat_suffixes[idx % 10];
+        int slot_mod = idx % 20;
+        if (slot_mod == 17 || slot_mod == 18) {
+            static const char *const sec_names[5] = {
+                "PULSE WARD", "NOVA SNARE", "VOID WIPE", "AURA SEAL", "MEND TRAP"
+            };
+            src_name = sec_names[(idx / 20) % 5];
+        } else if (slot_mod == 15 || slot_mod == 16) {
+            static const char *const sp_names[5] = {
+                "BOLT SHOT", "STAR AOE", "BLACKHOLE", "AOE MEND", "LIFE RAY"
+            };
+            src_name = sp_names[(idx / 15) % 5];
+        } else if (slot_mod == 19) {
+            static const char *const gear_names[4] = {
+                "HULL MOD", "ION CLAW", "WARP COIL", "SHIELD RIG"
+            };
+            src_name = gear_names[(idx / 20) % 4];
+        } else {
+            static const char *const mimic_pre[16] = {
+                "COSMIC", "CRATER", "ORBIT", "COMET", "QUASAR", "AIRLOCK", "CARGO", "BEACON",
+                "METEOR", "SOLAR", "NEBULA", "DRIFT", "ASTEROID", "POD", "TURRET", "VOID"
+            };
+            static char tmp[16];
+            const char *pre = mimic_pre[(idx / 20) % 16];
+            int p = 0;
+            for (int i = 0; pre[i] && p < 6; i++) tmp[p++] = pre[i];
+            tmp[p++] = ' ';
+            const char *suf = "MIMIC";
+            for (int i = 0; suf[i] && p < 14; i++) tmp[p++] = suf[i];
+            tmp[p] = 0;
+            src_name = tmp;
+        }
     }
-    int p = 0;
-    if (full) {
-        while (full[p] && p < buflen - 1) { buf[p] = full[p]; p++; }
-        buf[p] = 0;
-        return;
-    }
-    for (int i = 0; pre[i] && p < buflen - 2 && i < 6; i++) buf[p++] = pre[i];
-    if (p > 0 && p < buflen - 2) buf[p++] = ' ';
-    for (int i = 0; suf[i] && p < buflen - 1; i++) buf[p++] = suf[i];
-    buf[p] = 0;
+    int i = 0;
+    while (src_name[i] && i < buflen - 1) { buf[i] = src_name[i]; i++; }
+    buf[i] = 0;
 }
 
 static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
@@ -2751,33 +2795,22 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             draw_two_digits_board(x + 1, y + h - 7, card->atk, RGB15(31, 24, 6));
             draw_two_digits_board(x + w - 10, y + h - 7, card->hp, RGB15(20, 20, 24));
         } else if (card->kind == CARD_TRAP) {
+            int cx = x + w / 2, cy = y + h / 2 - 1;
+            if (card->spell_effect == SPELL_BLACKHOLE) {
+                draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(26, 8, 31));
+            } else if (card->spell_effect == SPELL_FIREBOLT) {
+                draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(6, 31, 12));
+            } else if (card->spell_effect == SPELL_DIRECT) {
+                draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(31, 6, 6));
+            } else if (card->spell_effect == SPELL_HEAL) {
+                if (card->atk > 0) draw_simple_heart(cx - 3, cy - 3);
+                else draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(6, 31, 12));
+            }
             draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1), y + h - 8, "S", 1, RGB15(28, 14, 31));
         } else if (card->kind == CARD_SPELL) {
-            if (card->spell_effect == SPELL_HEAL) {
-                /* Basic green circle heal glyph */
-                int cx = x + w / 2, cy = y + h / 2 - 1;
-                int r = (w < 20) ? 4 : 5;
-                for (int dy = -r; dy <= r; dy++) {
-                    for (int dx = -r; dx <= r; dx++) {
-                        if (dx * dx + dy * dy <= r * r) {
-                            int px = cx + dx, py = cy + dy;
-                            if (px >= x && px < x + w && py >= y && py < y + h)
-                                VRAM[py * SCREEN_W + px] = RGB15(4, 26, 10);
-                        }
-                    }
-                }
-                for (int dy = -(r - 1); dy <= (r - 1); dy++) {
-                    for (int dx = -(r - 1); dx <= (r - 1); dx++) {
-                        if (dx * dx + dy * dy <= (r - 1) * (r - 1)) {
-                            int px = cx + dx, py = cy + dy;
-                            if (px >= x && px < x + w && py >= y && py < y + h)
-                                VRAM[py * SCREEN_W + px] = RGB15(8, 31, 14);
-                        }
-                    }
-                }
-            } else if (card->spell_effect == SPELL_BLACKHOLE) {
-                /* Purple swirl field-wipe marker */
-                int cx = x + w / 2, cy = y + h / 2 - 1;
+            int cx = x + w / 2, cy = y + h / 2 - 1;
+            if (card->spell_effect == SPELL_BLACKHOLE) {
+                /* Purple swirl boardwipe mark */
                 static const int8_t sxo[8] = {0,2,3,2,0,-2,-3,-2};
                 static const int8_t syo[8] = {-3,-2,0,2,3,2,0,-2};
                 for (int k = 0; k < 8; k++) {
@@ -2790,22 +2823,45 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                     if (px >= x && px < x + w && py >= y && py < y + h)
                         VRAM[py * SCREEN_W + px] = RGB15(24, 12, 31);
                 }
+            } else if (card->spell_effect == SPELL_HEAL) {
+                if (card->atk > 0) {
+                    /* Green heart for single-target heal */
+                    draw_simple_heart(cx - 3, cy - 3);
+                } else {
+                    /* Green hollow circle for AOE healing */
+                    int r = (w < 20) ? 4 : 5;
+                    for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
+                        int d2 = dx * dx + dy * dy;
+                        if (d2 <= r * r && d2 >= (r - 1) * (r - 1)) {
+                            int px = cx + dx, py = cy + dy;
+                            if (px >= x && px < x + w && py >= y && py < y + h)
+                                VRAM[py * SCREEN_W + px] = RGB15(6, 31, 12);
+                        }
+                    }
+                }
+            } else if (card->spell_effect == SPELL_FIREBOLT) {
+                /* Green lightning bolt for AOE damage */
+                draw_flag_icon(cx - 3, cy - 3, FLAG_RUSH, 1);
+                fill_rect(cx - 2, cy - 3, 5, 7, RGB15(6, 31, 12));
+            } else if (card->spell_effect == SPELL_DIRECT && card->card_id != 1) {
+                /* Red lightning bolt for direct damage */
+                static const int8_t bx[7] = { 2, 1, 0, 1, 0, -1, -2 };
+                for (int r = 0; r < 7; r++) {
+                    int px = cx + bx[r], py = cy - 3 + r;
+                    if (px >= x && px < x + w && py >= y && py < y + h)
+                        VRAM[py * SCREEN_W + px] = RGB15(31, 6, 6);
+                }
             } else if (card->card_id == 1) {
                 /* The Coin: blue +1 temporary mana */
                 draw_text_5x7(x + 2, y + h - 8, "+", 1, RGB15(8, 24, 31));
                 draw_digit_board(x + w / 2 - 2, y + h - 7, 1, RGB15(8, 24, 31));
-            } else if (card->spell_effect == SPELL_DIRECT) {
-                /* Red fireball-style direct damage */
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 8, 8));
-            } else if (card->spell_effect == SPELL_FIREBOLT) {
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 14, 4));
-            } else {
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 8, 8));
             }
-            /* Heal strength number in green at bottom so power is readable at a glance */
             if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
                 draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
+            } else if (card->kind == CARD_SPELL && card->card_id != 1 && card->spell_effect != SPELL_BLACKHOLE) {
+                uint16_t sc = (card->spell_effect == SPELL_FIREBOLT) ? RGB15(6, 31, 12) : RGB15(31, 8, 8);
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, sc);
             }
         }
     } else {
@@ -2814,19 +2870,27 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (h >= 14)
             draw_text_5x7(x + (w > 14 ? (w - 11) / 2 : 1), y + (h - 7) / 2, "--", 1, RGB15(6, 8, 12));
     }
-        /* Shimmering bubble shield around creatures with FLAG_SHIELD */
+        /* Hollow/transparent yellow oval shield around creatures with FLAG_SHIELD */
         if (occupied && card->kind == CARD_CREATURE && (card->flags & FLAG_SHIELD) && w >= 16 && h >= 16) {
             int cx = x + w / 2, cy = y + h / 2;
-            int rx = w / 2 + 1, ry = h / 2 + 1;
-            uint16_t b_col = RGB15(12, 28, 31);
-            uint16_t b_hi  = RGB15(28, 31, 31);
-            draw_rect_outline(x - 1, y - 1, w + 2, h + 2, b_col);
-            if (cx - rx + 2 >= 0 && cy - ry + 2 >= 0) {
-                VRAM[(y) * SCREEN_W + (x + 2)] = b_hi;
-                VRAM[(y + 1) * SCREEN_W + (x + 1)] = b_hi;
-                VRAM[(y) * SCREEN_W + (x + w - 3)] = b_col;
+            int rx = w / 2 + 2, ry = h / 2 + 2;
+            uint16_t y_rim = RGB15(31, 28, 4);
+            uint16_t y_hi  = RGB15(31, 31, 18);
+            int rx2 = rx * rx, ry2 = ry * ry;
+            for (int dy = -ry; dy <= ry; dy++) {
+                int py = cy + dy;
+                if (py < 0 || py >= SCREEN_H) continue;
+                for (int dx = -rx; dx <= rx; dx++) {
+                    int px = cx + dx;
+                    if (px < 0 || px >= SCREEN_W) continue;
+                    int d2 = dx * dx * ry2 + dy * dy * rx2;
+                    int outer = rx2 * ry2;
+                    int inner = ((rx - 1) * (rx - 1)) * ((ry - 1) * (ry - 1));
+                    if (d2 <= outer && d2 >= inner) {
+                        VRAM[py * SCREEN_W + px] = (dx < 0 && dy < 0) ? y_hi : y_rim;
+                    }
+                }
             }
-            (void)cx; (void)cy; (void)rx; (void)ry;
         }
     (void)glow_inner;
 }
@@ -4698,18 +4762,18 @@ static void draw_slots_wallet_right(void) {
 
     int x = SCREEN_W - 12 - width;
     if (x < 104) x = 104;
-    uint16_t rim = RGB15(4, 30, 31);
-    uint16_t rim_inner = RGB15(2, 15, 19);
-    uint16_t body = RGB15(1, 4, 7);
+    uint16_t rim = RGB15(31, 26, 6);
+    uint16_t rim_inner = RGB15(18, 14, 3);
+    uint16_t body = RGB15(1, 2, 3);
     fill_rect(x + 2, 6, width - 4, 22, body);
     fill_rect(x, 8, width, 18, body);
     draw_rect_outline(x, 6, width, 22, rim);
     draw_rect_outline(x + 1, 7, width - 2, 20, rim_inner);
-    fill_rect(x + 4, 9, width - 8, 16, RGB15(0, 2, 4));
+    fill_rect(x + 4, 9, width - 8, 16, RGB15(0, 0, 1));
     int tx = x + (width - text_w) / 2;
-    draw_text_5x7(tx + 1, 10, buf, 2, RGB15(2, 10, 14));
-    draw_text_5x7(tx, 10, buf, 2, RGB15(28, 31, 31));
-    draw_text_5x7(tx, 11, buf, 2, RGB15(12, 28, 31));
+    draw_text_5x7(tx + 1, 10, buf, 2, RGB15(4, 3, 1));
+    draw_text_5x7(tx, 10, buf, 2, RGB15(31, 31, 24));
+    draw_text_5x7(tx, 11, buf, 2, RGB15(31, 26, 6));
     casino_wallet_prev_width = width;
 }
 static void draw_casino_row(int i, int cas_sel) {
@@ -9070,6 +9134,19 @@ reset_duel:
                         for (int hi = hand_count; hi > 0; hi--)
                             copy_card(&hand[hi], &hand[hi - 1]);
                         get_catalog_card(0, &hand[0]);
+                        {
+                            int cx = hand_card_x(0, hand_count);
+                            int cy = HAND_BASE_Y - ELEVATE_PX;
+                            for (int st = 0; st <= 6; st++) {
+                                vsync();
+                                int cw = (st <= 3) ? (CARD_W - (CARD_W * st) / 3) : (2 + ((CARD_W - 2) * (st - 3)) / 3);
+                                if (cw < 2) cw = 2;
+                                int ox = cx + (CARD_W - cw) / 2;
+                                fill_rect(cx - 2, cy - 2, CARD_W + 4, CARD_H + 4, RGB15(0, 0, 1));
+                                if (st <= 3) draw_card_back_mini(ox, cy, cw, CARD_H);
+                                else draw_mini_full_card_frame(ox, cy, cw, CARD_H, 1, 0, &hand[0], 0, RGB15(0,0,1), RGB15(31,26,6), RGB15(31,26,6), RGB15(31,28,10));
+                            }
+                        }
                         hand[0].origin_hand = -1;
                         hand_count++;
                         hand_sel = 0; mem_hand_sel = 0;
