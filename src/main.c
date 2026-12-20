@@ -491,9 +491,10 @@ static int roll_unload_frames(uint32_t *seed) {
 #define REG_SOUND1CNT_L (*(volatile uint16_t *)0x04000060)
 #define REG_SOUND1CNT_H (*(volatile uint16_t *)0x04000062)
 #define REG_SOUND1CNT_X (*(volatile uint16_t *)0x04000064)
+/* Default: sound ON (mute off). Unmute re-inits sound hardware. */
 static int sfx_enabled = 1;
 static void sfx_init(void) {
-    if (!sfx_enabled) return;
+    /* Always program registers so unmute after mute works. */
     REG_SOUNDCNT_X = 0x0080;
     REG_SOUNDCNT_L = 0x1177;
     REG_SOUNDCNT_H = 0x0002;
@@ -506,7 +507,6 @@ static void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) {
     REG_SOUND1CNT_X = (uint16_t)(0x8000 | rate);
 }
 static void sfx_stop(void) {
-    if (!sfx_enabled) return;
     REG_SOUND1CNT_X = 0;
 }
 static void sfx_dialup_tick(int frame, int total, int reversing) {
@@ -636,6 +636,58 @@ static uint8_t title_fg_mask[(SCREEN_W * SCREEN_H) / 8];
 static int title_mask_ready = 0;
 static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
+dvd_stop_logo();
+
+/* Classic bouncing DVD-style logo for BONUS screensaver */
+#define DVD_LOGO_W 40
+#define DVD_LOGO_H 16
+static int dvd_x = 40, dvd_y = 50, dvd_vx = 1, dvd_vy = 1, dvd_color_idx = 0, dvd_active = 0;
+static int dvd_prev_x = -1, dvd_prev_y = -1;
+static const uint16_t dvd_palette[8] = {
+    RGB15(31, 6, 6), RGB15(31, 20, 4), RGB15(31, 31, 6), RGB15(6, 31, 10),
+    RGB15(6, 28, 31), RGB15(10, 10, 31), RGB15(28, 6, 31), RGB15(31, 6, 20)
+};
+static void dvd_init_logo(void) {
+    dvd_x = 36; dvd_y = 48;
+    dvd_vx = 1; dvd_vy = 1;
+    dvd_color_idx = 0;
+    dvd_prev_x = -1; dvd_prev_y = -1;
+    dvd_active = 1;
+}
+static void dvd_stop_logo(void) {
+    dvd_active = 0;
+    dvd_prev_x = -1; dvd_prev_y = -1;
+}
+static void dvd_erase_prev(void) {
+    if (dvd_prev_x < 0) return;
+    fill_rect(dvd_prev_x - 1, dvd_prev_y - 1, DVD_LOGO_W + 2, DVD_LOGO_H + 2, RGB15(0, 0, 0));
+}
+static void dvd_draw_logo(void) {
+    if (!dvd_active) return;
+    uint16_t col = dvd_palette[dvd_color_idx & 7];
+    uint16_t dim = dim_rgb15(col, 1);
+    int x = dvd_x, y = dvd_y;
+    fill_rect(x + 2, y, DVD_LOGO_W - 4, DVD_LOGO_H, dim);
+    fill_rect(x, y + 2, DVD_LOGO_W, DVD_LOGO_H - 4, dim);
+    fill_rect(x + 1, y + 1, DVD_LOGO_W - 2, DVD_LOGO_H - 2, col);
+    fill_rect(x + 4, y + 3, DVD_LOGO_W - 8, DVD_LOGO_H - 6, RGB15(0, 0, 0));
+    draw_text_5x7(x + 8, y + 4, "DVD", 1, col);
+    dvd_prev_x = x; dvd_prev_y = y;
+}
+static void dvd_tick(void) {
+    if (!dvd_active) return;
+    dvd_erase_prev();
+    dvd_x += dvd_vx;
+    dvd_y += dvd_vy;
+    int hit = 0;
+    if (dvd_x <= 0) { dvd_x = 0; dvd_vx = 1; hit = 1; }
+    if (dvd_x + DVD_LOGO_W >= SCREEN_W) { dvd_x = SCREEN_W - DVD_LOGO_W; dvd_vx = -1; hit = 1; }
+    if (dvd_y <= 0) { dvd_y = 0; dvd_vy = 1; hit = 1; }
+    if (dvd_y + DVD_LOGO_H >= SCREEN_H) { dvd_y = SCREEN_H - DVD_LOGO_H; dvd_vy = -1; hit = 1; }
+    if (hit) dvd_color_idx = (dvd_color_idx + 1) & 7;
+    dvd_draw_logo();
+}
+
 static int d20_skip_shell_redraw = 0;
 /* Joke dial-up stall: ~3% chance bar freezes mid-progress, backs up a bit, then finishes */
 static int load_stall_active = 0;
@@ -935,9 +987,20 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
 static void draw_title_frame(uint32_t *seed) {
     /* Fixed period (no adaptive calibration) so star speed stays consistent
      * across title, duel, victory, and screensaver. Always clock-gated. */
-    if (!star_clock_due()) return;
-    star_clock_mark_step();
-    step_and_draw_starfield_3d_title(seed);
+    int stars_stepped = 0;
+    if (star_clock_due()) {
+        star_clock_mark_step();
+        step_and_draw_starfield_3d_title(seed);
+        stars_stepped = 1;
+    }
+    /* DVD logo moves every frame (classic screensaver feel), independent of star clock */
+    if (title_screensaver_mode && dvd_active) {
+        if (stars_stepped) {
+            /* star pass may have painted over logo; force redraw path */
+            dvd_prev_x = -1;
+        }
+        dvd_tick();
+    }
 }
 
 /* Digit count for mana display (1..9) */
@@ -3464,14 +3527,14 @@ static const struct Card *resolve_focused_card(int focus_row, int hand_count, co
 }
 
 static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
-    static const char *opts[4] = { "RESUME", "RESTART", "MAIN MENU", "SCREENSAVER" };
+    static const char *opts[3] = { "RESUME", "RESTART", "MAIN MENU" };
     uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
-    int bw = 116, bh = 88, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+    int bw = 116, bh = 74, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     fill_rect(bx, by, bw, bh, box_bg);
     draw_rect_outline(bx, by, bw, bh, rim_outer);
     draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
     draw_text_5x7(bx + (bw - 6 * 6) / 2, by + 8, "PAUSED", 1, rim_inner);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         int oy = by + 24 + i * 14;
         int is_disabled = (is_game_over && i == 0);
         int is_sel = (i == pause_sel && !is_disabled);
@@ -4859,6 +4922,7 @@ reset_duel:
     vsync();
     if (duel_phase == PHASE_TITLE) {
         title_screensaver_mode = 0; title_mask_ready = 0; title_star_prev_valid = 0;
+        dvd_stop_logo();
         /* Hardware fade-in from black on game start (2x previous speed) */
         const int title_fade_frames = 30;
         REG_BLDCNT = 0x00E4u;
@@ -4895,6 +4959,7 @@ reset_duel:
             } else if (pressed & KEY_NON_DPAD_MASK) {
                 ui_hidden_ss = 0;
                 title_screensaver_mode = 0;
+                dvd_stop_logo();
                 title_star_prev_valid = 0;
                 vsync();
                 if (duel_phase == PHASE_GAME_OVER) {
@@ -4930,12 +4995,14 @@ reset_duel:
                 /* B leaves screensaver mode back to normal title */
                 calc_open = 0;
                 title_screensaver_mode = 0;
+                dvd_stop_logo();
                 title_mask_ready = 0; title_star_prev_valid = 0;
                 vsync(); draw_title_frame(&rng_seed);
             } else if (pressed & (KEY_START | KEY_A)) {
                 /* Screensaver / title -> loading bar -> main menu */
                 calc_open = 0;
                 title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
+                dvd_stop_logo();
                 load_pal = roll_load_palette(&rng_seed); active_load_frames = roll_load_frames(&rng_seed);
                 load_frame = 0; load_prev_fill_w = -1; load_stall_active = 0; load_stall_phase = 0;
                 vsync(); draw_loading_bar_init(0, &load_pal);
@@ -5126,9 +5193,10 @@ reset_duel:
                     vsync(); draw_options_menu_overlay(opt_sel);
                     draw_prismatic_mana_wallet(20, 12);
                 } else if (opt_sel == 3) {
-                    /* Toggle mute: MUTE:OFF means sound is on (default); MUTE:ON means muted */
+                    /* Toggle mute: MUTE:OFF = sound on (default); MUTE:ON = muted */
                     sfx_enabled = sfx_enabled ? 0 : 1;
                     if (!sfx_enabled) sfx_stop();
+                    else sfx_init(); /* re-enable hardware when unmuting */
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else if (opt_sel == 4) {
                     opt_reset_step = 1; opt_reset_yes = 0; /* default to NO */
@@ -5456,11 +5524,12 @@ reset_duel:
                     calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
                     vsync(); draw_calc_overlay();
                 } else if (widget_menu_sel == 1) {
-                    /* BONUS: starfield screensaver with bouncing DVD logo */
+                    /* BONUS: starfield + classic bouncing DVD logo */
                     duel_phase = PHASE_TITLE;
                     title_screensaver_mode = 1;
                     title_star_prev_valid = 0;
                     bgs_off();
+                    dvd_init_logo();
                     vsync(); draw_title_frame(&rng_seed);
                 } else {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -5520,7 +5589,7 @@ reset_duel:
         }
         if (duel_paused) {
             int is_game_over = (duel_phase == PHASE_GAME_OVER);
-            int min_sel = is_game_over ? 1 : 0, max_sel = 3;
+            int min_sel = is_game_over ? 1 : 0, max_sel = 2;
            
             if (pressed & KEY_UP) { pause_sel = (pause_sel - 1 < min_sel) ? max_sel : pause_sel - 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
             else if (pressed & KEY_DOWN) { pause_sel = (pause_sel + 1 > max_sel) ? min_sel : pause_sel + 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
@@ -5546,10 +5615,6 @@ reset_duel:
                     vsync(); draw_main_menu_shell();
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; bgs_draw_current();
-                } else if (pause_sel == 3) {
-                    duel_paused = 0; ui_hidden_ss = 1; title_screensaver_mode = 1;
-                    title_star_prev_valid = 0; 
-                    bgs_off(); vsync(); draw_title_frame(&rng_seed);
                 } else vsync();
             } else vsync();
             prev_keys = keys; continue;
