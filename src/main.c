@@ -4722,15 +4722,15 @@ static void draw_calc_lcd(void) {
 
 static int widget_menu_sel = 0;
 static void draw_widget_menu(int sel) {
-    static const char *labels[6] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "RAINSTORM" };
+    static const char *labels[5] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW" };
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     bgs_set(bg);
     clear_vram_fast(bg);
     draw_rect_outline(24, 14, SCREEN_W - 48, SCREEN_H - 28, cyan);
     draw_text_5x7((SCREEN_W - 11 * 6) / 2, 22, "WIDGET MENU", 1, gold);
-    for (int i = 0; i < 6; i++) {
-        int y = 34 + i * 17;
+    for (int i = 0; i < 5; i++) {
+        int y = 39 + i * 19;
         int is_sel = (i == sel);
         if (is_sel) fill_rect(36, y - 2, SCREEN_W - 72, 13, RGB15(1, 6, 10));
         draw_text_5x7(48, y, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(18,22,28));
@@ -5268,7 +5268,7 @@ static void portal_tick(void) {
     portal_frame++;
     pr_tph += 4; if (pr_tph >= PR_UNITS) pr_tph -= PR_UNITS;
     int t = (int)portal_frame;
-    int moved = 0, freeze_stars = 0, rf = 0, st = pr_state;
+    int moved = 0, rf = 0, st = pr_state;
     pr_timer++;
 
     switch (pr_state) {
@@ -5288,9 +5288,12 @@ static void portal_tick(void) {
         break;
     case PR_S_LOCK:
         if (pr_timer == 1) { pr_glyph_lit[pr_addr[pr_k]] = 1; pr_gem_lvl[pr_k] = 2; pr_latch[pr_k] = 1; pr_overlay_dirty = 1; moved = 1; pr_prev_off = pr_off; }
-        if (pr_timer == 2) pr_amp = 1;
-        if (pr_timer == 4) pr_amp = 0;
-        if (pr_timer == 5) { pr_latch[pr_k] = 2; pr_gem_lvl[pr_k] = 3; }
+        /* Brief impact rumble as each chevron seats, then settle cleanly. */
+        if (pr_timer == 2) pr_amp = 3;
+        if (pr_timer == 3) pr_amp = 1;
+        if (pr_timer == 4) pr_amp = 3;
+        if (pr_timer == 5) { pr_amp = 1; pr_latch[pr_k] = 2; pr_gem_lvl[pr_k] = 3; }
+        if (pr_timer == 7) pr_amp = 0;
         if (pr_timer == 9) pr_gem_lvl[pr_k] = 1;
         if (pr_timer >= 18) { pr_k++; pr_start_spin(pr_k); }
         break;
@@ -5311,7 +5314,6 @@ static void portal_tick(void) {
         int N = 20, f = pr_timer;
         int R = 36 + ((124 * f * (2 * N - f) * 163) >> 16); if (R > 160 || f >= N) R = 160;
         pr_zoom = 256 - ((f * 34 * 205) >> 12); pr_amp = 4 + (f >> 3);
-        freeze_stars = 1;
         pr_band((pr_R - 26 < 0) ? -1 : (pr_R - 26) * (pr_R - 26), R, R, 0);
         if (!(f & 1)) pr_draw_vortex(t);
         pr_R = R;
@@ -5319,7 +5321,7 @@ static void portal_tick(void) {
     } break;
     case PR_S_FLASH: {
         static const uint16_t fc[4] = { RGB15(31, 31, 31), RGB15(26, 31, 31), RGB15(10, 28, 31), RGB15(7, 2, 15) };
-        freeze_stars = 1; pr_amp = 6;
+        pr_amp = 6;
         clear_vram_fast(fc[(pr_timer - 1) & 3]);
         if (pr_timer >= 4) { pr_state = PR_S_IN; pr_timer = 0; pr_pal_set = 3; }
     } break;
@@ -5327,7 +5329,6 @@ static void portal_tick(void) {
         int N = 24, f = pr_timer;
         int R = 160 - ((125 * f * f * 114) >> 16);
         if (R < PR_VR || f >= N) R = PR_VR;
-        freeze_stars = 1;
         pr_band(R * R, pr_R, R, 1);
         pr_band((R - 25 < 0) ? -1 : (R - 25) * (R - 25), R, R, 0);
         if (!(f & 1)) pr_draw_vortex(t);
@@ -5365,14 +5366,22 @@ static void portal_tick(void) {
     }
 
     /* Keep the mode-3 bitmap viewport stable; the radial surge supplies impact. */
-    pr_view(pr_zoom, 0, 0);
+    pr_view(256, 0, 0);
 
-    if (!freeze_stars && st != PR_S_CLOSE) pr_stars_step(t, 1);
+    if (st != PR_S_CLOSE) pr_stars_step(t, 1);
     if (st == PR_S_IN) pr_force_overlay(rf);
     else if (st != PR_S_OUT && st != PR_S_FLASH) {
         if (moved || pr_overlay_dirty) pr_overlay(0, moved);
         else for (int k = 0; k < PR_LOCKS; k++) if (pr_gem_drawn[k] != pr_gem_lvl[k] + 1) pr_draw_gem(k);
         pr_overlay_dirty = 0;
+    }
+
+    /* Tiny viewport jolt on each chevron impact; identity is restored next tick. */
+    if (st == PR_S_LOCK && pr_timer >= 2 && pr_timer <= 5) {
+        int sx = ((pr_timer == 2 || pr_timer == 4) ? ((pr_k & 1) ? 1 : -1) : 0);
+        int sy = (pr_timer == 3 || pr_timer == 5) ? 1 : 0;
+        REG_BG2X = sx * 256;
+        REG_BG2Y = sy * 256;
     }
 }
 
@@ -5442,189 +5451,6 @@ static void snow_tick(void) {
     }
 }
 
-
-/* === RAINSTORM SCREENSAVER === */
-#define RAIN_COUNT 128
-struct RainDrop { int16_t x, y; uint8_t speed, len, shade, slant; };
-static int rainstorm_active = 0;
-static uint32_t rain_frame = 0;
-static uint32_t rain_rng = 0x71A1BEEFu;
-EWRAM_BSS static struct RainDrop rain_drops[RAIN_COUNT];
-static int16_t rain_prev_x[RAIN_COUNT];
-static int16_t rain_prev_y[RAIN_COUNT];
-static uint8_t rain_prev_len[RAIN_COUNT];
-static uint32_t rain_next_flash = 0;
-static int rain_flash_timer = 0;
-static int rain_flash_prev = 0;
-static uint32_t rain_bolt_seed = 0;
-static int rain_bolt_x = 174;
-
-static uint32_t rain_rand(void) {
-    rain_rng = rain_rng * 1664525u + 1013904223u;
-    return rain_rng;
-}
-
-static void rain_draw_cloud(int cx, int cy, int r, uint16_t col) {
-    draw_filled_circle(cx, cy, r, col);
-    draw_filled_circle(cx - r / 2, cy + r / 4, r * 3 / 4, col);
-    draw_filled_circle(cx + r / 2, cy + r / 5, r * 3 / 4, col);
-    fill_rect(cx - r, cy, r * 2, r / 2 + 2, col);
-}
-
-static void rainstorm_draw_background(void) {
-    /* Cool, layered storm sky with a low, uneven bank of heavy clouds. */
-    for (int y = 0; y < SCREEN_H; y++) {
-        uint16_t col;
-        if (y < 52) col = RGB15(2, 3, 8);
-        else if (y < 92) col = RGB15(3, 5, 11);
-        else if (y < 126) col = RGB15(4, 7, 13);
-        else col = RGB15(3, 5, 10);
-        fill_rect(0, y, SCREEN_W, 1, col);
-    }
-    /* Distant upper cloud layer. */
-    rain_draw_cloud(-3, 22, 22, RGB15(6, 8, 15));
-    rain_draw_cloud(34, 17, 20, RGB15(7, 9, 17));
-    rain_draw_cloud(76, 27, 24, RGB15(5, 7, 14));
-    rain_draw_cloud(120, 18, 22, RGB15(7, 9, 17));
-    rain_draw_cloud(164, 25, 24, RGB15(5, 7, 14));
-    rain_draw_cloud(208, 17, 22, RGB15(7, 9, 17));
-    rain_draw_cloud(245, 26, 22, RGB15(5, 7, 14));
-    /* Main charcoal cloud bank, scalloped along its lower edge. */
-    rain_draw_cloud(-10, 54, 25, RGB15(4, 6, 12));
-    rain_draw_cloud(26, 51, 23, RGB15(5, 7, 13));
-    rain_draw_cloud(66, 57, 27, RGB15(3, 5, 11));
-    rain_draw_cloud(108, 51, 24, RGB15(5, 7, 14));
-    rain_draw_cloud(151, 58, 27, RGB15(3, 5, 11));
-    rain_draw_cloud(196, 51, 25, RGB15(5, 7, 14));
-    rain_draw_cloud(237, 58, 25, RGB15(3, 5, 11));
-    fill_rect(0, 66, SCREEN_W, 21, RGB15(3, 5, 10));
-    /* Gentle silver-blue cloud rims catch the distant lightning. */
-    draw_line_15(8, 39, 35, 35, RGB15(9, 12, 19));
-    draw_line_15(86, 42, 111, 39, RGB15(8, 11, 18));
-    draw_line_15(157, 43, 181, 39, RGB15(8, 11, 18));
-    draw_line_15(206, 40, 228, 43, RGB15(8, 11, 18));
-    /* Rain haze toward the bottom gives the scene depth without a hard horizon. */
-    for (int y = 88; y < 160; y += 12) {
-        int level = (y < 124) ? 1 : 2;
-        fill_rect(0, y, SCREEN_W, 1, level == 1 ? RGB15(5, 8, 14) : RGB15(4, 6, 11));
-    }
-}
-
-static void rainstorm_spawn(int i, int from_top) {
-    struct RainDrop *d = &rain_drops[i];
-    d->x = (int16_t)(rain_rand() % SCREEN_W);
-    d->y = from_top ? (int16_t)(-(int)(rain_rand() % 72u)) : (int16_t)(rain_rand() % SCREEN_H);
-    d->speed = (uint8_t)(4u + (rain_rand() & 3u));
-    d->len = (uint8_t)(5u + (rain_rand() & 3u));
-    d->shade = (uint8_t)(rain_rand() & 3u);
-    d->slant = (uint8_t)(1u + (rain_rand() & 1u));
-    rain_prev_x[i] = -1;
-    rain_prev_y[i] = -1;
-    rain_prev_len[i] = 0;
-}
-
-static void rainstorm_erase_drop(int i) {
-    int x0 = rain_prev_x[i], y0 = rain_prev_y[i];
-    int len = rain_prev_len[i];
-    if (x0 < 0 || y0 < -12 || len == 0) return;
-    for (int k = 0; k < len; k++) {
-        int x = x0 + (k >> 2), y = y0 + k;
-        if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
-            VRAM[y * SCREEN_W + x] = float_bg_snapshot[y * SCREEN_W + x];
-    }
-}
-
-static void rainstorm_draw_drop(int i) {
-    struct RainDrop *d = &rain_drops[i];
-    static const uint16_t rain_col[4] = {
-        RGB15(8, 12, 19), RGB15(11, 16, 24), RGB15(15, 21, 29), RGB15(20, 25, 31)
-    };
-    uint16_t col = rain_col[d->shade & 3u];
-    for (int k = 0; k < d->len; k++) {
-        int x = d->x + (k >> 2), y = d->y + k;
-        if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) {
-            uint16_t pxcol = (k < 2) ? scale_rgb15_pct(col, 125u) : col;
-            VRAM[y * SCREEN_W + x] = pxcol;
-        }
-    }
-    rain_prev_x[i] = d->x;
-    rain_prev_y[i] = d->y;
-    rain_prev_len[i] = d->len;
-}
-
-static void rainstorm_draw_lightning(void) {
-    uint32_t r = rain_bolt_seed;
-    int x = rain_bolt_x;
-    int y = 8;
-    int px = x, py = y;
-    for (int n = 0; n < 8; n++) {
-        r = r * 1664525u + 1013904223u;
-        x += (int)((r >> 29) & 7u) - 3;
-        y += 6 + (int)((r >> 25) & 3u);
-        if (x < 8) x = 8;
-        if (x > SCREEN_W - 8) x = SCREEN_W - 8;
-        draw_line_15(px + 1, py, x + 1, y, RGB15(8, 17, 27));
-        draw_line_15(px, py, x, y, RGB15(25, 29, 31));
-        if (n == 3) {
-            int bx = x, by = y;
-            int ex = x - 10 - (int)((r >> 16) & 7u), ey = y + 12;
-            draw_line_15(bx, by, ex, ey, RGB15(12, 20, 29));
-            draw_line_15(bx - 1, by, ex - 1, ey, RGB15(22, 28, 31));
-        }
-        px = x; py = y;
-    }
-}
-
-static void rainstorm_init(void) {
-    rainstorm_active = 1;
-    rain_frame = 0;
-    rain_rng = 0x71A1BEEFu ^ (uint32_t)REG_VCOUNT;
-    rain_flash_timer = 0;
-    rain_flash_prev = 0;
-    rain_next_flash = 230u + (rain_rand() % 220u);
-    bgs_off();
-    title_star_prev_valid = 0;
-    rainstorm_draw_background();
-    /* Reuse the existing full-screen work buffer as a clean erase map. */
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    for (int i = 0; i < RAIN_COUNT; i++) rainstorm_spawn(i, 0);
-}
-
-static void rainstorm_tick(void) {
-    if (!rainstorm_active) return;
-    rain_frame++;
-    if (rain_next_flash > 0) rain_next_flash--;
-    if (rain_next_flash == 0 && rain_flash_timer == 0) {
-        rain_flash_timer = 3;
-        rain_next_flash = 300u + (rain_rand() % 360u);
-        rain_bolt_seed = rain_rand();
-        rain_bolt_x = 145 + (int)(rain_rand() % 75u);
-    }
-    int flash = rain_flash_timer;
-    if (rain_flash_timer > 0) rain_flash_timer--;
-
-    /* Full redraw only during the brief lightning flash and its release frame. */
-    int full_redraw = (flash > 0 || rain_flash_prev > 0);
-    if (full_redraw) {
-        uint32_t boost = (flash >= 3) ? 165u : ((flash == 2) ? 140u : ((flash == 1) ? 118u : 100u));
-        for (int i = 0; i < SCREEN_W * SCREEN_H; i++)
-            VRAM[i] = scale_rgb15_pct(float_bg_snapshot[i], boost);
-    } else {
-        for (int i = 0; i < RAIN_COUNT; i++) rainstorm_erase_drop(i);
-    }
-
-    for (int i = 0; i < RAIN_COUNT; i++) {
-        struct RainDrop *d = &rain_drops[i];
-        d->y += d->speed;
-        d->x += d->slant;
-        if (d->y > SCREEN_H + 4 || d->x > SCREEN_W + 2) {
-            rainstorm_spawn(i, 1);
-        }
-        rainstorm_draw_drop(i);
-    }
-    if (flash > 0) rainstorm_draw_lightning();
-    rain_flash_prev = flash;
-}
 
 static void draw_calc_overlay(void) {
     if (!calc_full_redraw) {
@@ -6357,10 +6183,10 @@ reset_duel:
 
         if (duel_phase == PHASE_WIDGET_MENU) {
             if (pressed & KEY_UP) {
-                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 5 : widget_menu_sel - 1;
+                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 4 : widget_menu_sel - 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_DOWN) {
-                widget_menu_sel = (widget_menu_sel + 1 > 5) ? 0 : widget_menu_sel + 1;
+                widget_menu_sel = (widget_menu_sel + 1 > 4) ? 0 : widget_menu_sel + 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_B) {
                 duel_phase = PHASE_TITLE;
@@ -6372,7 +6198,6 @@ reset_duel:
                 fireplace_active = 0;
                 portal_stop();
                 snow_active = 0;
-                rainstorm_active = 0;
                 dvd_stop_logo();
                 if (widget_menu_sel == 0) {
                     duel_phase = PHASE_WIDGET_CALC;
@@ -6391,9 +6216,6 @@ reset_duel:
                 } else if (widget_menu_sel == 4) {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
                     vsync(); snow_init();
-                } else {
-                    duel_phase = PHASE_WIDGET_SLIDESHOW;
-                    vsync(); rainstorm_init();
                 }
             } else vsync();
             prev_keys = keys; continue;
@@ -6417,7 +6239,6 @@ reset_duel:
                 fireplace_active = 0;
                 portal_stop();
                 snow_active = 0;
-                rainstorm_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync(); draw_widget_menu(widget_menu_sel);
@@ -6427,7 +6248,6 @@ reset_duel:
                 else if (fireplace_active) fireplace_tick();
                 else if (portal_active) portal_tick();
                 else if (snow_active) snow_tick();
-                else if (rainstorm_active) rainstorm_tick();
             }
             prev_keys = keys; continue;
         }
