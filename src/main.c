@@ -3129,10 +3129,10 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
         { RGB15(31,28,31), RGB15(24,12,31), RGB15(16,4,26),  RGB15(8,2,14)  }   /* purple */
     };
     int dist = abs_i(to_x - from_x) + abs_i(to_y - from_y);
-    int flight = 13 + (dist * 5) / 144; if (flight > 18) flight = 18;
-    /* Larger volleys are staggered slightly farther apart.  This keeps
-     * the number of simultaneously animated balls bounded on real GBA
-     * hardware instead of making every frame redraw a dense pile-up. */
+    /* Shorter flight plus a two-frame launch gap keeps large volleys
+     * readable while limiting the number of balls being restored/redrawn
+     * in one GBA frame. */
+    int flight = 10 + (dist * 3) / 180; if (flight > 14) flight = 14;
     int gap = (power >= 8) ? 2 : 1;
     int total = (power - 1) * gap + flight + 2;
     int rad_base = (power >= 14) ? 3 : 4;
@@ -3143,22 +3143,20 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
         for (int a = 0; a < 24; a++)
             arc_unit[a] = (int)idiv_s32(a * (flight - a) * 256, den);
     }
-    /* Snapshot only the region the volley (and the caller's impact
-     * burst / card restore) can touch, not the whole screen. */
-    {
-        int x0 = (from_x < to_x ? from_x : to_x) - 30;
-        int x1 = (from_x > to_x ? from_x : to_x) + 30;
-        int y0 = (from_y < to_y ? from_y : to_y) - 30;
-        int y1 = (from_y > to_y ? from_y : to_y) + 30;
-        if (x0 < 0) x0 = 0;
-        if (x1 > SCREEN_W - 1) x1 = SCREEN_W - 1;
-        if (y0 < 0) y0 = 0;
-        if (y1 > SCREEN_H - 1) y1 = SCREEN_H - 1;
-        for (int ry = y0; ry <= y1; ry++) {
-            int row = ry * SCREEN_W;
-            for (int rx = x0; rx <= x1; rx++)
-                float_bg_snapshot[row + rx] = VRAM[row + rx];
-        }
+    /* Snapshot only the region the volley can touch. Keep its bounds
+     * available so every restore stays inside initialized snapshot data. */
+    int snap_x0 = (from_x < to_x ? from_x : to_x) - 30;
+    int snap_x1 = (from_x > to_x ? from_x : to_x) + 30;
+    int snap_y0 = (from_y < to_y ? from_y : to_y) - 30;
+    int snap_y1 = (from_y > to_y ? from_y : to_y) + 30;
+    if (snap_x0 < 0) snap_x0 = 0;
+    if (snap_x1 > SCREEN_W - 1) snap_x1 = SCREEN_W - 1;
+    if (snap_y0 < 0) snap_y0 = 0;
+    if (snap_y1 > SCREEN_H - 1) snap_y1 = SCREEN_H - 1;
+    for (int ry = snap_y0; ry <= snap_y1; ry++) {
+        int row = ry * SCREEN_W;
+        for (int rx = snap_x0; rx <= snap_x1; rx++)
+            float_bg_snapshot[row + rx] = VRAM[row + rx];
     }
     struct FbShot {
         const uint16_t *pal;
@@ -3215,16 +3213,19 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
             }
             int bx0 = cx - rad - 1, bx1 = cx + rad + 1;
             int by0 = cy - rad - 1, by1 = cy + rad + 1;
-            for (int t = 0; t < 3; t++) {
+            /* There are exactly two trail points above. The old third
+             * read walked past both arrays and produced random restore
+             * rectangles, making board cards flicker during enemy attacks. */
+            for (int t = 0; t < 2; t++) {
                 if (trx[t] - 1 < bx0) bx0 = trx[t] - 1;
                 if (trx[t] + 1 > bx1) bx1 = trx[t] + 1;
                 if (try_[t] - 1 < by0) by0 = try_[t] - 1;
                 if (try_[t] + 1 > by1) by1 = try_[t] + 1;
             }
-            if (bx0 < 0) bx0 = 0;
-            if (by0 < 0) by0 = 0;
-            if (bx1 > SCREEN_W - 1) bx1 = SCREEN_W - 1;
-            if (by1 > SCREEN_H - 1) by1 = SCREEN_H - 1;
+            if (bx0 < snap_x0) bx0 = snap_x0;
+            if (by0 < snap_y0) by0 = snap_y0;
+            if (bx1 > snap_x1) bx1 = snap_x1;
+            if (by1 > snap_y1) by1 = snap_y1;
             sh->bx = bx0; sh->by = by0;
             sh->bw = bx1 - bx0 + 1; sh->bh = by1 - by0 + 1;
             sh->drawn = 1;
@@ -5432,23 +5433,44 @@ static void draw_widget_menu(int sel) {
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
-    int visible = (widget_menu_page == 1) ? 5 : count;
+    /* Four generously-spaced rows leave enough VBlank time for a clean
+     * scroll refresh on real GBA hardware. */
+    int visible = (widget_menu_page == 1) ? 4 : count;
     if (widget_menu_sel < widget_menu_scroll) widget_menu_scroll = widget_menu_sel;
     if (widget_menu_sel >= widget_menu_scroll + visible) widget_menu_scroll = widget_menu_sel - visible + 1;
-    int row_step = 19;
-    int start_y = 34;
-    int box_h = 16;
+    int row_step = 24;
+    int start_y = 39;
+    int box_h = 18;
     title_star_prev_valid = 0;
-    bgs_off();
-    if (widget_menu_on_screen && widget_menu_drawn_page == widget_menu_page &&
-        widget_menu_drawn_scroll == widget_menu_scroll) {
-        /* Moving between buttons: repaint just the two rows involved. */
-        if (widget_menu_drawn_sel >= 0 && widget_menu_drawn_sel < count &&
-            widget_menu_drawn_sel != sel)
-            if (widget_menu_drawn_sel >= widget_menu_scroll && widget_menu_drawn_sel < widget_menu_scroll + visible)
-            draw_widget_menu_row(widget_menu_drawn_sel - widget_menu_scroll, -1, labels[widget_menu_drawn_sel], row_step, start_y, box_h);
-        draw_widget_menu_row(sel - widget_menu_scroll, sel - widget_menu_scroll, labels[sel], row_step, start_y, box_h);
+    if (bgs_on) bgs_off();
+    if (widget_menu_on_screen && widget_menu_drawn_page == widget_menu_page) {
+        if (widget_menu_drawn_scroll != widget_menu_scroll) {
+            /* Scrolling changes the row labels, not the menu shell. Repaint
+             * only the four row panels; never clear the whole screen here. */
+            for (int i = 0; i < visible; i++) {
+                int item = i + widget_menu_scroll;
+                if (item < count)
+                    draw_widget_menu_row(i, sel - widget_menu_scroll, labels[item], row_step, start_y, box_h);
+                else
+                    fill_rect(34, start_y + i * row_step - 2, SCREEN_W - 68, box_h, bg);
+            }
+        } else {
+            /* Ordinary navigation repaints only the old and new buttons. */
+            if (widget_menu_drawn_sel >= 0 && widget_menu_drawn_sel < count &&
+                widget_menu_drawn_sel != sel &&
+                widget_menu_drawn_sel >= widget_menu_scroll &&
+                widget_menu_drawn_sel < widget_menu_scroll + visible)
+                draw_widget_menu_row(widget_menu_drawn_sel - widget_menu_scroll, -1,
+                                     labels[widget_menu_drawn_sel], row_step, start_y, box_h);
+            draw_widget_menu_row(sel - widget_menu_scroll, sel - widget_menu_scroll,
+                                 labels[sel], row_step, start_y, box_h);
+        }
+        if (widget_menu_page == 1) {
+            draw_text_5x7(194, 41, widget_menu_scroll ? "^" : " ", 1, cyan);
+            draw_text_5x7(194, 113, (widget_menu_scroll + visible < count) ? "v" : " ", 1, cyan);
+        }
         widget_menu_drawn_sel = sel;
+        widget_menu_drawn_scroll = widget_menu_scroll;
         return;
     }
     if (widget_menu_on_screen) widget_menu_on_screen = 0;
@@ -5461,7 +5483,7 @@ static void draw_widget_menu(int sel) {
         if (item < count) draw_widget_menu_row(i, sel - widget_menu_scroll, labels[item], row_step, start_y, box_h);
     }
     if (widget_menu_page == 1) {
-        draw_text_5x7(194, 37, widget_menu_scroll ? "^" : " ", 1, cyan);
+        draw_text_5x7(194, 41, widget_menu_scroll ? "^" : " ", 1, cyan);
         draw_text_5x7(194, 113, (widget_menu_scroll + visible < count) ? "v" : " ", 1, cyan);
     }
     draw_text_5x7((SCREEN_W - 14 * 6) / 2, 138, "A OPEN  B BACK", 1, RGB15(20,24,30));
@@ -7303,123 +7325,142 @@ static void mana_rain_tick(void) {
 
 
 /* === BEST CARDS SCREENSAVER ===
- * The strongest card of each kind, one at a time, tilting in 3D.
- * Idle it sways on its own; hold the D-pad to tilt it by hand
- * (it eases back to the sway when released), L/R steps through
- * the showcase. B returns to the widget menu (handled in main). */
+ * A flat, pixel-crisp card makes a slow 360-degree turn. The front and
+ * ornate back each occupy half of the rotation. The face is always drawn
+ * at native integer scale and then center-cropped as it turns edge-on, so
+ * type marks and icons are never interpolated or softened. */
 static int best_card_active = 0;
 static uint32_t best_card_frame = 0;
 static int best_card_sel = 0;
-static int best_card_yaw = 0;    /* -32..32 */
-static int best_card_pitch = 0;  /* -24..24 */
+static int best_card_angle = 0;       /* 0..63: one complete 360-degree turn */
 static int best_card_prev_keys = 0;
-static int best_card_zoom = 100;
-static int best_card_spin_speed = 2;
+static int best_card_spin_speed = 1;  /* 0 = still, 1 = slow, 4 = fast */
+static int best_card_spin_acc = 0;
+static int best_card_manual_repeat = 0;
 static int best_card_px = -1, best_card_py = -1, best_card_pw = 0, best_card_ph = 0;
-/* Catalog indices: best creature, runner-up, best taunt, best regen,
- * best gear, best firebolt, best blast, best heal, cheapest
- * blackhole, and The Coin. */
+/* Catalog indices: strongest examples from the card collection. */
 static const uint8_t best_card_ids[10] = { 91, 93, 92, 83, 97, 96, 86, 85, 15, 0 };
 #define BEST_CARD_COUNT 10
 #define BEST_CARD_BG RGB15(0, 0, 2)
+#define BEST_CARD_W 88
+#define BEST_CARD_H 116
+#define BEST_CARD_X ((SCREEN_W - BEST_CARD_W) / 2)
+#define BEST_CARD_Y 20
 
 static void best_card_draw(void) {
     struct Card c;
     get_catalog_card(best_card_ids[best_card_sel], &c);
-    int ayaw = best_card_yaw < 0 ? -best_card_yaw : best_card_yaw;
-    int apitch = best_card_pitch < 0 ? -best_card_pitch : best_card_pitch;
-    int w = (84 * best_card_zoom) / 100 - (ayaw * 56) / 32; if (w < 28) w = 28; if (w > 116) w = 116;
-    int h = (112 * best_card_zoom) / 100 - (apitch * 40) / 24; if (h < 72) h = 72; if (h > 142) h = 142;
-    int x = (SCREEN_W - w) / 2 + best_card_yaw / 4;
-    int y = (SCREEN_H - h) / 2 + best_card_pitch / 2;
-    /* Erase the previous card plus its shadow/edge margin. */
-    if (best_card_px >= 0)
-        fill_rect(best_card_px - 6, best_card_py - 2, best_card_pw + 12, best_card_ph + 10, BEST_CARD_BG);
+
+    /* Cosine is sampled from the existing 64-step GBA lookup table. */
+    int cosv = fp_sin[(best_card_angle + 16) & 63];
+    int abs_cos = (cosv < 0) ? -cosv : cosv;
+    int visible_w = 8 + (BEST_CARD_W - 8) * abs_cos / 127;
+    if (visible_w > BEST_CARD_W) visible_w = BEST_CARD_W;
+    int left = (SCREEN_W - visible_w) / 2;
+    int x = BEST_CARD_X, y = BEST_CARD_Y, w = BEST_CARD_W, h = BEST_CARD_H;
+    int show_back = (cosv < 0);
     uint16_t neon = card_neon_color(c.kind, RGB15(4, 30, 31));
     uint16_t gold = RGB15(31, 26, 6);
-    /* Shadow, offset against the tilt. */
-    fill_rect(x + 4 - best_card_yaw / 6, y + h + 3, w - 8, 4, RGB15(0, 0, 5));
-    /* Card edge thickness on the side turning away. */
-    if (best_card_yaw > 6) fill_rect(x + w, y + 2, 3, h - 4, RGB15(14, 11, 4));
-    else if (best_card_yaw < -6) fill_rect(x - 3, y + 2, 3, h - 4, RGB15(14, 11, 4));
-    int show_back = (best_card_yaw >= 28 || best_card_yaw <= -28);
+
+    /* Clear the fixed card footprint, including the old shadow. */
+    fill_rect(BEST_CARD_X - 8, BEST_CARD_Y - 4, BEST_CARD_W + 16, BEST_CARD_H + 14, BEST_CARD_BG);
+
+    /* Draw the face at full pixel scale first. The side-on perspective is
+     * created by masking its edges afterward, never by scaling the art. */
     uint16_t fill = (c.kind == CARD_TRAP) ? RGB15(8, 2, 14)
                   : (c.kind == CARD_GEAR) ? RGB15(12, 8, 1)
                   : (c.kind == CARD_SPELL) ? RGB15(1, 4, 12) : RGB15(6, 3, 1);
     fill_rect(x, y, w, h, fill);
     draw_rect_outline(x, y, w, h, neon);
     draw_rect_outline(x + 2, y + 2, w - 4, h - 4, gold);
+
     if (show_back) {
         draw_prismatic_card_back(x + 3, y + 3, w - 6, h - 6);
-    }
-    /* Name banner (only when the card is wide enough to hold it). */
-    const char *nm = card_name(&c);
-    int nlen = str_len_simple(nm);
-    if (!show_back && w >= nlen * 6 + 10) {
+    } else {
+        const char *nm = card_name(&c);
+        int nlen = str_len_simple(nm);
         fill_rect(x + 4, y + 4, w - 8, 11, RGB15(1, 2, 4));
-        draw_text_5x7(x + (w - nlen * 6) / 2, y + 6, nm, 1, gold);
-    }
-    /* Art window with a big type badge / keyword mark. */
-    int art_y = y + 18, art_h = h - 40;
-    if (!show_back && art_h > 8) {
+        if (nlen > 0 && nlen * 6 <= w - 10)
+            draw_text_5x7(x + (w - nlen * 6) / 2, y + 6, nm, 1, gold);
+
+        /* Keep all icon and text drawing at its native, crisp scale. */
+        int art_y = y + 18, art_h = h - 40;
         fill_rect(x + 5, art_y, w - 10, art_h, RGB15(2, 3, 6));
         draw_rect_outline(x + 5, art_y, w - 10, art_h, dim_rgb15(neon, 1));
         if (c.flags) {
-            int sc = (w >= 56) ? 4 : 2;
-            draw_flag_icon(x + (w - 7 * sc) / 2, art_y + (art_h - 7 * sc) / 2, c.flags, sc);
+            draw_flag_icon(x + (w - 21) / 2, art_y + (art_h - 21) / 2, c.flags, 3);
         } else {
             const char *badge = card_type_badge(&c);
-            int sc = (w >= 64) ? 3 : ((w >= 44) ? 2 : 1);
-            draw_text_5x7(x + (w - 12 * sc) / 2, art_y + (art_h - 7 * sc) / 2, badge, sc, neon);
+            draw_text_5x7(x + (w - 12 * 3) / 2, art_y + (art_h - 21) / 2, badge, 3, neon);
         }
-    }
-    /* Cost gem, top-right. */
-    if (!show_back && w >= 40) {
         draw_filled_circle(x + w - 11, y + 24, 7, RGB15(4, 16, 28));
         draw_two_digits(x + w - 17, y + 18, (int)c.cost, 1, RGB15(18, 26, 31));
-    }
-    /* ATK / HP (or spell power) along the bottom. */
-    if (!show_back && w >= 44) {
-        int by = y + h - 17;
-        if (c.kind == CARD_CREATURE || c.kind == CARD_GEAR) {
-            draw_stat_icon(x + 6, by, 0, 2);
-            draw_two_digits(x + 22, by, (int)c.atk, 2, RGB15(31, 24, 6));
-            draw_stat_icon(x + w - 44, by, 2, 2);
-            draw_two_digits(x + w - 28, by, (int)c.hp, 2, RGB15(8, 31, 18));
-        } else if (c.kind == CARD_SPELL && c.card_id != 1) {
-            int v = (c.spell_effect == SPELL_HEAL) ? (int)c.hp : (int)c.atk;
-            if (v > 0) draw_two_digits(x + (w - 24) / 2, by, v, 2,
-                                       (c.spell_effect == SPELL_HEAL) ? RGB15(6, 31, 12) : RGB15(31, 14, 4));
-        }
-    }
-    /* Shine band sweeping with the yaw: lighten a diagonal stripe. */
-    {
-        int band = x + w / 2 + best_card_yaw * 2;
-        for (int ry = 3; ry < h - 3; ry++) {
-            int bx = band - ry / 4;
-            for (int i = 0; i < 7; i++) {
-                int px = bx + i;
-                if (px <= x + 2 || px >= x + w - 3) continue;
-                uint16_t col = VRAM[(y + ry) * SCREEN_W + px];
-                VRAM[(y + ry) * SCREEN_W + px] = scale_rgb15_pct(col, 150u);
+        {
+            int by = y + h - 17;
+            if (c.kind == CARD_CREATURE || c.kind == CARD_GEAR) {
+                draw_stat_icon(x + 6, by, 0, 2);
+                draw_two_digits(x + 22, by, (int)c.atk, 2, RGB15(31, 24, 6));
+                draw_stat_icon(x + w - 44, by, 2, 2);
+                draw_two_digits(x + w - 28, by, (int)c.hp, 2, RGB15(8, 31, 18));
+            } else if (c.kind == CARD_SPELL && c.card_id != 1) {
+                int v = (c.spell_effect == SPELL_HEAL) ? (int)c.hp : (int)c.atk;
+                if (v > 0) draw_two_digits(x + (w - 24) / 2, by, v, 2,
+                                          (c.spell_effect == SPELL_HEAL) ? RGB15(6, 31, 12) : RGB15(31, 14, 4));
             }
         }
     }
-    best_card_px = x; best_card_py = y; best_card_pw = w; best_card_ph = h;
+
+    /* Center-crop both faces to simulate a flat card turning around its
+     * vertical axis. This preserves crisp source pixels and reveals the
+     * full back for the entire rear half of the turn. */
+    int right = left + visible_w;
+    if (left > x) fill_rect(x, y - 1, left - x, h + 2, BEST_CARD_BG);
+    if (right < x + w) fill_rect(right, y - 1, (x + w) - right, h + 2, BEST_CARD_BG);
+    if (visible_w >= 3) draw_rect_outline(left, y, visible_w, h, show_back ? gold : neon);
+    if (visible_w >= 10) draw_rect_outline(left + 2, y + 2, visible_w - 4, h - 4, gold);
+
+    /* A narrow gold edge gives the card a little thickness near edge-on. */
+    if (visible_w < 34) {
+        int edge_x = (best_card_angle < 16 || best_card_angle >= 48) ? right - 2 : left;
+        fill_rect(edge_x, y + 3, 2, h - 6, gold);
+    }
+    fill_rect(left + 4, y + h + 3, visible_w > 8 ? visible_w - 8 : 2, 3, RGB15(0, 0, 5));
+
+    best_card_px = BEST_CARD_X - 8;
+    best_card_py = BEST_CARD_Y - 4;
+    best_card_pw = BEST_CARD_W + 16;
+    best_card_ph = BEST_CARD_H + 14;
+}
+
+static void best_card_draw_speed_label(void) {
+    uint16_t ink = RGB15(18, 22, 31);
+    char digit[2];
+    digit[0] = (char)('0' + best_card_spin_speed);
+    digit[1] = '\0';
+    fill_rect(178, 4, 58, 10, BEST_CARD_BG);
+    draw_text_5x7(180, 6, "SPD", 1, ink);
+    draw_text_5x7(204, 6, digit, 1, RGB15(31, 26, 6));
 }
 
 static void best_card_init(void) {
     best_card_active = 1;
     best_card_frame = 0;
-    best_card_sel = 0;
-    best_card_yaw = 0; best_card_pitch = 0; best_card_zoom = 100; best_card_spin_speed = 2;
+    /* Keep the chosen card and speed when the user leaves and re-enters. */
+    best_card_angle = 0;
+    best_card_spin_acc = 0;
+    best_card_manual_repeat = 0;
     best_card_prev_keys = ~REG_KEYINPUT;
     best_card_px = -1;
-    bgs_set(BEST_CARD_BG);
+    /* Best Cards is an isolated black showcase: no starfield underneath. */
+    if (bgs_on) bgs_off();
     title_star_prev_valid = 0;
     clear_vram_fast(BEST_CARD_BG);
     draw_text_5x7((SCREEN_W - 10 * 6) / 2, 6, "BEST CARDS", 1, RGB15(31, 26, 6));
-    draw_text_5x7((SCREEN_W - 27 * 6) / 2, 148, "L/R CARD  LEFT/RIGHT SPEED  UP/DN ZOOM", 1, RGB15(18, 22, 31));
+    {
+        const char *hint = "L/R CARD  LEFT/RIGHT SPEED  UP/DN TURN";
+        draw_text_5x7((SCREEN_W - str_len_simple(hint) * 6) / 2, 148, hint, 1, RGB15(18, 22, 31));
+    }
+    best_card_draw_speed_label();
     best_card_draw();
 }
 
@@ -7429,37 +7470,59 @@ static void best_card_tick(void) {
     uint16_t keys = ~REG_KEYINPUT;
     uint16_t pressed = keys & ~(uint16_t)best_card_prev_keys;
     best_card_prev_keys = keys;
-    if (pressed & KEY_R) best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
-    else if (pressed & KEY_L) best_card_sel = (best_card_sel + BEST_CARD_COUNT - 1) % BEST_CARD_COUNT;
-    if (keys & KEY_RIGHT) best_card_spin_speed = (best_card_spin_speed < 8) ? best_card_spin_speed + 1 : 8;
-    if (keys & KEY_LEFT) best_card_spin_speed = (best_card_spin_speed > 1) ? best_card_spin_speed - 1 : 1;
-    /* Held zoom controls are deliberately fine-grained, so the card can
-     * be framed like a little desk display rather than jumping in steps. */
-    if (keys & KEY_UP) { if (best_card_zoom < 150) best_card_zoom++; }
-    if (keys & KEY_DOWN) { if (best_card_zoom > 65) best_card_zoom--; }
-    /* Auto-advance the showcase every ~6 seconds. */
-    if ((best_card_frame % 360u) == 0u) best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
-    int held = (keys & KEY_DPAD_MASK) != 0;
-    if (held) {
-        /* Left/right tune spin speed; up/down zoom the card. */
-        best_card_yaw += best_card_spin_speed;
-        if (best_card_yaw > 32) best_card_yaw = -32;
-        if (keys & KEY_UP) best_card_pitch -= 1;
-        if (keys & KEY_DOWN) best_card_pitch += 1;
-        if (best_card_pitch > 24) best_card_pitch = 24;
-        if (best_card_pitch < -24) best_card_pitch = -24;
-    } else {
-        best_card_yaw += best_card_spin_speed;
-        if (best_card_yaw > 32) best_card_yaw = -32;
-        /* Ease back to the idle sway. */
-        int sway_yaw = (fp_sin[(best_card_frame >> 1) & 63u] * 20) >> 7;
-        int sway_pitch = (fp_sin[((best_card_frame >> 1) + 16u) & 63u] * 10) >> 7;
-        if (best_card_yaw < sway_yaw) best_card_yaw++;
-        else if (best_card_yaw > sway_yaw) best_card_yaw--;
-        if (best_card_pitch < sway_pitch) best_card_pitch++;
-        else if (best_card_pitch > sway_pitch) best_card_pitch--;
+    int redraw = 0;
+
+    if (pressed & KEY_R) { best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT; redraw = 1; }
+    else if (pressed & KEY_L) { best_card_sel = (best_card_sel + BEST_CARD_COUNT - 1) % BEST_CARD_COUNT; redraw = 1; }
+
+    /* Left/right adjust the rotation rate in four clear steps. A true
+     * zero stop is available; tap once per speed change. */
+    int speed_changed = 0;
+    if (pressed & KEY_RIGHT) {
+        if (best_card_spin_speed < 4) { best_card_spin_speed++; speed_changed = 1; }
+    } else if (pressed & KEY_LEFT) {
+        if (best_card_spin_speed > 0) { best_card_spin_speed--; speed_changed = 1; }
     }
-    best_card_draw();
+    if (speed_changed) best_card_draw_speed_label();
+
+    /* Up/down turn the card manually in small steps; holding a direction
+     * repeats slowly instead of changing zoom. */
+    if (pressed & KEY_UP) {
+        best_card_angle = (best_card_angle + 63) & 63;
+        best_card_manual_repeat = 0;
+        redraw = 1;
+    } else if (pressed & KEY_DOWN) {
+        best_card_angle = (best_card_angle + 1) & 63;
+        best_card_manual_repeat = 0;
+        redraw = 1;
+    } else if (keys & (KEY_UP | KEY_DOWN)) {
+        best_card_manual_repeat++;
+        if (best_card_manual_repeat >= 8) {
+            if (keys & KEY_UP) best_card_angle = (best_card_angle + 63) & 63;
+            else best_card_angle = (best_card_angle + 1) & 63;
+            best_card_manual_repeat = 0;
+            redraw = 1;
+        }
+    } else {
+        best_card_manual_repeat = 0;
+    }
+
+    /* One full rotation takes about four seconds at speed 1 and under one
+     * second at speed 4. Zero leaves the selected face perfectly still. */
+    if (best_card_spin_speed > 0) {
+        best_card_spin_acc += best_card_spin_speed;
+        if (best_card_spin_acc >= 4) {
+            best_card_spin_acc -= 4;
+            best_card_angle = (best_card_angle + 1) & 63;
+            redraw = 1;
+        }
+        /* Keep the showcase cycling only while automatic rotation is on. */
+        if ((best_card_frame % 360u) == 0u) {
+            best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
+            redraw = 1;
+        }
+    }
+    if (redraw) best_card_draw();
 }
 
 static void draw_calc_overlay(void) {
@@ -7644,6 +7707,7 @@ reset_duel:
                 calc_open = 0;
                 widget_menu_sel = 0;
                 duel_phase = PHASE_WIDGET_MENU;
+                bgs_off();
                 vsync();
                 draw_widget_menu(widget_menu_sel);
             } else if (calc_open) {
@@ -7680,6 +7744,7 @@ reset_duel:
                 widget_menu_page = 0;
                 widget_menu_sel = 0; widget_menu_scroll = 0;
                 duel_phase = PHASE_WIDGET_MENU;
+                bgs_off();
                 vsync();
                 draw_widget_menu(widget_menu_sel);
             } else if (title_screensaver_mode && calc_open) {
@@ -8302,6 +8367,7 @@ reset_duel:
                 best_card_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
+                bgs_off();
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else {
                 vsync();
