@@ -581,16 +581,64 @@ static int title_mask_ready = 0;
 static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
 
-/* Classic bouncing DVD-disc logo for screensaver */
+/* Classic bouncing DVD-disc logo for screensaver.
+ * The disc + letters are pre-rendered into a small sprite (with a black margin) and
+ * blitted in one pass per frame, so the trail is erased and the letters can never
+ * be clipped, half-drawn or lost while it moves. */
 #define DVD_LOGO_W 34
 #define DVD_LOGO_H 34
+#define DVD_SPR_W  (DVD_LOGO_W + 2)
+#define DVD_SPR_H  (DVD_LOGO_H + 2)
 static int dvd_x = 40, dvd_y = 50, dvd_vx = 1, dvd_vy = 1, dvd_color_idx = 0, dvd_active = 0;
 static int dvd_prev_x = -1, dvd_prev_y = -1;
 static const uint16_t dvd_palette[8] = {
     RGB15(31, 6, 6), RGB15(31, 20, 4), RGB15(31, 31, 6), RGB15(6, 31, 10),
     RGB15(6, 28, 31), RGB15(10, 10, 31), RGB15(28, 6, 31), RGB15(31, 6, 20)
 };
-static void dvd_draw_logo(void);
+EWRAM_BSS static uint16_t dvd_spr[DVD_SPR_W * DVD_SPR_H];
+
+static void dvd_spr_text(int x0, int y0, const char *s, uint16_t col) {
+    for (int i = 0; s[i]; i++) {
+        const uint8_t *rows = glyph_5x7(s[i]);
+        for (int r = 0; r < 7; r++) for (int c = 0; c < 5; c++) {
+            if (!(rows[r] & (1 << (4 - c)))) continue;
+            int px = x0 + i * 7 + c, py = y0 + r;           /* double-strike for a bold look */
+            for (int b = 0; b < 2; b++) {
+                int xx = px + b;
+                if (xx >= 0 && xx < DVD_SPR_W && py >= 0 && py < DVD_SPR_H) dvd_spr[py * DVD_SPR_W + xx] = col;
+            }
+        }
+    }
+}
+static void dvd_build_sprite(void) {
+    uint16_t col = dvd_palette[dvd_color_idx & 7];
+    uint16_t rim = dim_rgb15(col, 1), hi = RGB15(31, 31, 31);
+    hi = RGB15((col & 31) + ((31 - (col & 31)) >> 1), ((col >> 5) & 31) + ((31 - ((col >> 5) & 31)) >> 1), ((col >> 10) & 31) + ((31 - ((col >> 10) & 31)) >> 1));
+    const int cx = DVD_SPR_W / 2, cy = DVD_SPR_H / 2;
+    for (int i = 0; i < DVD_SPR_W * DVD_SPR_H; i++) dvd_spr[i] = 0;
+    for (int y = 0; y < DVD_SPR_H; y++) for (int x = 0; x < DVD_SPR_W; x++) {
+        int dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
+        if (d2 > 272) continue;                                  /* disc radius ~16.5 */
+        uint16_t c = col;
+        if (d2 >= 225) c = rim;                                  /* outer rim */
+        else if (d2 >= 196 && dx + dy < 0) c = hi;               /* soft highlight on the upper-left edge */
+        if (d2 <= 16) c = 0;                                     /* spindle hole */
+        else if (d2 <= 30) c = hi;                               /* hub ring */
+        dvd_spr[y * DVD_SPR_W + x] = c;
+    }
+    dvd_spr_text(cx - 10 + 1, cy - 11 + 1, "DVD", RGB15(2, 2, 3));   /* shadow */
+    dvd_spr_text(cx - 10, cy - 11, "DVD", RGB15(31, 31, 31));
+}
+static void dvd_blit(void) {
+    int bx = dvd_x - 1, by = dvd_y - 1;
+    for (int y = 0; y < DVD_SPR_H; y++) {
+        int py = by + y; if (py < 0 || py >= SCREEN_H) continue;
+        volatile uint16_t *dst = VRAM + py * SCREEN_W + bx;
+        const uint16_t *src = dvd_spr + y * DVD_SPR_W;
+        for (int x = 0; x < DVD_SPR_W; x++) if (bx + x >= 0 && bx + x < SCREEN_W) dst[x] = src[x];
+    }
+    dvd_prev_x = dvd_x; dvd_prev_y = dvd_y;
+}
 static void dvd_init_logo(void) {
     dvd_x = 36; dvd_y = 48;
     dvd_vx = 1; dvd_vy = 1;
@@ -601,54 +649,16 @@ static void dvd_init_logo(void) {
     title_screensaver_mode = 0;
     title_star_prev_valid = 0;
     clear_vram_fast(RGB15(0, 0, 0));
-    dvd_draw_logo();
+    dvd_build_sprite();
+    dvd_blit();
 }
 static void dvd_stop_logo(void) {
     dvd_active = 0;
     dvd_prev_x = -1; dvd_prev_y = -1;
 }
-static void dvd_erase_prev(void) {
-    if (dvd_prev_x < 0 || dvd_prev_y < 0) return;
-    fill_rect(dvd_prev_x - 3, dvd_prev_y - 3, DVD_LOGO_W + 7, DVD_LOGO_H + 7, RGB15(0, 0, 0));
-}
-static void dvd_draw_logo(void) {
-    if (!dvd_active) return;
-    uint16_t col = dvd_palette[dvd_color_idx & 7];
-    uint16_t dim = dim_rgb15(col, 1);
-    int cx = dvd_x + DVD_LOGO_W / 2;
-    int cy = dvd_y + DVD_LOGO_H / 2;
-    int r = DVD_LOGO_W / 2;
-    int r2 = r * r;
-    int rim2 = (r - 2) * (r - 2);
-    int hole_r = 4;
-    int hole2 = hole_r * hole_r;
-    for (int dy = -r; dy <= r; dy++) {
-        int py = cy + dy;
-        if (py < 0 || py >= SCREEN_H) continue;
-        int row = py * SCREEN_W;
-        for (int dx = -r; dx <= r; dx++) {
-            int px = cx + dx;
-            if (px < 0 || px >= SCREEN_W) continue;
-            int d2 = dx * dx + dy * dy;
-            if (d2 <= r2) {
-                if (d2 <= hole2) {
-                    VRAM[row + px] = RGB15(0, 0, 0);
-                } else if (d2 >= rim2) {
-                    VRAM[row + px] = dim;
-                } else {
-                    VRAM[row + px] = col;
-                }
-            }
-        }
-    }
-    /* High-contrast DVD label centered above center hole inside the disc rim */
-    draw_text_5x7(cx - 8, cy - 11, "DVD", 1, RGB15(31, 31, 31));
-    dvd_prev_x = dvd_x; dvd_prev_y = dvd_y;
-}
 static void dvd_tick(void) {
     if (!dvd_active) return;
     bgs_off();
-    dvd_erase_prev();
     dvd_x += dvd_vx;
     dvd_y += dvd_vy;
     int hit = 0;
@@ -656,8 +666,8 @@ static void dvd_tick(void) {
     if (dvd_x + DVD_LOGO_W + 2 >= SCREEN_W) { dvd_x = SCREEN_W - DVD_LOGO_W - 2; dvd_vx = -1; hit = 1; }
     if (dvd_y <= 2) { dvd_y = 2; dvd_vy = 1; hit = 1; }
     if (dvd_y + DVD_LOGO_H + 2 >= SCREEN_H) { dvd_y = SCREEN_H - DVD_LOGO_H - 2; dvd_vy = -1; hit = 1; }
-    if (hit) dvd_color_idx = (dvd_color_idx + 1) & 7;
-    dvd_draw_logo();
+    if (hit) { dvd_color_idx = (dvd_color_idx + 1) & 7; dvd_build_sprite(); }
+    dvd_blit();
 }
 
 static int d20_skip_shell_redraw = 0;
@@ -4712,7 +4722,7 @@ static void draw_calc_lcd(void) {
 
 static int widget_menu_sel = 0;
 static void draw_widget_menu(int sel) {
-    static const char *labels[5] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW" };
+    static const char *labels[5] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "PORTAL", "SNOW" };
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     bgs_set(bg);
@@ -4855,222 +4865,486 @@ static void fireplace_tick(void) {
     }
 }
 
-/* === ANIMATED STARGATE (SG-1) SCREENSAVER === */
-static int stargate_active = 0;
-static uint32_t stargate_frame = 0;
-static const int8_t sg_chev_dx[7] = { 0, 39, 49, 22, -22, -49, -39 };
-static const int8_t sg_chev_dy[7] = { -51, -32, 11, 46, 46, 11, -32 };
+/* === PORTAL RING SCREENSAVER (original ring-gate dial + surge + vortex) ===
+ * Flicker-free design: the ring and stars are painted once, then only the pixels
+ * that change are touched each frame. Screen shake / punch-in use the BG2 affine
+ * registers, so they cost nothing and never tear.                                */
+#define REG_BG2PA (*(volatile int16_t *)0x04000020)
+#define REG_BG2PB (*(volatile int16_t *)0x04000022)
+#define REG_BG2PC (*(volatile int16_t *)0x04000024)
+#define REG_BG2PD (*(volatile int16_t *)0x04000026)
+#define REG_BG2X  (*(volatile int32_t *)0x04000028)
+#define REG_BG2Y  (*(volatile int32_t *)0x0400002C)
 
-#define SG_STAR_COUNT 64
-static int16_t sg_star_x[SG_STAR_COUNT];
-static int16_t sg_star_y[SG_STAR_COUNT];
-static uint8_t sg_star_b[SG_STAR_COUNT];
+#define PR_CX        120
+#define PR_CY        80
+#define PR_VR        35          /* vortex radius */
+#define PR_RING_R    62          /* outer radius of the ring body */
+#define PR_TRACK_R   46          /* glyph track radius */
+#define PR_GEM_R     56          /* lock-gem orbit radius */
+#define PR_UNITS     252         /* ring angle units per full turn (36 glyphs x 7, 7 locks x 36) */
+#define PR_GLYPHS    36
+#define PR_LOCKS     7
+#define PR_STARS     96
+#define PR_MAXR      160
+#define PR_IDX_W     73
+#define PR_PAL_SETS  4
 
-enum SgState { SG_IDLE = 0, SG_DIALING = 1, SG_KAWOOSH = 2, SG_OPEN = 3 };
-static int sg_state = SG_IDLE;
-static int sg_state_timer = 0;
-static int sg_chevrons_locked = 0;
-static int sg_dial_step = 0;
-static int sg_ring_angle = 0;
-static int sg_ring_dir = 1;
+typedef struct {
+    uint8_t  isq[25604];
+    uint16_t ringlut[3846];
+    uint8_t  vang[PR_IDX_W * PR_IDX_W + 3];
+    uint8_t  vrad[PR_IDX_W * PR_IDX_W + 3];
+    uint16_t pal[PR_PAL_SETS][1152];
+} __attribute__((may_alias)) PrMem;
+typedef char pr_mem_fits[(sizeof(PrMem) <= sizeof(float_bg_snapshot)) ? 1 : -1];
+#define PRM ((PrMem *)(void *)float_bg_snapshot)
 
-static void sg_draw_stars(int frame) {
-    for (int i = 0; i < SG_STAR_COUNT; i++) {
-        int sx = sg_star_x[i];
-        int sy = sg_star_y[i];
-        if (sx < 0 || sx >= SCREEN_W || sy < 0 || sy >= SCREEN_H) continue;
-        int tw = (frame + i * 7) & 31;
-        uint16_t col;
-        if (sg_star_b[i] == 2)      col = (tw < 4) ? RGB15(18, 22, 31) : RGB15(30, 31, 31);
-        else if (sg_star_b[i] == 1) col = (tw < 3) ? RGB15(10, 12, 18) : RGB15(20, 22, 28);
-        else                        col = (tw < 2) ? RGB15(5, 6, 10)   : RGB15(12, 13, 18);
-        VRAM[sy * SCREEN_W + sx] = col;
+static const int8_t pr_sin[PR_UNITS] = { 0,3,6,9,13,16,19,22,25,28,31,34,37,40,43,46,49,52,55,58,61,64,66,69,72,74,77,79,82,84,86,89,91,93,95,97,99,101,103,105,107,108,110,112,113,114,116,117,118,119,120,121,122,123,124,124,125,126,126,126,127,127,127,127,127,127,127,126,126,126,125,124,124,123,122,121,120,119,118,117,116,114,113,112,110,108,107,105,103,101,99,97,95,93,91,89,86,84,82,79,77,74,72,69,66,63,61,58,55,52,49,46,43,40,37,34,31,28,25,22,19,16,13,9,6,3,0,-3,-6,-9,-13,-16,-19,-22,-25,-28,-31,-34,-37,-40,-43,-46,-49,-52,-55,-58,-61,-64,-66,-69,-72,-74,-77,-79,-82,-84,-86,-89,-91,-93,-95,-97,-99,-101,-103,-105,-107,-108,-110,-112,-113,-114,-116,-117,-118,-119,-120,-121,-122,-123,-124,-124,-125,-126,-126,-126,-127,-127,-127,-127,-127,-127,-127,-126,-126,-126,-125,-124,-124,-123,-122,-121,-120,-119,-118,-117,-116,-114,-113,-112,-110,-108,-107,-105,-103,-101,-99,-97,-95,-93,-91,-89,-86,-84,-82,-79,-77,-74,-72,-69,-66,-63,-61,-58,-55,-52,-49,-46,-43,-40,-37,-34,-31,-28,-25,-22,-19,-16,-13,-9,-6,-3 };
+static const uint32_t pr_glyph_bits[PR_GLYPHS] = { 0x11DB94E,0x0A57EAA,0x1FAB884,0x158C55F,0x15AFC91,0x0AA92B1,0x11AA895,0x1F8C6A4,0x1B22B75,0x0E76D44,0x112549B,0x1172BEA,0x1F71231,0x0E8ABF1,0x1B246B1,0x0AAD555,0x0E2395F,0x118FEA4,0x1523AAE,0x1B891DB,0x0AA9095,0x0E2136E,0x1B212B5,0x045123F,0x158923B,0x1B27D44,0x158BAAE,0x0E71151,0x15746A4,0x0E76C8E,0x0A74544,0x1B212BF,0x0457DCE,0x11AC7E4,0x0A52BE4,0x1523944 };
+static const uint8_t pr_addr[PR_LOCKS] = { 5, 22, 11, 30, 17, 2, 26 };
+
+enum PrState {
+    PR_S_INTRO = 0, PR_S_SPIN, PR_S_PAUSE, PR_S_LOCK, PR_S_HOLD, PR_S_SLAM,
+    PR_S_OUT, PR_S_FLASH, PR_S_IN, PR_S_FLARE, PR_S_OPEN, PR_S_CLOSE
+};
+
+static int portal_active = 0;
+static uint32_t portal_frame = 0;
+static int pr_state, pr_timer, pr_k, pr_rem, pr_dir, pr_vel;
+static int pr_off, pr_prev_off, pr_R, pr_amp, pr_zoom, pr_glow, pr_glow_drawn, pr_pal_set;
+static int pr_overlay_dirty;
+static uint32_t pr_rng = 12345u;
+static int pr_tph = 0;
+static uint8_t pr_gem_lvl[PR_LOCKS], pr_gem_drawn[PR_LOCKS], pr_latch[PR_LOCKS], pr_flash[PR_LOCKS];
+static uint8_t pr_glyph_lit[PR_GLYPHS];
+static uint16_t pr_bcol[25];
+/* stars: x in 1/16 px, 3 depth layers drifting at different speeds */
+static uint16_t pr_sx[PR_STARS];
+static uint8_t  pr_sy[PR_STARS], pr_sl[PR_STARS];
+static int16_t  pr_dx_[PR_STARS], pr_dy_[PR_STARS];
+static uint16_t pr_dc[PR_STARS];
+
+static uint32_t pr_rand(void) { pr_rng ^= pr_rng << 13; pr_rng ^= pr_rng >> 17; pr_rng ^= pr_rng << 5; return pr_rng; }
+static int pr_wrap(int a) { while (a < 0) a += PR_UNITS; while (a >= PR_UNITS) a -= PR_UNITS; return a; }
+static int pr_cos(int a) { return pr_sin[pr_wrap(a + 63)]; }
+static int pr_sinv(int a) { return pr_sin[pr_wrap(a)]; }
+
+static void pr_view(int zoom, int sx, int sy) {
+    REG_BG2PA = (int16_t)zoom; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = (int16_t)zoom;
+    REG_BG2X = (int32_t)((PR_CX << 8) - zoom * PR_CX + (sx << 8));
+    REG_BG2Y = (int32_t)((PR_CY << 8) - zoom * PR_CY + (sy << 8));
+}
+static void portal_stop(void) {
+    portal_active = 0;
+    REG_BG2PA = 0x100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x100;
+    REG_BG2X = 0; REG_BG2Y = 0;
+}
+
+static void pr_build_tables(void) {
+    PrMem *m = PRM;
+    int r = 0;
+    for (int v = 0; v <= PR_MAXR * PR_MAXR; v++) { while ((r + 1) * (r + 1) <= v) r++; m->isq[v] = (uint8_t)r; }
+    /* ring profile by radius (purely radial so it can be restored from d^2 alone) */
+    for (int d2 = 0; d2 <= PR_RING_R * PR_RING_R; d2++) {
+        int rr = m->isq[d2]; uint16_t c;
+        if (rr <= PR_VR) c = 0;
+        else switch (rr) {
+            case 36: c = RGB15(2, 3, 5); break;
+            case 37: c = RGB15(20, 23, 27); break;
+            case 38: c = RGB15(15, 18, 23); break;
+            case 39: c = RGB15(10, 12, 17); break;
+            case 40: c = RGB15(1, 9, 11); break;
+            case 41: c = RGB15(4, 5, 9); break;
+            case 52: c = RGB15(1, 9, 11); break;
+            case 53: c = RGB15(10, 12, 17); break;
+            case 54: c = RGB15(14, 16, 22); break;
+            case 55: c = RGB15(15, 18, 24); break;
+            case 56: c = RGB15(15, 18, 24); break;
+            case 57: c = RGB15(13, 15, 20); break;
+            case 58: c = RGB15(10, 12, 16); break;
+            case 59: c = RGB15(8, 9, 13); break;
+            case 60: c = RGB15(15, 18, 24); break;
+            case 61: c = RGB15(21, 24, 29); break;
+            case 62: c = RGB15(3, 4, 7); break;
+            default: c = (rr <= 51) ? RGB15(1, 2, 6) : RGB15(8, 9, 13); break;
+        }
+        m->ringlut[d2] = c;
+    }
+    /* vortex lookup: pseudo-angle (x3) and radius for every pixel of the disc */
+    for (int dy = -PR_VR; dy <= PR_VR; dy++) for (int dx = -PR_VR; dx <= PR_VR; dx++) {
+        int idx = (dy + 36) * PR_IDX_W + (dx + 36), d2 = dx * dx + dy * dy;
+        if (d2 > PR_VR * PR_VR) { m->vang[idx] = 0; m->vrad[idx] = 0; continue; }
+        int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, s = ax + ay, p = 0;
+        if (s) {
+            if (dx >= 0 && dy < 0)       p = (int)udiv_u32((uint32_t)ax * 16u, (uint32_t)s);
+            else if (dx > 0 && dy >= 0)  p = 16 + (int)udiv_u32((uint32_t)ay * 16u, (uint32_t)s);
+            else if (dx <= 0 && dy > 0)  p = 32 + (int)udiv_u32((uint32_t)ax * 16u, (uint32_t)s);
+            else                         p = 48 + (int)udiv_u32((uint32_t)ay * 16u, (uint32_t)s);
+        }
+        m->vang[idx] = (uint8_t)((p * 3) & 63);
+        m->vrad[idx] = m->isq[d2];
+    }
+    /* vortex palettes: 4 sets, set 0 normal, sets 1-3 progressively whiter (flare) */
+    static const uint8_t K[4][3] = { {1, 3, 14}, {14, 3, 26}, {2, 21, 29}, {23, 30, 31} };
+    static const uint8_t gain[18] = { 16, 16, 15, 15, 14, 14, 13, 13, 12, 12, 13, 13, 14, 14, 15, 16, 16, 16 };
+    static const uint8_t wmix[18] = { 10, 8, 6, 5, 3, 2, 1, 0, 0, 0, 0, 0, 1, 1, 2, 4, 7, 10 };
+    for (int s = 0; s < PR_PAL_SETS; s++) for (int b = 0; b < 18; b++) for (int p = 0; p < 64; p++) {
+        int seg = p >> 4, f = p & 15; const uint8_t *A = K[seg], *B = K[(seg + 1) & 3];
+        int c[3];
+        for (int i = 0; i < 3; i++) {
+            int v = (A[i] * (16 - f) + B[i] * f) >> 4;
+            v = (v * gain[b]) >> 4;
+            int w = wmix[b] + s * 4; if (w > 16) w = 16;
+            v += ((31 - v) * w) >> 4;
+            c[i] = v > 31 ? 31 : v;
+        }
+        m->pal[s][b * 64 + p] = RGB15(c[0], c[1], c[2]);
+    }
+    /* surge colours by distance behind the front */
+    for (int k = 0; k < 25; k++) {
+        uint16_t c;
+        if (k < 2) c = RGB15(31, 31, 31);
+        else if (k < 4) c = RGB15(24, 31, 31);
+        else if (k < 7) c = RGB15(8, 29, 31);
+        else if (k < 10) c = RGB15(3, 22, 31);
+        else if (k < 14) c = RGB15(6, 12, 29);
+        else if (k < 19) c = RGB15(12, 5, 24);
+        else c = RGB15(7, 2, 15);
+        pr_bcol[k] = c;
     }
 }
 
-static void sg_draw_ring_and_chevrons(int cx, int cy, int ring_angle, int locked_count, int last_pulse, int t) {
-    static const int8_t c32[32] = {
-        46,45,42,38,32,25,17,9,0,-9,-17,-25,-32,-38,-42,-45,
-        -46,-45,-42,-38,-32,-25,-17,-9,0,9,17,25,32,38,42,45
-    };
-    /* Outer naquadah stone ring with bevel highlights and recessed glyph track */
-    for (int dy = -58; dy <= 58; dy++) {
-        int py = cy + dy;
-        if (py < 0 || py >= SCREEN_H) continue;
-        int row = py * SCREEN_W;
-        for (int dx = -58; dx <= 58; dx++) {
-            int px = cx + dx;
-            if (px < 0 || px >= SCREEN_W) continue;
-            int d2 = dx * dx + dy * dy;
-            if (d2 >= 41 * 41 && d2 <= 56 * 56) {
-                uint16_t stone;
-                if (d2 >= 54 * 54 || d2 <= 42 * 42) stone = RGB15(15, 17, 21); /* crisp rim */
-                else if (d2 >= 49 * 49)             stone = ((dx + dy) & 4) ? RGB15(9, 10, 14) : RGB15(7, 8, 11);
-                else if (d2 >= 44 * 44)             stone = RGB15(4, 5, 8);    /* recessed glyph track */
-                else                                stone = RGB15(11, 13, 16); /* inner bezel */
-                VRAM[row + px] = stone;
-            }
-        }
+/* ---- stars ---- */
+static const uint8_t pr_tint[4][3] = { {31, 31, 31}, {24, 28, 31}, {31, 29, 24}, {27, 31, 29} };
+static void pr_stars_init(void) {
+    uint32_t s = 0x1234567u; int lay = 0;
+    for (int i = 0; i < PR_STARS; i++) {
+        int x, y;
+        s = s * 1664525u + 1013904223u; x = (int)(((s >> 16) * 240u) >> 16);
+        s = s * 1664525u + 1013904223u; y = (int)(((s >> 16) * 160u) >> 16);
+        pr_sx[i] = (uint16_t)(x << 4); pr_sy[i] = (uint8_t)y; pr_sl[i] = (uint8_t)lay; if (++lay >= 3) lay = 0;
+        pr_dx_[i] = -1; pr_dy_[i] = -1; pr_dc[i] = 0;
     }
-    /* Rotating glyph symbols around the recessed track */
-    int rot = (ring_angle >> 1) & 31;
-    for (int i = 0; i < 16; i++) {
-        int a = (i * 2 + rot) & 31;
-        int gx = cx + c32[a];
-        int gy = cy + c32[(a + 8) & 31];
-        if (gx >= 1 && gx < SCREEN_W - 1 && gy >= 1 && gy < SCREEN_H - 1) {
-            uint16_t gcol = (i & 1) ? RGB15(20, 24, 29) : RGB15(13, 16, 20);
-            VRAM[gy * SCREEN_W + gx] = gcol;
-            VRAM[gy * SCREEN_W + gx + 1] = RGB15(6, 7, 10);
+}
+static uint16_t pr_star_col(int i, int t) {
+    int l = pr_sl[i], ph = (t * (1 + l) + i * 7) & 31, tri = ph < 16 ? ph : 31 - ph;
+    int f = (l == 0 ? 4 : (l == 1 ? 7 : 9)) + ((tri * (l == 0 ? 5 : 7)) >> 4);
+    const uint8_t *tc = pr_tint[i & 3];
+    return RGB15((tc[0] * f) >> 4, (tc[1] * f) >> 4, (tc[2] * f) >> 4);
+}
+static void pr_stars_step(int t, int move) {
+    for (int i = 0; i < PR_STARS; i++) {
+        if (move) {
+            int v = pr_sl[i] == 0 ? 2 : (pr_sl[i] == 1 ? 4 : 8);
+            int nx = (int)pr_sx[i] - v; if (nx < 0) nx += 240 * 16;
+            pr_sx[i] = (uint16_t)nx;
         }
-    }
-    /* 7 Chevrons with V-housing */
-    for (int i = 0; i < 7; i++) {
-        int chx = cx + sg_chev_dx[i];
-        int chy = cy + sg_chev_dy[i];
-        int lit = (i < locked_count) || (i == 6 && last_pulse && ((t >> 1) & 1));
-        uint16_t frame_c = RGB15(14, 16, 20);
-        uint16_t outer   = lit ? RGB15(31, 12, 1) : RGB15(7, 5, 4);
-        uint16_t core    = lit ? RGB15(31, 29, 8) : RGB15(4, 3, 3);
-        fill_rect(chx - 4, chy - 4, 9, 9, frame_c);
-        fill_rect(chx - 3, chy - 3, 7, 7, outer);
-        fill_rect(chx - 1, chy - 1, 3, 3, core);
+        int x = pr_sx[i] >> 4, y = pr_sy[i];
+        int dx = x - PR_CX, dy = y - PR_CY;
+        int hidden = (dx * dx + dy * dy <= PR_RING_R * PR_RING_R);
+        uint16_t col = pr_star_col(i, t);
+        if (hidden) {
+            if (pr_dx_[i] >= 0) { VRAM[pr_dy_[i] * SCREEN_W + pr_dx_[i]] = 0; pr_dx_[i] = -1; }
+            continue;
+        }
+        if (pr_dx_[i] == x && pr_dy_[i] == y && pr_dc[i] == col) continue;
+        if (pr_dx_[i] >= 0 && (pr_dx_[i] != x || pr_dy_[i] != y)) VRAM[pr_dy_[i] * SCREEN_W + pr_dx_[i]] = 0;
+        VRAM[y * SCREEN_W + x] = col;
+        pr_dx_[i] = (int16_t)x; pr_dy_[i] = (int16_t)y; pr_dc[i] = col;
     }
 }
 
-static void stargate_init(void) {
-    stargate_active = 1;
-    stargate_frame = 0;
-    sg_state = SG_IDLE;
-    sg_state_timer = 0;
-    sg_chevrons_locked = 0;
-    sg_dial_step = 0;
-    sg_ring_angle = 0;
-    sg_ring_dir = 1;
-    for (int i = 0; i < SG_STAR_COUNT; i++) {
-        uint32_t r = (uint32_t)(i + 1) * 2654435761u;
-        sg_star_x[i] = (int16_t)(r % SCREEN_W);
-        sg_star_y[i] = (int16_t)((r >> 8) % SCREEN_H);
-        sg_star_b[i] = (uint8_t)(i % 3);
+/* ---- shapes drawn with spans around the gate centre ----
+ * mode 0: surge colours by distance behind `front`; mode 1: restore ring/background */
+static void pr_band(int rin2, int rout, int front, int mode) {
+    const uint8_t *isq = PRM->isq; const uint16_t *lut = PRM->ringlut;
+    int rout2 = rout * rout;
+    for (int dy = -rout; dy <= rout; dy++) {
+        int py = PR_CY + dy; if (py < 0 || py >= SCREEN_H) continue;
+        int dyy = dy * dy, hw = isq[rout2 - dyy];
+        int ihw = -1;
+        if (rin2 >= 0 && rin2 >= dyy) ihw = isq[rin2 - dyy];
+        volatile uint16_t *row = VRAM + py * SCREEN_W;
+        for (int seg = 0; seg < 2; seg++) {
+            int xa, xb;
+            if (ihw < 0) { if (seg) break; xa = PR_CX - hw; xb = PR_CX + hw; }
+            else if (seg == 0) { xa = PR_CX - hw; xb = PR_CX - ihw - 1; }
+            else               { xa = PR_CX + ihw + 1; xb = PR_CX + hw; }
+            if (xa < 0) xa = 0; if (xb > SCREEN_W - 1) xb = SCREEN_W - 1;
+            for (int px = xa; px <= xb; px++) {
+                int dx = px - PR_CX, d2 = dx * dx + dyy;
+                if (d2 <= rin2 || d2 > rout2) continue;
+                if (mode == 0) { int k = front - isq[d2]; if (k < 0) k = 0; if (k > 24) k = 24; row[px] = pr_bcol[k]; }
+                else row[px] = (d2 <= PR_RING_R * PR_RING_R) ? lut[d2] : 0;
+            }
+        }
     }
-    bgs_off();
-    title_star_prev_valid = 0;
-    clear_vram_fast(RGB15(0, 0, 1));
-    sg_draw_stars(0);
-    sg_draw_ring_and_chevrons(120, 80, 0, 0, 0, 0);
+    if (mode == 1) {   /* stars that sit in the restored area */
+        for (int i = 0; i < PR_STARS; i++) {
+            if (pr_dx_[i] < 0) continue;
+            int dx = pr_dx_[i] - PR_CX, dy = pr_dy_[i] - PR_CY, d2 = dx * dx + dy * dy;
+            if (d2 > rin2 && d2 <= rout2) VRAM[pr_dy_[i] * SCREEN_W + pr_dx_[i]] = pr_dc[i];
+        }
+    }
+}
+__attribute__((unused)) static void pr_fill_vortex(uint16_t col) {
+    const uint8_t *isq = PRM->isq;
+    for (int dy = -PR_VR; dy <= PR_VR; dy++) {
+        int hw = isq[PR_VR * PR_VR - dy * dy];
+        volatile uint16_t *p = VRAM + (PR_CY + dy) * SCREEN_W + PR_CX - hw;
+        for (int i = 0; i <= 2 * hw; i++) p[i] = col;
+    }
+}
+static void pr_fill_glow(int g) {
+    PrMem *m = PRM; uint16_t gp[PR_VR + 2];
+    for (int r = 0; r <= PR_VR; r++) {
+        int core = 36 - r; if (core < 0) core = 0;        /* brighter toward the middle */
+        int lv = g + ((g * core) >> 5);
+        int b = 4 + lv + (lv >> 1); if (b > 31) b = 31;
+        int rr = 1 + (lv >> 1) + (r >= PR_VR - 1 ? 3 : 0), gg = 1 + (lv >> 1) + (r >= PR_VR - 1 ? 4 : 0);
+        if (rr > 31) rr = 31; if (gg > 31) gg = 31;
+        gp[r] = RGB15(rr, gg, b);
+    }
+    for (int dy = -PR_VR; dy <= PR_VR; dy++) {
+        int hw = m->isq[PR_VR * PR_VR - dy * dy];
+        volatile uint16_t *p = VRAM + (PR_CY + dy) * SCREEN_W + PR_CX - hw;
+        const uint8_t *rad = m->vrad + (dy + 36) * PR_IDX_W + (36 - hw);
+        for (int i = 0; i <= 2 * hw; i++) p[i] = gp[rad[i]];
+    }
+}
+static void pr_draw_vortex(int t) {
+    PrMem *m = PRM;
+    int8_t rp[PR_VR + 2]; uint16_t rbw[PR_VR + 2];
+    for (int r = 0; r <= PR_VR; r++) {
+        int wob = pr_sin[pr_wrap(r * 9 + pr_tph)] >> 5;
+        rp[r] = (int8_t)(((r * 3) >> 1) + wob - t * 2);
+        rbw[r] = (uint16_t)((r >> 1) << 6);
+    }
+    const uint16_t *pal = m->pal[pr_pal_set];
+    for (int dy = -PR_VR; dy <= PR_VR; dy++) {
+        int hw = m->isq[PR_VR * PR_VR - dy * dy];
+        volatile uint16_t *p = VRAM + (PR_CY + dy) * SCREEN_W + PR_CX - hw;
+        const uint8_t *ang = m->vang + (dy + 36) * PR_IDX_W + (36 - hw);
+        const uint8_t *rad = m->vrad + (dy + 36) * PR_IDX_W + (36 - hw);
+        for (int i = 0; i <= 2 * hw; i++) {
+            int r = rad[i];
+            p[i] = pal[rbw[r] + ((ang[i] + rp[r]) & 63)];
+        }
+    }
 }
 
-static void stargate_tick(void) {
-    if (!stargate_active) return;
-    stargate_frame++;
-    sg_state_timer++;
-    int t = (int)stargate_frame;
-    int shake_x = 0, shake_y = 0;
-    int last_pulse = 0;
+/* ---- glyph track, locks ---- */
+static void pr_glyph_put(int j, int off, uint16_t col, int erase) {
+    int a = j * 7 + off; if (a >= PR_UNITS) a -= PR_UNITS;
+    int gx = PR_CX + ((pr_sinv(a) * PR_TRACK_R) >> 7), gy = PR_CY - ((pr_cos(a) * PR_TRACK_R) >> 7);
+    int q = (a < 32 || a >= 220) ? 0 : (a < 95 ? 1 : (a < 158 ? 2 : 3));
+    uint32_t bits = pr_glyph_bits[j];
+    for (int v = 0; v < 5; v++) for (int u = 0; u < 5; u++) {
+        if (!((bits >> (v * 5 + u)) & 1u)) continue;
+        int x, y;
+        if (q == 0) { x = u; y = v; } else if (q == 1) { x = 4 - v; y = u; }
+        else if (q == 2) { x = 4 - u; y = 4 - v; } else { x = v; y = 4 - u; }
+        int px = gx - 2 + x, py = gy - 2 + y;
+        uint16_t c = col;
+        if (erase) { int dx = px - PR_CX, dy = py - PR_CY; c = PRM->ringlut[dx * dx + dy * dy]; }
+        VRAM[py * SCREEN_W + px] = c;
+    }
+}
+static void pr_draw_gem(int k) {
+    static const uint16_t body[4] = { RGB15(2, 5, 7), RGB15(3, 24, 27), RGB15(30, 31, 31), RGB15(10, 31, 31) };
+    static const uint16_t core[4] = { RGB15(1, 2, 3), RGB15(22, 31, 31), RGB15(31, 31, 31), RGB15(31, 31, 31) };
+    int a = k * 36, lv = pr_gem_lvl[k];
+    int gx = PR_CX + ((pr_sinv(a) * PR_GEM_R) >> 7), gy = PR_CY - ((pr_cos(a) * PR_GEM_R) >> 7);
+    uint16_t frame = (lv >= 2) ? RGB15(24, 28, 31) : RGB15(11, 13, 18);
+    for (int dy = -4; dy <= 4; dy++) for (int dx = -4; dx <= 4; dx++) {
+        int d2 = dx * dx + dy * dy; if (d2 > 17) continue;
+        VRAM[(gy + dy) * SCREEN_W + gx + dx] = (d2 > 12) ? frame : ((d2 <= 3) ? core[lv] : body[lv]);
+    }
+    pr_gem_drawn[k] = (uint8_t)(lv + 1);
+}
+static void pr_draw_latch(int k) {
+    int st = pr_latch[k]; if (!st) return;
+    int a = k * 36, sv = pr_sinv(a), cv = pr_cos(a);
+    int hx = ((sv < 0 ? -sv : sv) < (cv < 0 ? -cv : cv)) ? 1 : 0;
+    for (int r = 51; r >= (st >= 2 ? 46 : 49); r--) {
+        int x = PR_CX + ((sv * r) >> 7), y = PR_CY - ((cv * r) >> 7);
+        uint16_t c = (r > 47) ? RGB15(5, 27, 29) : RGB15(24, 31, 31);
+        VRAM[y * SCREEN_W + x] = c;
+        if (hx) VRAM[y * SCREEN_W + x + 1] = c; else VRAM[(y + 1) * SCREEN_W + x] = c;
+    }
+}
+/* rf = radius of any surge front still on screen (0 = nothing in the way) */
+static void pr_overlay(int rf, int moved) {
+    if (rf < 42) {
+        for (int j = 0; j < PR_GLYPHS; j++) {
+            if (moved) pr_glyph_put(j, pr_prev_off, 0, 1);
+            pr_glyph_put(j, pr_off, pr_glyph_lit[j] ? RGB15(4, 28, 30) : RGB15(15, 20, 26), 0);
+        }
+        pr_prev_off = pr_off;
+    }
+    if (rf < 47) for (int k = 0; k < PR_LOCKS; k++) pr_draw_latch(k);
+    if (rf < 52) for (int k = 0; k < PR_LOCKS; k++) if (pr_gem_drawn[k] != pr_gem_lvl[k] + 1) pr_draw_gem(k);
+}
+static void pr_force_overlay(int rf) {
+    for (int k = 0; k < PR_LOCKS; k++) pr_gem_drawn[k] = 0;
+    pr_overlay(rf, 0);
+}
+static void pr_draw_scene(void) {
+    const uint8_t *isq = PRM->isq; const uint16_t *lut = PRM->ringlut;
+    clear_vram_fast(0);
+    for (int dy = -PR_RING_R; dy <= PR_RING_R; dy++) {
+        int hw = isq[PR_RING_R * PR_RING_R - dy * dy];
+        volatile uint16_t *row = VRAM + (PR_CY + dy) * SCREEN_W + PR_CX;
+        for (int dx = -hw; dx <= hw; dx++) row[dx] = lut[dx * dx + dy * dy];
+    }
+    for (int i = 0; i < PR_STARS; i++) { pr_dx_[i] = -1; pr_dy_[i] = -1; }
+    pr_stars_step((int)portal_frame, 0);
+    pr_force_overlay(0);
+}
 
-    if (sg_state == SG_IDLE) {
-        /* Show off empty space & stars behind the Stargate before dialing */
-        if (sg_state_timer >= 72) {
-            sg_state = SG_DIALING;
-            sg_state_timer = 0;
-            sg_chevrons_locked = 0;
-            sg_dial_step = 0;
-            sg_ring_dir = 1;
-        }
-    } else if (sg_state == SG_DIALING) {
-        /* Spin inner glyph ring to dial each chevron */
-        if (sg_dial_step < 28) {
-            sg_ring_angle += sg_ring_dir;
-            sg_dial_step++;
-            /* Right before the 7th (last) chevron locks in, make the screen shake a little */
-            if (sg_chevrons_locked == 6 && sg_dial_step >= 10) {
-                shake_x = ((t & 2) ? 2 : -2);
-                shake_y = (((t >> 1) & 1) ? 1 : -1);
-                last_pulse = 1;
-            }
-        } else {
-            sg_chevrons_locked++;
-            sg_dial_step = 0;
-            sg_ring_dir = -sg_ring_dir;
-            if (sg_chevrons_locked >= 7) {
-                sg_state = SG_KAWOOSH;
-                sg_state_timer = 0;
-            }
-        }
-    } else if (sg_state == SG_KAWOOSH) {
-        /* Explode outward toward the screen then pull back to the Stargate */
-        if (sg_state_timer < 24) {
-            shake_x = ((t & 1) ? 3 : -3);
-            shake_y = ((t & 2) ? 2 : -2);
-        }
-        if (sg_state_timer >= 48) {
-            sg_state = SG_OPEN;
-            sg_state_timer = 0;
-        }
-    } else if (sg_state == SG_OPEN) {
-        if (sg_state_timer >= 140) {
-            sg_state = SG_IDLE;
-            sg_state_timer = 0;
-            sg_chevrons_locked = 0;
+static void pr_reset_sequence(void) {
+    for (int k = 0; k < PR_LOCKS; k++) { pr_gem_lvl[k] = 0; pr_latch[k] = 0; pr_flash[k] = 0; }
+    for (int j = 0; j < PR_GLYPHS; j++) pr_glyph_lit[j] = 0;
+    pr_state = PR_S_INTRO; pr_timer = 0; pr_k = 0; pr_amp = 0; pr_zoom = 256; pr_glow = 0; pr_glow_drawn = -1;
+    pr_pal_set = 0; pr_vel = 0; pr_prev_off = pr_off;
+    pr_draw_scene();
+}
+static void pr_start_spin(int k) {
+    int g = pr_addr[k], tgt = pr_wrap(k * 36 - g * 7);
+    pr_dir = (k & 1) ? -1 : 1;
+    int d = pr_dir > 0 ? tgt - pr_off : pr_off - tgt;
+    d = pr_wrap(d);
+    if (d < 70) d += PR_UNITS;
+    pr_rem = d; pr_vel = 0; pr_state = PR_S_SPIN; pr_timer = 0;
+}
+
+static void portal_init(void) {
+    portal_active = 1; portal_frame = 0;
+    bgs_off(); title_star_prev_valid = 0;
+    pr_build_tables();
+    pr_stars_init();
+    pr_rng = 0xA5C3E1u; pr_off = 0;
+    pr_view(256, 0, 0);
+    pr_reset_sequence();
+}
+
+static void portal_tick(void) {
+    if (!portal_active) return;
+    portal_frame++;
+    pr_tph += 4; if (pr_tph >= PR_UNITS) pr_tph -= PR_UNITS;
+    int t = (int)portal_frame;
+    int moved = 0, freeze_stars = 0, rf = 0, st = pr_state;
+    pr_timer++;
+
+    switch (pr_state) {
+    case PR_S_INTRO:
+        if (pr_timer >= 110) pr_start_spin(0);
+        break;
+    case PR_S_SPIN: {
+        int desired = (pr_rem >> 3) + 1; if (desired > 4) desired = 4;
+        if (pr_vel < desired) pr_vel++; else if (pr_vel > desired) pr_vel--;
+        int step = pr_vel; if (step > pr_rem) step = pr_rem;
+        pr_off = pr_wrap(pr_off + pr_dir * step); pr_rem -= step; moved = 1;
+        if (pr_k == 6) { int a = pr_timer >> 2; if (a > 2) a = 2; pr_amp = a; if (pr_timer > 8) pr_glow = pr_timer >> 3; }
+        if (pr_rem <= 0) { pr_state = (pr_k == 6) ? PR_S_HOLD : PR_S_PAUSE; pr_timer = 0; pr_vel = 0; }
+    } break;
+    case PR_S_PAUSE:
+        if (pr_timer >= 8) { pr_state = PR_S_LOCK; pr_timer = 0; }
+        break;
+    case PR_S_LOCK:
+        if (pr_timer == 1) { pr_glyph_lit[pr_addr[pr_k]] = 1; pr_gem_lvl[pr_k] = 2; pr_latch[pr_k] = 1; pr_overlay_dirty = 1; moved = 1; pr_prev_off = pr_off; }
+        if (pr_timer == 2) pr_amp = 1;
+        if (pr_timer == 4) pr_amp = 0;
+        if (pr_timer == 5) { pr_latch[pr_k] = 2; pr_gem_lvl[pr_k] = 3; }
+        if (pr_timer == 9) pr_gem_lvl[pr_k] = 1;
+        if (pr_timer >= 18) { pr_k++; pr_start_spin(pr_k); }
+        break;
+    case PR_S_HOLD: {   /* final lock: everything rumbles and the opening swells with light */
+        int ramp = pr_timer < 50 ? pr_timer : 50;
+        pr_amp = 2 + (ramp >> 4);
+        pr_glow = 5 + (ramp >> 2) + ((pr_timer >> 1) & 1) * 2; if (pr_glow > 15) pr_glow = 15;
+        pr_gem_lvl[6] = ((pr_timer >> 2) & 1) ? 3 : 0;
+        if (pr_timer >= 70) { pr_state = PR_S_SLAM; pr_timer = 0; }
+    } break;
+    case PR_S_SLAM:
+        if (pr_timer == 1) { pr_glyph_lit[pr_addr[6]] = 1; pr_gem_lvl[6] = 2; pr_latch[6] = 2; pr_prev_off = pr_off; moved = 1; }
+        pr_amp = 7 - (pr_timer >> 1); if (pr_amp < 3) pr_amp = 3;
+        if (pr_timer == 6) pr_gem_lvl[6] = 1;
+        if (pr_timer >= 14) { pr_state = PR_S_OUT; pr_timer = 0; pr_R = PR_VR + 1; }
+        break;
+    case PR_S_OUT: {
+        int N = 20, f = pr_timer;
+        int R = 36 + ((124 * f * (2 * N - f) * 163) >> 16); if (R > 160 || f >= N) R = 160;
+        pr_zoom = 256 - ((f * 34 * 205) >> 12); pr_amp = 4 + (f >> 3);
+        freeze_stars = 1;
+        pr_band((pr_R - 26 < 0) ? -1 : (pr_R - 26) * (pr_R - 26), R, R, 0);
+        if (!(f & 1)) pr_draw_vortex(t);
+        pr_R = R;
+        if (f >= N) { pr_state = PR_S_FLASH; pr_timer = 0; }
+    } break;
+    case PR_S_FLASH: {
+        static const uint16_t fc[4] = { RGB15(31, 31, 31), RGB15(26, 31, 31), RGB15(10, 28, 31), RGB15(7, 2, 15) };
+        freeze_stars = 1; pr_amp = 6;
+        clear_vram_fast(fc[(pr_timer - 1) & 3]);
+        if (pr_timer >= 4) { pr_state = PR_S_IN; pr_timer = 0; pr_pal_set = 3; }
+    } break;
+    case PR_S_IN: {
+        int N = 24, f = pr_timer;
+        int R = 160 - ((125 * f * f * 114) >> 16);
+        if (R < PR_VR || f >= N) R = PR_VR;
+        freeze_stars = 1;
+        pr_band(R * R, pr_R, R, 1);
+        pr_band((R - 25 < 0) ? -1 : (R - 25) * (R - 25), R, R, 0);
+        if (!(f & 1)) pr_draw_vortex(t);
+        pr_R = R; rf = R;
+        pr_zoom = 222 + ((f * 34 * 171) >> 12); if (pr_zoom > 256) pr_zoom = 256; pr_amp = 5 - (f >> 3);
+        if (f >= N) { pr_state = PR_S_FLARE; pr_timer = 0; pr_R = PR_VR; rf = 0; pr_overlay_dirty = 1; }
+    } break;
+    case PR_S_FLARE: {
+        pr_zoom = 256; pr_amp = (pr_timer < 20) ? 2 - (pr_timer >> 3) : 0; if (pr_amp < 0) pr_amp = 0;
+        pr_pal_set = 3 - (pr_timer >> 4); if (pr_pal_set < 0) pr_pal_set = 0;
+        pr_draw_vortex(t);
+        if (pr_timer >= 64) { pr_state = PR_S_OPEN; pr_timer = 0; pr_pal_set = 0; }
+    } break;
+    case PR_S_OPEN:
+        pr_draw_vortex(t);
+        if (pr_timer >= 1800) { pr_state = PR_S_CLOSE; pr_timer = 0; pr_R = PR_VR; }
+        break;
+    case PR_S_CLOSE: {
+        int N = 30, f = pr_timer;
+        int R = PR_VR - ((PR_VR * f * f * 73) >> 16); if (R < 0 || f >= N) R = 0;
+        pr_band(R * R, pr_R, R, 1);
+        pr_band((R - 8 < 0) ? -1 : (R - 8) * (R - 8), R, R, 0);
+        pr_R = R;
+        if (f >= N) { pr_band(-1, PR_VR, 0, 1); pr_reset_sequence(); return; }
+    } break;
+    default: break;
+    }
+
+    /* opening glow while the gate is charging */
+    if (pr_state == PR_S_SPIN || pr_state == PR_S_HOLD || pr_state == PR_S_SLAM) {
+        if (pr_glow != pr_glow_drawn && pr_glow > 0) {
+            int g = pr_glow; pr_glow_drawn = g;
+            pr_fill_glow(g);
         }
     }
 
-    int cx = 120 + shake_x;
-    int cy = 80 + shake_y;
+    /* camera: rumble/shake and punch-in via affine registers (free, tear-free) */
+    int sx = 0, sy = 0;
+    if (pr_amp > 0) {
+        uint32_t r = pr_rand();
+        sx = (((int)(r & 15u) * (2 * pr_amp + 1)) >> 4) - pr_amp;
+        sy = (((int)((r >> 8) & 15u) * (2 * pr_amp + 1)) >> 4) - pr_amp;
+    }
+    pr_view(pr_zoom, sx, sy);
 
-    clear_vram_fast(RGB15(0, 0, 1));
-    sg_draw_stars(t);
-    sg_draw_ring_and_chevrons(cx, cy, sg_ring_angle, sg_chevrons_locked, last_pulse, t);
-
-    if (sg_state == SG_OPEN) {
-        /* Shimmering SG-1 blue event horizon puddle inside the ring */
-        for (int dy = -40; dy <= 40; dy++) {
-            int py = cy + dy;
-            if (py < 0 || py >= SCREEN_H) continue;
-            int row = py * SCREEN_W;
-            for (int dx = -40; dx <= 40; dx++) {
-                int px = cx + dx;
-                if (px < 0 || px >= SCREEN_W) continue;
-                int d2 = dx * dx + dy * dy;
-                if (d2 <= 40 * 40) {
-                    int dist = (d2 >> 4);
-                    int wave = (dist - (t >> 1) + ((dx ^ dy) >> 2)) & 15;
-                    uint16_t col;
-                    if (wave < 2)       col = RGB15(26, 31, 31);
-                    else if (wave < 5)  col = RGB15(8, 26, 31);
-                    else if (wave < 9)  col = RGB15(2, 16, 31);
-                    else if (wave < 13) col = RGB15(1, 8, 22);
-                    else                col = RGB15(0, 4, 14);
-                    VRAM[row + px] = col;
-                }
-            }
-        }
-    } else if (sg_state == SG_KAWOOSH) {
-        /* Expanding vortex outward toward the screen (0..23), then retracting (24..47) */
-        int phase = sg_state_timer;
-        int rad = (phase < 24) ? (4 + phase * 6) : (148 - (phase - 24) * 5);
-        if (rad < 2) rad = 2;
-        if (rad > 150) rad = 150;
-        int r2_outer = rad * rad;
-        int r2_mid = (rad * 3 / 4) * (rad * 3 / 4);
-        int r2_core = (rad / 2) * (rad / 2);
-        for (int dy = -rad; dy <= rad; dy++) {
-            int py = cy + dy;
-            if (py < 0 || py >= SCREEN_H) continue;
-            int row = py * SCREEN_W;
-            for (int dx = -rad; dx <= rad; dx++) {
-                int px = cx + dx;
-                if (px < 0 || px >= SCREEN_W) continue;
-                int d2 = dx * dx + dy * dy;
-                if (d2 <= r2_outer) {
-                    uint16_t col;
-                    if (d2 <= r2_core)      col = RGB15(31, 31, 31);
-                    else if (d2 <= r2_mid)  col = RGB15(12, 29, 31);
-                    else                    col = RGB15(2, 16, 31);
-                    VRAM[row + px] = col;
-                }
-            }
-        }
+    if (!freeze_stars && st != PR_S_CLOSE) pr_stars_step(t, 1);
+    if (st == PR_S_IN) pr_force_overlay(rf);
+    else if (st != PR_S_OUT && st != PR_S_FLASH) {
+        if (moved || pr_overlay_dirty) pr_overlay(0, moved);
+        else for (int k = 0; k < PR_LOCKS; k++) if (pr_gem_drawn[k] != pr_gem_lvl[k] + 1) pr_draw_gem(k);
+        pr_overlay_dirty = 0;
     }
 }
 
@@ -5884,7 +6158,7 @@ reset_duel:
                 vsync(); draw_title_frame(&rng_seed);
             } else if (pressed & (KEY_A | KEY_START)) {
                 fireplace_active = 0;
-                stargate_active = 0;
+                portal_stop();
                 snow_active = 0;
                 dvd_stop_logo();
                 if (widget_menu_sel == 0) {
@@ -5900,7 +6174,7 @@ reset_duel:
                     vsync(); fireplace_init();
                 } else if (widget_menu_sel == 3) {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
-                    vsync(); stargate_init();
+                    vsync(); portal_init();
                 } else {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
                     vsync(); snow_init();
@@ -5925,7 +6199,7 @@ reset_duel:
         if (duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
             if (pressed & KEY_B) {
                 fireplace_active = 0;
-                stargate_active = 0;
+                portal_stop();
                 snow_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
@@ -5934,7 +6208,7 @@ reset_duel:
                 vsync();
                 if (dvd_active) dvd_tick();
                 else if (fireplace_active) fireplace_tick();
-                else if (stargate_active) stargate_tick();
+                else if (portal_active) portal_tick();
                 else if (snow_active) snow_tick();
             }
             prev_keys = keys; continue;
