@@ -40,6 +40,7 @@ const uint8_t gba_header[0xC0] = {
 #define REG_KEYINPUT (*(volatile uint16_t *)0x04000130)
 #define REG_TM0CNT_L (*(volatile uint16_t *)0x04000100)
 #define REG_TM0CNT_H (*(volatile uint16_t *)0x04000102)
+#define REG_WAITCNT  (*(volatile uint16_t *)0x04000204)
 
 #define MODE_3      0x0003
 #define BG2_ENABLE  0x0400
@@ -674,8 +675,11 @@ static void dvd_tick(void) {
 static int d20_skip_shell_redraw = 0;
 /* Keep the D20 body/facets stable during the roll. Only the number region is
  * refreshed each frame, avoiding repeated full-die writes that can shimmer. */
-#define D20_NUM_W 30
-#define D20_NUM_H 28
+/* Exact bbox of the scale-2 number incl. shadow/highlight passes:
+ * restoring a bigger patch than the glyphs touch only widened the
+ * window where scanout could catch the face with no number on it. */
+#define D20_NUM_W 23
+#define D20_NUM_H 16
 EWRAM_BSS static uint16_t d20_number_underlay[2][D20_NUM_W * D20_NUM_H];
 /* Joke dial-up stall: ~3% chance bar freezes mid-progress, backs up a bit, then finishes */
 static int load_stall_active = 0;
@@ -1826,7 +1830,7 @@ static void load_bar_present(enum DuelPhase phase, int frame_idx, int total_fram
 }
 
 static void d20_capture_number_underlay(int cx, int cy, int die_slot) {
-    int x0 = cx - 15, y0 = cy - 11;
+    int x0 = cx - 12, y0 = cy - 9;
     for (int y = 0; y < D20_NUM_H; y++) {
         int py = y0 + y;
         for (int x = 0; x < D20_NUM_W; x++) {
@@ -1846,7 +1850,7 @@ static void d20_draw_number(int cx, int cy, int val, uint16_t num_col) {
 }
 
 static void d20_redraw_number_only(int cx, int cy, int die_slot, int val, uint16_t num_col) {
-    int x0 = cx - 15, y0 = cy - 11;
+    int x0 = cx - 12, y0 = cy - 9;
     for (int y = 0; y < D20_NUM_H; y++) {
         int py = y0 + y;
         if (py < 0 || py >= SCREEN_H) continue;
@@ -1919,7 +1923,9 @@ static void draw_d20_numbers_only(int plr_roll, int ai_roll, int cy, int settled
     int ai_lost = settled && (next_phase != PHASE_AI_TURN);
     d20_redraw_number_only(64, cy, 0, plr_roll, plr_lost ? loser_txt : neon_gold);
     d20_redraw_number_only(176, cy, 1, ai_roll, ai_lost ? loser_txt : neon_gold);
-    bgs_draw_current();
+    /* No bgs_draw_current() here: the vsync star tick already maintains
+     * the starfield, and repainting all 60 stars after the numbers only
+     * stretched the redraw further into scanout. */
 }
 
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
@@ -1927,15 +1933,30 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
     title_star_prev_valid = 0; vsync();
     if (!d20_skip_shell_redraw) draw_d20_static_shell(next_phase);
     d20_skip_shell_redraw = 0;
+    /* Numbers used to reroll every single frame: a 60 Hz strobe of random
+     * digits, each one erasing and repainting both number patches, which
+     * read as flicker. Hold each value for 3 frames instead, and skip
+     * the repaint entirely on frames where neither value changed (the
+     * settled tail frames used to erase/redraw the same number). */
+    int p_show = plr_final, a_show = ai_final;
+    int p_drawn = -1, a_drawn = -1;
     for (int f = 0; f <= frames; f++) {
-        int p_show = plr_final, a_show = ai_final;
-        if (f < 28) { p_show = (int)umod_u32(lcg_next(seed), 20u) + 1; a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
-        else if (f < 33) { a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
+        if (f < 28) {
+            if ((f % 3) == 0) { p_show = (int)umod_u32(lcg_next(seed), 20u) + 1; a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
+        } else if (f < 33) {
+            p_show = plr_final;
+            if ((f % 3) == 0) { a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
+        } else {
+            p_show = plr_final; a_show = ai_final;
+        }
         vsync();
-        if (f == 0 || f == 34)
+        if (f == 0 || f == 34) {
             draw_d20_dynamic_only(p_show, a_show, die_cy, f, (f >= 34), (f == 0 || f == 34), next_phase);
-        else
+            p_drawn = p_show; a_drawn = a_show;
+        } else if (p_show != p_drawn || a_show != a_drawn) {
             draw_d20_numbers_only(p_show, a_show, die_cy, (f >= 34), next_phase);
+            p_drawn = p_show; a_drawn = a_show;
+        }
     }
    
 }
@@ -2989,6 +3010,31 @@ __attribute__((unused)) static void draw_prismatic_slash(int cx, int cy, int fra
     }
 }
 
+/* Card fireballs roll a random colour family per launch: core, inner,
+ * mid, outer, then three trail shades. The explosion reuses the first
+ * four so the burst matches the projectile that delivered it. The mana
+ * coin orb has its own blue palette and is deliberately not part of
+ * this. Consecutive launches never repeat the previous colour. */
+static const uint16_t fireball_pal[8][7] = {
+    { RGB15(31,31,16), RGB15(31,28,4),  RGB15(31,14,2),  RGB15(28,4,2),   RGB15(31,24,4),  RGB15(31,12,2),  RGB15(22,3,1)  }, /* classic orange */
+    { RGB15(24,31,31), RGB15(8,24,31),  RGB15(4,12,31),  RGB15(2,4,24),   RGB15(12,26,31), RGB15(4,14,28),  RGB15(2,6,20)  }, /* blue */
+    { RGB15(24,31,20), RGB15(14,31,6),  RGB15(4,26,4),   RGB15(2,18,2),   RGB15(20,31,10), RGB15(8,24,4),   RGB15(3,16,2)  }, /* green */
+    { RGB15(31,24,31), RGB15(24,10,31), RGB15(16,4,28),  RGB15(10,2,20),  RGB15(28,16,31), RGB15(18,6,26),  RGB15(10,3,18) }, /* purple */
+    { RGB15(31,28,28), RGB15(31,16,24), RGB15(31,6,18),  RGB15(24,2,12),  RGB15(31,20,24), RGB15(28,8,18),  RGB15(18,3,10) }, /* pink */
+    { RGB15(28,31,28), RGB15(10,31,26), RGB15(2,24,20),  RGB15(1,16,14),  RGB15(16,31,26), RGB15(4,24,20),  RGB15(2,16,12) }, /* teal */
+    { RGB15(31,31,24), RGB15(31,28,10), RGB15(28,20,2),  RGB15(20,12,1),  RGB15(31,26,8),  RGB15(26,18,3),  RGB15(18,10,1) }, /* gold */
+    { RGB15(31,24,20), RGB15(31,10,14), RGB15(26,3,8),   RGB15(18,1,5),   RGB15(31,16,16), RGB15(24,6,10),  RGB15(16,2,6)  }  /* crimson */
+};
+static uint32_t fireball_rng_state = 0x9E3779B9u;
+static int fireball_last_pal = -1;
+static const uint16_t *fireball_pick_palette(void) {
+    fireball_rng_state ^= (uint32_t)REG_VCOUNT * 2654435761u;
+    int idx = (int)(lcg_next(&fireball_rng_state) >> 29);
+    if (idx == fireball_last_pal) idx = (idx + 1) & 7;
+    fireball_last_pal = idx;
+    return fireball_pal[idx];
+}
+
 static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
                                     int old_hp, int new_hp, uint16_t bg_color) {
     /* Match HUD heart positions exactly — never draw a second heart style */
@@ -2996,6 +3042,7 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
     int frames = 17;
     int saved_bgs = bgs_on;
     bgs_on = 0;
+    const uint16_t *fpal = fireball_pick_palette();
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
     int px = -999, py = -999;
@@ -3017,11 +3064,11 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
                 prev_tx[t] = -1; prev_ty[t] = -1;
             }
         }
-        /* Orange, yellow, and red fireball with glowing core and ember trail */
-        static const uint16_t fire_core = RGB15(31, 31, 16);
-        static const uint16_t fire_yellow = RGB15(31, 28, 4);
-        static const uint16_t fire_orange = RGB15(31, 14, 2);
-        static const uint16_t fire_red = RGB15(28, 4, 2);
+        /* Random-colour fireball with glowing core and ember trail */
+        uint16_t fire_core = fpal[0];
+        uint16_t fire_yellow = fpal[1];
+        uint16_t fire_orange = fpal[2];
+        uint16_t fire_red = fpal[3];
         int rad = 4 + (f & 1);
         for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
             int d2 = dx * dx + dy * dy;
@@ -3038,7 +3085,7 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
             }
         }
         /* ember trail */
-        static const uint16_t trail_cols[3] = { RGB15(31,24,4), RGB15(31,12,2), RGB15(22,3,1) };
+        const uint16_t *trail_cols = fpal + 4;
         for (int t = 1; t <= 3; t++) {
             int tx = cx - (cx - from_x) * t / 12;
             int ty = cy - (cy - from_y) * t / 12;
@@ -3060,16 +3107,16 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
 
     /* Refined fireball explosion directly on the lifepoint counter */
     {
-        static const uint16_t exp_cols[4] = {
-            RGB15(31,31,20), RGB15(31,26,4), RGB15(31,12,2), RGB15(24,3,1)
-        };
+        const uint16_t *exp_cols = fpal; /* burst matches the fireball */
         int ix = hx + 4, iy = hy + 3; /* centered on HP counter */
         for (int s = 0; s < 7; s++) {
             vsync();
             restore_rect_from_snapshot(hx - 22, hy - 14, 52, 34);
-            /* 20% tighter blast radius keeps the burst clear of nearby HUD pixels. */
+            /* Another 20% smaller than the previous tightening: peak
+             * radius 10 -> 8, so the burst stays on the counter. */
             int max_r = ((2 + s * 2) * 4 + 2) / 5;
             if (max_r > 10) max_r = 10;
+            max_r = (max_r * 4 + 2) / 5;
             /* layered circular blast */
             for (int dy = -max_r; dy <= max_r; dy++) for (int dx = -max_r; dx <= max_r; dx++) {
                 int d2 = dx * dx + dy * dy;
@@ -3084,7 +3131,7 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
             }
             /* radiating embers */
             for (int p = 0; p < 8; p++) {
-                int dist = ((2 + s) * 4 + 2) / 5;
+                int dist = ((((2 + s) * 4 + 2) / 5) * 4 + 2) / 5; /* embers 20% closer too */
                 int ox = ((p == 0 || p == 1 || p == 7) ? dist : ((p == 3 || p == 4 || p == 5) ? -dist : 0));
                 int oy = ((p == 1 || p == 2 || p == 3) ? dist : ((p == 5 || p == 6 || p == 7) ? -dist : 0));
                 int sx = ix + ox, sy = iy + oy;
@@ -3305,6 +3352,7 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
     int frames = 16;
     int saved_bgs = bgs_on;
     bgs_on = 0;
+    const uint16_t *fpal = fireball_pick_palette();
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     int px = -999, py = -999;
     const int pad = 10;
@@ -3324,7 +3372,7 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
             if (d2 > rad * rad) continue;
             int qx = cx + dx, qy = cy + dy;
             if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
-            uint16_t fcol = (d2 <= 2) ? RGB15(31,31,16) : ((d2 <= 6) ? RGB15(31,28,4) : ((d2 <= 12) ? RGB15(31,14,2) : RGB15(28,4,2)));
+            uint16_t fcol = (d2 <= 2) ? fpal[0] : ((d2 <= 6) ? fpal[1] : ((d2 <= 12) ? fpal[2] : fpal[3]));
             VRAM[qy * SCREEN_W + qx] = fcol;
         }
         px = cx; py = cy;
@@ -3340,7 +3388,7 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
             if (s > 3 && d2 < (s - 3) * (s - 3)) continue;
             int qx = to_x + dx, qy = to_y + dy;
             if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
-            VRAM[qy * SCREEN_W + qx] = (d2 <= 4) ? RGB15(31,31,20) : ((d2 <= 20) ? RGB15(31,20,4) : RGB15(28,6,2));
+            VRAM[qy * SCREEN_W + qx] = (d2 <= 4) ? fpal[0] : ((d2 <= 20) ? fpal[2] : fpal[3]);
         }
     }
     vsync();
@@ -5067,6 +5115,25 @@ static int widget_menu_count(void) {
     if (widget_menu_page == 2) return 1;
     return 2;
 }
+/* What the widget menu last painted, so navigation can repaint only
+ * what changed. It used to clear the whole screen and redraw everything
+ * on every button move; the clear spilled past VBlank into scanout, so
+ * the UI flashed black between buttons. Full clear now happens only
+ * when the menu is first entered (widget_menu_on_screen cleared by the
+ * transitions that leave it for title/calc/slideshow). */
+static int widget_menu_on_screen = 0;
+static int widget_menu_drawn_page = -1;
+static int widget_menu_drawn_sel = -1;
+static void draw_widget_menu_row(int i, int sel, const char *label,
+                                 int row_step, int start_y, int box_h) {
+    uint16_t cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
+    int y = start_y + i * row_step;
+    int is_sel = (i == sel);
+    fill_rect(34, y - 2, SCREEN_W - 68, box_h, is_sel ? RGB15(2, 10, 16) : RGB15(1, 2, 4));
+    draw_rect_outline(34, y - 2, SCREEN_W - 68, box_h, is_sel ? cyan : RGB15(2, 10, 14));
+    draw_text_5x7(48, y + 1, label, 1, is_sel ? RGB15(31,31,24) : RGB15(22,26,30));
+    if (is_sel) draw_text_5x7(38, y + 1, ">", 1, gold);
+}
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
     static const char *const ss_labels[6] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST" };
@@ -5075,24 +5142,49 @@ static void draw_widget_menu(int sel) {
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
+    int row_step = (count >= 7) ? 14 : ((count >= 5) ? 17 : 20);
+    int start_y = (count >= 7) ? 34 : 40;
+    int box_h = (count >= 7) ? 12 : 13;
     title_star_prev_valid = 0;
     bgs_off();
+    if (widget_menu_on_screen && widget_menu_drawn_page == widget_menu_page) {
+        /* Moving between buttons: repaint just the two rows involved. */
+        if (widget_menu_drawn_sel >= 0 && widget_menu_drawn_sel < count &&
+            widget_menu_drawn_sel != sel)
+            draw_widget_menu_row(widget_menu_drawn_sel, sel, labels[widget_menu_drawn_sel],
+                                 row_step, start_y, box_h);
+        draw_widget_menu_row(sel, sel, labels[sel], row_step, start_y, box_h);
+        widget_menu_drawn_sel = sel;
+        return;
+    }
+    if (widget_menu_on_screen) {
+        /* Page change over the existing menu: border and footer are
+         * already correct, so swap title and rows in place, erasing
+         * only leftover rows from a longer previous page. No clear. */
+        int old_count = (widget_menu_drawn_page == 1) ? 6 :
+                        ((widget_menu_drawn_page == 2) ? 1 : 2);
+        int old_step = (old_count >= 5) ? 17 : 20;
+        for (int i = count; i < old_count; i++)
+            fill_rect(34, 40 + i * old_step - 2, SCREEN_W - 68, 13, bg);
+        fill_rect(60, 17, 120, 9, bg); /* old title strip */
+        int tlen = 0; while (title[tlen]) tlen++;
+        draw_text_5x7((SCREEN_W - tlen * 6) / 2, 18, title, 1, gold);
+        for (int i = 0; i < count; i++)
+            draw_widget_menu_row(i, sel, labels[i], row_step, start_y, box_h);
+        widget_menu_drawn_page = widget_menu_page;
+        widget_menu_drawn_sel = sel;
+        return;
+    }
     clear_vram_fast(bg);
     draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, cyan);
     int tlen = 0; while (title[tlen]) tlen++;
     draw_text_5x7((SCREEN_W - tlen * 6) / 2, 18, title, 1, gold);
-    int row_step = (count >= 7) ? 14 : ((count >= 5) ? 17 : 20);
-    int start_y = (count >= 7) ? 34 : 40;
-    int box_h = (count >= 7) ? 12 : 13;
-    for (int i = 0; i < count; i++) {
-        int y = start_y + i * row_step;
-        int is_sel = (i == sel);
-        fill_rect(34, y - 2, SCREEN_W - 68, box_h, is_sel ? RGB15(2, 10, 16) : RGB15(1, 2, 4));
-        draw_rect_outline(34, y - 2, SCREEN_W - 68, box_h, is_sel ? cyan : RGB15(2, 10, 14));
-        draw_text_5x7(48, y + 1, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(22,26,30));
-        if (is_sel) draw_text_5x7(38, y + 1, ">", 1, gold);
-    }
+    for (int i = 0; i < count; i++)
+        draw_widget_menu_row(i, sel, labels[i], row_step, start_y, box_h);
     draw_text_5x7((SCREEN_W - 14 * 6) / 2, 138, "A OPEN  B BACK", 1, RGB15(20,24,30));
+    widget_menu_on_screen = 1;
+    widget_menu_drawn_page = widget_menu_page;
+    widget_menu_drawn_sel = sel;
 }
 static void draw_widget_stub(const char *title) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31);
@@ -6823,6 +6915,10 @@ static void calc_handle_input(uint16_t pressed) {
 }
 
 int main(void) {
+    /* GamePak prefetch buffer: sequential ROM instruction fetch is the
+     * bottleneck for the heavy screensaver loops (fireplace especially),
+     * and it was never enabled, so they dropped frames and ran choppy. */
+    REG_WAITCNT |= 0x4000u;
     star_clock_init();
     bgs_init_tables();
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
@@ -7484,6 +7580,7 @@ reset_duel:
                     widget_menu_sel = 0;
                     vsync(); draw_widget_menu(widget_menu_sel);
                 } else {
+                    widget_menu_on_screen = 0;
                     duel_phase = PHASE_TITLE;
                     title_screensaver_mode = 1;
                     title_star_prev_valid = 0;
@@ -7496,10 +7593,12 @@ reset_duel:
                     widget_menu_sel = 0;
                     vsync(); draw_widget_menu(widget_menu_sel);
                 } else if (widget_menu_page == 2) {
+                    widget_menu_on_screen = 0;
                     duel_phase = PHASE_WIDGET_CALC;
                     calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
                     vsync(); draw_calc_overlay();
                 } else {
+                    widget_menu_on_screen = 0;
                     fireplace_active = 0;
                     portal_stop();
                     snow_active = 0;
