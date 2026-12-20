@@ -2931,7 +2931,7 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
                                     int old_hp, int new_hp, uint16_t bg_color) {
     /* Match HUD heart positions exactly — never draw a second heart style */
     int hx = 208, hy = is_ai_hp_target ? 3 : 150;
-    int frames = 34;
+    int frames = 17;
     int saved_bgs = bgs_on;
     bgs_on = 0;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
@@ -3002,10 +3002,10 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
             RGB15(31,31,20), RGB15(31,26,4), RGB15(31,12,2), RGB15(24,3,1)
         };
         int ix = hx + 4, iy = hy + 3; /* centered on HP counter */
-        for (int s = 0; s < 14; s++) {
+        for (int s = 0; s < 7; s++) {
             vsync();
             restore_rect_from_snapshot(hx - 22, hy - 14, 52, 34);
-            int max_r = 2 + s;
+            int max_r = 2 + s * 2;
             if (max_r > 13) max_r = 13;
             /* layered circular blast */
             for (int dy = -max_r; dy <= max_r; dy++) for (int dx = -max_r; dx <= max_r; dx++) {
@@ -3037,7 +3037,7 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
     if (old_hp == new_hp) step = 0;
     int rolls = (old_hp > new_hp) ? (old_hp - new_hp) : (new_hp - old_hp);
     if (rolls > 30) rolls = 30;
-    int delay = (rolls > 10) ? 2 : 4;
+    int delay = (rolls > 10) ? 1 : 2;
     for (int r = 1; r <= rolls; r++) {
         int show = old_hp + step * r;
         if ((step < 0 && show < new_hp) || (step > 0 && show > new_hp)) show = new_hp;
@@ -4998,16 +4998,28 @@ static void draw_calc_lcd(void) {
 
 
 static int widget_menu_sel = 0;
+static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
+static int widget_menu_count(void) {
+    if (widget_menu_page == 1) return 4;
+    if (widget_menu_page == 2) return 1;
+    return 2;
+}
 static void draw_widget_menu(int sel) {
-    static const char *labels[5] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW" };
+    static const char *root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
+    static const char *ss_labels[4] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW" };
+    static const char *w_labels[1] = { "CALCULATOR" };
+    const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
+    const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
+    int count = widget_menu_count();
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     bgs_set(bg);
     clear_vram_fast(bg);
     draw_rect_outline(24, 14, SCREEN_W - 48, SCREEN_H - 28, cyan);
-    draw_text_5x7((SCREEN_W - 11 * 6) / 2, 22, "WIDGET MENU", 1, gold);
-    for (int i = 0; i < 5; i++) {
-        int y = 39 + i * 19;
+    int tlen = 0; while (title[tlen]) tlen++;
+    draw_text_5x7((SCREEN_W - tlen * 6) / 2, 22, title, 1, gold);
+    for (int i = 0; i < count; i++) {
+        int y = 44 + i * 20;
         int is_sel = (i == sel);
         if (is_sel) fill_rect(36, y - 2, SCREEN_W - 72, 13, RGB15(1, 6, 10));
         draw_text_5x7(48, y, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(18,22,28));
@@ -5859,15 +5871,16 @@ static void fireplace_init(void) {
     REG_BLDCNT = 0x00E4u;
     REG_BLDY = 16u; /* build the scene unseen, then fade in */
     fireplace_draw_static();
-    for (int i = 0; i < 20; i++) { /* prewarm: faster entry, still warm fire on first frame */
+    for (int i = 0; i < 10; i++) { /* prewarm: 50% shorter black screen */
         fireplace_frame++;
         fireplace_sim_step();
     }
     fireplace_draw_dynamic();
-    for (int fade = 14; fade >= 0; fade -= 2) {
+    for (int fade = 14; fade >= 0; fade -= 4) {
         vsync();
         REG_BLDY = (uint16_t)fade;
-        fireplace_frame++;
+        fireplace_frame += 3u;
+        fireplace_sim_step();
         fireplace_sim_step();
         fireplace_draw_dynamic();
     }
@@ -5876,9 +5889,11 @@ static void fireplace_init(void) {
 }
 static void fireplace_tick(void) {
     if (!fireplace_active) return;
-    fireplace_frame++;
-    fireplace_sim_step();
-    fireplace_sim_step();
+    for (int s = 0; s < 3; s++) {
+        fireplace_frame++;
+        fireplace_sim_step();
+        fireplace_sim_step();
+    }
     fireplace_draw_dynamic();
 }
 
@@ -6707,6 +6722,7 @@ reset_duel:
         if (duel_phase == PHASE_TITLE) {
             if (title_screensaver_mode && (pressed & KEY_SELECT)) {
                 calc_open = 0;
+                widget_menu_page = 0;
                 widget_menu_sel = 0;
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync();
@@ -6716,14 +6732,22 @@ reset_duel:
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
             } else if (title_screensaver_mode && (pressed & KEY_B)) {
-                /* B leaves screensaver mode back to Main menu */
+                /* B leaves screensaver mode via unloading screen back to Main menu */
                 calc_open = 0;
                 title_screensaver_mode = 0;
                 dvd_stop_logo();
                 title_mask_ready = 0; title_star_prev_valid = 0;
-                duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
-                vsync(); draw_main_menu_shell();
-                for (int i = 0; i < MENU_BTN_COUNT; i++) draw_main_menu_row_box(i, menu_sel, 0, 0);
+                duel_phase = PHASE_UNLOADING;
+                load_pal = roll_load_palette(&rng_seed);
+                active_load_frames = roll_unload_frames(&rng_seed);
+                load_frame = active_load_frames;
+                load_prev_fill_w = -1;
+                load_stall_active = 0;
+                load_stall_phase = 0;
+                unload_to_menu = 1;
+                vsync(); draw_loading_bar_init(1, &load_pal);
+                draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
+                bgs_draw_current();
             } else if (pressed & (KEY_START | KEY_A)) {
                 /* Screensaver / title -> loading bar -> main menu */
                 calc_open = 0;
@@ -7226,40 +7250,52 @@ reset_duel:
         }
 
         if (duel_phase == PHASE_WIDGET_MENU) {
+            int max_i = widget_menu_count() - 1;
             if (pressed & KEY_UP) {
-                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 4 : widget_menu_sel - 1;
+                widget_menu_sel = (widget_menu_sel - 1 < 0) ? max_i : widget_menu_sel - 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_DOWN) {
-                widget_menu_sel = (widget_menu_sel + 1 > 4) ? 0 : widget_menu_sel + 1;
+                widget_menu_sel = (widget_menu_sel + 1 > max_i) ? 0 : widget_menu_sel + 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_B) {
-                duel_phase = PHASE_TITLE;
-                title_screensaver_mode = 1;
-                title_star_prev_valid = 0;
-                bgs_off();
-                vsync(); draw_title_frame(&rng_seed);
+                if (widget_menu_page != 0) {
+                    widget_menu_page = 0;
+                    widget_menu_sel = 0;
+                    vsync(); draw_widget_menu(widget_menu_sel);
+                } else {
+                    duel_phase = PHASE_TITLE;
+                    title_screensaver_mode = 1;
+                    title_star_prev_valid = 0;
+                    bgs_off();
+                    vsync(); draw_title_frame(&rng_seed);
+                }
             } else if (pressed & (KEY_A | KEY_START)) {
-                fireplace_active = 0;
-                portal_stop();
-                snow_active = 0;
-                dvd_stop_logo();
-                if (widget_menu_sel == 0) {
+                if (widget_menu_page == 0) {
+                    widget_menu_page = (widget_menu_sel == 0) ? 1 : 2;
+                    widget_menu_sel = 0;
+                    vsync(); draw_widget_menu(widget_menu_sel);
+                } else if (widget_menu_page == 2) {
                     duel_phase = PHASE_WIDGET_CALC;
                     calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
                     vsync(); draw_calc_overlay();
-                } else if (widget_menu_sel == 1) {
-                    /* Pure black + classic bouncing DVD logo; B returns to widget menu */
-                    duel_phase = PHASE_WIDGET_SLIDESHOW;
-                    vsync(); dvd_init_logo();
-                } else if (widget_menu_sel == 2) {
-                    duel_phase = PHASE_WIDGET_SLIDESHOW;
-                    vsync(); fireplace_init();
-                } else if (widget_menu_sel == 3) {
-                    duel_phase = PHASE_WIDGET_SLIDESHOW;
-                    vsync(); portal_init();
-                } else if (widget_menu_sel == 4) {
-                    duel_phase = PHASE_WIDGET_SLIDESHOW;
-                    vsync(); snow_init();
+                } else {
+                    fireplace_active = 0;
+                    portal_stop();
+                    snow_active = 0;
+                    dvd_stop_logo();
+                    if (widget_menu_sel == 0) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); dvd_init_logo();
+                    } else if (widget_menu_sel == 1) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); fireplace_init();
+                    } else if (widget_menu_sel == 2) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); portal_init();
+                    } else if (widget_menu_sel == 3) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); snow_init();
+                    }
                 }
             } else vsync();
             prev_keys = keys; continue;
