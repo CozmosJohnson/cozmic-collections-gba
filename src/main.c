@@ -2819,24 +2819,36 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             /* Cost: 4px digit, right edge at x+w-3 (same margin as before). */
             draw_digit_board(x + w - 6, y + 1, (int)card->cost, RGB15(18, 26, 31));
 
-        /* The Coin: animated prismatic shimmer (important card) */
+        /* The Coin: cyan body, thin purple outer frame, cool diagonal shimmer */
         if (card->card_id == 1 && w >= 12 && h >= 12) {
-            static const uint16_t shim[8] = {
-                RGB15(31,31,12), RGB15(31,26,4), RGB15(31,18,6), RGB15(31,10,14),
-                RGB15(20,12,31), RGB15(4,28,31), RGB15(8,31,20), RGB15(31,28,18)
-            };
-            uint32_t phase = (uint32_t)REG_VCOUNT + (uint32_t)(x + y);
-            int ax = x + 2, ay = y + 2, aw = w - 4, ah = h - 10;
-            if (ah < 4) ah = h - 4;
-            for (int i = 0; i < 6; i++) {
-                int sx = ax + (int)((phase * 3 + (uint32_t)i * 5) % (uint32_t)(aw > 1 ? aw : 1));
-                int sy = ay + (int)((phase + (uint32_t)i * 7) % (uint32_t)(ah > 1 ? ah : 1));
-                if (sx >= x && sx < x + w && sy >= y && sy < y + h)
-                    VRAM[sy * SCREEN_W + sx] = shim[(phase + (uint32_t)i) & 7u];
+            uint16_t coin_cyan = RGB15(4, 28, 30);
+            uint16_t coin_cyan_hi = RGB15(18, 31, 31);
+            uint16_t coin_purple = RGB15(20, 6, 31);
+            fill_rect(x + 1, y + 1, w - 2, h - 2, coin_cyan);
+            if (h >= 14 && w >= 14) {
+                int ax = x + 2, ay = y + 2, aw = w - 4, ah = h - 10;
+                if (ah > 4) {
+                    fill_rect(ax, ay, aw, ah, RGB15(2, 20, 24));
+                    draw_rect_outline(ax, ay, aw, ah, RGB15(12, 30, 31));
+                }
             }
-            /* gold rim pulse */
-            uint16_t gold = shim[phase & 7u];
-            draw_rect_outline(x, y, w, h, gold);
+            /* Diagonal shimmer band sweeping across the card */
+            int diag_span = w + h + 8;
+            int diag_pos = (int)(((uint32_t)REG_VCOUNT + (uint32_t)x) % (uint32_t)diag_span) - 4;
+            for (int py = y + 1; py < y + h - 1; py++) {
+                int ry = py - y;
+                for (int px = x + 1; px < x + w - 1; px++) {
+                    int rx = px - x;
+                    int d = (rx + ry) - diag_pos;
+                    if (d == 0 || d == 1) {
+                        VRAM[py * SCREEN_W + px] = coin_cyan_hi;
+                    } else if (d == -1 || d == 2) {
+                        VRAM[py * SCREEN_W + px] = RGB15(24, 22, 31);
+                    }
+                }
+            }
+            /* Thin purple outer frame */
+            draw_rect_outline(x, y, w, h, coin_purple);
         }
         /* Holographic / PRISMATIC foil treatment */
         if (card->foil && w >= 12 && h >= 12) {
@@ -4239,10 +4251,15 @@ static void animate_simultaneous_direct_volley(const int xs[ZONE_COUNT], const i
     int saved_bgs = bgs_on;
     bgs_on = 0;
 
-    int flight = 20;
+    int flight = 14;
     int sy0 = PLR_CREATURE_Y + C_H / 2;
-    /* Up to 4 projectiles per attacking monster for a dense sky-darkening barrage */
-    struct SimOrb { int sx, sy, tx, ty, delay, pal; };
+    /* Up to 4 projectiles per attacking monster, stepped in 8.8 fixed point
+     * with per-orb dirty-rect restore so the GBA never stalls copying full VRAM. */
+    struct SimOrb {
+        int fx, fy, vx, vy;
+        int delay, pal, arc_dir;
+        int bx, by, bw, bh, drawn;
+    };
     struct SimOrb orbs[ZONE_COUNT * 4];
     int n_orbs = 0;
     uint32_t seed = 0x51100A11u ^ (uint32_t)REG_VCOUNT;
@@ -4252,36 +4269,68 @@ static void animate_simultaneous_direct_volley(const int xs[ZONE_COUNT], const i
         if (shots > 4) shots = 4;
         for (int s = 0; s < shots && n_orbs < ZONE_COUNT * 4; s++) {
             uint32_t r = lcg_next(&seed);
-            orbs[n_orbs].sx = xs[a] + (int)(r % 9u) - 4;
-            orbs[n_orbs].sy = sy0 + (int)((r >> 8) % 7u) - 3;
-            orbs[n_orbs].tx = to_x + (int)((r >> 16) % 9u) - 4;
-            orbs[n_orbs].ty = to_y + (int)((r >> 24) % 9u) - 4;
-            orbs[n_orbs].delay = s * 2;
+            int sx = xs[a] + (int)(r % 9u) - 4;
+            int sy = sy0 + (int)((r >> 8) % 7u) - 3;
+            int tx = to_x + (int)((r >> 16) % 9u) - 4;
+            int ty = to_y + (int)((r >> 24) % 9u) - 4;
+            orbs[n_orbs].fx = sx << 8;
+            orbs[n_orbs].fy = sy << 8;
+            orbs[n_orbs].vx = (int)idiv_s32((tx - sx) << 8, flight);
+            orbs[n_orbs].vy = (int)idiv_s32((ty - sy) << 8, flight);
+            orbs[n_orbs].delay = s;
             orbs[n_orbs].pal = (a + s) % 6;
+            orbs[n_orbs].arc_dir = (n_orbs & 1) ? 1 : -1;
+            orbs[n_orbs].drawn = 0;
             n_orbs++;
         }
     }
-    int total = flight + 8;
+    int arc_lut[16];
+    {
+        int den = flight * flight + 1;
+        for (int age = 0; age <= flight; age++)
+            arc_lut[age] = (int)idiv_s32(age * (flight - age) * 10, den);
+    }
+    int total = flight + 4;
     for (int f = 0; f <= total; f++) {
         vsync();
-        restore_rect_fast(0, 0, SCREEN_W, SCREEN_H);
+        for (int o = 0; o < n_orbs; o++) {
+            if (!orbs[o].drawn) continue;
+            restore_rect_fast(orbs[o].bx, orbs[o].by, orbs[o].bw, orbs[o].bh);
+            orbs[o].drawn = 0;
+        }
         for (int o = 0; o < n_orbs; o++) {
             int age = f - orbs[o].delay;
             if (age < 0 || age > flight) continue;
-            int cx = orbs[o].sx + ((orbs[o].tx - orbs[o].sx) * age) / flight;
-            int cy = orbs[o].sy + ((orbs[o].ty - orbs[o].sy) * age) / flight;
-            int arc = (age * (flight - age) * 10) / (flight * flight + 1);
-            cy -= (o & 1) ? arc : -arc / 2;
+            int cx = orbs[o].fx >> 8;
+            int cy = (orbs[o].fy >> 8) - ((orbs[o].arc_dir > 0) ? arc_lut[age] : -(arc_lut[age] >> 1));
             const uint16_t *pal = fb_pals[orbs[o].pal];
+            int bx0 = cx - 6, bx1 = cx + 6;
+            int by0 = cy - 6, by1 = cy + 6;
+            int tx_arr[3], ty_arr[3], t_valid[3];
+            for (int t = 0; t < 3; t++) {
+                int ta = age - (t + 1) * 2;
+                if (ta < 0) { t_valid[t] = 0; continue; }
+                t_valid[t] = 1;
+                int back = (t + 1) * 2;
+                tx_arr[t] = (orbs[o].fx - orbs[o].vx * back) >> 8;
+                ty_arr[t] = ((orbs[o].fy - orbs[o].vy * back) >> 8) - ((orbs[o].arc_dir > 0) ? arc_lut[ta] : -(arc_lut[ta] >> 1));
+                if (tx_arr[t] - 1 < bx0) bx0 = tx_arr[t] - 1;
+                if (tx_arr[t] + 2 > bx1) bx1 = tx_arr[t] + 2;
+                if (ty_arr[t] - 1 < by0) by0 = ty_arr[t] - 1;
+                if (ty_arr[t] + 1 > by1) by1 = ty_arr[t] + 1;
+            }
+            if (bx0 < 0) bx0 = 0;
+            if (by0 < 0) by0 = 0;
+            if (bx1 >= SCREEN_W) bx1 = SCREEN_W - 1;
+            if (by1 >= SCREEN_H) by1 = SCREEN_H - 1;
+            orbs[o].bx = bx0; orbs[o].by = by0;
+            orbs[o].bw = bx1 - bx0 + 1; orbs[o].bh = by1 - by0 + 1;
+            orbs[o].drawn = 1;
             /* Prismatic tail & smoke */
-            for (int t = 3; t >= 1; t--) {
-                int ta = age - t * 2;
-                if (ta < 0) continue;
-                int tx = orbs[o].sx + ((orbs[o].tx - orbs[o].sx) * ta) / flight;
-                int ty = orbs[o].sy + ((orbs[o].ty - orbs[o].sy) * ta) / flight;
-                int tarc = (ta * (flight - ta) * 10) / (flight * flight + 1);
-                ty -= (o & 1) ? tarc : -tarc / 2;
-                uint16_t tc = (t == 3) ? RGB15(8, 8, 12) : pspark[(age + o + t) % 6];
+            for (int t = 2; t >= 0; t--) {
+                if (!t_valid[t]) continue;
+                int tx = tx_arr[t], ty = ty_arr[t];
+                uint16_t tc = (t == 2) ? RGB15(8, 8, 12) : pspark[(age + o + t) % 6];
                 if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H) VRAM[ty * SCREEN_W + tx] = tc;
                 if (tx + 1 < SCREEN_W && ty >= 0 && ty < SCREEN_H && tx >= 0) VRAM[ty * SCREEN_W + tx + 1] = pal[2];
             }
@@ -4299,10 +4348,14 @@ static void animate_simultaneous_direct_volley(const int xs[ZONE_COUNT], const i
                         VRAM[py * SCREEN_W + px] = (d2 <= 1) ? pal[0] : ((d2 <= 4) ? pal[1] : pal[2]);
                 }
             }
+            orbs[o].fx += orbs[o].vx;
+            orbs[o].fy += orbs[o].vy;
         }
+        if (REG_VCOUNT < 160) vsync();
     }
     vsync();
-    restore_rect_fast(0, 0, SCREEN_W, SCREEN_H);
+    for (int o = 0; o < n_orbs; o++)
+        if (orbs[o].drawn) restore_rect_fast(orbs[o].bx, orbs[o].by, orbs[o].bw, orbs[o].bh);
     bgs_on = saved_bgs;
 }
 
@@ -10288,6 +10341,13 @@ reset_duel:
                         {
                             int cx = hand_card_x(0, hand_count);
                             int cy = HAND_BASE_Y - ELEVATE_PX;
+                            /* Hold briefly facedown showing the card back */
+                            for (int hold = 0; hold < 12; hold++) {
+                                vsync();
+                                fill_rect(cx - 2, cy - 2, CARD_W + 4, CARD_H + 4, RGB15(0, 0, 1));
+                                draw_card_back_mini(cx, cy, CARD_W, CARD_H);
+                            }
+                            /* Flip over to the custom cyan/purple Mana Coin front */
                             for (int st = 0; st <= 6; st++) {
                                 vsync();
                                 int cw = (st <= 3) ? (CARD_W - (CARD_W * st) / 3) : (2 + ((CARD_W - 2) * (st - 3)) / 3);
@@ -10295,7 +10355,12 @@ reset_duel:
                                 int ox = cx + (CARD_W - cw) / 2;
                                 fill_rect(cx - 2, cy - 2, CARD_W + 4, CARD_H + 4, RGB15(0, 0, 1));
                                 if (st <= 3) draw_card_back_mini(ox, cy, cw, CARD_H);
-                                else draw_mini_full_card_frame(ox, cy, cw, CARD_H, 1, 0, &hand[0], 0, RGB15(0,0,1), RGB15(31,26,6), RGB15(31,26,6), RGB15(31,28,10));
+                                else draw_mini_full_card_frame(ox, cy, cw, CARD_H, 1, 0, &hand[0], 0, RGB15(0,0,1), RGB15(20,6,31), RGB15(20,6,31), RGB15(18,31,31));
+                            }
+                            /* Show diagonal shimmer sweep on the revealed card */
+                            for (int sf = 0; sf < 10; sf++) {
+                                vsync();
+                                draw_mini_full_card_frame(cx, cy, CARD_W, CARD_H, 1, 0, &hand[0], 0, RGB15(0,0,1), RGB15(20,6,31), RGB15(20,6,31), RGB15(18,31,31));
                             }
                         }
                         hand[0].origin_hand = -1;
