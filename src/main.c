@@ -5010,13 +5010,13 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 7;
+    if (widget_menu_page == 1) return 6;
     if (widget_menu_page == 2) return 1;
     return 2;
 }
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "WINDY GRASS" };
+    static const char *const ss_labels[6] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST" };
     static const char *const w_labels[1] = { "CALCULATOR" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
@@ -5881,34 +5881,29 @@ static void fireplace_init(void) {
     for (int i = 0; i < 28; i++) fp_crack_prev[i] = 0xFFu;
     bgs_off();
     title_star_prev_valid = 0;
-    REG_BLDCNT = 0x00FFu;
-    REG_BLDY = 16u;
+    REG_BLDCNT = 0x0000u;
+    REG_BLDY = 0x0000u;
     fireplace_draw_static();
-    for (int i = 0; i < 32; i++) {
-        fireplace_frame++;
+    for (int i = 0; i < 12; i++) {
+        fireplace_frame += 2;
         fireplace_sim_step();
     }
     fireplace_draw_dynamic();
     vsync();
-    REG_BLDCNT = 0x0000u;
-    REG_BLDY = 0x0000u;
 }
 static void fireplace_tick(void) {
     if (!fireplace_active) return;
-    fireplace_frame += 2;
-    fireplace_sim_step();
+    fireplace_frame += 3;
     fireplace_sim_step();
     fireplace_draw_dynamic();
 }
 
 
-/* === FAIRY DUST SCREENSAVER (twinkling prismatic dust drifting downward) === */
-#define FD_COUNT 56
+/* === FAIRY DUST SCREENSAVER (stationary twinkling prismatic stars: small diamonds & orbs) === */
+#define FD_COUNT 64
 struct FairyDust {
-    int16_t x, y;     /* 8.8 fixed point */
-    int16_t vy;
-    int8_t  prev_x, prev_y;
-    uint8_t phase, hue, size;
+    uint8_t x, y;
+    uint8_t phase, hue, shape, speed;
 };
 static int fairy_dust_active = 0;
 static uint32_t fairy_dust_frame = 0;
@@ -5917,15 +5912,45 @@ static const uint16_t fd_palette[8] = {
     RGB15(31, 18, 28), RGB15(18, 31, 31), RGB15(31, 30, 14), RGB15(18, 31, 20),
     RGB15(24, 16, 31), RGB15(31, 22, 16), RGB15(14, 24, 31), RGB15(31, 31, 31)
 };
-static void fairy_dust_respawn(struct FairyDust *d, uint32_t *seed, int random_y) {
-    d->x = (int16_t)(umod_u32(lcg_next(seed), SCREEN_W) << 8);
-    d->y = (int16_t)((random_y ? umod_u32(lcg_next(seed), SCREEN_H) : 0) << 8);
-    d->vy = (int16_t)(40 + umod_u32(lcg_next(seed), 110));
-    d->phase = (uint8_t)(lcg_next(seed) & 63u);
-    d->hue = (uint8_t)(lcg_next(seed) & 7u);
-    d->size = (uint8_t)((lcg_next(seed) & 7u) == 0 ? 2 : 1);
-    d->prev_x = -1;
-    d->prev_y = -1;
+static void fd_draw_star(int x, int y, int shape, int bright, uint16_t core, uint16_t halo, uint16_t bg) {
+    if (bright <= 0) {
+        /* Erase full small 3x3 cross footprint */
+        VRAM[y * SCREEN_W + x] = bg;
+        VRAM[y * SCREEN_W + (x - 1)] = bg;
+        VRAM[y * SCREEN_W + (x + 1)] = bg;
+        VRAM[(y - 1) * SCREEN_W + x] = bg;
+        VRAM[(y + 1) * SCREEN_W + x] = bg;
+        VRAM[(y - 1) * SCREEN_W + (x - 1)] = bg;
+        VRAM[(y - 1) * SCREEN_W + (x + 1)] = bg;
+        VRAM[(y + 1) * SCREEN_W + (x - 1)] = bg;
+        VRAM[(y + 1) * SCREEN_W + (x + 1)] = bg;
+        return;
+    }
+    /* Clear corners first so shape stays crisp */
+    VRAM[(y - 1) * SCREEN_W + (x - 1)] = bg;
+    VRAM[(y - 1) * SCREEN_W + (x + 1)] = bg;
+    VRAM[(y + 1) * SCREEN_W + (x - 1)] = bg;
+    VRAM[(y + 1) * SCREEN_W + (x + 1)] = bg;
+    VRAM[y * SCREEN_W + x] = core;
+    if (bright == 1) {
+        VRAM[y * SCREEN_W + (x - 1)] = bg;
+        VRAM[y * SCREEN_W + (x + 1)] = bg;
+        VRAM[(y - 1) * SCREEN_W + x] = bg;
+        VRAM[(y + 1) * SCREEN_W + x] = bg;
+    } else if (shape == 1) {
+        /* Small diamond (plus arms) */
+        VRAM[y * SCREEN_W + (x - 1)] = halo;
+        VRAM[y * SCREEN_W + (x + 1)] = halo;
+        VRAM[(y - 1) * SCREEN_W + x] = halo;
+        VRAM[(y + 1) * SCREEN_W + x] = halo;
+    } else {
+        /* Small soft orb (2x2 or tiny rounded dot) */
+        VRAM[y * SCREEN_W + (x + 1)] = halo;
+        VRAM[(y + 1) * SCREEN_W + x] = halo;
+        VRAM[(y + 1) * SCREEN_W + (x + 1)] = halo;
+        VRAM[y * SCREEN_W + (x - 1)] = bg;
+        VRAM[(y - 1) * SCREEN_W + x] = bg;
+    }
 }
 static void fairy_dust_init(void) {
     fairy_dust_active = 1;
@@ -5934,117 +5959,31 @@ static void fairy_dust_init(void) {
     title_star_prev_valid = 0;
     clear_vram_fast(RGB15(0, 0, 2));
     uint32_t seed = 0xFA12D057u ^ (uint32_t)REG_VCOUNT;
-    for (int i = 0; i < FD_COUNT; i++) fairy_dust_respawn(&fairy_dust[i], &seed, 1);
+    for (int i = 0; i < FD_COUNT; i++) {
+        fairy_dust[i].x = (uint8_t)(2 + umod_u32(lcg_next(&seed), SCREEN_W - 4));
+        fairy_dust[i].y = (uint8_t)(2 + umod_u32(lcg_next(&seed), SCREEN_H - 4));
+        fairy_dust[i].phase = (uint8_t)(lcg_next(&seed) & 63u);
+        fairy_dust[i].hue = (uint8_t)(lcg_next(&seed) & 7u);
+        fairy_dust[i].shape = (uint8_t)(lcg_next(&seed) & 1u); /* 0 = orb, 1 = diamond */
+        fairy_dust[i].speed = (uint8_t)(1 + (lcg_next(&seed) & 1u));
+    }
 }
 static void fairy_dust_tick(void) {
     if (!fairy_dust_active) return;
     fairy_dust_frame++;
-    static uint32_t seed = 0x5EED1234u;
     const uint16_t bg = RGB15(0, 0, 2);
     for (int i = 0; i < FD_COUNT; i++) {
         struct FairyDust *d = &fairy_dust[i];
-        int px = d->prev_x, py = d->prev_y;
-        if (px >= 0 && py >= 0) {
-            if (px < SCREEN_W && py < SCREEN_H) VRAM[py * SCREEN_W + px] = bg;
-            if (d->size == 2) {
-                if (px > 0) VRAM[py * SCREEN_W + px - 1] = bg;
-                if (px + 1 < SCREEN_W) VRAM[py * SCREEN_W + px + 1] = bg;
-                if (py > 0) VRAM[(py - 1) * SCREEN_W + px] = bg;
-                if (py + 1 < SCREEN_H) VRAM[(py + 1) * SCREEN_W + px] = bg;
-            }
-        }
-        int sway = fp_sin[(fairy_dust_frame + d->phase) & 63u] >> 2;
-        d->x = (int16_t)(d->x + sway);
-        d->y = (int16_t)(d->y + d->vy);
-        int sx = d->x >> 8;
-        int sy = d->y >> 8;
-        if (sy >= SCREEN_H || sx < -2 || sx >= SCREEN_W + 2) {
-            fairy_dust_respawn(d, &seed, 0);
-            continue;
-        }
-        if (sx < 0) sx = 0;
-        if (sx >= SCREEN_W) sx = SCREEN_W - 1;
-        int tw = fp_sin[((fairy_dust_frame << 1) + d->phase * 3) & 63u];
-        uint16_t base = fd_palette[(d->hue + ((fairy_dust_frame >> 5) & 7u)) & 7u];
-        uint16_t col = (tw > 80) ? RGB15(31, 31, 31) : ((tw < -60) ? dim_rgb15(base, 1) : base);
-        VRAM[sy * SCREEN_W + sx] = col;
-        if (d->size == 2 && tw > 30) {
-            uint16_t dimc = dim_rgb15(base, 1);
-            if (sx > 0) VRAM[sy * SCREEN_W + sx - 1] = dimc;
-            if (sx + 1 < SCREEN_W) VRAM[sy * SCREEN_W + sx + 1] = dimc;
-            if (sy > 0) VRAM[(sy - 1) * SCREEN_W + sx] = dimc;
-            if (sy + 1 < SCREEN_H) VRAM[(sy + 1) * SCREEN_W + sx] = dimc;
-        }
-        d->prev_x = (int8_t)sx;
-        d->prev_y = (int8_t)sy;
-    }
-}
-
-/* === WINDY GRASS SCREENSAVER (twinkling night sky + fluffy swaying grass) === */
-#define WG_STARS 48
-#define WG_BLADES 80
-#define WG_HORIZON 118
-static int windy_grass_active = 0;
-static uint32_t windy_grass_frame = 0;
-struct WGStar { uint8_t x, y, phase, tier; };
-struct WGBlade { uint8_t x, h, shade, phase; };
-EWRAM_BSS static struct WGStar wg_stars[WG_STARS];
-EWRAM_BSS static struct WGBlade wg_blades[WG_BLADES];
-static const uint16_t wg_sky_col = RGB15(1, 2, 6);
-static const uint16_t wg_grass_cols[4] = {
-    RGB15(3, 12, 4), RGB15(5, 18, 6), RGB15(8, 24, 9), RGB15(14, 28, 12)
-};
-static void windy_grass_init(void) {
-    windy_grass_active = 1;
-    windy_grass_frame = 0;
-    bgs_off();
-    title_star_prev_valid = 0;
-    clear_vram_fast(wg_sky_col);
-    uint32_t seed = 0x6AA55123u ^ (uint32_t)REG_VCOUNT;
-    for (int i = 0; i < WG_STARS; i++) {
-        wg_stars[i].x = (uint8_t)umod_u32(lcg_next(&seed), SCREEN_W);
-        wg_stars[i].y = (uint8_t)umod_u32(lcg_next(&seed), WG_HORIZON - 8);
-        wg_stars[i].phase = (uint8_t)(lcg_next(&seed) & 63u);
-        wg_stars[i].tier = (uint8_t)(lcg_next(&seed) & 3u);
-    }
-    for (int i = 0; i < WG_BLADES; i++) {
-        wg_blades[i].x = (uint8_t)((i * SCREEN_W) / WG_BLADES);
-        wg_blades[i].h = (uint8_t)(18 + umod_u32(lcg_next(&seed), 22));
-        wg_blades[i].shade = (uint8_t)(lcg_next(&seed) & 3u);
-        wg_blades[i].phase = (uint8_t)(lcg_next(&seed) & 63u);
-    }
-    fill_rect(0, SCREEN_H - 10, SCREEN_W, 10, RGB15(2, 8, 3));
-}
-static void windy_grass_tick(void) {
-    if (!windy_grass_active) return;
-    windy_grass_frame++;
-    /* Twinkling night sky stars */
-    for (int i = 0; i < WG_STARS; i++) {
-        struct WGStar *s = &wg_stars[i];
-        int tw = fp_sin[((windy_grass_frame >> 1) + s->phase) & 63u];
-        uint16_t col;
-        if (tw > 85) col = RGB15(31, 31, 30);
-        else if (tw > 10) col = (s->tier == 0) ? RGB15(20, 24, 31) : RGB15(24, 24, 26);
-        else if (tw > -60) col = RGB15(10, 12, 18);
-        else col = wg_sky_col;
-        VRAM[s->y * SCREEN_W + s->x] = col;
-    }
-    /* Clear grass band above ground base and redraw swaying fluffy blades */
-    fill_rect(0, WG_HORIZON - 6, SCREEN_W, SCREEN_H - 10 - (WG_HORIZON - 6), wg_sky_col);
-    for (int i = 0; i < WG_BLADES; i++) {
-        struct WGBlade *b = &wg_blades[i];
-        int wind = fp_sin[((windy_grass_frame >> 1) + (b->x >> 2) + b->phase) & 63u];
-        int bend_top = (wind * 5) >> 7;
-        int by_base = SCREEN_H - 10;
-        for (int s = 0; s < b->h; s++) {
-            int frac = (s * bend_top) / b->h;
-            int gx = b->x + frac;
-            int gy = by_base - s;
-            if (gy < 0 || gy >= SCREEN_H || gx < 0 || gx >= SCREEN_W) continue;
-            uint16_t c = wg_grass_cols[(b->shade + (s > (b->h >> 1) ? 1 : 0)) & 3u];
-            VRAM[gy * SCREEN_W + gx] = c;
-            if (s < (b->h >> 1) && gx + 1 < SCREEN_W)
-                VRAM[gy * SCREEN_W + gx + 1] = c;
+        int tw = fp_sin[((fairy_dust_frame * d->speed) + d->phase) & 63u];
+        uint16_t base = fd_palette[(d->hue + ((fairy_dust_frame >> 6) & 7u)) & 7u];
+        if (tw > 80) {
+            fd_draw_star(d->x, d->y, d->shape, 2, RGB15(31, 31, 31), base, bg);
+        } else if (tw > 10) {
+            fd_draw_star(d->x, d->y, d->shape, 2, base, dim_rgb15(base, 1), bg);
+        } else if (tw > -55) {
+            fd_draw_star(d->x, d->y, d->shape, 1, dim_rgb15(base, 1), bg, bg);
+        } else {
+            fd_draw_star(d->x, d->y, d->shape, 0, bg, bg, bg);
         }
     }
 }
@@ -7513,7 +7452,6 @@ reset_duel:
                     snow_active = 0;
                     mana_rain_active = 0;
                     fairy_dust_active = 0;
-                    windy_grass_active = 0;
                     dvd_stop_logo();
                     if (widget_menu_sel == 0) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -7533,9 +7471,6 @@ reset_duel:
                     } else if (widget_menu_sel == 5) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); fairy_dust_init();
-                    } else if (widget_menu_sel == 6) {
-                        duel_phase = PHASE_WIDGET_SLIDESHOW;
-                        vsync(); windy_grass_init();
                     }
                 }
             } else vsync();
@@ -7562,7 +7497,6 @@ reset_duel:
                 snow_active = 0;
                 mana_rain_active = 0;
                 fairy_dust_active = 0;
-                windy_grass_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync(); draw_widget_menu(widget_menu_sel);
@@ -7574,7 +7508,6 @@ reset_duel:
                 else if (snow_active) snow_tick();
                 else if (mana_rain_active) mana_rain_tick();
                 else if (fairy_dust_active) fairy_dust_tick();
-                else if (windy_grass_active) windy_grass_tick();
             }
             prev_keys = keys; continue;
         }
