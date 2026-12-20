@@ -143,7 +143,8 @@ enum DuelPhase {
     PHASE_TITLE = 0, PHASE_LOADING = 1, PHASE_MAIN_MENU = 2, PHASE_SUB_MENU = 3,
     PHASE_D20_ROLL = 4, PHASE_PLR_TURN = 5, PHASE_AI_TURN = 6,
     PHASE_GAME_OVER = 7, PHASE_UNLOADING = 8,
-    PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15, PHASE_SHOP = 16, PHASE_SHOP_PACK = 17
+    PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15, PHASE_SHOP = 16, PHASE_SHOP_PACK = 17,
+    PHASE_WIDGET_MENU = 18, PHASE_WIDGET_CALC = 19, PHASE_WIDGET_STOPWATCH = 20, PHASE_WIDGET_TIMER = 21, PHASE_WIDGET_NOTEPAD = 22, PHASE_WIDGET_SLIDESHOW = 23
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -512,21 +513,38 @@ static void sfx_dialup_tick(int frame, int total, int reversing) {
     if (!sfx_enabled || total < 1) return;
     int pct = (frame * 100) / total;
     if (reversing) pct = 100 - pct;
-    if (frame == 1) sfx_tone(0x600, 40, 2);
-    else if (frame == 8) sfx_tone(0x700, 20, 1);
-    else if (frame == 16) sfx_tone(0x500, 30, 2);
-    else if (frame == 28) sfx_tone(0x780, 18, 1);
-    else if (pct == 20 || pct == 21) sfx_tone(0x400, 12, 3);
-    else if (pct == 35) sfx_tone(0x6A0, 25, 2);
-    else if (pct == 48) sfx_tone(0x720, 40, 1);
-    else if (pct == 55) sfx_tone(0x580, 50, 2);
-    else if (pct == 70) sfx_tone(0x7C0, 18, 0);
-    else if (pct == 82) sfx_tone(0x650, 35, 2);
-    else if (pct == 95) sfx_tone(0x7E0, 22, 1);
+    /* Broadband modem character: denser, more rate/duty variety + noise ticks */
+    if (frame == 1) sfx_tone(0x580 + (frame & 0x3F), 36, 2);
+    else if (frame == 4) sfx_tone(0x6C0, 12, 0);
+    else if (frame == 7) sfx_tone(0x4A0 + ((frame * 3) & 0x7F), 20, 3);
+    else if (frame == 11) sfx_tone(0x720, 16, 1);
+    else if (frame == 15) sfx_tone(0x3E0, 26, 2);
+    else if (frame == 19) sfx_tone(0x7A0, 10, 0);
+    else if (frame == 23) sfx_tone(0x540 + (frame & 0x5F), 18, 3);
+    else if (frame == 28) sfx_tone(0x680, 22, 1);
+    else if (pct == 12 || pct == 13) sfx_tone(0x450 + (frame & 0x3F), 14, 3);
+    else if (pct == 18) sfx_tone(0x5E0, 28, 2);
+    else if (pct == 24 || pct == 25) sfx_tone(0x4C0, 16, 0);
+    else if (pct == 31) sfx_tone(0x700 + ((frame * 5) & 0x3F), 20, 1);
+    else if (pct == 37) sfx_tone(0x620, 24, 3);
+    else if (pct == 43) sfx_tone(0x780, 12, 0);
+    else if (pct == 49) sfx_tone(0x560 + (frame & 0x7F), 30, 2);
+    else if (pct == 55) sfx_tone(0x6E0, 18, 1);
+    else if (pct == 61) sfx_tone(0x480, 22, 3);
+    else if (pct == 67) sfx_tone(0x740, 14, 0);
+    else if (pct == 73) sfx_tone(0x5A0 + ((frame * 7) & 0x5F), 26, 2);
+    else if (pct == 79) sfx_tone(0x7C0, 10, 1);
+    else if (pct == 85) sfx_tone(0x520, 20, 3);
+    else if (pct == 91) sfx_tone(0x660, 16, 0);
+    else if (pct == 96) sfx_tone(0x7E0, 24, 2);
     else if (frame == total) sfx_stop();
-    else if ((frame & 31) == 0 && pct > 15 && pct < 90) {
-        uint16_t rr = (uint16_t)(0x480 + ((frame * 17) & 0x1FF));
-        sfx_tone(rr, 8, (uint8_t)((frame >> 3) & 3));
+    else if ((frame & 7) == 0 && pct > 8 && pct < 94) {
+        uint16_t rr = (uint16_t)(0x400 + ((frame * 23) & 0x2FF));
+        if (rr > 0x7E0) rr = 0x7E0;
+        sfx_tone(rr, 5 + (frame & 7), (uint8_t)((frame >> 2) & 3));
+    } else if ((frame & 3) == 2 && pct > 20 && pct < 85) {
+        uint16_t rr = (uint16_t)(0x500 + ((frame * 13) & 0x1FF));
+        sfx_tone(rr, 4, (uint8_t)((frame >> 3) & 3));
     }
 }
 
@@ -619,6 +637,14 @@ static int title_mask_ready = 0;
 static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
 static int d20_skip_shell_redraw = 0;
+/* Joke dial-up stall: ~3% chance bar freezes mid-progress, backs up a bit, then finishes */
+static int load_stall_active = 0;
+static int load_stall_target_pct = 0;
+static int load_stall_phase = 0; /* 0=none 1=hold 2=rewind 3=resume */
+static int load_stall_timer = 0;
+static int load_stall_rewind_to = 0;
+static int load_virtual_frame = 0;
+
 
 #define BGS_MAX_PX 6
 #define BGS_Z_MAX  340
@@ -1658,10 +1684,61 @@ static void wait_vblank_only(void) {
 }
 static void load_bar_present(enum DuelPhase phase, int frame_idx, int total_frames, int reversing, const struct LoadBarPalette *pal, int *prev_fill_w) {
     wait_vblank_only();
-    int mapped = dialup_progress_pct(frame_idx, total_frames);
+    /* One-shot ~3% stall joke: freeze mid-bar, briefly rewind, then finish */
+    if (!load_stall_active && frame_idx == 1 && total_frames > 40) {
+        uint32_t r = (uint32_t)REG_VCOUNT * 2654435761u + (uint32_t)total_frames * 1103515245u;
+        if ((r % 100u) < 3u) {
+            load_stall_active = 1;
+            load_stall_target_pct = 25 + (int)((r >> 8) % 50u); /* freeze somewhere 25..74% */
+            load_stall_phase = 1;
+            load_stall_timer = 28 + (int)((r >> 16) % 40u);
+            load_stall_rewind_to = load_stall_target_pct - (8 + (int)((r >> 24) % 12u));
+            if (load_stall_rewind_to < 5) load_stall_rewind_to = 5;
+            load_virtual_frame = 0;
+        }
+    }
+    int use_frame = frame_idx;
+    if (load_stall_active) {
+        int mapped_raw = dialup_progress_pct(frame_idx, total_frames);
+        if (load_stall_phase == 1) {
+            /* Hold at target until timer expires */
+            if (mapped_raw >= load_stall_target_pct) {
+                use_frame = (total_frames * load_stall_target_pct) / 100;
+                load_stall_timer--;
+                if (load_stall_timer <= 0) {
+                    load_stall_phase = 2;
+                    load_stall_timer = 18 + (load_stall_target_pct - load_stall_rewind_to) / 2;
+                    load_virtual_frame = use_frame;
+                }
+            }
+        } else if (load_stall_phase == 2) {
+            /* Rewind a little */
+            load_virtual_frame -= (total_frames / 40) + 1;
+            if (load_virtual_frame < (total_frames * load_stall_rewind_to) / 100)
+                load_virtual_frame = (total_frames * load_stall_rewind_to) / 100;
+            use_frame = load_virtual_frame;
+            load_stall_timer--;
+            if (load_stall_timer <= 0 || load_virtual_frame <= (total_frames * load_stall_rewind_to) / 100) {
+                load_stall_phase = 3;
+                load_virtual_frame = use_frame;
+            }
+        } else if (load_stall_phase == 3) {
+            /* Resume from rewind point toward real frame */
+            load_virtual_frame += (total_frames / 25) + 2;
+            if (load_virtual_frame >= frame_idx) {
+                load_virtual_frame = frame_idx;
+                load_stall_active = 0;
+                load_stall_phase = 0;
+            }
+            use_frame = load_virtual_frame;
+        }
+    }
+    if (use_frame < 0) use_frame = 0;
+    if (use_frame > total_frames) use_frame = total_frames;
+    int mapped = dialup_progress_pct(use_frame, total_frames);
     int mapped_frame = (total_frames * mapped) / 100;
     draw_loading_bar_step_ex(phase, mapped_frame, total_frames, reversing, pal, prev_fill_w);
-    sfx_dialup_tick(frame_idx, total_frames, reversing);
+    sfx_dialup_tick(use_frame, total_frames, reversing);
     {
         const char *st;
         int pct = mapped;
@@ -3880,7 +3957,7 @@ static void draw_blackjack_screen(void) {
         draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
         last_bj_bet = -1;
     } else if (bj_phase != last_bj_phase) {
-        /* Soft interior wipe BELOW header/wallet so wallet never gets cropped */
+        /* Soft interior wipe BELOW header/wallet — avoid full-screen black flash */
         fill_rect(12, 30, SCREEN_W - 24, 112, bg_col);
         draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
         draw_text_5x7(16, 10, "BLACKJACK", 1, RGB15(31, 27, 10));
@@ -4537,6 +4614,39 @@ static void draw_calc_lcd(void) {
     int ty = (sc == 2) ? (lcd_y + 6) : (lcd_y + 9);
     draw_text_5x7(tx, ty, numbuf, sc, c_lcd_txt);
 }
+
+static int widget_menu_sel = 0;
+static void draw_widget_menu(int sel) {
+    static const char *labels[5] = { "CALCULATOR", "STOPWATCH", "TIMER", "NOTEPAD", "SLIDESHOW" };
+    uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
+    title_star_prev_valid = 0;
+    bgs_set(bg);
+    clear_vram_fast(bg);
+    draw_rect_outline(24, 16, SCREEN_W - 48, SCREEN_H - 32, cyan);
+    draw_text_5x7((SCREEN_W - 11 * 6) / 2, 24, "WIDGET MENU", 1, gold);
+    for (int i = 0; i < 5; i++) {
+        int y = 44 + i * 16;
+        int is_sel = (i == sel);
+        if (is_sel) fill_rect(36, y - 2, SCREEN_W - 72, 14, RGB15(1, 6, 10));
+        draw_text_5x7(48, y, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(18,22,28));
+        if (is_sel) draw_text_5x7(36, y, ">", 1, cyan);
+    }
+    draw_text_5x7((SCREEN_W - 16 * 6) / 2, 140, "A OPEN  B BACK", 1, RGB15(14,18,24));
+    bgs_draw_current();
+}
+static void draw_widget_stub(const char *title) {
+    uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31);
+    title_star_prev_valid = 0;
+    bgs_set(bg);
+    clear_vram_fast(bg);
+    draw_rect_outline(20, 20, SCREEN_W - 40, SCREEN_H - 40, cyan);
+    int len = 0; while (title[len]) len++;
+    draw_text_5x7((SCREEN_W - len * 6) / 2, 60, title, 1, RGB15(31,28,10));
+    draw_text_5x7((SCREEN_W - 18 * 6) / 2, 88, "PLACEHOLDER WIDGET", 1, RGB15(18,22,28));
+    draw_text_5x7((SCREEN_W - 6 * 6) / 2, 120, "B BACK", 1, cyan);
+    bgs_draw_current();
+}
+
 static void draw_calc_overlay(void) {
     if (!calc_full_redraw) {
         draw_calc_lcd();
@@ -4711,17 +4821,11 @@ reset_duel:
 
         if (ui_hidden_ss) {
             if (pressed & KEY_SELECT) {
-                calc_open = !calc_open;
-                calc_full_redraw = 1;
-                calc_dirty = 1;
-                if (!calc_open) {
-                    title_star_prev_valid = 0;
-                    vsync();
-                    draw_title_frame(&rng_seed);
-                } else {
-                    vsync();
-                    draw_calc_overlay();
-                }
+                calc_open = 0;
+                widget_menu_sel = 0;
+                duel_phase = PHASE_WIDGET_MENU;
+                vsync();
+                draw_widget_menu(widget_menu_sel);
             } else if (calc_open) {
                 calc_handle_input(pressed);
                 vsync();
@@ -4751,17 +4855,11 @@ reset_duel:
 
         if (duel_phase == PHASE_TITLE) {
             if (title_screensaver_mode && (pressed & KEY_SELECT)) {
-                calc_open = !calc_open;
-                calc_full_redraw = 1;
-                calc_dirty = 1;
-                if (!calc_open) {
-                    title_star_prev_valid = 0;
-                    vsync();
-                    draw_title_frame(&rng_seed);
-                } else {
-                    vsync();
-                    draw_calc_overlay();
-                }
+                calc_open = 0;
+                widget_menu_sel = 0;
+                duel_phase = PHASE_WIDGET_MENU;
+                vsync();
+                draw_widget_menu(widget_menu_sel);
             } else if (title_screensaver_mode && calc_open) {
                 calc_handle_input(pressed);
                 vsync();
@@ -4771,7 +4869,7 @@ reset_duel:
                 calc_open = 0;
                 title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
                 load_pal = roll_load_palette(&rng_seed); active_load_frames = roll_load_frames(&rng_seed);
-                load_frame = 0; load_prev_fill_w = -1; vsync(); draw_loading_bar_init(0, &load_pal);
+                load_frame = 0; load_prev_fill_w = -1; load_stall_active = 0; load_stall_phase = 0; vsync(); draw_loading_bar_init(0, &load_pal);
                 draw_loading_bar_step_ex(duel_phase, 0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
                 bgs_draw_current();
             } else {
@@ -4990,7 +5088,7 @@ reset_duel:
                 load_pal = roll_load_palette(&rng_seed);
                 active_load_frames = roll_unload_frames(&rng_seed);
                 load_frame = active_load_frames;
-                load_prev_fill_w = -1;
+                load_prev_fill_w = -1; load_stall_active = 0; load_stall_phase = 0;
                 vsync(); draw_loading_bar_init(1, &load_pal);
                 draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
                 bgs_draw_current();
@@ -5128,7 +5226,7 @@ reset_duel:
                     vsync(); draw_blackjack_screen();
                 } else vsync();
             } else {
-                if (pressed & KEY_A) { bj_phase = 0; bj_plr_n = 0; bj_dlr_n = 0; bj_outcome = 0; casino_game_force_redraw = 1; vsync(); draw_blackjack_screen(); }
+                if (pressed & KEY_A) { bj_phase = 0; bj_plr_n = 0; bj_dlr_n = 0; bj_outcome = 0; casino_game_force_redraw = 0; vsync(); draw_blackjack_screen(); }
                 else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else vsync();
             }
@@ -5261,12 +5359,68 @@ reset_duel:
                     vsync(); draw_holdem_screen();
                 } else vsync();
             } else {
-                if (pressed & (KEY_A | KEY_START)) { he_phase = 0; he_pot = 0; he_board_n = 0; he_outcome = 0; casino_game_force_redraw = 1; vsync(); draw_holdem_screen(); }
+                if (pressed & (KEY_A | KEY_START)) { he_phase = 0; he_pot = 0; he_board_n = 0; he_outcome = 0; casino_game_force_redraw = 0; vsync(); draw_holdem_screen(); }
                 else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else vsync();
             }
             prev_keys = keys; continue;
         }
+
+        if (duel_phase == PHASE_WIDGET_MENU) {
+            if (pressed & KEY_UP) {
+                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 4 : widget_menu_sel - 1;
+                vsync(); draw_widget_menu(widget_menu_sel);
+            } else if (pressed & KEY_DOWN) {
+                widget_menu_sel = (widget_menu_sel + 1 > 4) ? 0 : widget_menu_sel + 1;
+                vsync(); draw_widget_menu(widget_menu_sel);
+            } else if (pressed & KEY_B) {
+                duel_phase = PHASE_TITLE;
+                title_screensaver_mode = 1;
+                title_star_prev_valid = 0;
+                bgs_off();
+                vsync(); draw_title_frame(&rng_seed);
+            } else if (pressed & (KEY_A | KEY_START)) {
+                if (widget_menu_sel == 0) {
+                    duel_phase = PHASE_WIDGET_CALC;
+                    calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
+                    vsync(); draw_calc_overlay();
+                } else if (widget_menu_sel == 1) {
+                    duel_phase = PHASE_WIDGET_STOPWATCH;
+                    vsync(); draw_widget_stub("STOPWATCH");
+                } else if (widget_menu_sel == 2) {
+                    duel_phase = PHASE_WIDGET_TIMER;
+                    vsync(); draw_widget_stub("TIMER");
+                } else if (widget_menu_sel == 3) {
+                    duel_phase = PHASE_WIDGET_NOTEPAD;
+                    vsync(); draw_widget_stub("NOTEPAD");
+                } else {
+                    duel_phase = PHASE_WIDGET_SLIDESHOW;
+                    vsync(); draw_widget_stub("SLIDESHOW");
+                }
+            } else vsync();
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_WIDGET_CALC) {
+            if (pressed & KEY_B) {
+                calc_open = 0;
+                duel_phase = PHASE_WIDGET_MENU;
+                vsync(); draw_widget_menu(widget_menu_sel);
+            } else {
+                calc_handle_input(pressed);
+                vsync();
+                if (calc_dirty) draw_calc_overlay();
+            }
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_WIDGET_STOPWATCH || duel_phase == PHASE_WIDGET_TIMER ||
+            duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
+            if (pressed & KEY_B) {
+                duel_phase = PHASE_WIDGET_MENU;
+                vsync(); draw_widget_menu(widget_menu_sel);
+            } else vsync();
+            prev_keys = keys; continue;
+        }
+
         if (duel_phase == PHASE_UNLOADING) {
             title_star_prev_valid = 0;
             load_frame--; if (load_frame < 0) load_frame = 0;
