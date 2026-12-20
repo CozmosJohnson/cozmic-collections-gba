@@ -2082,6 +2082,39 @@ static int pick_next_ready_creature(const struct Card slots[ZONE_COUNT], int cur
     for (int step = 0; step < ZONE_COUNT; step++) { idx = (idx + 1 >= ZONE_COUNT) ? 0 : idx + 1; if (slots[idx].active && !slots[idx].exhausted) return idx; }
     return cur_idx;
 }
+/* ---- Attack prompt targeting helpers ---- */
+static int pick_leftmost_creature(const struct Card slots[ZONE_COUNT]) {
+    for (int i = 0; i < ZONE_COUNT; i++) if (slots[i].active) return i;
+    return -1;
+}
+static int pick_leftmost_taunt_creature(const struct Card slots[ZONE_COUNT]) {
+    for (int i = 0; i < ZONE_COUNT; i++) if (slots[i].active && (slots[i].flags & FLAG_TAUNT)) return i;
+    return -1;
+}
+/* PICK TARGET landing spot: closest taunt if any taunt is up, else leftmost enemy. */
+static int pick_prompt_target_start(const struct Card slots[ZONE_COUNT], int src_idx) {
+    if (pick_leftmost_taunt_creature(slots) >= 0) return pick_taunt_or_nearest_creature(slots, src_idx);
+    return pick_leftmost_creature(slots);
+}
+/* While targeting, L/R cycles only legal targets: taunts only if a taunt is up. */
+static int step_attack_target_wrap(const struct Card slots[ZONE_COUNT], int cur_idx, int dir) {
+    int taunts_only = (pick_leftmost_taunt_creature(slots) >= 0);
+    int idx = cur_idx;
+    for (int step = 0; step < ZONE_COUNT; step++) {
+        idx = (dir > 0) ? ((idx + 1 >= ZONE_COUNT) ? 0 : idx + 1) : ((idx - 1 < 0) ? ZONE_COUNT - 1 : idx - 1);
+        if (!slots[idx].active) continue;
+        if (taunts_only && !(slots[idx].flags & FLAG_TAUNT)) continue;
+        return idx;
+    }
+    return cur_idx;
+}
+static int pick_cursor_after_attack(const struct Card slots[ZONE_COUNT], int atk_idx) {
+    int cand = pick_next_ready_creature(slots, atk_idx);
+    if (cand >= 0 && cand < ZONE_COUNT && slots[cand].active && !slots[cand].exhausted) return cand;
+    if (atk_idx >= 0 && atk_idx < ZONE_COUNT && slots[atk_idx].active) return atk_idx;
+    int any = pick_leftmost_creature(slots);
+    return (any >= 0) ? any : atk_idx;
+}
 static void reset_creature_exhaustion(struct Card slots[ZONE_COUNT]) { for (int i = 0; i < ZONE_COUNT; i++) slots[i].exhausted = 0; }
 static void send_trap_to_graveyard(struct Card traps[TRAP_COUNT], int slot, int *gy_count) {
     if (slot < 0 || slot >= TRAP_COUNT || !traps[slot].active) return;
@@ -3132,6 +3165,186 @@ static void restore_center_board(const struct Card opp_cre[ZONE_COUNT], const st
         draw_trap_slot_at(tx, PLR_TRAP_Y, 0, &plr_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
     }
 }
+/* ---- Attack prompt: DIRECT (whole ready board) or PICK TARGET (one monster) ---- */
+#define ATK_PROMPT_W 108
+#define ATK_PROMPT_H 52
+#define ATK_PROMPT_X ((SCREEN_W - ATK_PROMPT_W) / 2)
+#define ATK_PROMPT_Y ((SCREEN_H - ATK_PROMPT_H) / 2)
+
+static void draw_attack_prompt(int sel, int can_pick_target) {
+    static const char *opts[2] = { "DIRECT", "PICK TARGET" };
+    uint16_t box_bg = RGB15(1,2,4), rim = RGB15(4,30,31);
+    int bx = ATK_PROMPT_X, by = ATK_PROMPT_Y, bw = ATK_PROMPT_W, bh = ATK_PROMPT_H;
+    fill_rect(bx, by, bw, bh, box_bg);
+    draw_rect_outline(bx, by, bw, bh, rim);
+    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
+    draw_text_5x7(bx + (bw - 6 * 6) / 2, by + 5, "ATTACK", 1, RGB15(31,26,6));
+    for (int i = 0; i < 2; i++) {
+        int oy = by + 16 + i * 13;
+        int is_sel = (i == sel);
+        int is_disabled = (i == 1 && !can_pick_target);
+        uint16_t row_bg = is_sel ? RGB15(4,16,20) : box_bg;
+        uint16_t fg = is_disabled ? RGB15(9,10,12) : (is_sel ? RGB15(31,31,24) : RGB15(20,24,28));
+        fill_rect(bx + 8, oy - 2, bw - 16, 11, row_bg);
+        if (is_sel) draw_rect_outline(bx + 8, oy - 2, bw - 16, 11, is_disabled ? RGB15(8,10,12) : rim);
+        if (is_sel) {
+            /* Small right-pointing cursor triangle (no '>' glyph in the 5x7 font). */
+            for (int r = 0; r < 7; r++) {
+                int wdt = (r < 4) ? (r + 1) : (7 - r);
+                fill_rect(bx + 12, oy + r, wdt, 1, fg);
+            }
+        }
+        const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
+        draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
+    }
+    draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
+}
+
+/* Modal mid-screen prompt. Returns 0 = DIRECT, 1 = PICK TARGET, -1 = cancel.
+ * The board under the prompt is snapshotted and restored exactly, so closing
+ * it never flashes or leaves a box behind. The A press that opened the prompt
+ * is already in modal_prev, so it cannot also confirm a choice. */
+static int attack_prompt_choose(int can_pick_target) {
+    int sel = 0;
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    vsync();
+    draw_attack_prompt(sel, can_pick_target);
+    uint16_t modal_prev = ~REG_KEYINPUT;
+    while (1) {
+        vsync();
+        uint16_t mkeys = ~REG_KEYINPUT;
+        uint16_t mpressed = mkeys & ~modal_prev;
+        modal_prev = mkeys;
+        if (mpressed & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT)) {
+            sel ^= 1;
+            draw_attack_prompt(sel, can_pick_target);
+        } else if (mpressed & KEY_B) {
+            restore_rect_from_snapshot(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
+            return -1;
+        } else if (mpressed & KEY_A) {
+            if (sel == 1 && !can_pick_target) continue;
+            restore_rect_from_snapshot(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
+            return sel;
+        }
+    }
+}
+
+static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to_y) {
+    int frames = 16;
+    int saved_bgs = bgs_on;
+    bgs_on = 0;
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    int px = -999, py = -999;
+    const int pad = 10;
+    for (int f = 1; f <= frames; f++) {
+        int inv = frames - f;
+        int num = frames * frames - inv * inv;
+        int den = frames * frames;
+        int cx = from_x + (int)idiv_s32((int32_t)(to_x - from_x) * num, den);
+        int cy = from_y + (int)idiv_s32((int32_t)(to_y - from_y) * num, den);
+        int arc = (int)idiv_s32(4 * f * (frames - f) * 4, den);
+        cy -= arc;
+        vsync();
+        if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pad * 2 + 1, pad * 2 + 1);
+        int rad = 3 + (f & 1);
+        for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 > rad * rad) continue;
+            int qx = cx + dx, qy = cy + dy;
+            if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
+            uint16_t fcol = (d2 <= 2) ? RGB15(31,31,16) : ((d2 <= 6) ? RGB15(31,28,4) : ((d2 <= 12) ? RGB15(31,14,2) : RGB15(28,4,2)));
+            VRAM[qy * SCREEN_W + qx] = fcol;
+        }
+        px = cx; py = cy;
+    }
+    for (int s = 0; s < 8; s++) {
+        vsync();
+        restore_rect_from_snapshot(to_x - 16, to_y - 16, 33, 33);
+        int max_r = 2 + s;
+        if (max_r > 9) max_r = 9;
+        for (int dy = -max_r; dy <= max_r; dy++) for (int dx = -max_r; dx <= max_r; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 > max_r * max_r) continue;
+            if (s > 3 && d2 < (s - 3) * (s - 3)) continue;
+            int qx = to_x + dx, qy = to_y + dy;
+            if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
+            VRAM[qy * SCREEN_W + qx] = (d2 <= 4) ? RGB15(31,31,20) : ((d2 <= 20) ? RGB15(31,20,4) : RGB15(28,6,2));
+        }
+    }
+    vsync();
+    restore_rect_from_snapshot(to_x - 16, to_y - 16, 33, 33);
+    if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pad * 2 + 1, pad * 2 + 1);
+    bgs_on = saved_bgs;
+}
+
+static void redraw_creature_rows(const struct Card plr_cre[ZONE_COUNT], const struct Card opp_cre[ZONE_COUNT],
+                                 int focus_row, int plr_cre_sel, int opp_cre_sel, int armed_cre_idx,
+                                 uint16_t bg_color, uint16_t creature_col, uint16_t cre_occ_fill,
+                                 uint16_t glow_outer, uint16_t glow_inner) {
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        int x = C_START_X + z * (C_W + C_GAP);
+        draw_creature_slot_at(x, OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && z == opp_cre_sel), 0, &opp_cre[z], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
+        draw_creature_slot_at(x, PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && z == plr_cre_sel), (armed_cre_idx == z), &plr_cre[z], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
+    }
+}
+
+/* One player monster trades blows with one enemy monster (simultaneous damage). */
+static void player_creature_attack_target(int atk_idx, int target,
+                                          struct Card plr_cre[ZONE_COUNT], struct Card opp_cre[ZONE_COUNT],
+                                          struct Card plr_trap[TRAP_COUNT], struct Card opp_trap[TRAP_COUNT],
+                                          int *plr_gy, int *ai_gy,
+                                          uint16_t bg_color, uint16_t creature_col, uint16_t cre_occ_fill,
+                                          uint16_t glow_outer, uint16_t glow_inner) {
+    int atk_dmg = plr_cre[atk_idx].atk;
+    int def_dmg = opp_cre[target].atk;
+    plr_cre[atk_idx].exhausted = 1;
+    vsync();
+    draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 1, 1, &plr_cre[atk_idx], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
+    draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, 1, 0, &opp_cre[target], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
+    animate_creature_attack_hit(creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2,
+                                creature_center_x(target), OPP_CREATURE_Y + C_H / 2);
+    opp_cre[target].hp = (int8_t)(opp_cre[target].hp - atk_dmg);
+    plr_cre[atk_idx].hp = (int8_t)(plr_cre[atk_idx].hp - def_dmg);
+    if (opp_cre[target].hp <= 0) destroy_creature_and_gear(opp_cre, target, opp_trap, ai_gy);
+    if (plr_cre[atk_idx].hp <= 0) destroy_creature_and_gear(plr_cre, atk_idx, plr_trap, plr_gy);
+    vsync();
+    draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, 0, 0, &opp_cre[target], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
+    draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 0, 0, &plr_cre[atk_idx], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
+}
+
+/* DIRECT: every ready monster attacks left to right in one smooth go. Each one
+ * hits the leftmost taunt while any taunt is up; once the taunts are gone the
+ * remaining monsters go straight to enemy HP (non-taunt monsters are ignored).
+ * With no taunt up at all, the whole ready board goes to enemy HP. */
+static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Card opp_cre[ZONE_COUNT],
+                                     struct Card plr_trap[TRAP_COUNT], struct Card opp_trap[TRAP_COUNT],
+                                     int plr_hp, int *ai_hp, int *plr_gy, int *ai_gy, enum DuelPhase phase,
+                                     uint16_t bg_color, uint16_t creature_col, uint16_t cre_occ_fill,
+                                     uint16_t glow_outer, uint16_t glow_inner) {
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        if (*ai_hp <= 0) break;
+        if (!plr_cre[z].active || plr_cre[z].exhausted) continue;
+        int target = pick_leftmost_taunt_creature(opp_cre);
+        if (target >= 0) {
+            player_creature_attack_target(z, target, plr_cre, opp_cre, plr_trap, opp_trap, plr_gy, ai_gy,
+                                          bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
+        } else {
+            int atk_dmg = plr_cre[z].atk;
+            plr_cre[z].exhausted = 1;
+            int old = *ai_hp;
+            *ai_hp -= atk_dmg; if (*ai_hp < 0) *ai_hp = 0;
+            vsync();
+            draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, 1, 1, &plr_cre[z], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
+            animate_direct_hp_attack(creature_center_x(z), PLR_CREATURE_Y + C_H / 2, 1, old, *ai_hp, bg_color);
+            draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, 0, 0, &plr_cre[z], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
+        }
+        draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
+        bgs_draw_current();
+        if (*ai_hp <= 0) break;
+        wait_frames(3);
+    }
+}
+
 static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT],
                          struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT], int *plr_hp, int *ai_hp, int *plr_gy, int *ai_gy,
                          uint16_t bg_color, uint16_t creature_col, uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
@@ -7218,8 +7431,12 @@ reset_duel:
                                        plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                        bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
             } else if ((pressed & KEY_B) && armed_cre_idx >= 0) {
-                int old_armed = armed_cre_idx; armed_cre_idx = -1;
-                vsync(); draw_creature_slot_at(C_START_X + old_armed * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == old_armed), 0, &plr_cre[old_armed], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                /* Cancel PICK TARGET: cursor returns to the armed monster. */
+                int old_armed = armed_cre_idx, old_target = opp_cre_sel; armed_cre_idx = -1;
+                plr_cre_sel = mem_plr_cre_sel = old_armed; focus_row = FOCUS_PLR_CREATURE;
+                vsync();
+                draw_creature_slot_at(C_START_X + old_target * (C_W + C_GAP), OPP_CREATURE_Y, 0, 0, &opp_cre[old_target], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                draw_creature_slot_at(C_START_X + old_armed * (C_W + C_GAP), PLR_CREATURE_Y, 1, 0, &plr_cre[old_armed], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                 bgs_draw_current();
             } else if (pressed & KEY_A) {
                 if (focus_row == FOCUS_HAND && hand_count > 0) {
@@ -7365,52 +7582,69 @@ reset_duel:
                         bgs_draw_current();
                     }
                 } else if (focus_row == FOCUS_PLR_CREATURE && plr_cre[plr_cre_sel].active && !plr_cre[plr_cre_sel].exhausted) {
-                    int enemy_on_field = count_active_creatures(opp_cre);
-                    /* Hold A with empty enemy field: auto-cycle every ready monster into enemy HP */
-                    if (enemy_on_field == 0 && (keys & KEY_A)) {
-                        for (int z = 0; z < ZONE_COUNT; z++) {
-                            if (!plr_cre[z].active || plr_cre[z].exhausted) continue;
-                            int atk_idx = z, atk_dmg = plr_cre[atk_idx].atk;
-                            plr_cre[atk_idx].exhausted = 1;
-                            int old = ai_hp;
-                            ai_hp -= atk_dmg; if (ai_hp < 0) ai_hp = 0;
-                            vsync();
-                            draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 1, 1, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                            animate_direct_hp_attack(C_START_X + atk_idx * (C_W + C_GAP) + C_W / 2, PLR_CREATURE_Y + C_H / 2, 1, old, ai_hp, bg_color);
-                            draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 0, 0, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                            draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color);
-                            bgs_draw_current();
-                            if (ai_hp <= 0) break;
-                            wait_frames(4);
-                        }
+                    /* A on a ready monster: DIRECT / PICK TARGET prompt. */
+                    int atk_idx = plr_cre_sel;
+                    int choice = attack_prompt_choose(count_active_creatures(opp_cre) > 0);
+                    if (choice == 0) {
                         armed_cre_idx = -1;
-                        plr_cre_sel = mem_plr_cre_sel = pick_next_ready_creature(plr_cre, plr_cre_sel);
-                        if (plr_cre_sel >= 0 && plr_cre[plr_cre_sel].active)
-                            draw_creature_slot_at(C_START_X + plr_cre_sel * (C_W + C_GAP), PLR_CREATURE_Y, 1, 0, &plr_cre[plr_cre_sel], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                        need_hud_refresh = 1;
-                    } else {
-                        /* Enemy monsters present (or single tap): attack one target only */
-                        int atk_idx = plr_cre_sel, atk_dmg = plr_cre[atk_idx].atk, target = pick_taunt_or_nearest_creature(opp_cre, atk_idx);
-                        plr_cre[atk_idx].exhausted = 1; armed_cre_idx = -1; plr_cre_sel = mem_plr_cre_sel = pick_next_ready_creature(plr_cre, atk_idx);
+                        player_direct_attack_all(plr_cre, opp_cre, plr_trap, opp_trap, plr_hp, &ai_hp, &plr_gy, &ai_gy, duel_phase,
+                                                 bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        focus_row = FOCUS_PLR_CREATURE;
+                        plr_cre_sel = mem_plr_cre_sel = pick_cursor_after_attack(plr_cre, atk_idx);
                         vsync();
+                        redraw_creature_rows(plr_cre, opp_cre, focus_row, plr_cre_sel, opp_cre_sel, armed_cre_idx,
+                                             bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color);
+                        need_hud_refresh = 1;
+                    } else if (choice == 1) {
+                        int target = pick_prompt_target_start(opp_cre, atk_idx);
                         if (target >= 0) {
-                            opp_cre[target].hp = (int8_t)(opp_cre[target].hp - atk_dmg); plr_cre[atk_idx].hp = (int8_t)(plr_cre[atk_idx].hp - opp_cre[target].atk);
-                            if (opp_cre[target].hp <= 0) { destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); need_hud_refresh = 1; }
-                            if (plr_cre[atk_idx].hp <= 0) { destroy_creature_and_gear(plr_cre, atk_idx, plr_trap, &plr_gy); need_hud_refresh = 1; }
-                            draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && opp_cre_sel == target), 0, &opp_cre[target], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                        } else {
-                            int old = ai_hp;
-                            ai_hp -= atk_dmg; if (ai_hp < 0) ai_hp = 0;
-                            animate_direct_hp_attack(C_START_X + atk_idx * (C_W + C_GAP) + C_W / 2, PLR_CREATURE_Y + C_H / 2, 1, old, ai_hp, bg_color);
-                            need_hud_refresh = 1;
+                            armed_cre_idx = atk_idx;
+                            opp_cre_sel = mem_opp_cre_sel = target;
+                            focus_row = FOCUS_OPP_CREATURE;
+                            vsync();
+                            draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 0, 1, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, 1, 0, &opp_cre[target], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            bgs_draw_current();
                         }
-                        draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, (plr_cre_sel == atk_idx), 0, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                        if (plr_cre_sel != atk_idx) draw_creature_slot_at(C_START_X + plr_cre_sel * (C_W + C_GAP), PLR_CREATURE_Y, 1, 0, &plr_cre[plr_cre_sel], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                        if (need_hud_refresh) draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color);
-                        bgs_draw_current();
+                    } else {
+                        vsync();
+                        draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 1, 0, &plr_cre[atk_idx], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                     }
+                    keys = ~REG_KEYINPUT; /* Swallow buttons held through the prompt / animation. */
+                } else if (armed_cre_idx >= 0 && focus_row == FOCUS_OPP_CREATURE && opp_cre[opp_cre_sel].active) {
+                    /* A on the picked target: only the armed monster attacks it. */
+                    int atk_idx = armed_cre_idx, target = opp_cre_sel;
+                    if (!plr_cre[atk_idx].active || plr_cre[atk_idx].exhausted) {
+                        armed_cre_idx = -1;
+                        focus_row = FOCUS_PLR_CREATURE;
+                        plr_cre_sel = mem_plr_cre_sel = pick_cursor_after_attack(plr_cre, atk_idx);
+                        vsync();
+                        redraw_creature_rows(plr_cre, opp_cre, focus_row, plr_cre_sel, opp_cre_sel, armed_cre_idx,
+                                             bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                    } else if (pick_leftmost_taunt_creature(opp_cre) >= 0 && !(opp_cre[target].flags & FLAG_TAUNT)) {
+                        /* A taunt is up (cursor may have wandered while inspecting): snap to the closest taunt. */
+                        int snap = pick_prompt_target_start(opp_cre, atk_idx);
+                        vsync();
+                        draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, 0, 0, &opp_cre[target], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        opp_cre_sel = mem_opp_cre_sel = snap;
+                        draw_creature_slot_at(C_START_X + snap * (C_W + C_GAP), OPP_CREATURE_Y, 1, 0, &opp_cre[snap], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        bgs_draw_current();
+                    } else {
+                        armed_cre_idx = -1;
+                        player_creature_attack_target(atk_idx, target, plr_cre, opp_cre, plr_trap, opp_trap, &plr_gy, &ai_gy,
+                                                      bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        focus_row = FOCUS_PLR_CREATURE;
+                        plr_cre_sel = mem_plr_cre_sel = pick_cursor_after_attack(plr_cre, atk_idx);
+                        vsync();
+                        redraw_creature_rows(plr_cre, opp_cre, focus_row, plr_cre_sel, opp_cre_sel, armed_cre_idx,
+                                             bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color);
+                        need_hud_refresh = 1;
+                    }
+                    keys = ~REG_KEYINPUT; /* Swallow buttons held through the animation. */
                 }
-            } else if (pressed & KEY_UP) {
+            } else if ((pressed & KEY_UP) && armed_cre_idx < 0) {
                 int idx;
                 /* UP skips empty rows all the way to the enemy field, so enemy
                  * units are reachable (and L/R-inspectable) even with nothing
@@ -7438,7 +7672,7 @@ reset_duel:
                     if ((idx = pick_aligned_public_trap(opp_trap, cur_x, mem_opp_trap_sel)) >= 0) { opp_trap_sel = mem_opp_trap_sel = idx; focus_row = FOCUS_OPP_TRAP; }
                 }
                 repeat_timer = 14;
-            } else if (pressed & KEY_DOWN) {
+            } else if ((pressed & KEY_DOWN) && armed_cre_idx < 0) {
                 int idx;
                 if (focus_row == FOCUS_OPP_TRAP) {
                     if ((idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel)) >= 0) { opp_cre_sel = mem_opp_cre_sel = idx; focus_row = FOCUS_OPP_CREATURE; }
@@ -7461,7 +7695,10 @@ reset_duel:
                 if (pressed & KEY_RIGHT) { dir = +1; repeat_timer = 14; } else if (pressed & KEY_LEFT) { dir = -1; repeat_timer = 14; }
                 else if (keys & (KEY_LEFT | KEY_RIGHT)) { if (repeat_timer > 0) repeat_timer--; else { dir = (keys & KEY_RIGHT) ? +1 : -1; repeat_timer = 8; } }
                 else repeat_timer = 0;
-                if (dir != 0) step_active_row_wrap(focus_row, hand_count, dir, &hand_sel, &mem_hand_sel, &plr_trap_sel, &mem_plr_trap_sel, &plr_cre_sel, &mem_plr_cre_sel, &opp_cre_sel, &mem_opp_cre_sel, &opp_trap_sel, &mem_opp_trap_sel, plr_cre, plr_trap, opp_cre, opp_trap);
+                if (dir != 0) {
+                    if (armed_cre_idx >= 0 && focus_row == FOCUS_OPP_CREATURE) opp_cre_sel = mem_opp_cre_sel = step_attack_target_wrap(opp_cre, opp_cre_sel, dir);
+                    else step_active_row_wrap(focus_row, hand_count, dir, &hand_sel, &mem_hand_sel, &plr_trap_sel, &mem_plr_trap_sel, &plr_cre_sel, &mem_plr_cre_sel, &opp_cre_sel, &mem_opp_cre_sel, &opp_trap_sel, &mem_opp_trap_sel, plr_cre, plr_trap, opp_cre, opp_trap);
+                }
             }
         }
 
