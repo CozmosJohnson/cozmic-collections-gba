@@ -6795,7 +6795,7 @@ static void pr_band(int rin2, int rout, int front, int mode) {
                 int dx = px - PR_CX, d2 = dx * dx + dyy;
                 if (d2 <= rin2 || d2 > rout2) continue;
                 if (mode == 0) { int k = front - isq[d2];
-                if (k < 0) k = 0
+                if (k < 0) k = 0;
                 if (k > 24) k = 24; row[px] = pr_bcol[k]; }
                 else row[px] = (d2 <= PR_RING_R * PR_RING_R) ? lut[d2] : 0;
             }
@@ -6989,7 +6989,7 @@ static void portal_tick(void) {
         if (step > pr_rem) { step = pr_rem; pr_spin_acc = 0; }
         if (step > 0) { pr_off = pr_wrap(pr_off + pr_dir * step); pr_rem -= step; moved = 1; }
         if (pr_k == 6) { int a = pr_timer / 6;
-        if (a > 2) a = 2; pr_amp = a
+        if (a > 2) a = 2; pr_amp = a;
         if (pr_timer > 11) pr_glow = pr_timer / 11; }
         if (pr_rem <= 0) { pr_state = (pr_k == 6) ? PR_S_HOLD : PR_S_PAUSE; pr_timer = 0; pr_vel = 0; }
     } break;
