@@ -112,12 +112,13 @@ const uint8_t gba_header[0xC0] = {
 #define OPP_CREATURE_Y 22
 #define PLR_CREATURE_Y 58
 
-#define T_W            14
-#define T_H            10
-#define T_GAP          4
+/* Secrets: same 3:4 ratio as minions, scaled down, centered with more breathing room */
+#define T_W            18
+#define T_H            12
+#define T_GAP          8
 #define T_START_X      ((SCREEN_W - (TRAP_COUNT * T_W + (TRAP_COUNT - 1) * T_GAP)) / 2)
-#define OPP_TRAP_Y     10
-#define PLR_TRAP_Y     94
+#define OPP_TRAP_Y     8
+#define PLR_TRAP_Y     93
 
 #define FLAG_RUSH      (1 << 0)
 #define FLAG_REGEN     (1 << 1)
@@ -169,6 +170,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                                       int is_creature_zone, uint16_t bg_color, uint16_t zone_neon, uint16_t glow_outer, uint16_t glow_inner);
 static void draw_card_gallery_screen(int idx);
 static void draw_deck_builder_screen(int slot, int cat_idx);
+static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
+                               const struct Card *card, int is_creature_zone, uint16_t bg_color,
+                               uint16_t neon, uint16_t glow_outer, uint16_t glow_inner, int frames);
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
@@ -507,6 +511,7 @@ static int star_spd_acc = 0;       /* fixed-point speed accumulator */
 static uint32_t prismatic_mana = 0;
 static int hud_plr_mana = 0, hud_plr_max_mana = 0;
 static int g_ai_mana = 0, g_ai_max_mana = 0, g_ai_temp_mana = 0;
+static int g_ai_has_coin = 0; /* The Coin pending for AI as second player */
 #define MANA_MAX_DISPLAY 999999999u  /* 9 digits, as big as cleanly fits */
 
 static int star_qty_to_count(int pct) {
@@ -1543,6 +1548,30 @@ __attribute__((unused)) static void play_prismatic_portal_load(uint32_t *seed) {
     title_screensaver_mode = saved_ss; title_star_prev_valid = 0;
 }
 
+/* Float The Coin to the second player (dice loser) after the roll */
+static void animate_coin_to_second_player(int player_is_second, uint16_t bg_color) {
+    struct Card coin;
+    get_catalog_card(0, &coin); /* The Coin */
+    int from_x = (SCREEN_W - CARD_W) / 2;
+    int from_y = 60;
+    int to_x, to_y;
+    if (player_is_second) {
+        to_x = (SCREEN_W - CARD_W) / 2;
+        to_y = HAND_BASE_Y;
+    } else {
+        to_x = (SCREEN_W - CARD_W) / 2;
+        to_y = 8; /* float up toward AI */
+    }
+    animate_card_float(from_x, from_y, to_x, to_y, CARD_W, CARD_H, &coin, 0, bg_color,
+                       RGB15(31, 26, 6), RGB15(31, 26, 6), RGB15(31, 28, 10), 36);
+    /* brief label */
+    const char *msg = player_is_second ? "YOU GET THE COIN" : "AI GETS THE COIN";
+    int mw = 0; for (int i = 0; msg[i]; i++) mw += 6;
+    fill_rect((SCREEN_W - mw) / 2 - 4, 72, mw + 8, 12, RGB15(0, 0, 1));
+    draw_text_5x7((SCREEN_W - mw) / 2, 74, msg, 1, RGB15(31, 28, 10));
+    wait_frames(28);
+}
+
 static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     const int menu_fade_frames = 120, dice_fade_frames = 60;
     title_star_prev_valid = 0;
@@ -2073,53 +2102,42 @@ static void draw_mana_crystals(int x, int y, int cur, int mx) {
 }
 
 static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
-    /* Mana sits left-center bottom — does not overlap name (82-185) or HP (188+) */
-    fill_rect(40, 150, 42, 9, bg_color);
+    /* Slim mana — far left bottom, never under name or hand */
+    fill_rect(2, 150, 38, 9, bg_color);
     int cur = plr_mana, mx = plr_max_mana;
     if (mx < 0) mx = 0; if (mx > MAX_MANA) mx = MAX_MANA;
     if (cur < 0) cur = 0; if (cur > mx) cur = mx;
-    /* Compact: number only when many crystals would overflow */
-    if (mx <= 5) {
-        for (int i = 0; i < mx; i++) {
-            int px = 42 + i * 7;
-            if (i < cur) { fill_rect(px, 151, 5, 5, RGB15(4, 18, 31)); draw_rect_outline(px, 151, 5, 5, RGB15(10, 26, 31)); }
-            else draw_rect_outline(px, 151, 5, 5, RGB15(4, 8, 14));
-        }
-    } else {
-        draw_two_digits_3x5(42, 151, cur, RGB15(14, 24, 31));
-        draw_text_5x7(52, 151, "/", 1, RGB15(10, 14, 18));
-        draw_two_digits_3x5(58, 151, mx, RGB15(10, 16, 22));
-    }
+    /* Always compact digits: 3/10 style */
+    draw_two_digits_3x5(4, 151, cur, RGB15(10, 24, 31));
+    draw_text_5x7(14, 151, "/", 1, RGB15(8, 12, 16));
+    draw_two_digits_3x5(20, 151, mx, RGB15(8, 14, 20));
 }
 
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
-    (void)phase; (void)ai_gy;
+    (void)phase; (void)ai_gy; (void)plr_gy; /* GY counter removed */
     int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > MAX_HP) ? MAX_HP : plr_hp);
     int a_hp = (ai_hp < 0) ? 0 : ((ai_hp > MAX_HP) ? MAX_HP : ai_hp);
 
-    /* TOP: enemy HP only (clean, no second heart layer) */
-    fill_rect(188, 1, 50, 12, bg_color);
-    draw_simple_heart(190, 2);
-    draw_two_digits(200, 3, a_hp, 1, RGB15(31, 18, 18));
+    /* TOP-RIGHT: enemy HP — one heart only */
+    fill_rect(196, 1, 42, 12, bg_color);
+    draw_simple_heart(198, 2);
+    draw_two_digits(208, 3, a_hp, 1, RGB15(31, 18, 18));
 
-    /* BOTTOM LEFT: GY */
-    fill_rect(2, 147, 36, 13, bg_color);
-    draw_text_5x7(4, 150, "GY", 1, RGB15(22, 14, 30));
-    draw_two_digits_3x5(20, 150, plr_gy, RGB15(26, 20, 31));
-
-    /* BOTTOM: mana (40-82), name bar owns 82-185, player HP 188+ */
+    /* BOTTOM-LEFT: slim mana only (no GY) */
     draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
 
-    fill_rect(188, 147, 50, 13, bg_color);
-    draw_simple_heart(190, 149);
-    draw_two_digits(200, 150, p_hp, 1, RGB15(18, 31, 22));
+    /* BOTTOM-RIGHT: player HP — one heart only */
+    fill_rect(196, 147, 42, 13, bg_color);
+    draw_simple_heart(198, 149);
+    draw_two_digits(208, 150, p_hp, 1, RGB15(18, 31, 22));
 }
 
 static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_color) {
     static const struct Card *last_card = (const struct Card *)-1;
     static uint8_t last_active = 255;
     static uint8_t last_id = 255;
-    const int bx = 82, by = 148, bw = 104, bh = 11;
+    /* Wide name bar centered; leaves mana (0-40) and HP (196+) alone; y=148 under hand */
+    const int bx = 44, by = 148, bw = 148, bh = 11;
     uint8_t act = (card && card->active) ? 1 : 0;
     uint8_t cid = act ? card->card_id : 0;
     if (card == last_card && act == last_active && cid == last_id) return;
@@ -2317,8 +2335,8 @@ static void draw_prismatic_slash(int cx, int cy, int frame, int max_frames) {
 
 static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
                                     int old_hp, int new_hp, uint16_t bg_color) {
-    /* is_ai_hp_target: 1 = damage AI (top-right HP), 0 = damage player (bottom-right) */
-    int hx = 208, hy = is_ai_hp_target ? 4 : 150;
+    /* Match HUD heart positions exactly — never draw a second heart style */
+    int hx = 208, hy = is_ai_hp_target ? 3 : 150;
     int frames = 34;
     int saved_bgs = bgs_on;
     bgs_on = 0;
@@ -2396,16 +2414,16 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
         int show = old_hp + step * r;
         if ((step < 0 && show < new_hp) || (step > 0 && show > new_hp)) show = new_hp;
         vsync();
-        fill_rect(hx - 2, hy - 1, 25, 11, bg_color);
-        draw_stat_icon(hx - 9, hy, 2, 1);
+        fill_rect(hx - 12, hy - 2, 36, 12, bg_color);
+        draw_simple_heart(hx - 10, hy - 1);
         draw_two_digits(hx, hy, show, 1, RGB15(31, 28, 12));
         for (int d = 0; d < delay; d++) wait_vblank_only();
         if (show == new_hp) break;
     }
     /* final settle */
     vsync();
-    fill_rect(hx - 2, hy - 1, 25, 11, bg_color);
-    draw_stat_icon(hx - 9, hy, 2, 1);
+    fill_rect(hx - 12, hy - 2, 36, 12, bg_color);
+    draw_simple_heart(hx - 10, hy - 1);
     draw_two_digits(hx, hy, new_hp, 1, RGB15(31, 20, 22));
     bgs_on = saved_bgs;
 }
@@ -4257,11 +4275,32 @@ reset_duel:
                     bgs_clip_load_bar = 0;
                 }
                 /* HS: start-of-turn mana for whoever goes first */
+                /* HS: dice loser (goes second) receives The Coin */
+                {
+                    int player_second = (first_turn_phase == PHASE_AI_TURN);
+                    uint16_t coin_bg = RGB15(0, 0, 1);
+                    animate_coin_to_second_player(player_second, coin_bg);
+                    if (player_second) {
+                        if (hand_count < MAX_HAND) {
+                            get_catalog_card(0, &hand[hand_count]);
+                            hand[hand_count].origin_hand = -1;
+                            hand_count++;
+                        }
+                    }
+                    /* AI coin is virtual: +1 temp mana on AI first turn via g_ai_temp_mana */
+                    if (!player_second) {
+                        /* player goes first; AI will get +1 temp on their first turn */
+                        g_ai_has_coin = 1;
+                    }
+                }
                 if (first_turn_phase == PHASE_PLR_TURN) {
                     start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
                     hud_plr_mana = plr_mana; hud_plr_max_mana = plr_max_mana;
                 } else {
                     start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
+                    /* second player AI already has coin as temp from above only if player first —
+                       if AI is second, give temp coin mana now */
+                    if (first_turn_phase == PHASE_AI_TURN) g_ai_temp_mana += 1;
                     ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
                 }
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
@@ -4306,6 +4345,7 @@ reset_duel:
             armed_cre_idx = -1; reset_creature_exhaustion(plr_cre); duel_phase = PHASE_AI_TURN;
             reset_creature_exhaustion(opp_cre); /* AI minions wake up at start of AI turn */
             start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
+            if (g_ai_has_coin) { g_ai_temp_mana += 1; g_ai_has_coin = 0; }
             ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
             vsync(); draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color); bgs_draw_current();
             ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy,
