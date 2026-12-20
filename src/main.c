@@ -5001,33 +5001,34 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 4;
+    if (widget_menu_page == 1) return 5;
     if (widget_menu_page == 2) return 1;
     return 2;
 }
 static void draw_widget_menu(int sel) {
     static const char *root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *ss_labels[4] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW" };
+    static const char *ss_labels[5] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN" };
     static const char *w_labels[1] = { "CALCULATOR" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
-    bgs_set(bg);
+    bgs_off();
     clear_vram_fast(bg);
-    draw_rect_outline(24, 14, SCREEN_W - 48, SCREEN_H - 28, cyan);
+    draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, cyan);
     int tlen = 0; while (title[tlen]) tlen++;
-    draw_text_5x7((SCREEN_W - tlen * 6) / 2, 22, title, 1, gold);
+    draw_text_5x7((SCREEN_W - tlen * 6) / 2, 20, title, 1, gold);
+    int row_step = (count >= 5) ? 17 : 20;
     for (int i = 0; i < count; i++) {
-        int y = 44 + i * 20;
+        int y = 40 + i * row_step;
         int is_sel = (i == sel);
-        if (is_sel) fill_rect(36, y - 2, SCREEN_W - 72, 13, RGB15(1, 6, 10));
-        draw_text_5x7(48, y, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(18,22,28));
-        if (is_sel) draw_text_5x7(36, y, ">", 1, cyan);
+        fill_rect(34, y - 2, SCREEN_W - 68, 13, is_sel ? RGB15(2, 10, 16) : RGB15(1, 2, 4));
+        draw_rect_outline(34, y - 2, SCREEN_W - 68, 13, is_sel ? cyan : RGB15(2, 10, 14));
+        draw_text_5x7(48, y + 1, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(22,26,30));
+        if (is_sel) draw_text_5x7(38, y + 1, ">", 1, gold);
     }
-    draw_text_5x7((SCREEN_W - 14 * 6) / 2, 138, "A OPEN  B BACK", 1, RGB15(14,18,24));
-    bgs_draw_current();
+    draw_text_5x7((SCREEN_W - 14 * 6) / 2, 138, "A OPEN  B BACK", 1, RGB15(20,24,30));
 }
 static void draw_widget_stub(const char *title) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31);
@@ -5664,7 +5665,7 @@ static void fireplace_render(void) {
                 if (blend < 0) blend = 0;
                 if (blend > 215) blend = 215;
                 int edge = (x < FP_GRID_W - 1 - x) ? x : FP_GRID_W - 1 - x;
-                if (edge < 6) blend = blend * edge / 6;
+                if (edge < 6) blend = (blend * edge * 43) >> 8;
                 uint16_t tc = fp_tip_pal[((x >> 2) + (y >> 3) +
                                           tip_hue_off + (n >> 7)) & 31];
                 int bright = 120 + h;
@@ -5869,24 +5870,14 @@ static void fireplace_init(void) {
     for (int i = 0; i < 28; i++) fp_crack_prev[i] = 0xFFu;
     bgs_off();
     title_star_prev_valid = 0;
-    REG_BLDCNT = 0x00E4u;
-    REG_BLDY = 16u; /* build the scene unseen, then fade in */
+    REG_BLDCNT = 0x0000u;
+    REG_BLDY = 0x0000u;
     fireplace_draw_static();
-    for (int i = 0; i < 10; i++) { /* prewarm: 50% shorter black screen */
+    for (int i = 0; i < 4; i++) {
         fireplace_frame++;
         fireplace_sim_step();
     }
     fireplace_draw_dynamic();
-    for (int fade = 14; fade >= 0; fade -= 4) {
-        vsync();
-        REG_BLDY = (uint16_t)fade;
-        fireplace_frame += 3u;
-        fireplace_sim_step();
-        fireplace_sim_step();
-        fireplace_draw_dynamic();
-    }
-    REG_BLDCNT = 0x0000u;
-    REG_BLDY = 0x0000u;
 }
 static void fireplace_tick(void) {
     if (!fireplace_active) return;
@@ -6505,6 +6496,83 @@ static void snow_tick(void) {
         snow_prev_sx[i] = (int16_t)sx;
         snow_prev_sy[i] = (int16_t)sy;
         snow_prev_sz[i] = (uint8_t)sz;
+    }
+}
+
+/* === 3D MANA RAIN SCREENSAVER (prismatic snow) === */
+#define MANA_RAIN_COUNT SNOW_COUNT
+static int mana_rain_active = 0;
+EWRAM_BSS static struct SnowFlake mana_rain_flakes[MANA_RAIN_COUNT];
+static int16_t mana_rain_prev_sx[MANA_RAIN_COUNT];
+static int16_t mana_rain_prev_sy[MANA_RAIN_COUNT];
+static uint8_t mana_rain_prev_sz[MANA_RAIN_COUNT];
+static uint32_t mana_rain_frame = 0;
+
+static void mana_rain_init(void) {
+    mana_rain_active = 1;
+    mana_rain_frame = 0;
+    bgs_off();
+    title_star_prev_valid = 0;
+    clear_vram_fast(RGB15(0, 0, 0));
+    uint32_t seed = 0x4A1A8A1u ^ (uint32_t)REG_VCOUNT;
+    for (int i = 0; i < MANA_RAIN_COUNT; i++) {
+        snow_respawn(&mana_rain_flakes[i], &seed, 0);
+        mana_rain_prev_sx[i] = -1;
+        mana_rain_prev_sy[i] = -1;
+        mana_rain_prev_sz[i] = 1;
+    }
+}
+
+static void mana_rain_tick(void) {
+    static const uint16_t prism_pal[8] = {
+        RGB15(4, 28, 31), RGB15(6, 31, 14), RGB15(31, 18, 4), RGB15(24, 8, 31),
+        RGB15(31, 8, 28), RGB15(31, 28, 6), RGB15(10, 18, 31), RGB15(28, 31, 31)
+    };
+    if (!mana_rain_active) return;
+    mana_rain_frame++;
+    static uint32_t seed = 0x4A1AB22u;
+    int cx = SCREEN_W / 2, cy = SCREEN_H / 2;
+    for (int i = 0; i < MANA_RAIN_COUNT; i++) {
+        int px = mana_rain_prev_sx[i], py = mana_rain_prev_sy[i], psz = mana_rain_prev_sz[i];
+        struct SnowFlake *sf = &mana_rain_flakes[i];
+        sf->y += sf->speed;
+        if (((mana_rain_frame + (uint32_t)i) & 7u) == 0u) sf->x += ((i & 1) ? 1 : -1);
+        int z = sf->z; if (z < 20) z = 20;
+        int sx = cx + (sf->x * 110) / z;
+        int sy = cy + (sf->y * 110) / z;
+        if (sy >= SCREEN_H) {
+            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            snow_respawn(sf, &seed, 1);
+            mana_rain_prev_sx[i] = -1;
+            mana_rain_prev_sy[i] = -1;
+            continue;
+        }
+        if (sx < 0 || sx >= SCREEN_W) {
+            sf->x = (int16_t)(sf->x + ((sx < 0) ? (240 * z) / 110 : -(240 * z) / 110));
+            sx = cx + (sf->x * 110) / z;
+            if (sx < 0 || sx >= SCREEN_W) {
+                if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+                mana_rain_prev_sx[i] = -1;
+                mana_rain_prev_sy[i] = -1;
+                continue;
+            }
+        }
+        int sz = (z < 90) ? 2 : 1;
+        if (sy < 0 || sy + sz > SCREEN_H) {
+            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            mana_rain_prev_sx[i] = -1;
+            mana_rain_prev_sy[i] = -1;
+            mana_rain_prev_sz[i] = (uint8_t)sz;
+            continue;
+        }
+        if (px == sx && py == sy && psz == sz) continue;
+        if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+        uint16_t base = prism_pal[(i + (int)(mana_rain_frame >> 3)) & 7];
+        uint16_t col = (z < 90) ? base : ((z < 170) ? scale_rgb15_pct(base, 72u) : scale_rgb15_pct(base, 45u));
+        fill_rect(sx, sy, sz, sz, col);
+        mana_rain_prev_sx[i] = (int16_t)sx;
+        mana_rain_prev_sy[i] = (int16_t)sy;
+        mana_rain_prev_sz[i] = (uint8_t)sz;
     }
 }
 
@@ -7280,6 +7348,7 @@ reset_duel:
                     fireplace_active = 0;
                     portal_stop();
                     snow_active = 0;
+                    mana_rain_active = 0;
                     dvd_stop_logo();
                     if (widget_menu_sel == 0) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -7293,6 +7362,9 @@ reset_duel:
                     } else if (widget_menu_sel == 3) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); snow_init();
+                    } else if (widget_menu_sel == 4) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); mana_rain_init();
                     }
                 }
             } else vsync();
@@ -7317,6 +7389,7 @@ reset_duel:
                 fireplace_active = 0;
                 portal_stop();
                 snow_active = 0;
+                mana_rain_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync(); draw_widget_menu(widget_menu_sel);
@@ -7326,6 +7399,7 @@ reset_duel:
                 else if (fireplace_active) fireplace_tick();
                 else if (portal_active) portal_tick();
                 else if (snow_active) snow_tick();
+                else if (mana_rain_active) mana_rain_tick();
             }
             prev_keys = keys; continue;
         }
