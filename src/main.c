@@ -267,10 +267,23 @@ static void clear_vram_fast(uint16_t color) {
     for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
 }
 static void fill_rect(int x, int y, int w, int h, uint16_t color) {
+    /* Clip once, then write pixel pairs. The old version bounds-checked
+     * every pixel, so every big fill (card faces, menus, the fireplace
+     * static scene) paid two compares and a row multiply per pixel. */
+    if (w <= 0 || h <= 0) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > SCREEN_W) w = SCREEN_W - x;
+    if (y + h > SCREEN_H) h = SCREEN_H - y;
+    if (w <= 0 || h <= 0) return;
+    uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
     for (int py = y; py < y + h; py++) {
-        if (py < 0 || py >= SCREEN_H) continue;
-        int row = py * SCREEN_W;
-        for (int px = x; px < x + w; px++) if (px >= 0 && px < SCREEN_W) VRAM[row + px] = color;
+        volatile uint16_t *dst = &VRAM[py * SCREEN_W + x];
+        int n = w;
+        if ((x & 1) && n > 0) { *dst++ = color; n--; }
+        volatile uint32_t *dst32 = (volatile uint32_t *)dst;
+        while (n >= 2) { *dst32++ = pair; n -= 2; }
+        if (n > 0) *(volatile uint16_t *)dst32 = color;
     }
 }
 static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
@@ -390,6 +403,33 @@ static void draw_two_digits_3x5(int x, int y, int val, uint16_t color) {
     if (tens == 0) { draw_digit_3x5(x + 2, y, v, color); return; }
     draw_digit_3x5(x, y, tens, color);
     draw_digit_3x5(x + 4, y, v, color);
+}
+/* Board-card digits: 4x6, a step up from the 3x5 mini digits so ATK / HP /
+ * cost read at a glance on the 24px-wide board slots. Two digits take a 9px
+ * field (4 + 1 gap + 4); callers keep that whole field inside the card. */
+static void draw_digit_board(int x, int y, int d, uint16_t color) {
+    static const uint8_t d4x6[10][6] = {
+        {6,9,9,9,9,6},{2,6,2,2,2,7},{6,9,1,2,4,15},{14,1,6,1,1,14},
+        {2,6,10,15,2,2},{15,8,14,1,1,14},{6,8,14,9,9,6},{15,1,2,2,4,4},
+        {6,9,6,9,9,6},{6,9,9,7,1,6}
+    };
+    if (d < 0) d = 0;
+    if (d > 9) d = 9;
+    for (int r = 0; r < 6; r++) {
+        uint8_t bits = d4x6[d][r];
+        for (int c = 0; c < 4; c++) if (bits & (1 << (3 - c))) {
+            int px = x + c, py = y + r;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = color;
+        }
+    }
+}
+static void draw_two_digits_board(int x, int y, int val, uint16_t color) {
+    int v = (val < 0) ? 0 : ((val > 99) ? 99 : val), tens = 0;
+    while (v >= 10) { v -= 10; tens++; }
+    if (tens == 0) { draw_digit_board(x + 2, y, v, color); return; }
+    draw_digit_board(x, y, tens, color);
+    draw_digit_board(x + 5, y, v, color);
 }
 /* 7x7 stat icons: kind 0 = sword (ATK), 1 = shield (DEF), 2 = heart (HP) */
 static void draw_stat_icon(int x, int y, int kind, int scale) {
@@ -2516,7 +2556,8 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             draw_flag_icon(x + 1, y + 1, card->flags, 1);
 
         if (h >= 16 && w >= 18)
-            draw_digit_3x5(x + w - 5, y + 1, (int)card->cost, RGB15(18, 26, 31));
+            /* Cost: 4px digit, right edge at x+w-3 (same margin as before). */
+            draw_digit_board(x + w - 6, y + 1, (int)card->cost, RGB15(18, 26, 31));
 
         /* The Coin: animated prismatic shimmer (important card) */
         if (card->card_id == 1 && w >= 12 && h >= 12) {
@@ -2557,14 +2598,19 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             draw_rect_outline(x, y, w, h, RGB15(31, 31, 28));
         }
 
-        if (card->kind == CARD_CREATURE || is_creature_zone) {
-            draw_two_digits_3x5(x + 1, y + h - 6, card->atk,
-                                card->exhausted ? tapped_rim : RGB15(31, 24, 6));
-            draw_two_digits_3x5(x + w - 9, y + h - 6, card->hp,
-                                card->exhausted ? tapped_rim : RGB15(8, 31, 18));
-        } else if (card->kind == CARD_GEAR) {
-            draw_two_digits_3x5(x + 1, y + h - 6, card->atk, RGB15(31, 24, 6));
-            draw_two_digits_3x5(x + w - 9, y + h - 6, card->hp, RGB15(20, 20, 24));
+        /* ATK / HP in 9px fields: ATK spans x+1..x+9, HP spans
+         * x+w-10..x+w-2, so both sit 1px inside the rim and never hang
+         * off the card (board slot w=24 leaves a 4px gap between them).
+         * Narrower than w=22 is a pack-flip frame: skip the numbers
+         * until the card is wide enough to hold them. */
+        if ((card->kind == CARD_CREATURE || is_creature_zone) && w >= 22 && h >= 14) {
+            draw_two_digits_board(x + 1, y + h - 7, card->atk,
+                                  card->exhausted ? tapped_rim : RGB15(31, 24, 6));
+            draw_two_digits_board(x + w - 10, y + h - 7, card->hp,
+                                  card->exhausted ? tapped_rim : RGB15(8, 31, 18));
+        } else if (card->kind == CARD_GEAR && w >= 22 && h >= 14) {
+            draw_two_digits_board(x + 1, y + h - 7, card->atk, RGB15(31, 24, 6));
+            draw_two_digits_board(x + w - 10, y + h - 7, card->hp, RGB15(20, 20, 24));
         } else if (card->kind == CARD_TRAP) {
             draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1), y + h - 8, "S", 1, RGB15(28, 14, 31));
         } else if (card->kind == CARD_SPELL) {
@@ -2608,19 +2654,19 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             } else if (card->card_id == 1) {
                 /* The Coin: blue +1 temporary mana */
                 draw_text_5x7(x + 2, y + h - 8, "+", 1, RGB15(8, 24, 31));
-                draw_digit_3x5(x + w / 2 - 1, y + h - 6, 1, RGB15(8, 24, 31));
+                draw_digit_board(x + w / 2 - 2, y + h - 7, 1, RGB15(8, 24, 31));
             } else if (card->spell_effect == SPELL_DIRECT) {
                 /* Red fireball-style direct damage */
-                draw_two_digits_3x5(x + w / 2 - 4, y + h - 6, card->atk, RGB15(31, 8, 8));
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 8, 8));
             } else if (card->spell_effect == SPELL_FIREBOLT) {
-                draw_two_digits_3x5(x + w / 2 - 4, y + h - 6, card->atk, RGB15(31, 14, 4));
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 14, 4));
             } else {
-                draw_two_digits_3x5(x + w / 2 - 4, y + h - 6, card->atk, RGB15(31, 8, 8));
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 8, 8));
             }
             /* Heal strength number in green at bottom so power is readable at a glance */
             if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
-                draw_two_digits_3x5(x + w / 2 - 4, y + h - 6, hv, RGB15(6, 31, 12));
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
             }
         }
     } else {
@@ -3343,6 +3389,117 @@ static int attack_prompt_choose(int can_pick_target) {
         } else if (mpressed & KEY_A) {
             if (sel == 1 && !can_pick_target) continue;
             restore_rect_from_snapshot(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
+            return sel;
+        }
+    }
+}
+
+/* ---- Difficulty prompt: shown when DUEL is pressed on the main menu ----
+ * Easy starts the normal duel (fade to D20, then duel as before). Medium,
+ * Hard and Nightmare are shown locked for now: they get their own AI and
+ * duels later, and pressing A on one flashes SOON instead of silently
+ * starting the Easy duel. g_duel_difficulty is where that later work
+ * reads which difficulty was picked. */
+enum DuelDifficulty {
+    DIFF_EASY = 0, DIFF_MEDIUM = 1, DIFF_HARD = 2, DIFF_NIGHTMARE = 3
+};
+static int g_duel_difficulty = DIFF_EASY;
+#define DIFF_PROMPT_W 116
+#define DIFF_PROMPT_H 80
+#define DIFF_PROMPT_X ((SCREEN_W - DIFF_PROMPT_W) / 2)
+#define DIFF_PROMPT_Y ((SCREEN_H - DIFF_PROMPT_H) / 2)
+
+static void draw_difficulty_prompt(int sel, int soon_flash) {
+    static const char *labels[4] = { "EASY", "MEDIUM", "HARD", "NIGHTMARE" };
+    static const uint16_t cols[4] = {
+        RGB15(8,31,18), RGB15(31,26,6), RGB15(31,13,3), RGB15(31,7,24)
+    };
+    static const uint16_t dim_cols[4] = {
+        RGB15(5,18,10), RGB15(18,15,4), RGB15(18,8,2), RGB15(18,4,14)
+    };
+    static const uint16_t row_bgs[4] = {
+        RGB15(2,10,6), RGB15(12,9,1), RGB15(12,5,1), RGB15(12,2,9)
+    };
+    uint16_t box_bg = RGB15(1,2,4), rim = RGB15(4,30,31);
+    int bx = DIFF_PROMPT_X, by = DIFF_PROMPT_Y, bw = DIFF_PROMPT_W, bh = DIFF_PROMPT_H;
+    fill_rect(bx, by, bw, bh, box_bg);
+    draw_rect_outline(bx, by, bw, bh, rim);
+    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
+    draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 5, "DIFFICULTY", 1, RGB15(31,26,6));
+    for (int i = 0; i < 4; i++) {
+        int oy = by + 18 + i * 13;
+        int is_sel = (i == sel);
+        int locked = (i != DIFF_EASY);
+        uint16_t fg = is_sel ? cols[i] : dim_cols[i];
+        fill_rect(bx + 8, oy, bw - 16, 11, is_sel ? row_bgs[i] : box_bg);
+        if (is_sel) draw_rect_outline(bx + 8, oy, bw - 16, 11, cols[i]);
+        if (is_sel) {
+            for (int r = 0; r < 7; r++) {
+                int wdt = (r < 4) ? (r + 1) : (7 - r);
+                fill_rect(bx + 12, oy + 2 + r, wdt, 1, fg);
+            }
+        }
+        const char *lbl = labels[i]; int len = 0; while (lbl[len] != '\0') len++;
+        draw_text_5x7(bx + (bw - len * 6) / 2, oy + 2, lbl, 1, fg);
+        if (locked) {
+            int lx = bx + bw - 20;
+            draw_rect_outline(lx + 1, oy + 1, 4, 4, dim_cols[i]);
+            fill_rect(lx, oy + 5, 6, 5, dim_cols[i]);
+            fill_rect(lx + 2, oy + 7, 2, 2, is_sel ? row_bgs[i] : box_bg);
+        }
+    }
+    if (sel == DIFF_EASY)
+        draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
+    else
+        draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 10, "SOON  B BACK", 1,
+                      soon_flash ? RGB15(31,20,8) : RGB15(20,16,8));
+}
+
+/* Modal mid-screen prompt. Returns the difficulty picked (only Easy can
+ * be picked for now), or -1 on B. The menu under the prompt is
+ * snapshotted and restored exactly; only the prompt rect is copied, not
+ * the whole screen. The A press that opened it is already in modal_prev,
+ * so it cannot also confirm Easy. */
+static int difficulty_prompt_choose(void) {
+    int sel = DIFF_EASY;
+    int soon_flash = 0;
+    for (int ry = DIFF_PROMPT_Y - 1; ry < DIFF_PROMPT_Y + DIFF_PROMPT_H + 1; ry++) {
+        int row = ry * SCREEN_W;
+        for (int rx = DIFF_PROMPT_X - 1; rx < DIFF_PROMPT_X + DIFF_PROMPT_W + 1; rx++)
+            float_bg_snapshot[row + rx] = VRAM[row + rx];
+    }
+    vsync();
+    draw_difficulty_prompt(sel, 0);
+    uint16_t modal_prev = ~REG_KEYINPUT;
+    while (1) {
+        vsync();
+        uint16_t mkeys = ~REG_KEYINPUT;
+        uint16_t mpressed = mkeys & ~modal_prev;
+        modal_prev = mkeys;
+        if (soon_flash > 0) {
+            soon_flash--;
+            if (soon_flash == 0) draw_difficulty_prompt(sel, 0);
+        }
+        if (mpressed & (KEY_DOWN | KEY_RIGHT)) {
+            sel = (sel + 1 > DIFF_NIGHTMARE) ? DIFF_EASY : sel + 1;
+            soon_flash = 0;
+            draw_difficulty_prompt(sel, 0);
+        } else if (mpressed & (KEY_UP | KEY_LEFT)) {
+            sel = (sel - 1 < DIFF_EASY) ? DIFF_NIGHTMARE : sel - 1;
+            soon_flash = 0;
+            draw_difficulty_prompt(sel, 0);
+        } else if (mpressed & KEY_B) {
+            restore_rect_from_snapshot(DIFF_PROMPT_X - 1, DIFF_PROMPT_Y - 1,
+                                       DIFF_PROMPT_W + 2, DIFF_PROMPT_H + 2);
+            return -1;
+        } else if (mpressed & (KEY_A | KEY_START)) {
+            if (sel != DIFF_EASY) {
+                soon_flash = 14;
+                draw_difficulty_prompt(sel, 1);
+                continue;
+            }
+            restore_rect_from_snapshot(DIFF_PROMPT_X - 1, DIFF_PROMPT_Y - 1,
+                                       DIFF_PROMPT_W + 2, DIFF_PROMPT_H + 2);
             return sel;
         }
     }
@@ -5210,6 +5367,15 @@ static void draw_widget_stub(const char *title) {
  * pulsing coals, candle flames, crystal sparkle and firelight spill on the
  * jambs, hearth and rug are layered on top. Unchanged cells are not
  * repainted, and the scene is built unseen behind a fade-in.
+ *
+ * Why it lagged: one tick simulated and repainted all 80x41 cells, which
+ * is more work than one frame, so every update missed vsync and B was
+ * only sampled every 2-3 frames. The scene and grid are unchanged; the
+ * work is split in half instead. Bottom half sims+renders on one frame,
+ * top half on the next (the sim runs bottom-up, so the split step gives
+ * exactly the same heat as one full step, just spread over two frames),
+ * and B is latched by polling inside the heavy loops so even a short
+ * tap during a tick is never lost.
  */
 static int fireplace_active = 0;
 static uint32_t fireplace_frame = 0;
@@ -5220,7 +5386,8 @@ static uint32_t fireplace_frame = 0;
 #define FP_SPARKS 40
 /* Heat grid in IWRAM (not EWRAM): the sim touches every cell several
  * times a frame, and EWRAM byte accesses were a big part of the fire
- * running slow / dropping frames. Prev-buckets stay in EWRAM. */
+ * running slow / dropping frames. Prev-heat stays in EWRAM: it holds
+ * the heat each cell was last painted at (0xFF = force repaint). */
 static uint8_t fire_heat[FP_GRID_W * FP_GRID_H];
 EWRAM_BSS static uint8_t fp_prev[FP_GRID_W * FP_GRID_H];
 #define FP_MASK_Y0 96
@@ -5232,9 +5399,13 @@ static uint32_t fp_sim_frame = 0; /* sim clock: runs a touch faster than frame c
 static uint8_t fp_base_row[FP_GRID_W];
 static uint16_t fp_pal[256];
 static uint16_t fp_tip_pal[32];
+static uint16_t fp_tip_scaled[14][32]; /* tip hues pre-scaled per heat bucket */
 static uint16_t fp_back[FP_GRID_H];
 static uint8_t fp_noise[256];
 static int fp_tables_ready = 0;
+static int fp_phase = 0;        /* 0 = bottom half this frame, 1 = top half */
+static int fp_b_latched = 0;    /* B seen by polling inside heavy loops */
+static uint32_t fp_spark_tick = 0;
 static const int8_t fp_sin[64] = {
     0, 12, 25, 37, 49, 60, 71, 81, 90, 98, 106, 112, 117, 122, 125, 126,
     127, 126, 125, 122, 117, 112, 106, 98, 90, 81, 71, 60, 49, 37, 25, 12,
@@ -5266,6 +5437,26 @@ static uint16_t fp_mix(uint16_t a, uint16_t b, int t) { /* t: 0..256, weight of 
     int g = ((int)((a >> 5) & 31) * (256 - t) + (int)((b >> 5) & 31) * t) >> 8;
     int bl = ((int)((a >> 10) & 31) * (256 - t) + (int)((b >> 10) & 31) * t) >> 8;
     return RGB15(r, g, bl);
+}
+/* Same result as fp_mix, fewer multiplies: red and blue ride in one
+ * 32-bit word (fields far enough apart that the scaled sums cannot
+ * carry into each other), green on its own. */
+static uint16_t fp_mix_fast(uint16_t a, uint16_t b, int t) {
+    uint32_t a_rb = (uint32_t)(a & 0x1F) | ((uint32_t)(a & 0x7C00) << 6);
+    uint32_t b_rb = (uint32_t)(b & 0x1F) | ((uint32_t)(b & 0x7C00) << 6);
+    uint32_t rb = (a_rb * (uint32_t)(256 - t) + b_rb * (uint32_t)t) >> 8;
+    int g = ((int)((a >> 5) & 31) * (256 - t) + (int)((b >> 5) & 31) * t) >> 8;
+    return (uint16_t)((rb & 0x1F) | ((uint32_t)g << 5) | (((rb >> 16) & 0x1F) << 10));
+}
+/* Poll B from inside the heavy fireplace loops and latch it, so a tap
+ * that starts and ends while a tick is still running still exits. */
+static void fp_poll_b(void) {
+    if (!(REG_KEYINPUT & KEY_B)) fp_b_latched = 1;
+}
+static int fireplace_take_b_latch(void) {
+    int v = fp_b_latched;
+    fp_b_latched = 0;
+    return v;
 }
 static void fp_fill_tri(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t col) {
     int lo_x = x0, hi_x = x0, lo_y = y0, hi_y = y0;
@@ -5402,6 +5593,18 @@ static void fireplace_build_tables(void) {
         /* Lift the floor so hues read prismatic, not neon. */
         fp_tip_pal[i] = RGB15(4 + (r * 27) / 31, 4 + (g * 27) / 31, 4 + (b * 27) / 31);
     }
+    /* Tip hues pre-scaled by brightness for each heat bucket, so the
+     * render loop is one table read + one packed mix per tip cell
+     * instead of scaling three channels and then mixing three more. */
+    for (int b = 0; b < 14; b++) {
+        int bright = 140 + b * 8; /* 120 + representative heat (20 + b*8) */
+        for (int i = 0; i < 32; i++) {
+            uint16_t tc = fp_tip_pal[i];
+            fp_tip_scaled[b][i] = RGB15(((tc & 31) * bright) >> 8,
+                                        (((tc >> 5) & 31) * bright) >> 8,
+                                        (((tc >> 10) & 31) * bright) >> 8);
+        }
+    }
     uint32_t seed = 0x12345678u;
     for (int i = 0; i < 256; i++) {
         seed = seed * 1664525u + 1013904223u;
@@ -5417,8 +5620,10 @@ static void fireplace_build_tables(void) {
 
 static void fireplace_draw_static(void) {
     /* Room wall with a faint damask dot pattern. */
-    for (int y = 0; y < 134; y++)
+    for (int y = 0; y < 134; y++) {
+        if ((y & 15) == 0) fp_poll_b();
         fill_rect(0, y, SCREEN_W, 1, RGB15(3 + y / 44, 3, 8 - y / 66));
+    }
     for (int y = 6; y < 134; y += 12)
         for (int x = ((y / 12) & 1) ? 8 : 16; x < SCREEN_W; x += 16) {
             VRAM[y * SCREEN_W + x] = RGB15(9, 8, 15);
@@ -5444,6 +5649,7 @@ static void fireplace_draw_static(void) {
     fill_rect(48, 157, 144, 2, RGB15(20, 12, 6));
     /* Stone chimney breast, one course at a time. */
     for (int y = 0; y < 120; y++) {
+        if ((y & 15) == 0) fp_poll_b();
         int course = y / 11, off = (course & 1) ? 14 : 0, x = 22;
         while (x < 218) {
             int next = ((x + off) / 28 + 1) * 28 - off;
@@ -5722,41 +5928,62 @@ static void fireplace_draw_grate(void) {
     fill_rect(174, 117, 8, 2, iron);
 }
 
-static void fireplace_sim_step(void) {
-    static const int8_t centers[7] = {9, 20, 31, 40, 49, 60, 71};
-    static const int8_t drop[7] = {36, 15, 5, 0, 5, 15, 36};
-    uint32_t sf = fp_sim_frame++;
-    int cx[7], strength[7];
-    int sf_div3 = (int)(sf & 63u);
+static inline int fp_advect_cell(int l, int c, int r, int cool, uint8_t n, int y) {
+    /* Low heat diffuses less, so tendrils stay thin and wispy. */
+    int avg = (c < 115) ? ((l + c * 6 + r) >> 3) : ((l + c * 2 + r) >> 2);
+    avg -= cool + (n >> 6);
+    /* Pinch-off: tips break into detached wisps. */
+    if (avg > 26 && avg < 92 && y < 25) {
+        if (n < 12) avg -= 16;
+        else if (n > 244) avg += 9;
+    }
+    return (avg < 0) ? 0 : ((avg > 255) ? 255 : avg);
+}
+
+/* Simulate dst rows y_hi down to y_lo (inclusive). A full step is bottom
+ * half then top half with the same fp_sim_frame, which is exactly what
+ * the old single-pass loop did (it already ran bottom-up, so row 20 read
+ * the just-updated row 21) -- splitting it over two frames changes the
+ * timing, not the flame. do_base feeds the seven tongues into row 40. */
+static void fireplace_sim_rows(int y_hi, int y_lo, int do_base) {
+    uint32_t sf = fp_sim_frame;
     int sf_sh2 = (int)((sf >> 1) & 63u);
-    for (int k = 0; k < 7; k++) {
-        cx[k] = centers[k] + (fp_sin[(sf_div3 + k * 11) & 63] >> 6);
-        strength[k] = 238 + (fp_sin[(sf_sh2 + k * 17) & 63] >> 3) - drop[k];
-    }
-    int base_noise = (int)((sf * 13u) & 255u);
-    for (int x = 0; x < FP_GRID_W; x++) {
-        int best = 24;
+    if (do_base) {
+        static const int8_t centers[7] = {9, 20, 31, 40, 49, 60, 71};
+        static const int8_t drop[7] = {36, 15, 5, 0, 5, 15, 36};
+        int cx[7], strength[7];
+        int sf_div3 = (int)(sf & 63u);
         for (int k = 0; k < 7; k++) {
-            int d = x - cx[k];
-            if (d < 0) d = -d;
-            int v = strength[k] - d * 11;
-            if (v > best) best = v;
+            cx[k] = centers[k] + (fp_sin[(sf_div3 + k * 11) & 63] >> 6);
+            strength[k] = 238 + (fp_sin[(sf_sh2 + k * 17) & 63] >> 3) - drop[k];
         }
-        best += (fp_noise[base_noise] >> 4) - 8;
-        base_noise = (base_noise + 37) & 255;
-        int edge = (x < FP_GRID_W - 1 - x) ? x : FP_GRID_W - 1 - x;
-        if (edge < 7) best -= (7 - edge) * 11;
-        fp_base_row[x] = (uint8_t)(best < 0 ? 0 : (best > 255 ? 255 : best));
-    }
-    uint8_t *base = &fire_heat[(FP_GRID_H - 1) * FP_GRID_W];
-    for (int x = 0; x < FP_GRID_W; x++) {
-        int l = fp_base_row[x > 0 ? x - 1 : 0];
-        int r = fp_base_row[x < FP_GRID_W - 1 ? x + 1 : FP_GRID_W - 1];
-        base[x] = (uint8_t)((l + fp_base_row[x] * 2 + r) >> 2);
+        int base_noise = (int)((sf * 13u) & 255u);
+        for (int x = 0; x < FP_GRID_W; x++) {
+            int best = 24;
+            for (int k = 0; k < 7; k++) {
+                int d = x - cx[k];
+                if (d < 0) d = -d;
+                int v = strength[k] - d * 11;
+                if (v > best) best = v;
+            }
+            best += (fp_noise[base_noise] >> 4) - 8;
+            base_noise = (base_noise + 37) & 255;
+            if (x < 7) best -= (7 - x) * 11;
+            else if (x > FP_GRID_W - 8) best -= (x - (FP_GRID_W - 8)) * 11;
+            fp_base_row[x] = (uint8_t)(best < 0 ? 0 : (best > 255 ? 255 : best));
+        }
+        uint8_t *base = &fire_heat[(FP_GRID_H - 1) * FP_GRID_W];
+        base[0] = (uint8_t)((fp_base_row[0] * 3 + fp_base_row[1]) >> 2);
+        for (int x = 1; x < FP_GRID_W - 1; x++)
+            base[x] = (uint8_t)((fp_base_row[x - 1] + fp_base_row[x] * 2 +
+                                 fp_base_row[x + 1]) >> 2);
+        base[FP_GRID_W - 1] = (uint8_t)((fp_base_row[FP_GRID_W - 2] +
+                                        fp_base_row[FP_GRID_W - 1] * 3) >> 2);
     }
     int adv_noise0 = (int)((sf * 7u) & 255u);
     int wind2_sv = fp_sin[((sf >> 2) + 18u) & 63u];
-    for (int y = FP_GRID_H - 2; y >= 0; y--) {
+    for (int y = y_hi; y >= y_lo; y--) {
+        if ((y & 7) == 0) fp_poll_b();
         int height = (FP_GRID_H - 1) - y;
         int sv = fp_sin[(sf_sh2 + y * 3) & 63];
         int wind = (sv > 92) ? 1 : ((sv < -92) ? -1 : 0);
@@ -5768,46 +5995,81 @@ static void fireplace_sim_step(void) {
         uint8_t *dst = &fire_heat[y * FP_GRID_W];
         int noise_idx = (y * 29 + adv_noise0) & 255;
         int cool_base = 3 + (height >> 5) + (y < 10 ? 1 : 0);
-        for (int x = 0; x < FP_GRID_W; x++) {
+        /* Interior columns where sx-1 and sx+1 are both in bounds run
+         * clamp-free through pointers; the few edge columns keep the
+         * old clamped-neighbour behaviour. */
+        int x_start = 1 - wind;
+        int x_end = (FP_GRID_W - 2) - wind;
+        if (x_start < 0) x_start = 0;
+        if (x_end > FP_GRID_W - 1) x_end = FP_GRID_W - 1;
+        for (int x = 0; x < x_start; x++) {
             int sx = x + wind;
             if (sx < 0) sx = 0;
             if (sx > FP_GRID_W - 1) sx = FP_GRID_W - 1;
             int xl = (sx > 0) ? sx - 1 : 0;
             int xr = (sx < FP_GRID_W - 1) ? sx + 1 : FP_GRID_W - 1;
-            int c = src[sx];
-            /* Low heat diffuses less, so tendrils stay thin and wispy. */
-            int avg = (c < 115) ? ((src[xl] + c * 6 + src[xr]) >> 3)
-                                : ((src[xl] + c * 2 + src[xr]) >> 2);
-            uint8_t n = fp_noise[noise_idx];
-            noise_idx = (noise_idx + 17) & 255;
-            avg -= cool_base + (n >> 6);
-            /* Pinch-off: tips break into detached wisps. */
-            if (avg > 26 && avg < 92 && y < 25) {
-                if (n < 12) avg -= 16;
-                else if (n > 244) avg += 9;
+            dst[x] = (uint8_t)fp_advect_cell(src[xl], src[sx], src[xr], cool_base,
+                                             fp_noise[(noise_idx + x * 17) & 255], y);
+        }
+        {
+            const uint8_t *s = src + x_start + wind;
+            uint8_t *d = dst + x_start;
+            int nidx = noise_idx + x_start * 17;
+            for (int x = x_start; x <= x_end; x++) {
+                *d++ = (uint8_t)fp_advect_cell(s[-1], s[0], s[1], cool_base,
+                                               fp_noise[nidx & 255], y);
+                s++;
+                nidx += 17;
             }
-            dst[x] = (uint8_t)(avg < 0 ? 0 : (avg > 255 ? 255 : avg));
+        }
+        for (int x = x_end + 1; x < FP_GRID_W; x++) {
+            int sx = x + wind;
+            if (sx < 0) sx = 0;
+            if (sx > FP_GRID_W - 1) sx = FP_GRID_W - 1;
+            int xl = (sx > 0) ? sx - 1 : 0;
+            int xr = (sx < FP_GRID_W - 1) ? sx + 1 : FP_GRID_W - 1;
+            dst[x] = (uint8_t)fp_advect_cell(src[xl], src[sx], src[xr], cool_base,
+                                             fp_noise[(noise_idx + x * 17) & 255], y);
         }
     }
 }
-static void fireplace_render(void) {
+static void fireplace_sim_step(void) {
+    fireplace_sim_rows(FP_GRID_H - 2, 21, 1);
+    fireplace_sim_rows(20, 0, 0);
+    fp_sim_frame++;
+}
+/* Repaint grid rows y0..y1 (inclusive). A cell is repainted only when
+ * its heat moved enough since it was last painted to change the colour
+ * visibly: tight in the tips and low glow, where the prismatic blend
+ * shifts fast, loose in the saturated core. Tip hue repaint stays
+ * staggered one cell in sixteen, so the prismatic cycling never lands
+ * as one periodic spike. */
+static void fireplace_render_rows(int y0, int y1) {
     int tip_hue_off = (int)(fireplace_frame >> 4);
-    for (int y = 0; y < FP_GRID_H; y++) {
+    for (int y = y0; y <= y1; y++) {
+        if ((y & 7) == 0) fp_poll_b();
         int inset = (y == 0) ? 4 : ((y == 1) ? 2 : 0); /* arch curve */
         int py = FP_Y0 + y * 2;
         uint8_t *heat_row = &fire_heat[y * FP_GRID_W];
         uint8_t *prev_row = &fp_prev[y * FP_GRID_W];
+        const uint8_t *occl_row = (y >= 32)
+            ? &fp_occl_cell[(y - 32) * FP_GRID_W] : (const uint8_t *)0;
         volatile uint32_t *vrow = &VRAM32[(py * SCREEN_W + FP_X0) >> 1];
+        int row_hue = (y >> 3) + tip_hue_off;
+        int tip_noise = y * 41;
+        int fleck_noise = y * 17 + (int)((fireplace_frame * 3u) & 255u);
         for (int x = inset; x < FP_GRID_W - inset; x++) {
-            int h = heat_row[x], bucket = h >> 2;
+            int h = heat_row[x];
             int tip = (h >= 22 && h < 128 && y < 28);
-            /* Tip hue repaint is staggered one cell in sixteen per frame
-             * instead of every tip on the same frame: same prismatic
-             * cycling, no periodic spike that could drop a frame. */
-            if (prev_row[x] == bucket &&
-                !(tip && (((x + y * 3 + (int)fireplace_frame) & 15) == 0)))
-                continue;
-            prev_row[x] = (uint8_t)bucket;
+            int ph = prev_row[x];
+            if (ph != 0xFF) {
+                int d = h - ph;
+                if (d < 0) d = -d;
+                if (d < ((h < 128) ? 4 : 10) &&
+                    !(tip && (((x + y * 3 + (int)fireplace_frame) & 15) == 0)))
+                    continue;
+            }
+            prev_row[x] = (uint8_t)(h > 254 ? 254 : h);
             uint16_t col = (h < 36) ? fp_low_pal[y][h] : fp_pal[h];
             if (tip) {
                 /* Prismatic only where the flame is cooling into a tip;
@@ -5815,27 +6077,22 @@ static void fireplace_render(void) {
                  * so there is no visible horizontal seam. */
                 int blend = (125 - h) * 2 + (26 - y) * 3;
                 int cap = (28 - y) * 11;
-                uint8_t n = fp_noise[(x * 23 + y * 41) & 255];
+                uint8_t n = fp_noise[(x * 23 + tip_noise) & 255];
                 if (blend > cap) blend = cap;
                 blend += (n >> 4) - 8;
                 if (blend < 0) blend = 0;
                 if (blend > 215) blend = 215;
                 int edge = (x < FP_GRID_W - 1 - x) ? x : FP_GRID_W - 1 - x;
                 if (edge < 6) blend = (blend * edge * 43) >> 8;
-                uint16_t tc = fp_tip_pal[((x >> 2) + (y >> 3) +
-                                          tip_hue_off + (n >> 7)) & 31];
-                int bright = 120 + h;
-                tc = RGB15(((tc & 31) * bright) >> 8,
-                           (((tc >> 5) & 31) * bright) >> 8,
-                           (((tc >> 10) & 31) * bright) >> 8);
-                col = fp_mix(col, tc, blend);
-            } else if (h > 205 &&
-                       fp_noise[((uint32_t)(x * 31 + y * 17) + fireplace_frame * 3u) & 255u] > 248) {
+                uint16_t tc = fp_tip_scaled[(h - 16) >> 3]
+                                           [((x >> 2) + row_hue + (n >> 7)) & 31];
+                col = fp_mix_fast(col, tc, blend);
+            } else if (h > 205 && fp_noise[(x * 31 + fleck_noise) & 255] > 248) {
                 col = RGB15(31, 31, 28); /* white-hot fleck in the core */
-                prev_row[x] = 0xFF;     /* force repaint next frame */
+                prev_row[x] = 0xFF;     /* force repaint next render */
             }
-            if (py + 1 >= FP_MASK_Y0) {
-                int mask = fp_occl_cell[(y - 32) * FP_GRID_W + x];
+            if (occl_row) {
+                int mask = occl_row[x];
                 if (mask == 0) {
                     uint32_t pair = ((uint32_t)col << 16) | (uint32_t)col;
                     vrow[x] = pair;
@@ -5855,6 +6112,9 @@ static void fireplace_render(void) {
         }
     }
 }
+static void fireplace_render(void) {
+    fireplace_render_rows(0, FP_GRID_H - 1);
+}
 /* Same answer as fp_pixel_occluded for spark pixels, from the prebuilt
  * mask: the geometry version ran three software divisions per log, per
  * spark, per frame, which was a large slice of the slowdown. */
@@ -5863,10 +6123,15 @@ static int fp_spark_occluded(int x, int y) {
     if (y < FP_MASK_Y0 + FP_MASK_H) return fp_occluded_px(x, y);
     return fp_pixel_occluded(x, y);
 }
-static void fireplace_draw_sparks(void) {
+/* update=1 moves/respawns the sparks (once per full sim step, on the
+ * bottom-half frame); update=0 only redraws them, for the top-half
+ * frame whose render may have painted over spark pixels. Respawn used
+ * two software divisions per dead spark; masks give the same ranges. */
+static void fireplace_draw_sparks(int update) {
+    if (update) fp_spark_tick++;
     for (int i = 0; i < FP_SPARKS; i++) {
         struct FpSpark *s = &fp_sparks[i];
-        if (s->life) {
+        if (update && s->life) {
             int cellx = (s->x - FP_X0) >> 1, celly = (s->y - FP_Y0) >> 1;
             if (cellx >= 0 && cellx < FP_GRID_W && celly >= 0 && celly < FP_GRID_H)
                 fp_prev[celly * FP_GRID_W + cellx] = 0xFF; /* erase trail next render */
@@ -5875,21 +6140,25 @@ static void fireplace_draw_sparks(void) {
                 fp_prev[celly2 * FP_GRID_W + cellx] = 0xFF; /* tail pixel cell too */
             s->life--;
             s->y = (int16_t)(s->y - ((s->life & 1) ? 1 : 2));
-            if ((fireplace_frame & 3u) == 0) s->x = (int16_t)(s->x + s->vx);
+            if ((fp_spark_tick & 1u) == 0) s->x = (int16_t)(s->x + s->vx);
             int sway = fp_sin[((fireplace_frame >> 2) + s->hue) & 63u];
             if (sway > 96) s->x++;
             else if (sway < -96) s->x--;
             if (s->y < 38 || s->x < 42 || s->x > 198) s->life = 0;
         }
-        if (!s->life) {
+        if (update && !s->life) {
             uint32_t h = fp_hash32(i, (int)fireplace_frame);
             if ((h & 3u) != 0) continue;
-            s->x = (int16_t)(58 + (int)((h >> 8) % 124u));
+            int sx = (int)((h >> 8) & 127u);
+            if (sx >= 124) sx -= 124;
+            s->x = (int16_t)(58 + sx);
             s->y = (int16_t)(106 + (int)((h >> 16) & 7u));
-            s->vx = (int8_t)((int)((h >> 20) % 3u) - 1);
+            int vx = (int)((h >> 20) & 3u);
+            s->vx = (int8_t)((vx == 3) ? 0 : vx - 1);
             s->life = (uint8_t)(34 + ((h >> 24) & 31u));
             s->hue = (uint8_t)(h & 31u);
         }
+        if (!s->life) continue;
         /* Never in front of the logs/ember bed/grate: a spark there read
          * as a stray coloured orb floating in the foreground. It stays
          * hidden behind them and emerges into the open fire. */
@@ -6001,7 +6270,7 @@ static void fireplace_draw_extras(void) {
 }
 static void fireplace_draw_dynamic(void) {
     fireplace_render();
-    fireplace_draw_sparks(); /* behind the logs/grate, not in front */
+    fireplace_draw_sparks(1); /* behind the logs/grate, not in front */
     fireplace_draw_logs();
     fireplace_draw_grate();
     fireplace_draw_extras();
@@ -6010,6 +6279,9 @@ static void fireplace_init(void) {
     fireplace_active = 1;
     fireplace_frame = 0;
     fp_sim_frame = 0;
+    fp_phase = 0;
+    fp_b_latched = 0;
+    fp_spark_tick = 0;
     fp_candle_sway_prev[0] = 99;
     fp_candle_sway_prev[1] = 99;
     fireplace_build_tables();
@@ -6038,9 +6310,28 @@ static void fireplace_init(void) {
 }
 static void fireplace_tick(void) {
     if (!fireplace_active) return;
-    fireplace_frame += 3;
-    fireplace_sim_step();
-    fireplace_draw_dynamic();
+    /* One half of the fire per frame: bottom rows 21..40, then top rows
+     * 0..20, so a tick fits in a frame and input is sampled every frame
+     * instead of every 2-3. fireplace_frame now advances once per frame
+     * (it used to jump by 3 to compensate for the dropped frames), which
+     * keeps candle sway, ember pulse and glow breathing at the same
+     * speed; the sim still steps at the same rate as before, it is just
+     * spread over the two frames. */
+    fireplace_frame++;
+    if (fp_phase == 0) {
+        fireplace_sim_rows(FP_GRID_H - 2, 21, 1);
+        fireplace_render_rows(21, FP_GRID_H - 1);
+        fireplace_draw_sparks(1);
+    } else {
+        fireplace_sim_rows(20, 0, 0);
+        fireplace_render_rows(0, 20);
+        fireplace_draw_sparks(0); /* redraw any the top render painted over */
+        fp_sim_frame++;
+    }
+    fp_phase ^= 1;
+    fireplace_draw_logs();
+    fireplace_draw_grate();
+    fireplace_draw_extras();
 }
 
 
@@ -6915,10 +7206,10 @@ static void calc_handle_input(uint16_t pressed) {
 }
 
 int main(void) {
-    /* GamePak prefetch buffer: sequential ROM instruction fetch is the
-     * bottleneck for the heavy screensaver loops (fireplace especially),
-     * and it was never enabled, so they dropped frames and ran choppy. */
-    REG_WAITCNT |= 0x4000u;
+    /* GamePak prefetch + WS0 waitstates 3,1 (boot default is 4,2):
+     * sequential ROM instruction fetch is the bottleneck for the heavy
+     * screensaver loops, fireplace especially. */
+    REG_WAITCNT = (uint16_t)((REG_WAITCNT & ~0x001Cu) | 0x4014u);
     star_clock_init();
     bgs_init_tables();
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
@@ -7110,6 +7401,13 @@ reset_duel:
                 bgs_draw_current(); prev_keys = keys; continue;
             } else if (pressed & (KEY_A | KEY_START)) {
                 if (menu_sel == 0) {
+                    int diff = difficulty_prompt_choose();
+                    if (diff < 0) {
+                        /* B backed out: swallow the held keys so the same
+                         * B press does not unload the menu next frame. */
+                        prev_keys = ~REG_KEYINPUT; continue;
+                    }
+                    g_duel_difficulty = diff;
                     duel_phase = PHASE_D20_ROLL; skip_title = 1;
                     transition_duel_to_d20_smooth(plr_d20, ai_d20, first_turn_phase, &rng_seed);
                 } else if (menu_sel == 3) {
@@ -7643,7 +7941,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
-            if (pressed & KEY_B) {
+            if ((pressed & KEY_B) || fireplace_take_b_latch()) {
                 fireplace_active = 0;
                 portal_stop();
                 snow_active = 0;
