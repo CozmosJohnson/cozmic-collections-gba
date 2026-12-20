@@ -501,8 +501,9 @@ static void sfx_init(void) {
 }
 static void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) {
     if (!sfx_enabled) return;
+    if (REG_SOUNDCNT_X != 0x0080) sfx_init();
     if (rate > 2047) rate = 2047;
-    REG_SOUND1CNT_L = 0x0071;
+    REG_SOUND1CNT_L = 0x0000;
     REG_SOUND1CNT_H = (uint16_t)(((duty & 3) << 6) | 0xF000 | (len_ticks & 63));
     REG_SOUND1CNT_X = (uint16_t)(0x8000 | rate);
 }
@@ -659,7 +660,7 @@ static void dvd_stop_logo(void) {
 }
 static void dvd_erase_prev(void) {
     if (dvd_prev_x < 0 || dvd_prev_y < 0) return;
-    fill_rect(dvd_prev_x - 2, dvd_prev_y - 2, DVD_LOGO_W + 5, DVD_LOGO_H + 5, RGB15(0, 0, 0));
+    fill_rect(dvd_prev_x - 3, dvd_prev_y - 3, DVD_LOGO_W + 7, DVD_LOGO_H + 7, RGB15(0, 0, 0));
 }
 static void dvd_draw_logo(void) {
     if (!dvd_active) return;
@@ -690,20 +691,21 @@ static void dvd_draw_logo(void) {
             }
         }
     }
-    /* Bold DVD label centered above center hole inside the disc rim */
-    draw_text_5x7(cx - 8, cy - 10, "DVD", 1, RGB15(0, 0, 0));
+    /* High-contrast DVD label centered above center hole inside the disc rim */
+    draw_text_5x7(cx - 8, cy - 11, "DVD", 1, RGB15(31, 31, 31));
     dvd_prev_x = dvd_x; dvd_prev_y = dvd_y;
 }
 static void dvd_tick(void) {
     if (!dvd_active) return;
+    bgs_off();
     dvd_erase_prev();
     dvd_x += dvd_vx;
     dvd_y += dvd_vy;
     int hit = 0;
-    if (dvd_x <= 1) { dvd_x = 1; dvd_vx = 1; hit = 1; }
-    if (dvd_x + DVD_LOGO_W + 1 >= SCREEN_W) { dvd_x = SCREEN_W - DVD_LOGO_W - 2; dvd_vx = -1; hit = 1; }
-    if (dvd_y <= 1) { dvd_y = 1; dvd_vy = 1; hit = 1; }
-    if (dvd_y + DVD_LOGO_H + 1 >= SCREEN_H) { dvd_y = SCREEN_H - DVD_LOGO_H - 2; dvd_vy = -1; hit = 1; }
+    if (dvd_x <= 2) { dvd_x = 2; dvd_vx = 1; hit = 1; }
+    if (dvd_x + DVD_LOGO_W + 2 >= SCREEN_W) { dvd_x = SCREEN_W - DVD_LOGO_W - 3; dvd_vx = -1; hit = 1; }
+    if (dvd_y <= 2) { dvd_y = 2; dvd_vy = 1; hit = 1; }
+    if (dvd_y + DVD_LOGO_H + 2 >= SCREEN_H) { dvd_y = SCREEN_H - DVD_LOGO_H - 3; dvd_vy = -1; hit = 1; }
     if (hit) dvd_color_idx = (dvd_color_idx + 1) & 7;
     dvd_draw_logo();
 }
@@ -4760,7 +4762,7 @@ static void draw_calc_lcd(void) {
 
 static int widget_menu_sel = 0;
 static void draw_widget_menu(int sel) {
-    static const char *labels[4] = { "CALCULATOR", "BONUS", "SLIDESHOW", "STARGATE" };
+    static const char *labels[4] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "STARGATE" };
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     bgs_set(bg);
@@ -4789,6 +4791,83 @@ static void draw_widget_stub(const char *title) {
     draw_text_5x7((SCREEN_W - 6 * 6) / 2, 120, "B BACK", 1, cyan);
     bgs_draw_current();
 }
+static int fireplace_active = 0;
+static uint32_t fireplace_frame = 0;
+static uint8_t fire_heat[40 * 24];
+static void fireplace_init(void) {
+    fireplace_active = 1;
+    fireplace_frame = 0;
+    for (int i = 0; i < 40 * 24; i++) fire_heat[i] = 0;
+    bgs_off();
+    title_star_prev_valid = 0;
+    clear_vram_fast(RGB15(0, 0, 1));
+    /* Brick hearth border */
+    fill_rect(0, 0, SCREEN_W, 18, RGB15(4, 2, 4));
+    fill_rect(0, 136, SCREEN_W, 24, RGB15(4, 2, 4));
+    fill_rect(0, 0, 28, SCREEN_H, RGB15(4, 2, 4));
+    fill_rect(SCREEN_W - 28, 0, 28, SCREEN_H, RGB15(4, 2, 4));
+    draw_rect_outline(28, 18, SCREEN_W - 56, 118, RGB15(20, 10, 31));
+    /* Logs */
+    fill_rect(54, 122, 132, 12, RGB15(8, 4, 2));
+    fill_rect(64, 116, 112, 8, RGB15(12, 6, 3));
+    draw_text_5x7((SCREEN_W - 6 * 6) / 2, 144, "B BACK", 1, RGB15(4, 30, 31));
+}
+static uint16_t prismatic_fire_color(int heat, uint32_t phase) {
+    if (heat <= 8) return RGB15(0, 0, 1);
+    static const uint16_t prism_ramp[8] = {
+        RGB15(6, 0, 12),   /* deep 90s purple */
+        RGB15(18, 0, 28),  /* electric purple */
+        RGB15(4, 10, 31),  /* electric blue */
+        RGB15(4, 28, 31),  /* cyan spark */
+        RGB15(6, 31, 14),  /* electric green */
+        RGB15(31, 20, 2),  /* electric orange */
+        RGB15(31, 30, 10), /* gold flame */
+        RGB15(31, 31, 31)  /* white hot core */
+    };
+    int idx = (heat / 32);
+    if (idx > 7) idx = 7;
+    if (idx >= 2 && idx <= 5) {
+        idx = 2 + ((idx - 2 + (int)(phase & 3)) & 3);
+    }
+    return prism_ramp[idx];
+}
+static void fireplace_tick(void) {
+    if (!fireplace_active) return;
+    fireplace_frame++;
+    /* Seed bottom row with flickering heat */
+    for (int x = 0; x < 40; x++) {
+        uint32_t r = (fireplace_frame * 1664525u + (uint32_t)x * 1013904223u + (uint32_t)REG_VCOUNT * 2654435761u);
+        int base = (x > 5 && x < 34) ? 210 : 70;
+        fire_heat[23 * 40 + x] = (uint8_t)(base + (r & 45u));
+    }
+    /* Propagate heat upward */
+    for (int y = 0; y < 23; y++) {
+        for (int x = 0; x < 40; x++) {
+            int xl = (x > 0) ? x - 1 : 0;
+            int xr = (x < 39) ? x + 1 : 39;
+            int sum = fire_heat[(y + 1) * 40 + xl]
+                    + fire_heat[(y + 1) * 40 + x] * 2
+                    + fire_heat[(y + 1) * 40 + xr];
+            int avg = sum >> 2;
+            uint32_t r = (fireplace_frame * 1103515245u + (uint32_t)(x + y * 40) * 12345u);
+            int cool = 4 + (int)((r >> 8) & 15u);
+            avg -= cool;
+            if (avg < 0) avg = 0;
+            fire_heat[y * 40 + x] = (uint8_t)avg;
+        }
+    }
+    /* Render flame field inside hearth (4x4 blocks -> 160x96) */
+    uint32_t phase = (fireplace_frame >> 4);
+    for (int y = 0; y < 24; y++) {
+        int py = 20 + y * 4;
+        for (int x = 0; x < 40; x++) {
+            int px = 40 + x * 4;
+            uint16_t col = prismatic_fire_color(fire_heat[y * 40 + x], phase + (uint32_t)(x >> 3));
+            fill_rect(px, py, 4, 4, col);
+        }
+    }
+}
+
 
 static void draw_calc_overlay(void) {
     if (!calc_full_redraw) {
@@ -5010,12 +5089,14 @@ reset_duel:
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
             } else if (title_screensaver_mode && (pressed & KEY_B)) {
-                /* B leaves screensaver mode back to normal title */
+                /* B leaves screensaver mode back to Main menu */
                 calc_open = 0;
                 title_screensaver_mode = 0;
                 dvd_stop_logo();
                 title_mask_ready = 0; title_star_prev_valid = 0;
-                vsync(); draw_title_frame(&rng_seed);
+                duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
+                vsync(); draw_main_menu_shell();
+                for (int i = 0; i < MENU_BTN_COUNT; i++) draw_main_menu_row_box(i, menu_sel, 0, 0);
             } else if (pressed & (KEY_START | KEY_A)) {
                 /* Screensaver / title -> loading bar -> main menu */
                 calc_open = 0;
@@ -5545,7 +5626,7 @@ reset_duel:
                     vsync(); draw_title_frame(&rng_seed);
                 } else if (widget_menu_sel == 2) {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
-                    vsync(); draw_widget_stub("SLIDESHOW");
+                    vsync(); fireplace_init();
                 } else {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
                     vsync(); draw_widget_stub("STARGATE");
@@ -5569,9 +5650,13 @@ reset_duel:
         }
         if (duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
             if (pressed & KEY_B) {
+                fireplace_active = 0;
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync(); draw_widget_menu(widget_menu_sel);
-            } else vsync();
+            } else {
+                vsync();
+                if (fireplace_active) fireplace_tick();
+            }
             prev_keys = keys; continue;
         }
 
