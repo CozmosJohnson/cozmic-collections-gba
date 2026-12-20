@@ -2231,11 +2231,19 @@ static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_
         draw_trap_slot_at(tx, OPP_TRAP_Y, (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel), &opp_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner);
         draw_trap_slot_at(tx, PLR_TRAP_Y, (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel), &plr_trap[t], bg_color, trap_col, trap_occ_fill, glow_outer, glow_inner);
     }
+    /* Erase + redraw hand without a full-band black flash: per-card footprints only */
     {
         int ey = HAND_BASE_Y - ELEVATE_PX - 3;
         int eh = CARD_H + ELEVATE_PX + 7;
-        if (ey + eh > 147) eh = 147 - ey; /* leave bottom HP/GY hud intact */
-        if (eh > 0) fill_rect(BOARD_X0 + 1, ey, SCREEN_W - 2 * BOARD_X0 - 2, eh, bg_color);
+        if (ey + eh > 147) eh = 147 - ey;
+        /* Soft wipe limited to board margins so HUD/chrome never go black for a frame */
+        if (eh > 0) {
+            for (int hx = BOARD_X0 + 1; hx < SCREEN_W - BOARD_X0 - 1; hx += 32) {
+                int ww = 32;
+                if (hx + ww > SCREEN_W - BOARD_X0 - 1) ww = (SCREEN_W - BOARD_X0 - 1) - hx;
+                if (ww > 0) fill_rect(hx, ey, ww, eh, bg_color);
+            }
+        }
     }
     for (int i = 0; i < hand_count; i++) draw_hand_card(i, hand_count, lift[i], (focus_row == FOCUS_HAND && i == hand_sel), &hand[i], card_fill, card_border, glow_outer, glow_inner);
 }
@@ -2352,8 +2360,9 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
         draw_mini_full_card_frame(cx, cy, w, h, 1, 0, card, is_creature_zone, bg_color, zone_neon, glow_outer, glow_inner);
         px = nx; py = ny;
     }
-    /* Leave the final floated card on-screen; caller immediately draws the
-     * real slot on top. Erasing here + a later vsync caused a 1-frame black hole. */
+    /* Always restore final float rect from snapshot so spells/gear never leave a neon frame.
+     * Callers that need the card visible redraw the real board slot immediately after. */
+    if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
     (void)float_save_buf;
     (void)save_rect_pixels;
     (void)restore_rect_pixels;
@@ -3209,10 +3218,18 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
     if (need_full) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(bg_col);
-        draw_rect_outline(16, 8, SCREEN_W - 32, SCREEN_H - 16, gold);
-        draw_text_5x7((SCREEN_W - 5 * 6 * 2) / 2, 14, "50/50", 2, gold);
-        draw_prismatic_mana_wallet(20, 12);
+        /* Soft interior wipe only — keep outer chrome so A/phase transitions don't black-flick */
+        if (last_phase < 0) {
+            clear_vram_fast(bg_col);
+            draw_rect_outline(16, 8, SCREEN_W - 32, SCREEN_H - 16, gold);
+            draw_text_5x7((SCREEN_W - 5 * 6 * 2) / 2, 14, "50/50", 2, gold);
+            draw_prismatic_mana_wallet(20, 12);
+        } else {
+            fill_rect(18, 30, SCREEN_W - 36, SCREEN_H - 42, bg_col);
+            draw_rect_outline(16, 8, SCREEN_W - 32, SCREEN_H - 16, gold);
+            draw_text_5x7((SCREEN_W - 5 * 6 * 2) / 2, 14, "50/50", 2, gold);
+            draw_prismatic_mana_wallet(20, 12);
+        }
         last_side = -1;
         last_bet = -1;
     }
@@ -3353,7 +3370,11 @@ static void draw_blackjack_screen(void) {
     if (bj_phase != last_bj_phase || bj_phase != 0 || last_bj_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(bg_col);
+        if (last_bj_phase < 0) {
+            clear_vram_fast(bg_col);
+        } else {
+            fill_rect(12, 24, SCREEN_W - 24, SCREEN_H - 32, bg_col);
+        }
         draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
         draw_text_5x7(16, 10, "BLACKJACK", 1, RGB15(31, 27, 10));
         draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
@@ -3509,7 +3530,11 @@ static void draw_holdem_screen(void) {
     if (he_phase != last_he_phase || he_phase != 0 || last_he_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(bg_col);
+        if (last_he_phase < 0) {
+            clear_vram_fast(bg_col);
+        } else {
+            fill_rect(10, 22, SCREEN_W - 20, SCREEN_H - 28, bg_col);
+        }
         draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
         draw_text_5x7(14, 8, "HOLD EM", 1, gold);
         draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
@@ -3752,7 +3777,12 @@ static void draw_slots_screen(void) {
     if (slot_phase != 1 && (slot_phase != last_slot_phase || last_slot_phase < 0)) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(bg_col);
+        if (last_slot_phase < 0) {
+            clear_vram_fast(bg_col);
+        } else {
+            /* Soft interior wipe — no full black flash on end-screen / A continue */
+            fill_rect(12, 28, SCREEN_W - 24, SCREEN_H - 36, bg_col);
+        }
         draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, RGB15(4, 30, 31));
         draw_text_5x7(16, 12, "SLOTS", 2, gold);
         draw_prismatic_mana_wallet(SCREEN_W - 60, 10);
@@ -4100,8 +4130,8 @@ reset_duel:
     vsync();
     if (duel_phase == PHASE_TITLE) {
         title_screensaver_mode = 0; title_mask_ready = 0; title_star_prev_valid = 0;
-        /* 1.5-second (90-frame) hardware fade-in from black on game start */
-        const int title_fade_frames = 60;
+        /* Hardware fade-in from black on game start (2x previous speed) */
+        const int title_fade_frames = 30;
         REG_BLDCNT = 0x00E4u;
         REG_BLDY = 16u;
         draw_title_frame(&rng_seed);
@@ -4903,6 +4933,10 @@ reset_duel:
             draw_board_inplace_after_ai(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                         plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                         bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
+            hud_plr_mana = plr_mana + plr_temp_mana;
+            hud_plr_max_mana = plr_max_mana;
+            draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
+            draw_enemy_mana_hud(g_ai_mana + g_ai_temp_mana, g_ai_max_mana, bg_color);
             bgs_draw_current();
         } else if (pressed & KEY_R) {
             if (view_mode == VIEW_FULL_ART) { art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT; need_body_flip = 1; }
@@ -4996,11 +5030,17 @@ reset_duel:
                             animate_card_float(start_card_x, start_card_y, anim_tx, anim_ty, anim_w, anim_h, &played, anim_is_cre, bg_color, anim_neon, glow_outer, glow_inner, 30);
                         }
                         vsync();
+                        /* Spells never stay on the board — wipe float residue before effects/redraw */
+                        if (played.kind == CARD_SPELL) {
+                            fill_rect(anim_tx - 6, anim_ty - 6, anim_w + 12, anim_h + 12, bg_color);
+                        }
                         if (played.spell_effect == SPELL_BLACKHOLE) {
                             for (int z = 0; z < ZONE_COUNT; z++) { int x = C_START_X + z * (C_W + C_GAP); draw_creature_slot_at(x, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); draw_creature_slot_at(x, PLR_CREATURE_Y, 0, 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
                             for (int t = 0; t < TRAP_COUNT; t++) { int tx = T_START_X + t * (T_W + T_GAP); draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); draw_trap_slot_at(tx, PLR_TRAP_Y, 0, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
-                        } else if (healed_all) { for (int z = 0; z < ZONE_COUNT; z++) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == z), (armed_cre_idx == z), &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
-                        else if (played.spell_effect == SPELL_DIRECT) {
+                        } else if (healed_all) {
+                            for (int z = 0; z < ZONE_COUNT; z++) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == z), (armed_cre_idx == z), &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
+                        } else if (played.spell_effect == SPELL_DIRECT) {
                             if (played.card_id == 0 || played.card_id == 1 || (played.cost == 0 && played.atk == 0)) {
                                 int new_m = plr_mana + plr_temp_mana;
                                 animate_mana_coin_boost(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, new_m - 1, new_m, plr_max_mana, bg_color);
@@ -5009,8 +5049,14 @@ reset_duel:
                                 ai_hp -= played.atk; if (ai_hp < 0) ai_hp = 0;
                                 animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, bg_color);
                             }
-                            fill_rect(anim_tx - 4, anim_ty - 4, CARD_W + 8, CARD_H + 8, bg_color);
+                            fill_rect(anim_tx - 6, anim_ty - 6, CARD_W + 12, CARD_H + 12, bg_color);
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
+                        } else if (played.kind == CARD_SPELL) {
+                            /* FIREBOLT / other targeted spells: wipe residue + redraw touched slots */
+                            restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
+                            if (touched_opp >= 0) draw_creature_slot_at(C_START_X + touched_opp * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && opp_cre_sel == touched_opp), 0, &opp_cre[touched_opp], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            if (touched_plr >= 0) draw_creature_slot_at(C_START_X + touched_plr * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == touched_plr), (armed_cre_idx == touched_plr), &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            if (touched_trap >= 0) draw_trap_slot_at(T_START_X + touched_trap * (T_W + T_GAP), PLR_TRAP_Y, (focus_row == FOCUS_PLR_TRAP && plr_trap_sel == touched_trap), &plr_trap[touched_trap], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner);
                         } else {
                             if (touched_opp >= 0) draw_creature_slot_at(C_START_X + touched_opp * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && opp_cre_sel == touched_opp), 0, &opp_cre[touched_opp], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             if (touched_plr >= 0) draw_creature_slot_at(C_START_X + touched_plr * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == touched_plr), (armed_cre_idx == touched_plr), &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
