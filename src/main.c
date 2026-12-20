@@ -2100,6 +2100,19 @@ __attribute__((unused)) static void draw_mana_crystals(int x, int y, int cur, in
     draw_two_digits_3x5(x + mx * 7 + 16, y, mx, RGB15(10, 16, 22));
 }
 
+static void draw_enemy_mana_hud(int ai_mana, int ai_max_mana, uint16_t bg_color) {
+    /* Slim enemy mana — far left top, matching player mana style */
+    fill_rect(2, 2, 38, 9, bg_color);
+    int cur = ai_mana, mx = ai_max_mana;
+    if (mx < 0) mx = 0;
+    if (mx > MAX_MANA) mx = MAX_MANA;
+    if (cur < 0) cur = 0;
+    if (cur > 20) cur = 20;
+    draw_two_digits_3x5(4, 3, cur, RGB15(10, 24, 31));
+    draw_text_5x7(14, 3, "/", 1, RGB15(8, 12, 16));
+    draw_two_digits_3x5(20, 3, mx, RGB15(8, 14, 20));
+}
+
 static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
     /* Slim mana — far left bottom, never under name or hand */
     fill_rect(2, 150, 38, 9, bg_color);
@@ -2118,6 +2131,9 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     (void)phase; (void)ai_gy; (void)plr_gy; /* GY counter removed */
     int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > MAX_HP) ? MAX_HP : plr_hp);
     int a_hp = (ai_hp < 0) ? 0 : ((ai_hp > MAX_HP) ? MAX_HP : ai_hp);
+
+    /* TOP-LEFT: enemy mana */
+    draw_enemy_mana_hud(g_ai_mana + g_ai_temp_mana, g_ai_max_mana, bg_color);
 
     /* TOP-RIGHT: enemy HP — one heart only */
     fill_rect(196, 1, 42, 12, bg_color);
@@ -2362,26 +2378,33 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
                 prev_tx[t] = -1; prev_ty[t] = -1;
             }
         }
-        /* Prismatic fireball — larger, trailing sparks */
-        static const uint16_t orb[8] = {
-            RGB15(31,31,20), RGB15(31,22,4), RGB15(31,10,4), RGB15(31,6,12),
-            RGB15(31,14,28), RGB15(12,20,31), RGB15(4,30,31), RGB15(31,28,8)
-        };
-        int rad = 3 + (f & 1);
+        /* Orange, yellow, and red fireball with glowing core and ember trail */
+        static const uint16_t fire_core = RGB15(31, 31, 16);
+        static const uint16_t fire_yellow = RGB15(31, 28, 4);
+        static const uint16_t fire_orange = RGB15(31, 14, 2);
+        static const uint16_t fire_red = RGB15(28, 4, 2);
+        int rad = 4 + (f & 1);
         for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
             int d2 = dx * dx + dy * dy;
-            if (d2 <= rad * rad + 1) {
+            if (d2 <= rad * rad) {
                 int qx = cx + dx, qy = cy + dy;
-                if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H)
-                    VRAM[qy * SCREEN_W + qx] = orb[(f + dx + dy + 4) & 7];
+                if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H) {
+                    uint16_t fcol;
+                    if (d2 <= 2) fcol = fire_core;
+                    else if (d2 <= 6) fcol = fire_yellow;
+                    else if (d2 <= 12) fcol = fire_orange;
+                    else fcol = fire_red;
+                    VRAM[qy * SCREEN_W + qx] = fcol;
+                }
             }
         }
-        /* short trail */
+        /* ember trail */
+        static const uint16_t trail_cols[3] = { RGB15(31,24,4), RGB15(31,12,2), RGB15(22,3,1) };
         for (int t = 1; t <= 3; t++) {
-            int tx = cx - (cx - from_x) * t / 14;
-            int ty = cy - (cy - from_y) * t / 14;
+            int tx = cx - (cx - from_x) * t / 12;
+            int ty = cy - (cy - from_y) * t / 12;
             if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H) {
-                VRAM[ty * SCREEN_W + tx] = orb[(f + t) & 7];
+                VRAM[ty * SCREEN_W + tx] = trail_cols[t - 1];
                 prev_tx[t - 1] = tx;
                 prev_ty[t - 1] = ty;
             }
@@ -2396,65 +2419,55 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
         }
     }
 
-    /* Prismatic fireball puff / explode ON the heart */
+    /* Refined fireball explosion directly on the lifepoint counter */
     {
-        static const uint16_t spark_cols[8] = {
-            RGB15(31,31,24), RGB15(31,26,4), RGB15(31,8,12), RGB15(4,30,31),
-            RGB15(31,14,28), RGB15(8,31,18), RGB15(31,20,6), RGB15(20,10,31)
+        static const uint16_t exp_cols[4] = {
+            RGB15(31,31,20), RGB15(31,26,4), RGB15(31,12,2), RGB15(24,3,1)
         };
-        int ix = hx - 4, iy = hy + 2; /* centered on heart */
-        for (int s = 0; s < 16; s++) {
+        int ix = hx + 4, iy = hy + 3; /* centered on HP counter */
+        for (int s = 0; s < 14; s++) {
             vsync();
-            restore_rect_from_snapshot(hx - 28, hy - 14, 64, 36);
-            int rad = 2 + s;
-            /* expanding prismatic ring */
-            for (int a = 0; a < 20; a++) {
-                int q = a % 4;
-                int ox = (q == 0 || q == 3) ? rad : -rad;
-                int oy = (q == 0 || q == 1) ? (rad * 2) / 3 : -(rad * 2) / 3;
-                int jitter = (a * 3 + s) % 5 - 2;
-                int sx = ix + ox + jitter;
-                int sy = iy + oy + ((a & 1) ? 1 : -1);
-                if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-                    VRAM[sy * SCREEN_W + sx] = spark_cols[(a + s) & 7];
-            }
-            /* dense core flash first half */
-            if (s < 8) {
-                int cr = 3 + (s / 2);
-                for (int dy = -cr; dy <= cr; dy++) for (int dx = -cr; dx <= cr; dx++) {
-                    if (dx * dx + dy * dy <= cr * cr) {
-                        int sx = ix + dx, sy = iy + dy;
-                        if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-                            VRAM[sy * SCREEN_W + sx] = spark_cols[(s + dx + dy + 4) & 7];
+            restore_rect_from_snapshot(hx - 22, hy - 14, 52, 34);
+            int max_r = 2 + s;
+            if (max_r > 13) max_r = 13;
+            /* layered circular blast */
+            for (int dy = -max_r; dy <= max_r; dy++) for (int dx = -max_r; dx <= max_r; dx++) {
+                int d2 = dx * dx + dy * dy;
+                if (d2 <= max_r * max_r && d2 >= (s > 5 ? (s - 5) * (s - 5) : 0)) {
+                    int sx = ix + dx, sy = iy + dy;
+                    if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H) {
+                        int cidx = (d2 * 4) / (max_r * max_r + 1);
+                        if (cidx > 3) cidx = 3;
+                        VRAM[sy * SCREEN_W + sx] = exp_cols[cidx];
                     }
                 }
             }
-            /* outer sparks */
-            for (int p = 0; p < 12; p++) {
-                int dist = 3 + s + (p & 3);
-                int q = p % 4;
-                int sx = ix + ((q == 0 || q == 3) ? dist : -dist);
-                int sy = iy + ((q == 0 || q == 1) ? dist / 2 : -dist / 2);
+            /* radiating embers */
+            for (int p = 0; p < 8; p++) {
+                int dist = 2 + s;
+                int ox = ((p == 0 || p == 1 || p == 7) ? dist : ((p == 3 || p == 4 || p == 5) ? -dist : 0));
+                int oy = ((p == 1 || p == 2 || p == 3) ? dist : ((p == 5 || p == 6 || p == 7) ? -dist : 0));
+                int sx = ix + ox, sy = iy + oy;
                 if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-                    VRAM[sy * SCREEN_W + sx] = spark_cols[(p + s + 2) & 7];
+                    VRAM[sy * SCREEN_W + sx] = exp_cols[(p + s) & 3];
             }
         }
-        restore_rect_from_snapshot(hx - 28, hy - 14, 64, 36);
+        restore_rect_from_snapshot(hx - 22, hy - 14, 52, 34);
     }
 
-    /* Dramatic counter roll from old_hp down to new_hp */
+    /* Smooth rolling counter animation down to new_hp */
     int step = (old_hp > new_hp) ? -1 : 1;
     if (old_hp == new_hp) step = 0;
     int rolls = (old_hp > new_hp) ? (old_hp - new_hp) : (new_hp - old_hp);
-    if (rolls > 24) rolls = 24; /* cap animation length */
-    int delay = (rolls > 8) ? 2 : 3;
-    for (int r = 0; r <= rolls; r++) {
+    if (rolls > 30) rolls = 30;
+    int delay = (rolls > 10) ? 2 : 4;
+    for (int r = 1; r <= rolls; r++) {
         int show = old_hp + step * r;
         if ((step < 0 && show < new_hp) || (step > 0 && show > new_hp)) show = new_hp;
         vsync();
         fill_rect(hx - 12, hy - 2, 36, 12, bg_color);
         draw_simple_heart(hx - 10, hy - 1);
-        draw_two_digits(hx, hy, show, 1, RGB15(31, 28, 12));
+        draw_two_digits(hx, hy, show, 1, RGB15(31, 26, 6));
         for (int d = 0; d < delay; d++) wait_vblank_only();
         if (show == new_hp) break;
     }
@@ -3024,19 +3037,19 @@ static void draw_options_menu_overlay(int opt_sel) {
         draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 34, "A OR B OK", 1, RGB15(20, 24, 28));
         return;
     }
-    static const char *opts[5] = { "STARFIELD", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
-    int bw = 136, bh = 102, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+    static const char *opts[6] = { "STARFIELD", "CONTROLS", "CREDITS", "+1 MANA", "RESET SAVE", "BACK" };
+    int bw = 136, bh = 116, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     fill_rect(bx, by, bw, bh, box_bg);
     draw_rect_outline(bx, by, bw, bh, rim_outer);
     draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
     draw_text_5x7(bx + (bw - 7 * 6) / 2, by + 8, "OPTIONS", 1, rim_inner);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         int oy = by + 24 + i * 14;
         int is_sel = (i == opt_sel);
-        uint16_t bg = is_sel ? (i == 3 ? RGB15(20,6,8) : RGB15(4,12,20)) : box_bg;
-        uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 3 ? RGB15(31,14,14) : RGB15(20,24,28));
+        uint16_t bg = is_sel ? (i == 4 ? RGB15(20,6,8) : (i == 3 ? RGB15(4,16,12) : RGB15(4,12,20))) : box_bg;
+        uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 4 ? RGB15(31,14,14) : (i == 3 ? RGB15(8,31,18) : RGB15(20,24,28)));
         fill_rect(bx + 10, oy - 2, bw - 20, 11, bg);
-        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 3 ? RGB15(31,10,12) : rim_outer);
+        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 4 ? RGB15(31,10,12) : rim_outer);
         const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
         draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
     }
@@ -4089,10 +4102,10 @@ reset_duel:
                 } else vsync();
                 prev_keys = keys; continue;
             }
-            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 4 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
-            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 5 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 5) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & (KEY_B | KEY_A | KEY_START)) {
-                if (opt_sel == 4 || (pressed & KEY_B)) {
+                if (opt_sel == 5 || (pressed & KEY_B)) {
                     opt_reset_step = 0; opt_reset_yes = 0;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
@@ -4100,6 +4113,10 @@ reset_duel:
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else if (opt_sel == 3) {
+                    if (prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                    vsync(); draw_options_menu_overlay(opt_sel);
+                    draw_prismatic_mana_wallet(20, 12);
+                } else if (opt_sel == 4) {
                     opt_reset_step = 1; opt_reset_yes = 0; /* default to NO */
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
@@ -4429,15 +4446,11 @@ reset_duel:
                 }
                 /* Hearthstone start-of-duel rules:
                  * - Starting hand is 5 cards no matter who goes first (OPENING_HAND == 5).
-                 * - Dice loser (goes second) receives the animated prismatic Coin.
+                 * - Dice loser (goes second) receives the animated prismatic Coin on the duel board.
                  * - When player goes second: 5 opening + 1 turn draw = 6, Coin = 7th card.
                  */
-                {
-                    int player_second = (first_turn_phase == PHASE_AI_TURN);
-                    uint16_t coin_bg = RGB15(0, 0, 1);
-                    animate_coin_to_second_player(player_second, coin_bg);
-                    g_ai_has_coin = player_second ? 0 : 1;
-                }
+                int duel_player_second = (first_turn_phase == PHASE_AI_TURN);
+                g_ai_has_coin = duel_player_second ? 0 : 1;
                 if (first_turn_phase == PHASE_PLR_TURN) {
                     start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
                     hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
@@ -4484,6 +4497,11 @@ reset_duel:
                                        plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                        bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
+                animate_coin_to_second_player(duel_player_second, bg_color);
+                vsync();
+                draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                       plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
+                                       bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
                 for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
                 prev_view_mode = VIEW_BOARD; prev_focus_row = focus_row; prev_hand_sel = hand_sel; prev_plr_trap_sel = plr_trap_sel;
                 prev_plr_cre_sel = plr_cre_sel; prev_opp_cre_sel = opp_cre_sel; prev_opp_trap_sel = opp_trap_sel;
@@ -4761,6 +4779,7 @@ reset_duel:
             hud_plr_max_mana = plr_max_mana;
             draw_hovered_card_name_hud(active_card, bg_color);
             animate_hud_hearts_tick(bg_color);
+            draw_enemy_mana_hud(g_ai_mana + g_ai_temp_mana, g_ai_max_mana, bg_color);
             draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
         }
         bgs_draw_current();
