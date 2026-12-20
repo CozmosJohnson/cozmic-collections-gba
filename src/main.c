@@ -77,9 +77,9 @@ const uint8_t gba_header[0xC0] = {
 #define CARD_H               28
 #define HAND_BASE_Y          116
 #define ELEVATE_PX           4
-#define LOAD_MIN_FRAMES      28
-#define LOAD_MAX_FRAMES      240
-#define UNLOAD_FRAMES        48
+#define LOAD_MIN_FRAMES      7
+#define LOAD_MAX_FRAMES      60
+#define UNLOAD_FRAMES        12
 #define MAX_MANA             10
 
 #define MENU_BTN_COUNT       6
@@ -1210,7 +1210,7 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
         int se = 1 + (idx % 4);
         if (se == SPELL_FIREBOLT) { pre = "FIRE"; suf = "BOLT"; }
         else if (se == SPELL_HEAL) { pre = "HEAL"; suf = "WAVE"; }
-        else if (se == SPELL_BLACKHOLE) { pre = "BLACK"; suf = "HOLE"; }
+        else if (se == SPELL_BLACKHOLE) { pre = "DARK"; suf = "HOLE"; }
         else { pre = "NOVA"; suf = "BLST"; }
     } else {
         static const uint8_t fl_cycle[7] = { 0, FLAG_TAUNT, 0, FLAG_RUSH, FLAG_SHIELD, 0, FLAG_REGEN };
@@ -1223,9 +1223,9 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
         suf = cat_suffixes[idx % 10];
     }
     int p = 0;
-    for (int i = 0; pre[i] && p < 4; i++) buf[p++] = pre[i];
-    buf[p++] = ' ';
-    for (int i = 0; suf[i] && p < 9; i++) buf[p++] = suf[i];
+    for (int i = 0; pre[i] && p < 5; i++) buf[p++] = pre[i];
+    if (p > 0 && p < 10) buf[p++] = ' ';
+    for (int i = 0; suf[i] && p < 11; i++) buf[p++] = suf[i];
     buf[p] = 0;
 }
 
@@ -1460,13 +1460,14 @@ static void load_bar_present(enum DuelPhase phase, int frame_idx, int total_fram
 }
 
 static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col, uint16_t center_bg) {
-    const int r = 29, r_inner = 13;
-    const int vx[6] = { cx, cx + 24, cx + 24, cx, cx - 24, cx - 24 };
-    const int vy[6] = { cy - r, cy - 13, cy + 13, cy + r, cy + 13, cy - 13 };
+    /* ~15% larger than original (r 29->33) */
+    const int r = 33, r_inner = 15;
+    const int vx[6] = { cx, cx + 28, cx + 28, cx, cx - 28, cx - 28 };
+    const int vy[6] = { cy - r, cy - 15, cy + 15, cy + r, cy + 15, cy - 15 };
     for (int dy = -r; dy <= r; dy++) {
         int py = cy + dy; if (py < 0 || py >= SCREEN_H) continue;
-        int ady = (dy < 0) ? -dy : dy, span = (ady <= 13) ? 24 : (24 - ((ady - 13) * 24) / 16);
-        fill_rect(cx - span, py, span * 2 + 1, 1, (dy < -8) ? face_col : dim_rgb15(face_col, 1));
+        int ady = (dy < 0) ? -dy : dy, span = (ady <= 15) ? 28 : (28 - ((ady - 15) * 28) / 18);
+        fill_rect(cx - span, py, span * 2 + 1, 1, (dy < -9) ? face_col : dim_rgb15(face_col, 1));
     }
     for (int i = 0; i < 6; i++) { int ni = (i + 1 == 6) ? 0 : (i + 1); draw_line_15(vx[i], vy[i], vx[ni], vy[ni], rim_col); }
     int rot = (spin_phase / 2) % 6;
@@ -1475,8 +1476,12 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
     draw_line_15(cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, rim_col);
-    (void)center_bg; /* no solid box behind digits — face shows through */
-    draw_two_digits(cx - 12, cy - 7, val, 2, num_col);
+    (void)center_bg;
+    /* Crisper number: soft shadow + bold double-draw at scale 2 */
+    int nx = cx - 12, ny = cy - 8;
+    draw_two_digits(nx + 1, ny + 1, val, 2, dim_rgb15(num_col, 2));
+    draw_two_digits(nx, ny, val, 2, num_col);
+    draw_two_digits(nx, ny - 1, val, 2, scale_rgb15_pct(num_col, 110u));
 }
 
 static void draw_d20_static_shell(enum DuelPhase next_phase) {
@@ -1509,7 +1514,7 @@ static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, i
 }
 
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
-    int frames = 36, die_cy = 74;
+    int frames = 36, die_cy = 76;
     title_star_prev_valid = 0; vsync();
     if (!d20_skip_shell_redraw) draw_d20_static_shell(next_phase);
     d20_skip_shell_redraw = 0;
@@ -1846,7 +1851,7 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         if (card->spell_effect == SPELL_FIREBOLT) { *line1 = "FIREBOLT SPELL"; *line2 = "DMG ONE ENEMY"; }
         else if (card->spell_effect == SPELL_HEAL) { *line1 = "HEAL SPELL"; *line2 = "HEALS ALL ALLIES"; }
         else if (card->spell_effect == SPELL_DIRECT) { *line1 = "BLAST SPELL"; *line2 = "DMG ENEMY HP"; }
-        else if (card->spell_effect == SPELL_BLACKHOLE) { *line1 = "BLACKHOLE"; *line2 = "CLEARS ALL UNIT"; }
+        else if (card->spell_effect == SPELL_BLACKHOLE) { *line1 = "DARK HOLE"; *line2 = "CLEARS ALL UNITS"; }
         else { *line1 = "SPELL CARD"; *line2 = "SINGLE USE CAST"; }
     } else {
         *line1 = "UNKNOWN CARD"; *line2 = "NO EFFECT";
@@ -2219,23 +2224,30 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static const struct Card *last_card = (const struct Card *)-1;
     static uint8_t last_active = 255;
     static uint8_t last_id = 255;
-    /* Name bar shortened ~10% each side (was 168) */
-    const int bw = 134, bh = 11;
+    /* Wider name bar so full short names (e.g. DARK HOLE) fit cleanly */
+    const int bw = 156, bh = 11;
     const int bx = (SCREEN_W - bw) / 2, by = 148;
     uint8_t act = (card && card->active) ? 1 : 0;
     uint8_t cid = act ? card->card_id : 0;
     if (card == last_card && act == last_active && cid == last_id) return;
     last_card = card; last_active = act; last_id = cid;
-    fill_rect(bx, by, bw, bh, bg_color);
+    fill_rect(bx - 2, by, bw + 4, bh, bg_color);
     if (act) {
         uint16_t rim = card_neon_color(card->kind, RGB15(4, 30, 31));
         fill_rect(bx, by, bw, bh, RGB15(1, 2, 4));
         draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
         const char *nm = card_name(card);
         int len = str_len_simple(nm);
+        int max_chars = (bw - 16) / 6;
+        if (len > max_chars) len = max_chars;
         int tx = bx + (bw - len * 6) / 2;
         if (tx < bx + 3) tx = bx + 3;
-        draw_text_5x7(tx, by + 2, nm, 1, RGB15(31, 31, 24));
+        /* Draw only up to max_chars without overrun */
+        char tmp[16];
+        int i = 0;
+        while (i < len && nm[i]) { tmp[i] = nm[i]; i++; }
+        tmp[i] = 0;
+        draw_text_5x7(tx, by + 2, tmp, 1, RGB15(31, 31, 24));
         if (card->flags) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
     }
 }
@@ -3210,34 +3222,64 @@ static void animate_shop_pack_open(int mult) {
     draw_text_5x7(16, 10, "OPENING", 1, RGB15(31, 26, 6));
     draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
     /* Pack closed */
-    draw_shop_booster_pack(SCREEN_W / 2, 64, 0);
-    for (int f = 0; f < 12; f++) vsync();
+    draw_shop_booster_pack(SCREEN_W / 2, 52, 0);
+    for (int f = 0; f < 10; f++) vsync();
     /* Tear open */
     clear_vram_fast(bg_col);
     draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
     draw_text_5x7(16, 10, "OPENING", 1, RGB15(31, 26, 6));
     draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
-    draw_shop_booster_pack(SCREEN_W / 2, 64, 1);
-    for (int f = 0; f < 10; f++) vsync();
-    /* 5 card backs slide out */
-    int card_w = 28, card_h = 36;
-    int total_w = 5 * card_w + 4 * 6;
+    draw_shop_booster_pack(SCREEN_W / 2, 52, 1);
+    for (int f = 0; f < 8; f++) vsync();
+    /* Build 5 revealed cards from catalog (weighted by mult) */
+    struct Card revealed[5];
+    uint32_t seed = 0xC021C05Bu ^ (uint32_t)mult * 2654435761u ^ (uint32_t)REG_VCOUNT;
+    for (int i = 0; i < 5; i++) {
+        int idx = 1 + (int)umod_u32(lcg_next(&seed), (uint32_t)(DECK_POOL_SIZE - 1));
+        get_catalog_card(idx, &revealed[i]);
+    }
+    int card_w = 36, card_h = 48;
+    int gap = 8;
+    int total_w = 5 * card_w + 4 * gap;
     int start_x = (SCREEN_W - total_w) / 2;
-    int target_y = 108;
-    for (int step = 0; step <= 16; step++) {
+    int target_y = 78;
+    /* Slide 5 centered backs down — erase pack so no leftover art behind cards */
+    for (int step = 0; step <= 18; step++) {
         vsync();
-        fill_rect(20, 96, SCREEN_W - 40, 52, bg_col);
-        draw_shop_booster_pack(SCREEN_W / 2, 64, 1);
+        fill_rect(12, 24, SCREEN_W - 24, 120, bg_col);
+        draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
+        draw_text_5x7(16, 10, "OPENING", 1, RGB15(31, 26, 6));
+        draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
         for (int i = 0; i < 5; i++) {
-            int tx = start_x + i * (card_w + 6);
-            int sy = 64;
-            int cy = sy + ((target_y - sy) * step) / 16;
-            int spread = ((tx - SCREEN_W / 2) * step) / 16;
-            int cx = SCREEN_W / 2 + spread - card_w / 2;
-            draw_card_back_mini(cx, cy, card_w, card_h);
+            int tx = start_x + i * (card_w + gap);
+            int sy = 40;
+            int cy = sy + ((target_y - sy) * step) / 18;
+            draw_card_back_mini(tx, cy, card_w, card_h);
         }
     }
-    for (int f = 0; f < 36; f++) vsync();
+    /* Flip to faces, centered row */
+    for (int i = 0; i < 5; i++) {
+        vsync();
+        int tx = start_x + i * (card_w + gap);
+        fill_rect(tx - 1, target_y - 1, card_w + 2, card_h + 2, bg_col);
+        draw_mini_full_card_frame(tx, target_y, card_w, card_h, 0, 0, &revealed[i],
+                                  (revealed[i].kind == CARD_CREATURE), bg_col,
+                                  card_neon_color(revealed[i].kind, gold), gold, gold);
+        wait_frames(3);
+    }
+    /* Hold centered reveal until A or START */
+    fill_rect(12, 140, SCREEN_W - 24, 14, bg_col);
+    draw_text_5x7((SCREEN_W - 17 * 6) / 2, 142, "A / START CONTINUE", 1, RGB15(18, 22, 31));
+    {
+        uint16_t prev = REG_KEYINPUT;
+        for (;;) {
+            vsync();
+            uint16_t keys = REG_KEYINPUT;
+            uint16_t pressed = (uint16_t)((~keys) & prev);
+            prev = keys;
+            if (pressed & (KEY_A | KEY_START)) break;
+        }
+    }
     (void)mult;
 }
 
@@ -3571,19 +3613,23 @@ static void draw_blackjack_screen(void) {
         }
     } else {
         int hide_hole = (bj_phase == 1);
-        draw_text_5x7(16, 28, "DLR", 1, RGB15(26, 20, 20));
-        if (!hide_hole) draw_two_digits(38, 28, bj_hand_value(bj_dlr, bj_dlr_n), 1, RGB15(31, 26, 6));
-        int d_gap = (bj_dlr_n > 4) ? 20 : 38;
+        /* Clear label/value columns so they never stack over previous frame text */
+        fill_rect(14, 24, 38, 14, RGB15(0, 0, 0));
+        fill_rect(14, 84, 38, 14, RGB15(0, 0, 0));
+        draw_text_5x7(16, 26, "DLR", 1, RGB15(26, 20, 20));
+        if (!hide_hole) draw_two_digits(16, 36, bj_hand_value(bj_dlr, bj_dlr_n), 1, RGB15(31, 26, 6));
+        int d_gap = (bj_dlr_n > 4) ? 20 : 36;
         for (int i = 0; i < bj_dlr_n; i++) {
-            draw_bj_card(54 + i * d_gap, 24, bj_dlr[i], (hide_hole && i == 1));
+            draw_bj_card(56 + i * d_gap, 22, bj_dlr[i], (hide_hole && i == 1));
         }
-        draw_text_5x7(16, 88, "YOU", 1, RGB15(18, 31, 22));
-        draw_two_digits(38, 88, bj_hand_value(bj_plr, bj_plr_n), 1, RGB15(31, 26, 6));
-        int p_gap = (bj_plr_n > 4) ? 20 : 38;
+        draw_text_5x7(16, 86, "YOU", 1, RGB15(18, 31, 22));
+        draw_two_digits(16, 96, bj_hand_value(bj_plr, bj_plr_n), 1, RGB15(31, 26, 6));
+        int p_gap = (bj_plr_n > 4) ? 20 : 36;
         for (int i = 0; i < bj_plr_n; i++) {
-            draw_bj_card(54 + i * p_gap, 84, bj_plr[i], 0);
+            draw_bj_card(56 + i * p_gap, 82, bj_plr[i], 0);
         }
         if (bj_phase == 1) {
+            fill_rect(12, 138, SCREEN_W - 24, 14, RGB15(0, 0, 0));
             draw_text_5x7((SCREEN_W - 15 * 6) / 2, 142, "A HIT   B STAND", 1, RGB15(18, 22, 31));
         } else {
             const char *msg = "YOU LOSE";
@@ -3591,8 +3637,11 @@ static void draw_blackjack_screen(void) {
             if (bj_outcome == 1) { msg = "YOU WIN!"; mcol = RGB15(8, 31, 18); }
             else if (bj_outcome == 2) { msg = "PUSH"; mcol = RGB15(31, 28, 12); }
             else if (bj_outcome == 3) { msg = "BLACKJACK!"; mcol = RGB15(31, 31, 18); }
-            draw_text_5x7(16, 142, msg, 1, mcol);
-            draw_text_5x7(116, 142, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
+            /* Clear full footer so result + prompt never overlap */
+            fill_rect(12, 136, SCREEN_W - 24, 18, RGB15(0, 0, 0));
+            int mlen = 0; while (msg[mlen]) mlen++;
+            draw_text_5x7((SCREEN_W - mlen * 6) / 2, 137, msg, 1, mcol);
+            draw_text_5x7((SCREEN_W - 15 * 6) / 2, 148, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
         }
     }
 }
@@ -3674,7 +3723,8 @@ static const char *he_rank_name(int score) {
     return "HIGH CARD";
 }
 static void draw_holdem_mini_card(int x, int y, uint8_t card, int face_down) {
-    const int w = 24, h = 34;
+    /* Match blackjack card proportions/back style more closely */
+    const int w = 28, h = 40;
     if (face_down) {
         draw_prismatic_card_back(x, y, w, h);
         return;
@@ -3684,8 +3734,10 @@ static void draw_holdem_mini_card(int x, int y, uint8_t card, int face_down) {
     const char *rk = bj_rank_str(card);
     fill_rect(x, y, w, h, RGB15(26, 22, 16));
     draw_rect_outline(x, y, w, h, RGB15(6, 4, 2));
-    draw_text_5x7(x + 2, y + 2, rk, 1, suit_col);
-    draw_suit_symbol(x + w / 2, y + h / 2 + 3, suit, 1, suit_col);
+    draw_rect_outline(x + 1, y + 1, w - 2, h - 2, RGB15(20, 16, 11));
+    draw_text_5x7(x + 2, y + 3, rk, 1, suit_col);
+    draw_suit_symbol(x + w / 2, y + h / 2 + 2, suit, 1, suit_col);
+    draw_suit_symbol(x + 5, y + h - 8, suit, 1, suit_col);
 }
 static void draw_holdem_screen(void) {
     static const int bets[4] = { 1, 3, 5, 10 };
@@ -3718,8 +3770,8 @@ static void draw_holdem_screen(void) {
     if (he_phase == 0) {
         if (last_he_bet < 0) {
             draw_text_5x7((SCREEN_W - 9 * 6) / 2, 46, "PICK ANTE", 1, RGB15(24, 26, 30));
-            draw_holdem_mini_card(90, 90, 0, 1);
-            draw_holdem_mini_card(126, 90, 12, 0);
+            draw_holdem_mini_card(88, 86, 0, 1);
+            draw_holdem_mini_card(124, 86, 12, 0);
             draw_text_5x7((SCREEN_W - 15 * 6) / 2, 142, "A DEAL   B BACK", 1, RGB15(18, 22, 31));
         }
         if (he_bet_idx != last_he_bet) {
@@ -3739,29 +3791,32 @@ static void draw_holdem_screen(void) {
         draw_two_digits(110, 8, he_pot, 1, gold);
         /* CPU hole cards */
         draw_text_5x7(14, 26, "CPU", 1, RGB15(28, 16, 16));
-        draw_holdem_mini_card(44, 20, he_cpu[0], he_phase < 5);
-        draw_holdem_mini_card(72, 20, he_cpu[1], he_phase < 5);
+        draw_holdem_mini_card(40, 18, he_cpu[0], he_phase < 5);
+        draw_holdem_mini_card(72, 18, he_cpu[1], he_phase < 5);
         if (he_phase == 5) draw_text_5x7(104, 26, he_rank_name(he_cpu_rank), 1, RGB15(28, 16, 16));
-        /* Board cards */
+        /* Board cards — spacing matches 28x40 mini cards */
         for (int i = 0; i < 5; i++) {
-            int bx = 42 + i * 32;
-            if (i < he_board_n) draw_holdem_mini_card(bx, 62, he_board[i], 0);
-            else draw_rect_outline(bx, 62, 24, 34, RGB15(4, 14, 18));
+            int bx = 36 + i * 34;
+            if (i < he_board_n) draw_holdem_mini_card(bx, 58, he_board[i], 0);
+            else draw_rect_outline(bx, 58, 28, 40, RGB15(4, 14, 18));
         }
         /* Player hole cards */
         draw_text_5x7(14, 110, "YOU", 1, RGB15(16, 31, 20));
-        draw_holdem_mini_card(44, 102, he_plr[0], 0);
-        draw_holdem_mini_card(72, 102, he_plr[1], 0);
+        draw_holdem_mini_card(40, 100, he_plr[0], 0);
+        draw_holdem_mini_card(72, 100, he_plr[1], 0);
         draw_text_5x7(104, 110, he_rank_name(he_eval_hand(he_plr, he_board, he_board_n)), 1, RGB15(16, 31, 20));
         if (he_phase < 5) {
+            fill_rect(12, 140, SCREEN_W - 24, 14, RGB15(0, 0, 0));
             draw_text_5x7((SCREEN_W - 18 * 6) / 2, 142, "A CALL/NEXT  B FOLD", 1, RGB15(18, 22, 31));
         } else {
             const char *msg = "CPU WINS";
             uint16_t mcol = RGB15(31, 10, 12);
             if (he_outcome == 1) { msg = "YOU WIN!"; mcol = RGB15(8, 31, 18); }
             else if (he_outcome == 2) { msg = "SPLIT POT"; mcol = RGB15(31, 28, 12); }
-            draw_text_5x7(14, 142, msg, 1, mcol);
-            draw_text_5x7(112, 142, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
+            fill_rect(12, 138, SCREEN_W - 24, 18, RGB15(0, 0, 0));
+            int mlen = 0; while (msg[mlen]) mlen++;
+            draw_text_5x7((SCREEN_W - mlen * 6) / 2, 138, msg, 1, mcol);
+            draw_text_5x7((SCREEN_W - 15 * 6) / 2, 148, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
         }
     }
 }
@@ -5256,10 +5311,17 @@ reset_duel:
                         /* Spells: brief fire-fall then fade away (never stay on board) */
                         if (played.kind == CARD_SPELL) {
                             int scx = anim_tx + anim_w / 2, scy = anim_ty + anim_h / 2;
+                            int erase_x = anim_tx - 12;
+                            int erase_y = anim_ty - 12;
+                            int erase_w = anim_w + 24;
+                            int erase_h = anim_h + 36;
+                            if (erase_x < BOARD_X0) erase_x = BOARD_X0;
+                            if (erase_y < 8) erase_y = 8;
+                            if (erase_x + erase_w > BOARD_X1) erase_w = BOARD_X1 - erase_x;
                             for (int ff = 0; ff < 14; ff++) {
                                 vsync();
-                                fill_rect(anim_tx - 8, anim_ty - 8, anim_w + 16, anim_h + 20, bg_color);
-                                /* falling fire sparks */
+                                fill_rect(erase_x, erase_y, erase_w, erase_h, bg_color);
+                                /* falling fire sparks only — no solid card residue */
                                 for (int s = 0; s < 5; s++) {
                                     int sx = scx - 10 + s * 5 + ((ff + s) & 3) - 1;
                                     int sy = scy + ff + s * 2;
@@ -5269,8 +5331,10 @@ reset_duel:
                                         VRAM[(sy + 1) * SCREEN_W + sx] = RGB15(31, 26, 6);
                                 }
                             }
-                            fill_rect(anim_tx - 8, anim_ty - 8, anim_w + 16, anim_h + 28, bg_color);
+                            fill_rect(erase_x, erase_y, erase_w, erase_h, bg_color);
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
+                            /* Re-draw hand so no black strip remains under/around float path */
+                            redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
                         }
                         if (played.spell_effect == SPELL_BLACKHOLE) {
                             for (int z = 0; z < ZONE_COUNT; z++) { int x = C_START_X + z * (C_W + C_GAP); draw_creature_slot_at(x, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); draw_creature_slot_at(x, PLR_CREATURE_Y, 0, 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
@@ -5287,8 +5351,14 @@ reset_duel:
                                 ai_hp -= played.atk; if (ai_hp < 0) ai_hp = 0;
                                 animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, bg_color);
                             }
-                            fill_rect(anim_tx - 6, anim_ty - 6, CARD_W + 12, CARD_H + 12, bg_color);
+                            {
+                                int dx0 = anim_tx - 10; if (dx0 < BOARD_X0) dx0 = BOARD_X0;
+                                int dy0 = anim_ty - 10; if (dy0 < 8) dy0 = 8;
+                                int dw = CARD_W + 20; if (dx0 + dw > BOARD_X1) dw = BOARD_X1 - dx0;
+                                fill_rect(dx0, dy0, dw, CARD_H + 24, bg_color);
+                            }
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
+                            redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
                         } else if (played.kind == CARD_SPELL) {
                             /* FIREBOLT / other targeted spells: wipe residue + redraw touched slots */
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
