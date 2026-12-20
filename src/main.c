@@ -5850,12 +5850,12 @@ static void fireplace_init(void) {
     REG_BLDCNT = 0x00E4u;
     REG_BLDY = 16u; /* build the scene unseen, then fade in */
     fireplace_draw_static();
-    for (int i = 0; i < 55; i++) { /* prewarm: full fire on first visible frame */
+    for (int i = 0; i < 20; i++) { /* prewarm: faster entry, still warm fire on first frame */
         fireplace_frame++;
         fireplace_sim_step();
     }
     fireplace_draw_dynamic();
-    for (int fade = 15; fade >= 0; fade--) {
+    for (int fade = 14; fade >= 0; fade -= 2) {
         vsync();
         REG_BLDY = (uint16_t)fade;
         fireplace_frame++;
@@ -5869,9 +5869,9 @@ static void fireplace_tick(void) {
     if (!fireplace_active) return;
     fireplace_frame++;
     fireplace_sim_step();
-    /* One extra sim step every fourth frame: flames rise about a quarter
-     * faster, same profile and cooling per step, render still once. */
-    if ((fireplace_frame & 3u) == 0) fireplace_sim_step();
+    /* Speed fire animation up by ~50%: one extra sim step every other frame,
+     * while sparks keep their own pace in fireplace_draw_sparks(). */
+    if ((fireplace_frame & 1u) == 0) fireplace_sim_step();
     fireplace_draw_dynamic();
 }
 
