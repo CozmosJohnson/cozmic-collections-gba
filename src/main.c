@@ -946,23 +946,8 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
 }
 
 static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int new_w, int fill_val) {
-    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS" };
-    static const uint16_t neon_cols[MENU_BTN_COUNT] = { RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31), RGB15(4,30,31) };
-    const int bw = 148, bh = 16, gap = 3, bx = (SCREEN_W - bw) / 2, by = 36 + i * (bh + gap);
-    const int inner_x = bx + 2, inner_y = by + 2, inner_h = bh - 4, is_sel = (i == selected_idx);
-    const uint16_t neon = neon_cols[i], tube_bg = RGB15(1,2,4);
-    const uint16_t sludge_dark = dim_rgb15(neon, is_sel ? 1 : 2), sludge_mid = is_sel ? neon : dim_rgb15(neon, 1);
-    if (new_w > old_w) {
-        const int x = inner_x + old_w, w = new_w - old_w;
-        fill_rect(x, inner_y, w, inner_h, sludge_dark);
-        if (inner_h > 4) fill_rect(x, inner_y + 2, w, inner_h - 4, sludge_mid);
-    } else if (new_w < old_w) {
-        fill_rect(inner_x + new_w, inner_y, old_w - new_w, inner_h, tube_bg);
-    }
-    if (is_sel && fill_val >= MENU_FILL_MAX && new_w > 0) {
-        const int tip_w = (new_w < 2) ? new_w : 2;
-        fill_rect(inner_x + new_w - tip_w, inner_y + 1, tip_w, inner_h - 2, RGB15(31,31,26));
-    }
+    /* Disabled old sludge/tube fill overlay so old main menu geometry never shows through */
+    (void)i; (void)selected_idx; (void)old_w; (void)new_w; (void)fill_val;
     int len = 0; while (labels[i][len] != '\0') len++;
     draw_text_5x7(bx + (bw - len * 6) / 2, by + 4, labels[i], 1, is_sel ? RGB15(31,31,26) : RGB15(24,26,30));
 }
@@ -1734,6 +1719,7 @@ static int can_play_spell(const struct Card *spell, const struct Card plr_cre[ZO
     if (!spell || spell->kind != CARD_SPELL) return 0;
     if (spell->spell_effect == SPELL_FIREBOLT) return count_active_creatures(opp_cre) > 0;
     if (spell->spell_effect == SPELL_HEAL) return count_active_creatures(plr_cre) > 0;
+    if (spell->card_id == 1) return 1; /* The Coin is always playable (+1 temp mana) */
     if (spell->spell_effect == SPELL_DIRECT) return spell->atk > 0;
     if (spell->spell_effect == SPELL_BLACKHOLE) return (count_active_creatures(plr_cre) + count_active_creatures(opp_cre)) > 0;
     return 0;
@@ -2007,6 +1993,10 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 draw_two_digits_3x5(cx - 3, cy - 2, card->hp, RGB15(8, 31, 14));
             } else if (card->spell_effect == SPELL_BLACKHOLE) {
                 draw_text_5x7(x + w / 2 - 6, y + h - 8, "BH", 1, RGB15(24, 14, 31));
+            } else if (card->card_id == 1) {
+                /* The Coin: blue +1 temporary mana */
+                draw_text_5x7(x + 2, y + h - 8, "+", 1, RGB15(8, 24, 31));
+                draw_digit_3x5(x + w / 2 - 1, y + h - 6, 1, RGB15(8, 24, 31));
             } else if (card->spell_effect == SPELL_DIRECT) {
                 draw_text_5x7(x + 2, y + h - 8, ">", 1, RGB15(8, 31, 14));
                 draw_two_digits_3x5(x + w / 2 - 2, y + h - 6, card->atk, RGB15(31, 8, 8));
@@ -3712,7 +3702,18 @@ reset_duel:
     vsync();
     if (duel_phase == PHASE_TITLE) {
         title_screensaver_mode = 0; title_mask_ready = 0; title_star_prev_valid = 0;
+        /* 1.5-second (90-frame) hardware fade-in from black on game start */
+        const int title_fade_frames = 90;
+        REG_BLDCNT = 0x00E4u;
+        REG_BLDY = 16u;
         draw_title_frame(&rng_seed);
+        for (int f = 0; f < title_fade_frames; f++) {
+            vsync();
+            REG_BLDY = (uint16_t)(16 - ((f * 16) / (title_fade_frames - 1)));
+            draw_title_frame(&rng_seed);
+        }
+        REG_BLDCNT = 0x0000u;
+        REG_BLDY = 0x0000u;
     } else {
        
         animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
@@ -3864,15 +3865,14 @@ reset_duel:
                 }
                 step_menu_sparks(menu_sparks[i], menu_spark[i], right_cap_x, cap_y, &rng_seed);
             }
-            vsync(); erase_menu_particles(menu_sparks, menu_sand);
+            vsync();
             for (int i = 0; i < MENU_BTN_COUNT; i++) {
                 int fw = menu_fill_width_px(menu_fill[i]);
                 int selection_changed = (menu_sel != prev_menu_sel && (i == menu_sel || i == prev_menu_sel));
                 if (selection_changed || prev_menu_fill_w[i] < 0) draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
-                else if (fw != prev_menu_fill_w[i]) update_main_menu_row_fill(i, menu_sel, prev_menu_fill_w[i], fw, menu_fill[i]);
                 prev_menu_fill_w[i] = fw;
             }
-            prev_menu_sel = menu_sel; draw_menu_particles(menu_sparks, menu_sand); bgs_draw_current();
+            prev_menu_sel = menu_sel; bgs_draw_current();
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_SUB_MENU) {
