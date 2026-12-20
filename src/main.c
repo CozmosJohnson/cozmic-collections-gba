@@ -146,7 +146,7 @@ enum DuelPhase {
     PHASE_D20_ROLL = 4, PHASE_PLR_TURN = 5, PHASE_AI_TURN = 6,
     PHASE_GAME_OVER = 7, PHASE_UNLOADING = 8,
     PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15, PHASE_SHOP = 16, PHASE_SHOP_PACK = 17,
-    PHASE_WIDGET_MENU = 18, PHASE_WIDGET_CALC = 19, PHASE_WIDGET_STOPWATCH = 20, PHASE_WIDGET_TIMER = 21, PHASE_WIDGET_NOTEPAD = 22, PHASE_WIDGET_SLIDESHOW = 23
+    PHASE_WIDGET_MENU = 18, PHASE_WIDGET_CALC = 19, PHASE_WIDGET_STOPWATCH = 20, PHASE_WIDGET_TIMER = 21, PHASE_WIDGET_NOTEPAD = 22, PHASE_WIDGET_SLIDESHOW = 23, PHASE_WIDGET_MAGIC8 = 24
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -177,6 +177,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx);
 static __attribute__((unused)) void draw_deck_builder_screen(int slot, int cat_idx);
 static void get_catalog_card(int idx, struct Card *out);
 static void pack_generate_cards(struct Card out[5], uint32_t *seed);
+static void restore_rect_from_snapshot(int x, int y, int w, int h);
 static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone, uint16_t bg_color,
                                uint16_t neon, uint16_t glow_outer, uint16_t glow_inner, int frames);
@@ -5648,7 +5649,7 @@ static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
     if (widget_menu_page == 1) return 7;
-    if (widget_menu_page == 2) return 1;
+    if (widget_menu_page == 2) return 2;
     return 2;
 }
 /* What the widget menu last painted, so navigation can repaint only
@@ -5672,10 +5673,156 @@ static void draw_widget_menu_row(int i, int sel, const char *label,
     draw_text_5x7(48, y + 1, label, 1, is_sel ? RGB15(31,31,24) : RGB15(22,26,30));
     if (is_sel) draw_text_5x7(38, y + 1, ">", 1, gold);
 }
+
+/* === WIDGET: MAGIC 8 BALL (60 hilarious responses) === */
+static const char *const k_m8_responses[] = {
+    "YES ABSOLUTELY",
+    "NO WAY JOSE",
+    "ASK YOUR MOM",
+    "MAYBE TOMORROW",
+    "DEFINITELY YES",
+    "HAHA NO CHANCE",
+    "SKILLS ISSUE",
+    "GG EZ YES",
+    "ERROR 404 NO",
+    "BLAME THE RNG",
+    "OH FOR SURE",
+    "DONT COUNT ON",
+    "MY CAT SAID YES",
+    "NICE TRY BUD",
+    "SHAKE HARDER",
+    "TOO TIRED ASK",
+    "BIG FAT NOPE",
+    "100% LEGIT YES",
+    "CERTIFIED MAYBE",
+    "BET ON IT",
+    "SELL YOUR DECK",
+    "TOPDECK ENERGY",
+    "YES IN OHIO",
+    "NOT ON A MONDAY",
+    "CONSULT A WIZ",
+    "VERY DOUBTFUL",
+    "SURE WHY NOT",
+    "I AM A BALL",
+    "ASK AFTER PIZZA",
+    "NO MUSHROOMS",
+    "BIG BRAIN YES",
+    "OUT TO LUNCH",
+    "TRY AGAIN L8R",
+    "STARS SAY YES",
+    "STARS SAY NO",
+    "OUTLOOK CRINGE",
+    "SIGNS POINT UP",
+    "SIGNS SAY RUN",
+    "TRUST THE CUBE",
+    "TOTALLY RAD YES",
+    "YEAH... NO.",
+    "BRO REALLY?",
+    "COULD BE WORSE",
+    "IT IS CERTAIN",
+    "REPLY HAZY AF",
+    "FLIP A COIN",
+    "ASK DOOR DASH",
+    "FULL SEND YES",
+    "ABORT MISSION",
+    "WHOA EASY THERE",
+    "YUPPERS!",
+    "NOPERS!",
+    "PROBABLY IDK",
+    "42 IS ANSWER",
+    "NEEDS MORE MANA",
+    "BUFF YOUR LUCK",
+    "NERF THAT IDEA",
+    "CRIT FAIL NO",
+    "NAT 20 YES!",
+    "MAGIC SAYS YES"
+};
+#define M8_RESP_COUNT ((int)(sizeof(k_m8_responses) / sizeof(k_m8_responses[0])))
+
+static int m8_idx = -1;
+static int m8_shake_frames = 0;
+
+static void draw_magic8_ball(int shake_ox, int shake_oy, int show_resp) {
+    uint16_t bg = RGB15(0, 0, 1);
+    uint16_t cyan = RGB15(4, 30, 31);
+    uint16_t gold = RGB15(31, 26, 6);
+    uint16_t ball_dark = RGB15(2, 2, 4);
+    uint16_t ball_rim = RGB15(8, 8, 12);
+    uint16_t ball_hi = RGB15(16, 16, 22);
+    uint16_t tri_bg = RGB15(2, 4, 18);
+    uint16_t tri_rim = RGB15(8, 16, 31);
+
+    int cx = (SCREEN_W / 2) + shake_ox;
+    int cy = 76 + shake_oy;
+    int r = 46;
+
+    clear_vram_fast(bg);
+    draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, cyan);
+    draw_text_5x7((SCREEN_W - 12 * 6) / 2, 10, "MAGIC 8 BALL", 1, gold);
+
+    /* Outer glossy 8-ball sphere */
+    for (int dy = -r; dy <= r; dy++) {
+        int py = cy + dy;
+        if (py < 0 || py >= SCREEN_H) continue;
+        for (int dx = -r; dx <= r; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 > r * r) continue;
+            int px = cx + dx;
+            if (px < 0 || px >= SCREEN_W) continue;
+            uint16_t col = ball_dark;
+            if (d2 >= (r - 2) * (r - 2)) col = ball_rim;
+            else if (dx + dy < -34 && dx < -8 && dy < -8) col = ball_hi;
+            VRAM[py * SCREEN_W + px] = col;
+        }
+    }
+
+    if (!show_resp) {
+        /* Classic white circle with 8 */
+        int ir = 18;
+        for (int dy = -ir; dy <= ir; dy++) {
+            int py = cy + dy;
+            if (py < 0 || py >= SCREEN_H) continue;
+            for (int dx = -ir; dx <= ir; dx++) {
+                if (dx * dx + dy * dy <= ir * ir) {
+                    int px = cx + dx;
+                    if (px >= 0 && px < SCREEN_W)
+                        VRAM[py * SCREEN_W + px] = RGB15(29, 29, 30);
+                }
+            }
+        }
+        draw_text_5x7(cx - 5, cy - 7, "8", 2, RGB15(1, 1, 2));
+    } else {
+        /* Blue fluid window */
+        int ir = 26;
+        for (int dy = -ir; dy <= ir; dy++) {
+            int py = cy + dy;
+            if (py < 0 || py >= SCREEN_H) continue;
+            for (int dx = -ir; dx <= ir; dx++) {
+                int d2 = dx * dx + dy * dy;
+                if (d2 <= ir * ir) {
+                    int px = cx + dx;
+                    if (px >= 0 && px < SCREEN_W)
+                        VRAM[py * SCREEN_W + px] = (d2 >= (ir - 2) * (ir - 2)) ? tri_rim : tri_bg;
+                }
+            }
+        }
+        if (m8_idx >= 0 && m8_idx < M8_RESP_COUNT) {
+            const char *txt = k_m8_responses[m8_idx];
+            int tlen = str_len_simple(txt);
+            int tx = (SCREEN_W - tlen * 6) / 2;
+            fill_rect(tx - 4, 128, tlen * 6 + 8, 12, RGB15(1, 3, 8));
+            draw_rect_outline(tx - 4, 128, tlen * 6 + 8, 12, tri_rim);
+            draw_text_5x7(tx, 130, txt, 1, RGB15(24, 31, 31));
+        }
+    }
+
+    draw_text_5x7((SCREEN_W - 15 * 6) / 2, 144, "A SHAKE  B BACK", 1, RGB15(18, 22, 31));
+}
+
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
     static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
-    static const char *const w_labels[1] = { "CALCULATOR" };
+    static const char *const w_labels[2] = { "CALCULATOR", "MAGIC 8 BALL" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
@@ -7069,9 +7216,12 @@ static void pr_band(int rin2, int rout, int front, int mode) {
             for (int px = xa; px <= xb; px++) {
                 int dx = px - PR_CX, d2 = dx * dx + dyy;
                 if (d2 <= rin2 || d2 > rout2) continue;
-                if (mode == 0) { int k = front - isq[d2];
-                if (k < 0) k = 0;
-                if (k > 24) k = 24; row[px] = pr_bcol[k]; }
+                if (mode == 0) {
+                    int k = front - isq[d2];
+                    if (k < 0) k = 0;
+                    if (k > 24) k = 24;
+                    row[px] = pr_bcol[k];
+                }
                 else row[px] = (d2 <= PR_RING_R * PR_RING_R) ? lut[d2] : 0;
             }
         }
@@ -7263,9 +7413,12 @@ static void portal_tick(void) {
         int step = pr_spin_acc / 100; pr_spin_acc %= 100;
         if (step > pr_rem) { step = pr_rem; pr_spin_acc = 0; }
         if (step > 0) { pr_off = pr_wrap(pr_off + pr_dir * step); pr_rem -= step; moved = 1; }
-        if (pr_k == 6) { int a = pr_timer / 6;
-        if (a > 2) a = 2; pr_amp = a;
-        if (pr_timer > 11) pr_glow = pr_timer / 11; }
+        if (pr_k == 6) {
+            int a = pr_timer / 6;
+            if (a > 2) a = 2;
+            pr_amp = a;
+            if (pr_timer > 11) pr_glow = pr_timer / 11;
+        }
         if (pr_rem <= 0) { pr_state = (pr_k == 6) ? PR_S_HOLD : PR_S_PAUSE; pr_timer = 0; pr_vel = 0; }
     } break;
     case PR_S_PAUSE:
@@ -7745,7 +7898,7 @@ static void best_card_init(void) {
     clear_vram_fast(BEST_CARD_BG);
     draw_text_5x7((SCREEN_W - 10 * 6) / 2, 6, "BEST CARDS", 1, RGB15(31, 26, 6));
     {
-        const char *hint = "L/R CARD  LEFT/RIGHT SPEED  UP/DN TURN";
+        const char *hint = "L/R:CARD  LT/RT:SPD  UP/DN:TURN";
         draw_text_5x7((SCREEN_W - str_len_simple(hint) * 6) / 2, 148, hint, 1, RGB15(18, 22, 31));
     }
     best_card_draw_speed_label();
@@ -8659,9 +8812,17 @@ reset_duel:
                     vsync(); draw_widget_menu(widget_menu_sel);
                 } else if (widget_menu_page == 2) {
                     widget_menu_on_screen = 0;
-                    duel_phase = PHASE_WIDGET_CALC;
-                    calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
-                    vsync(); draw_calc_overlay();
+                    widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                    if (widget_menu_sel == 0) {
+                        duel_phase = PHASE_WIDGET_CALC;
+                        calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
+                        vsync(); draw_calc_overlay();
+                    } else {
+                        duel_phase = PHASE_WIDGET_MAGIC8;
+                        m8_idx = -1;
+                        m8_shake_frames = 0;
+                        vsync(); draw_magic8_ball(0, 0, 0);
+                    }
                 } else {
                     widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
                     prev_keys = ~REG_KEYINPUT;
@@ -8710,6 +8871,28 @@ reset_duel:
                 calc_handle_input(pressed);
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
+            }
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_WIDGET_MAGIC8) {
+            if (pressed & KEY_B) {
+                duel_phase = PHASE_WIDGET_MENU;
+                widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                prev_keys = ~REG_KEYINPUT;
+                vsync(); draw_widget_menu(widget_menu_sel);
+            } else if (pressed & (KEY_A | KEY_START)) {
+                m8_shake_frames = 18;
+                rng_seed ^= ((uint32_t)REG_VCOUNT * 2654435761u) ^ ((uint32_t)REG_TM0CNT_L << 8);
+                m8_idx = (int)umod_u32(lcg_next(&rng_seed), (uint32_t)M8_RESP_COUNT);
+            } else if (m8_shake_frames > 0) {
+                m8_shake_frames--;
+                int ox = (m8_shake_frames & 1) ? 4 : -4;
+                int oy = (m8_shake_frames & 2) ? 2 : -2;
+                vsync();
+                if (m8_shake_frames == 0) draw_magic8_ball(0, 0, 1);
+                else draw_magic8_ball(ox, oy, 0);
+            } else {
+                vsync();
             }
             prev_keys = keys; continue;
         }
