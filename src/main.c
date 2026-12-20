@@ -505,6 +505,7 @@ static int star_spd_acc = 0;       /* fixed-point speed accumulator */
 
 /* Universal prismatic mana droplets wallet (session-persistent, max display for flex) */
 static uint32_t prismatic_mana = 0;
+static int hud_plr_mana = 0, hud_plr_max_mana = 0;
 #define MANA_MAX_DISPLAY 999999999u  /* 9 digits, as big as cleanly fits */
 
 static int star_qty_to_count(int pct) {
@@ -1687,6 +1688,27 @@ static void destroy_creature_and_gear(struct Card cre[ZONE_COUNT], int cre_slot,
     if (cre[cre_slot].gear_slot >= 0) send_trap_to_graveyard(traps, cre[cre_slot].gear_slot, gy_count);
     zero_card(&cre[cre_slot]); cre[cre_slot].origin_hand = -1; cre[cre_slot].gear_slot = -1; (*gy_count)++;
 }
+static int available_mana(int mana, int temp) {
+    int t = mana + temp;
+    if (t > 20) t = 20; /* HS hard ceiling rarely hit */
+    return t;
+}
+static int try_spend_mana(int *mana, int *temp, int cost) {
+    int avail = available_mana(*mana, *temp);
+    if (cost > avail) return 0;
+    /* spend temp first */
+    if (*temp >= cost) { *temp -= cost; return 1; }
+    cost -= *temp; *temp = 0;
+    *mana -= cost;
+    if (*mana < 0) *mana = 0;
+    return 1;
+}
+static void start_of_turn_mana(int *mana, int *max_mana, int *temp) {
+    if (*max_mana < MAX_MANA) (*max_mana)++;
+    *mana = *max_mana;
+    *temp = 0;
+}
+
 static int can_play_spell(const struct Card *spell, const struct Card plr_cre[ZONE_COUNT], const struct Card opp_cre[ZONE_COUNT]) {
     if (!spell || spell->kind != CARD_SPELL) return 0;
     if (spell->spell_effect == SPELL_FIREBOLT) return count_active_creatures(opp_cre) > 0;
@@ -2022,25 +2044,50 @@ static void animate_hud_hearts_tick(uint16_t bg_color) {
     fill_rect(191, 147, 12, 12, bg_color);
     draw_prismatic_heart_big(192, 148, ph + 3u);
 }
+static void draw_mana_crystals(int x, int y, int cur, int mx) {
+    if (mx < 0) mx = 0;
+    if (mx > MAX_MANA) mx = MAX_MANA;
+    if (cur < 0) cur = 0;
+    if (cur > mx) cur = mx;
+    for (int i = 0; i < mx; i++) {
+        int px = x + i * 7;
+        if (i < cur) {
+            fill_rect(px, y, 5, 5, RGB15(4, 18, 31));
+            draw_rect_outline(px, y, 5, 5, RGB15(10, 26, 31));
+        } else {
+            draw_rect_outline(px, y, 5, 5, RGB15(4, 8, 14));
+        }
+    }
+    /* numeric fallback for clarity */
+    draw_two_digits_3x5(x + mx * 7 + 2, y, cur, RGB15(14, 24, 31));
+    draw_text_5x7(x + mx * 7 + 10, y, "/", 1, RGB15(10, 14, 18));
+    draw_two_digits_3x5(x + mx * 7 + 16, y, mx, RGB15(10, 16, 22));
+}
+
+static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
+    fill_rect(80, 150, 100, 9, bg_color);
+    draw_mana_crystals(82, 151, plr_mana, plr_max_mana);
+}
+
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
-    static uint32_t heart_phase = 0;
-    heart_phase++;
+    /* Legacy signature kept; mana drawn by draw_mana_hud when available */
     (void)phase;
     int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > MAX_HP) ? MAX_HP : plr_hp);
     int a_hp = (ai_hp < 0) ? 0 : ((ai_hp > MAX_HP) ? MAX_HP : ai_hp);
-    fill_rect(9, 2, 69, 12, bg_color);
-    fill_rect(134, 2, 44, 12, bg_color);
-    fill_rect(188, 1, 45, 13, bg_color);
-    draw_prismatic_heart_big(192, 2, heart_phase);
-    draw_two_digits(206, 4, a_hp, 1, RGB15(31,20,22));
+    fill_rect(2, 2, 76, 13, bg_color);
+    draw_text_5x7(4, 4, "AI", 1, RGB15(31,12,12));
+    draw_two_digits(20, 4, a_hp, 1, RGB15(31,20,20));
     fill_rect(2, 147, 76, 13, bg_color);
     draw_text_5x7(4, 150, "GY", 1, RGB15(22,14,30));
     draw_two_digits(20, 150, plr_gy, 1, RGB15(26,20,31));
     (void)ai_gy;
     fill_rect(188, 147, 45, 13, bg_color);
-    draw_prismatic_heart_big(192, 148, heart_phase + 3u);
+    draw_prismatic_heart_big(192, 148, 0);
     draw_two_digits(206, 150, p_hp, 1, RGB15(18,31,22));
+    draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
 }
+
+/* Hearthstone mana crystals: filled = available, empty outline = spent/max */
 static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_color) {
     static const struct Card *last_card = (const struct Card *)-1;
     static uint8_t last_active = 255;
@@ -3499,6 +3546,8 @@ int main(void) {
 reset_duel:
     rng_seed ^= (uint32_t)REG_VCOUNT * 2654435761u + 1u;
     int plr_hp = MAX_HP, ai_hp = MAX_HP, plr_gy = 0, ai_gy = 0, creatures_summoned_this_turn = 0;
+    int plr_mana = 0, plr_max_mana = 0, ai_mana = 0, ai_max_mana = 0;
+    int plr_temp_mana = 0; /* The Coin / Innervate style temporary mana */
     int plr_d20 = roll_d20_1_to_20(rng_seed), ai_d20 = roll_d20_1_to_20(rng_seed ^ 0x9E3779B9u);
     enum DuelPhase duel_phase = skip_title ? PHASE_D20_ROLL : PHASE_TITLE;
     enum DuelPhase first_turn_phase = (plr_d20 >= ai_d20) ? PHASE_PLR_TURN : PHASE_AI_TURN;
@@ -4151,6 +4200,9 @@ reset_duel:
                     }
                     bgs_clip_load_bar = 0;
                 }
+                /* HS: start-of-turn mana for whoever goes first */
+                if (first_turn_phase == PHASE_PLR_TURN) start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
+                else start_of_turn_mana(&ai_mana, &ai_max_mana, &plr_temp_mana); /* ai uses same temp unused */
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
@@ -4203,6 +4255,7 @@ reset_duel:
                 prev_keys = keys; continue;
             }
             duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
+            start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
             if (plr_first_turn_skip_draw) plr_first_turn_skip_draw = 0; else draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
             if (hand_count > 0) { focus_row = FOCUS_HAND; hand_sel = 0; mem_hand_sel = 0; }
             for (int i = 0; i < MAX_HAND; i++) { lift[i] = (i < hand_count && focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0; prev_lift[i] = lift[i]; }
@@ -4246,34 +4299,40 @@ reset_duel:
                     int gear_tap_ally = -1;
                     uint16_t anim_neon = card_border;
 
-                    if (played.kind == CARD_CREATURE && creatures_summoned_this_turn < 1) {
+                    if (played.kind == CARD_CREATURE && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         int slot = pick_center_outward_creature_slot(plr_cre);
                         if (slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = (played.flags & FLAG_RUSH) ? 0 : 1; played.gear_slot = -1;
                             anim_tx = C_START_X + slot * (C_W + C_GAP); anim_ty = PLR_CREATURE_Y; anim_w = C_W; anim_h = C_H; anim_is_cre = 1; anim_neon = creature_color;
-                            copy_card(&plr_cre[slot], &played); creatures_summoned_this_turn++; plr_cre_sel = mem_plr_cre_sel = slot; next_row = FOCUS_PLR_CREATURE; touched_plr = slot; placed = 1;
+                            copy_card(&plr_cre[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); creatures_summoned_this_turn++; plr_cre_sel = mem_plr_cre_sel = slot; next_row = FOCUS_PLR_CREATURE; touched_plr = slot; placed = 1;
                         }
-                    } else if (played.kind == CARD_GEAR) {
+                    } else if (played.kind == CARD_GEAR && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         int ally = pick_aligned_creature(plr_cre, src_x, mem_plr_cre_sel), slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
                         if (ally >= 0 && slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = (int8_t)ally;
                             anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
                             gear_tap_ally = ally;
-                            copy_card(&plr_trap[slot], &played); plr_cre[ally].gear_slot = -1; plr_cre[ally].atk = clamp_stat_35(plr_cre[ally].atk + played.atk); plr_cre[ally].hp = clamp_stat_35(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; touched_plr = ally; placed = 1;
+                            copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_cre[ally].gear_slot = -1; plr_cre[ally].atk = clamp_stat_35(plr_cre[ally].atk + played.atk); plr_cre[ally].hp = clamp_stat_35(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; touched_plr = ally; placed = 1;
                         }
-                    } else if (played.kind == CARD_SPELL && can_play_spell(&played, plr_cre, opp_cre)) {
+                    } else if (played.kind == CARD_SPELL && can_play_spell(&played, plr_cre, opp_cre) && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,16,31);
                         if (played.spell_effect == SPELL_FIREBOLT) { int target = pick_taunt_or_aligned_creature(opp_cre, src_x, mem_opp_cre_sel); if (target >= 0) { anim_tx = C_START_X + target * (C_W + C_GAP); anim_ty = OPP_CREATURE_Y; opp_cre[target].hp = (int8_t)(opp_cre[target].hp - played.atk); if (opp_cre[target].hp <= 0) destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); opp_cre_sel = mem_opp_cre_sel = target; next_row = FOCUS_OPP_CREATURE; touched_opp = target; } }
                         else if (played.spell_effect == SPELL_HEAL) { int heal_amt = (played.hp > 0) ? played.hp : 2; for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { int h = plr_cre[z].hp + heal_amt; if (h > 35) h = 35; plr_cre[z].hp = (int8_t)h; } healed_all = 1; next_row = FOCUS_PLR_CREATURE; }
                         else if (played.spell_effect == SPELL_DIRECT) { next_row = FOCUS_PLR_CREATURE; /* damage applied after float anim */ }
                         else if (played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } next_row = FOCUS_PLR_CREATURE; }
+                        /* The Coin: grant +1 temporary mana instead of a normal effect */
+                        if (played.card_id == 1) {
+                            plr_temp_mana += 1;
+                        } else {
+                            try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost);
+                        }
                         plr_gy++; placed = 1; need_hud_refresh = 1;
-                    } else if (played.kind == CARD_TRAP) {
+                    } else if (played.kind == CARD_TRAP && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         int slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
                         if (slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = -1;
                             anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
-                            copy_card(&plr_trap[slot], &played); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; placed = 1;
+                            copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; placed = 1;
                         }
                     }
 
@@ -4433,8 +4492,11 @@ reset_duel:
             }
         }
         if (view_mode == VIEW_BOARD) {
+            hud_plr_mana = plr_mana + plr_temp_mana;
+            hud_plr_max_mana = plr_max_mana;
             draw_hovered_card_name_hud(active_card, bg_color);
             animate_hud_hearts_tick(bg_color);
+            draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
         }
         bgs_draw_current();
         prev_view_mode = view_mode; prev_focus_row = focus_row; prev_hand_sel = hand_sel; prev_plr_trap_sel = plr_trap_sel;
