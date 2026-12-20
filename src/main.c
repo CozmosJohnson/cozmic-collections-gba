@@ -638,8 +638,8 @@ static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
 
 /* Classic bouncing DVD-disc logo for BONUS screensaver */
-#define DVD_LOGO_W 44
-#define DVD_LOGO_H 24
+#define DVD_LOGO_W 34
+#define DVD_LOGO_H 34
 static int dvd_x = 40, dvd_y = 50, dvd_vx = 1, dvd_vy = 1, dvd_color_idx = 0, dvd_active = 0;
 static int dvd_prev_x = -1, dvd_prev_y = -1;
 static const uint16_t dvd_palette[8] = {
@@ -667,20 +667,22 @@ static void dvd_draw_logo(void) {
     uint16_t dim = dim_rgb15(col, 1);
     int cx = dvd_x + DVD_LOGO_W / 2;
     int cy = dvd_y + DVD_LOGO_H / 2;
-    int rx = DVD_LOGO_W / 2;
-    int ry = DVD_LOGO_H / 2;
-    int rx2 = rx * rx, ry2 = ry * ry;
-    int inner_limit = (rx - 2) * (rx - 2) * ry2;
-    int hole_limit = 6 * 6 * ry2 + 4 * 4 * rx2;
-    for (int dy = -ry; dy <= ry; dy++) {
+    int r = DVD_LOGO_W / 2;
+    int r2 = r * r;
+    int rim2 = (r - 2) * (r - 2);
+    int hole_r = 4;
+    int hole2 = hole_r * hole_r;
+    for (int dy = -r; dy <= r; dy++) {
         int py = cy + dy;
         if (py < 0 || py >= SCREEN_H) continue;
-        for (int dx = -rx; dx <= rx; dx++) {
+        for (int dx = -r; dx <= r; dx++) {
             int px = cx + dx;
             if (px < 0 || px >= SCREEN_W) continue;
-            int d2 = dx * dx * ry2 + dy * dy * rx2;
-            if (d2 <= rx2 * ry2) {
-                if (d2 >= inner_limit) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= r2) {
+                if (d2 <= hole2) {
+                    VRAM[py * SCREEN_W + px] = RGB15(0, 0, 0);
+                } else if (d2 >= rim2) {
                     VRAM[py * SCREEN_W + px] = dim;
                 } else {
                     VRAM[py * SCREEN_W + px] = col;
@@ -688,9 +690,8 @@ static void dvd_draw_logo(void) {
             }
         }
     }
-    /* Disc bottom shadow/cutout and center spindle hole */
-    draw_text_5x7(cx - 8, cy - 3, "DVD", 1, RGB15(0, 0, 0));
-    (void)hole_limit;
+    /* Bold DVD label above center hole so hole and letters never clash */
+    draw_text_5x7(cx - 8, cy - 11, "DVD", 1, RGB15(0, 0, 0));
     dvd_prev_x = dvd_x; dvd_prev_y = dvd_y;
 }
 static void dvd_tick(void) {
