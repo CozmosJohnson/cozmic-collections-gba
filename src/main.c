@@ -2191,8 +2191,9 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static const struct Card *last_card = (const struct Card *)-1;
     static uint8_t last_active = 255;
     static uint8_t last_id = 255;
-    /* Wide name bar centered; leaves mana (0-40) and HP (196+) alone; y=148 under hand */
-    const int bx = 78, by = 148, bw = 116, bh = 11;
+    /* Wider centered name bar for longer card names; y=148 under hand */
+    const int bw = 168, bh = 11;
+    const int bx = (SCREEN_W - bw) / 2, by = 148;
     uint8_t act = (card && card->active) ? 1 : 0;
     uint8_t cid = act ? card->card_id : 0;
     if (card == last_card && act == last_active && cid == last_id) return;
@@ -2792,39 +2793,56 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
 
 ai_combat_phase:
     if (*plr_hp <= 0 || *ai_hp <= 0) return;
-    for (int i = 0; i < ZONE_COUNT; i++) {
-        if (!opp_cre[i].active || opp_cre[i].exhausted) continue;
-        /* brief think before each attack so it feels deliberate */
-        {
-            static uint32_t atk_think = 0xA11CE11u;
-            int tf = 20 + (int)(lcg_next(&atk_think) % 40u); /* ~0.3..1.0s */
-            for (int f = 0; f < tf; f++) { vsync(); draw_ai_thought_bubble(1 + ((f / 10) % 3), bg_color); }
-            vsync(); erase_ai_thought_bubble(bg_color);
-        }
-        int ax = C_START_X + i * (C_W + C_GAP);
-        vsync(); draw_creature_slot_at(ax, OPP_CREATURE_Y, 1, 1, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-        wait_frames(10);
-        int target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
-        if (target >= 0) {
-            int px = C_START_X + target * (C_W + C_GAP);
-            plr_cre[target].hp = (int8_t)(plr_cre[target].hp - opp_cre[i].atk);
-            opp_cre[i].hp = (int8_t)(opp_cre[i].hp - plr_cre[target].atk);
-            if (plr_cre[target].hp <= 0) destroy_creature_and_gear(plr_cre, target, plr_trap, plr_gy);
-            if (opp_cre[i].hp <= 0) destroy_creature_and_gear(opp_cre, i, opp_trap, ai_gy);
-            vsync();
-            draw_creature_slot_at(px, PLR_CREATURE_Y, 0, 0, &plr_cre[target], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-            draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-            draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
-            wait_frames(11);
+    {
+        int plr_has_blockers = 0;
+        for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { plr_has_blockers = 1; break; }
+
+        if (!plr_has_blockers) {
+            /* Empty board: smooth full-wave face attacks, no thought bubbles */
+            for (int i = 0; i < ZONE_COUNT; i++) {
+                if (!opp_cre[i].active || opp_cre[i].exhausted) continue;
+                int ax = C_START_X + i * (C_W + C_GAP);
+                vsync();
+                draw_creature_slot_at(ax, OPP_CREATURE_Y, 1, 1, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+                int old = *plr_hp;
+                *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
+                animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, bg_color);
+                vsync();
+                draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+                draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
+                wait_frames(4);
+                if (*plr_hp <= 0) break;
+            }
         } else {
-            int old = *plr_hp;
-            *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
-            animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, bg_color);
-            vsync();
-            draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
-            draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
-            wait_frames(8);
-            if (*plr_hp <= 0) break;
+            /* Player has minions: respect taunt / targeting rules */
+            for (int i = 0; i < ZONE_COUNT; i++) {
+                if (!opp_cre[i].active || opp_cre[i].exhausted) continue;
+                int ax = C_START_X + i * (C_W + C_GAP);
+                vsync(); draw_creature_slot_at(ax, OPP_CREATURE_Y, 1, 1, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+                wait_frames(8);
+                int target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
+                if (target >= 0) {
+                    int px = C_START_X + target * (C_W + C_GAP);
+                    plr_cre[target].hp = (int8_t)(plr_cre[target].hp - opp_cre[i].atk);
+                    opp_cre[i].hp = (int8_t)(opp_cre[i].hp - plr_cre[target].atk);
+                    if (plr_cre[target].hp <= 0) destroy_creature_and_gear(plr_cre, target, plr_trap, plr_gy);
+                    if (opp_cre[i].hp <= 0) destroy_creature_and_gear(opp_cre, i, opp_trap, ai_gy);
+                    vsync();
+                    draw_creature_slot_at(px, PLR_CREATURE_Y, 0, 0, &plr_cre[target], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+                    draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+                    draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
+                    wait_frames(11);
+                } else {
+                    int old = *plr_hp;
+                    *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
+                    animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, bg_color);
+                    vsync();
+                    draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
+                    draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
+                    wait_frames(8);
+                    if (*plr_hp <= 0) break;
+                }
+            }
         }
     }
     reset_creature_exhaustion(opp_cre);
@@ -3104,6 +3122,7 @@ static void draw_options_menu_overlay(int opt_sel) {
 
 static int casino_menu_shell_drawn = 0;
 static int casino_menu_prev_sel = -1;
+static int casino_game_force_redraw = 1; /* set when entering any casino minigame */
 static void draw_casino_row(int i, int cas_sel) {
     static const char *opts[4] = { "50/50", "BLACKJACK", "SLOTS", "HOLD EM" };
     int bw = 140, bh = 18, gap = 6, bx = (SCREEN_W - bw) / 2, start_y = 52;
@@ -3180,6 +3199,12 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
     static int last_side = -1;
     static int last_bet = -1;
     uint16_t bg_col = RGB15(0,0,0), gold = RGB15(4,30,31);
+    if (casino_game_force_redraw) {
+        last_phase = -1;
+        last_side = -1;
+        last_bet = -1;
+        casino_game_force_redraw = 0;
+    }
     int need_full = (phase != last_phase);
     if (need_full) {
         title_star_prev_valid = 0;
@@ -3320,7 +3345,12 @@ static void draw_blackjack_screen(void) {
     static int last_bj_phase = -1;
     static int last_bj_bet = -1;
     uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(4, 30, 31);
-    if (bj_phase != last_bj_phase || bj_phase != 0) {
+    if (casino_game_force_redraw) {
+        last_bj_phase = -1;
+        last_bj_bet = -1;
+        casino_game_force_redraw = 0;
+    }
+    if (bj_phase != last_bj_phase || bj_phase != 0 || last_bj_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(bg_col);
@@ -3471,7 +3501,12 @@ static void draw_holdem_screen(void) {
     static int last_he_phase = -1;
     static int last_he_bet = -1;
     uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(31, 26, 6);
-    if (he_phase != last_he_phase || he_phase != 0) {
+    if (casino_game_force_redraw) {
+        last_he_phase = -1;
+        last_he_bet = -1;
+        casino_game_force_redraw = 0;
+    }
+    if (he_phase != last_he_phase || he_phase != 0 || last_he_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(bg_col);
@@ -3709,7 +3744,12 @@ static void draw_slots_screen(void) {
     static int last_slot_phase = -1;
     static int last_slot_bet = -1;
     uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(31, 26, 6);
-    if (slot_phase != 1 && slot_phase != last_slot_phase) {
+    if (casino_game_force_redraw) {
+        last_slot_phase = -1;
+        last_slot_bet = -1;
+        casino_game_force_redraw = 0;
+    }
+    if (slot_phase != 1 && (slot_phase != last_slot_phase || last_slot_phase < 0)) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(bg_col);
@@ -4399,21 +4439,25 @@ reset_duel:
                 if (cas_sel == 0) {
                     coin_phase = 0; coin_bet = 0; coin_side = 0; coin_result = 0; coin_won = 0;
                     duel_phase = PHASE_CASINO_50;
+                    casino_game_force_redraw = 1;
                     vsync(); draw_coin_flip_screen(coin_bet, coin_side, coin_phase, coin_result, coin_won, 0);
                 } else if (cas_sel == 1) {
                     bj_phase = 0; bj_plr_n = 0; bj_dlr_n = 0; bj_outcome = 0;
                     bj_shuffle(&rng_seed);
                     duel_phase = PHASE_CASINO_BJ;
+                    casino_game_force_redraw = 1;
                     vsync(); draw_blackjack_screen();
                 } else if (cas_sel == 2) {
                     slot_phase = 0; slot_bet_idx = 0; slot_won_amt = 0; slot_spin_timer = 0;
                     slot_reels[0] = 0; slot_reels[1] = 1; slot_reels[2] = 2;
                     duel_phase = PHASE_CASINO_SLOTS;
+                    casino_game_force_redraw = 1;
                     vsync(); draw_slots_screen();
                 } else if (cas_sel == 3) {
                     he_phase = 0; he_board_n = 0; he_pot = 0; he_outcome = 0;
                     he_shuffle(&rng_seed);
                     duel_phase = PHASE_CASINO_HOLDEM;
+                    casino_game_force_redraw = 1;
                     vsync(); draw_holdem_screen();
                 } else {
                     vsync(); draw_casino_menu(cas_sel);
@@ -4470,6 +4514,7 @@ reset_duel:
                     vsync(); draw_casino_menu(cas_sel);
                 } else if (pressed & (KEY_A | KEY_START)) {
                     coin_phase = 0; coin_result = 0; coin_won = 0;
+                    casino_game_force_redraw = 1;
                     vsync(); draw_coin_flip_screen(coin_bet, coin_side, coin_phase, coin_result, coin_won, 0);
                 } else vsync();
             }
@@ -4524,7 +4569,7 @@ reset_duel:
                     vsync(); draw_blackjack_screen();
                 } else vsync();
             } else {
-                if (pressed & KEY_A) { bj_phase = 0; vsync(); draw_blackjack_screen(); }
+                if (pressed & KEY_A) { bj_phase = 0; casino_game_force_redraw = 1; vsync(); draw_blackjack_screen(); }
                 else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else vsync();
             }
@@ -4579,6 +4624,7 @@ reset_duel:
                 if (pressed & (KEY_A | KEY_START)) {
                     slot_phase = 0;
                     slot_won_amt = 0;
+                    casino_game_force_redraw = 1;
                     vsync(); draw_slots_screen();
                 } else if (pressed & KEY_B) {
                     duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0;
@@ -4651,7 +4697,7 @@ reset_duel:
                     vsync(); draw_holdem_screen();
                 } else vsync();
             } else {
-                if (pressed & (KEY_A | KEY_START)) { he_phase = 0; he_pot = 0; he_board_n = 0; vsync(); draw_holdem_screen(); }
+                if (pressed & (KEY_A | KEY_START)) { he_phase = 0; he_pot = 0; he_board_n = 0; casino_game_force_redraw = 1; vsync(); draw_holdem_screen(); }
                 else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else vsync();
             }
@@ -4802,11 +4848,14 @@ reset_duel:
                     duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
                     start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
                     hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
-                    /* Player goes second: Coin is added as the 6th card on first hand */
+                    /* Player goes second: Coin is inserted as 1st card in hand */
                     if (hand_count < MAX_HAND) {
-                        get_catalog_card(0, &hand[hand_count]);
-                        hand[hand_count].origin_hand = -1;
-                        hand_count++; /* Coin = 6th card */
+                        for (int hi = hand_count; hi > 0; hi--)
+                            copy_card(&hand[hi], &hand[hi - 1]);
+                        get_catalog_card(0, &hand[0]);
+                        hand[0].origin_hand = -1;
+                        hand_count++;
+                        hand_sel = 0; mem_hand_sel = 0;
                     }
                 }
                 plr_first_turn_skip_draw = 0;
