@@ -590,6 +590,7 @@ static const uint16_t dvd_palette[8] = {
     RGB15(31, 6, 6), RGB15(31, 20, 4), RGB15(31, 31, 6), RGB15(6, 31, 10),
     RGB15(6, 28, 31), RGB15(10, 10, 31), RGB15(28, 6, 31), RGB15(31, 6, 20)
 };
+static void dvd_draw_logo(void);
 static void dvd_init_logo(void) {
     dvd_x = 36; dvd_y = 48;
     dvd_vx = 1; dvd_vy = 1;
@@ -597,8 +598,10 @@ static void dvd_init_logo(void) {
     dvd_prev_x = -1; dvd_prev_y = -1;
     dvd_active = 1;
     bgs_off();
+    title_screensaver_mode = 0;
     title_star_prev_valid = 0;
     clear_vram_fast(RGB15(0, 0, 0));
+    dvd_draw_logo();
 }
 static void dvd_stop_logo(void) {
     dvd_active = 0;
@@ -606,7 +609,7 @@ static void dvd_stop_logo(void) {
 }
 static void dvd_erase_prev(void) {
     if (dvd_prev_x < 0 || dvd_prev_y < 0) return;
-    fill_rect(dvd_prev_x - 2, dvd_prev_y - 2, DVD_LOGO_W + 5, DVD_LOGO_H + 5, RGB15(0, 0, 0));
+    fill_rect(dvd_prev_x - 3, dvd_prev_y - 3, DVD_LOGO_W + 7, DVD_LOGO_H + 7, RGB15(0, 0, 0));
 }
 static void dvd_draw_logo(void) {
     if (!dvd_active) return;
@@ -4709,21 +4712,21 @@ static void draw_calc_lcd(void) {
 
 static int widget_menu_sel = 0;
 static void draw_widget_menu(int sel) {
-    static const char *labels[4] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "STARGATE" };
+    static const char *labels[5] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW" };
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     bgs_set(bg);
     clear_vram_fast(bg);
-    draw_rect_outline(24, 16, SCREEN_W - 48, SCREEN_H - 32, cyan);
-    draw_text_5x7((SCREEN_W - 11 * 6) / 2, 24, "WIDGET MENU", 1, gold);
-    for (int i = 0; i < 4; i++) {
-        int y = 42 + i * 20;
+    draw_rect_outline(24, 14, SCREEN_W - 48, SCREEN_H - 28, cyan);
+    draw_text_5x7((SCREEN_W - 11 * 6) / 2, 22, "WIDGET MENU", 1, gold);
+    for (int i = 0; i < 5; i++) {
+        int y = 39 + i * 18;
         int is_sel = (i == sel);
-        if (is_sel) fill_rect(36, y - 2, SCREEN_W - 72, 14, RGB15(1, 6, 10));
+        if (is_sel) fill_rect(36, y - 2, SCREEN_W - 72, 13, RGB15(1, 6, 10));
         draw_text_5x7(48, y, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(18,22,28));
         if (is_sel) draw_text_5x7(36, y, ">", 1, cyan);
     }
-    draw_text_5x7((SCREEN_W - 16 * 6) / 2, 140, "A OPEN  B BACK", 1, RGB15(14,18,24));
+    draw_text_5x7((SCREEN_W - 14 * 6) / 2, 138, "A OPEN  B BACK", 1, RGB15(14,18,24));
     bgs_draw_current();
 }
 static void draw_widget_stub(const char *title) {
@@ -4757,7 +4760,6 @@ static void fireplace_init(void) {
     fill_rect(0, 0, SCREEN_W, FP_Y0, RGB15(5, 2, 3));
     fill_rect(0, 0, FP_X0, 132, RGB15(5, 2, 3));
     fill_rect(SCREEN_W - FP_X0, 0, FP_X0, 132, RGB15(5, 2, 3));
-    /* Subtle brick mortar lines */
     for (int by = 0; by < 132; by += 12) {
         fill_rect(0, by, FP_X0, 1, RGB15(2, 1, 2));
         fill_rect(SCREEN_W - FP_X0, by, FP_X0, 1, RGB15(2, 1, 2));
@@ -4765,16 +4767,14 @@ static void fireplace_init(void) {
     draw_rect_outline(FP_X0 - 1, FP_Y0 - 1, SCREEN_W - 2 * FP_X0 + 2, 125, RGB15(20, 10, 31));
     /* Cozy carpet strip in front of the hearth (y=132..159) */
     fill_rect(0, 132, SCREEN_W, 28, RGB15(10, 2, 3));
-    fill_rect(0, 132, SCREEN_W, 2, RGB15(18, 12, 4)); /* hearth stone lip */
-    fill_rect(0, 136, SCREEN_W, 2, RGB15(22, 16, 4)); /* gold carpet border */
-    fill_rect(0, 154, SCREEN_W, 2, RGB15(22, 16, 4)); /* bottom gold trim */
-    /* Repeating diamond pattern along the carpet */
+    fill_rect(0, 132, SCREEN_W, 2, RGB15(18, 12, 4));
+    fill_rect(0, 136, SCREEN_W, 2, RGB15(22, 16, 4));
+    fill_rect(0, 154, SCREEN_W, 2, RGB15(22, 16, 4));
     for (int cx = 12; cx < SCREEN_W - 8; cx += 24) {
         fill_rect(cx - 2, 144, 5, 3, RGB15(20, 14, 4));
         fill_rect(cx - 1, 142, 3, 7, RGB15(16, 3, 5));
         VRAM[145 * SCREEN_W + cx] = RGB15(31, 24, 8);
     }
-    /* Soft carpet fringe */
     for (int fx = 2; fx < SCREEN_W; fx += 4) {
         fill_rect(fx, 157, 2, 3, RGB15(20, 16, 10));
     }
@@ -4783,23 +4783,28 @@ static void fireplace_init(void) {
     fill_rect(48, 117, 144, 7, RGB15(11, 5, 2));
 }
 static uint16_t prismatic_fire_color(int heat, uint32_t phase) {
-    if (heat <= 8) return RGB15(0, 0, 1);
-    static const uint16_t prism_ramp[8] = {
-        RGB15(6, 0, 12),   /* deep 90s purple */
-        RGB15(18, 0, 28),  /* electric purple */
-        RGB15(4, 10, 31),  /* electric blue */
-        RGB15(4, 28, 31),  /* cyan spark */
-        RGB15(6, 31, 14),  /* electric green */
-        RGB15(31, 20, 2),  /* electric orange */
-        RGB15(31, 30, 10), /* gold flame */
-        RGB15(31, 31, 31)  /* white hot core */
-    };
-    int idx = (heat / 32);
-    if (idx > 7) idx = 7;
-    if (idx >= 2 && idx <= 5) {
-        idx = 2 + ((idx - 2 + (int)(phase & 3)) & 3);
+    if (heat <= 10) return RGB15(0, 0, 1);
+    /* Wisping black outline band just outside the flame edge */
+    if (heat <= 26) return RGB15(0, 0, 0);
+    /* Color-changing prismatic tips of the flames */
+    if (heat <= 74) {
+        static const uint16_t tip_prism[6] = {
+            RGB15(31, 10, 26), /* magenta-pink */
+            RGB15(20, 4, 31),  /* 90s purple */
+            RGB15(4, 14, 31),  /* electric blue */
+            RGB15(4, 30, 31),  /* cyan */
+            RGB15(6, 31, 14),  /* electric green */
+            RGB15(31, 18, 2)   /* fiery orange */
+        };
+        int tip_i = (int)((phase + (uint32_t)(heat >> 3)) % 6u);
+        return tip_prism[tip_i];
     }
-    return prism_ramp[idx];
+    /* Mainly orange and yellow flames for the body and core */
+    if (heat <= 112) return RGB15(30, 10, 1);  /* deep orange */
+    if (heat <= 148) return RGB15(31, 16, 1);  /* bright orange */
+    if (heat <= 182) return RGB15(31, 22, 2);  /* amber yellow-orange */
+    if (heat <= 216) return RGB15(31, 28, 6);  /* golden yellow */
+    return RGB15(31, 31, 20);                  /* hot yellow-white core */
 }
 static void fireplace_tick(void) {
     if (!fireplace_active) return;
@@ -4807,10 +4812,10 @@ static void fireplace_tick(void) {
     /* Seed bottom row with flickering heat */
     for (int x = 0; x < FP_GRID_W; x++) {
         uint32_t r = (fireplace_frame * 1664525u + (uint32_t)x * 1013904223u + (uint32_t)REG_VCOUNT * 2654435761u);
-        int base = (x > 4 && x < FP_GRID_W - 5) ? 215 : 85;
-        fire_heat[(FP_GRID_H - 1) * FP_GRID_W + x] = (uint8_t)(base + (r & 40u));
+        int base = (x > 4 && x < FP_GRID_W - 5) ? 218 : 88;
+        fire_heat[(FP_GRID_H - 1) * FP_GRID_W + x] = (uint8_t)(base + (r & 38u));
     }
-    /* Propagate heat upward */
+    /* Propagate heat upward with slight lateral wisp drift */
     for (int y = 0; y < FP_GRID_H - 1; y++) {
         for (int x = 0; x < FP_GRID_W; x++) {
             int xl = (x > 0) ? x - 1 : 0;
@@ -4832,8 +4837,15 @@ static void fireplace_tick(void) {
         int py = FP_Y0 + y * 4;
         for (int x = 0; x < FP_GRID_W; x++) {
             int px = FP_X0 + x * 4;
-            uint16_t col = prismatic_fire_color(fire_heat[y * FP_GRID_W + x], phase + (uint32_t)(x >> 3));
+            int h = fire_heat[y * FP_GRID_W + x];
+            uint16_t col = prismatic_fire_color(h, phase + (uint32_t)(x >> 2));
             fill_rect(px, py, 4, 4, col);
+            /* Add crisp wisping black outline where flame meets dark space */
+            if (h > 26 && h <= 148) {
+                if (x > 0 && fire_heat[y * FP_GRID_W + x - 1] <= 18) fill_rect(px, py, 1, 4, RGB15(0, 0, 0));
+                if (x < FP_GRID_W - 1 && fire_heat[y * FP_GRID_W + x + 1] <= 18) fill_rect(px + 3, py, 1, 4, RGB15(0, 0, 0));
+                if (y > 0 && fire_heat[(y - 1) * FP_GRID_W + x] <= 18) fill_rect(px, py, 4, 1, RGB15(0, 0, 0));
+            }
         }
     }
     /* Keep glowing embers along log tops */
@@ -4849,100 +4861,284 @@ static uint32_t stargate_frame = 0;
 static const int8_t sg_chev_dx[7] = { 0, 39, 49, 22, -22, -49, -39 };
 static const int8_t sg_chev_dy[7] = { -51, -32, 11, 46, 46, 11, -32 };
 
-static void stargate_init(void) {
-    stargate_active = 1;
-    stargate_frame = 0;
-    bgs_off();
-    title_star_prev_valid = 0;
-    clear_vram_fast(RGB15(0, 0, 1));
-    /* Subtle star dots in background */
-    for (int i = 0; i < 42; i++) {
-        uint32_t r = (uint32_t)i * 2654435761u;
-        int sx = (int)(r % SCREEN_W);
-        int sy = (int)((r >> 8) % 130u);
-        VRAM[sy * SCREEN_W + sx] = (i & 3) ? RGB15(10, 12, 16) : RGB15(20, 22, 28);
+#define SG_STAR_COUNT 64
+static int16_t sg_star_x[SG_STAR_COUNT];
+static int16_t sg_star_y[SG_STAR_COUNT];
+static uint8_t sg_star_b[SG_STAR_COUNT];
+
+enum SgState { SG_IDLE = 0, SG_DIALING = 1, SG_KAWOOSH = 2, SG_OPEN = 3 };
+static int sg_state = SG_IDLE;
+static int sg_state_timer = 0;
+static int sg_chevrons_locked = 0;
+static int sg_dial_step = 0;
+static int sg_ring_angle = 0;
+static int sg_ring_dir = 1;
+
+static void sg_draw_stars(int frame) {
+    for (int i = 0; i < SG_STAR_COUNT; i++) {
+        int sx = sg_star_x[i];
+        int sy = sg_star_y[i];
+        if (sx < 0 || sx >= SCREEN_W || sy < 0 || sy >= SCREEN_H) continue;
+        int tw = (frame + i * 7) & 31;
+        uint16_t col;
+        if (sg_star_b[i] == 2)      col = (tw < 4) ? RGB15(18, 22, 31) : RGB15(30, 31, 31);
+        else if (sg_star_b[i] == 1) col = (tw < 3) ? RGB15(10, 12, 18) : RGB15(20, 22, 28);
+        else                        col = (tw < 2) ? RGB15(5, 6, 10)   : RGB15(12, 13, 18);
+        VRAM[sy * SCREEN_W + sx] = col;
     }
-    /* Metallic gate room ramp at the bottom */
-    fill_rect(0, 134, SCREEN_W, 26, RGB15(3, 4, 6));
-    fill_rect(0, 134, SCREEN_W, 2, RGB15(10, 12, 16));
-    fill_rect(92, 136, 56, 24, RGB15(6, 7, 10));
-    draw_line_15(92, 136, 70, 159, RGB15(12, 14, 18));
-    draw_line_15(148, 136, 170, 159, RGB15(12, 14, 18));
-    /* Draw outer naquadah stone ring (cx=120, cy=74) */
-    int cx = 120, cy = 74;
-    for (int dy = -60; dy <= 60; dy++) {
+}
+
+static void sg_draw_ring_and_chevrons(int cx, int cy, int ring_angle, int locked_count, int last_pulse, int t) {
+    static const int8_t c32[32] = {
+        46,45,42,38,32,25,17,9,0,-9,-17,-25,-32,-38,-42,-45,
+        -46,-45,-42,-38,-32,-25,-17,-9,0,9,17,25,32,38,42,45
+    };
+    /* Outer naquadah stone ring with bevel highlights and recessed glyph track */
+    for (int dy = -58; dy <= 58; dy++) {
         int py = cy + dy;
         if (py < 0 || py >= SCREEN_H) continue;
         int row = py * SCREEN_W;
-        for (int dx = -60; dx <= 60; dx++) {
+        for (int dx = -58; dx <= 58; dx++) {
             int px = cx + dx;
             if (px < 0 || px >= SCREEN_W) continue;
             int d2 = dx * dx + dy * dy;
-            if (d2 >= 43 * 43 && d2 <= 56 * 56) {
-                uint16_t stone = ((d2 >= 53 * 53) || (d2 <= 45 * 45)) ? RGB15(12, 14, 17)
-                               : (((dx + dy) & 4) ? RGB15(8, 9, 12) : RGB15(6, 7, 10));
+            if (d2 >= 41 * 41 && d2 <= 56 * 56) {
+                uint16_t stone;
+                if (d2 >= 54 * 54 || d2 <= 42 * 42) stone = RGB15(15, 17, 21); /* crisp rim */
+                else if (d2 >= 49 * 49)             stone = ((dx + dy) & 4) ? RGB15(9, 10, 14) : RGB15(7, 8, 11);
+                else if (d2 >= 44 * 44)             stone = RGB15(4, 5, 8);    /* recessed glyph track */
+                else                                stone = RGB15(11, 13, 16); /* inner bezel */
                 VRAM[row + px] = stone;
             }
         }
     }
-}
-
-static void stargate_tick(void) {
-    if (!stargate_active) return;
-    stargate_frame++;
-    int cx = 120, cy = 74;
-    int t = (int)stargate_frame;
-    /* Shimmering SG-1 blue event horizon puddle inside the ring */
-    for (int dy = -42; dy <= 42; dy++) {
-        int py = cy + dy;
-        if (py < 0 || py >= SCREEN_H) continue;
-        int row = py * SCREEN_W;
-        for (int dx = -42; dx <= 42; dx++) {
-            int px = cx + dx;
-            if (px < 0 || px >= SCREEN_W) continue;
-            int d2 = dx * dx + dy * dy;
-            if (d2 <= 42 * 42) {
-                /* Rippling concentric rings + swirling shimmer */
-                int dist = (d2 >> 4);
-                int wave = (dist - (t >> 1) + ((dx ^ dy) >> 2)) & 15;
-                uint16_t col;
-                if (wave < 2)      col = RGB15(26, 31, 31); /* bright white-cyan ripple */
-                else if (wave < 5) col = RGB15(8, 26, 31);  /* electric cyan */
-                else if (wave < 9) col = RGB15(2, 16, 31);  /* SG-1 bright blue */
-                else if (wave < 13)col = RGB15(1, 8, 22);   /* deep event horizon blue */
-                else               col = RGB15(0, 4, 14);   /* abyss blue */
-                VRAM[row + px] = col;
-            }
-        }
-    }
-    /* Animated glyph track dots spinning on the inner ring */
-    int rot = (t >> 2) & 31;
+    /* Rotating glyph symbols around the recessed track */
+    int rot = (ring_angle >> 1) & 31;
     for (int i = 0; i < 16; i++) {
         int a = (i * 2 + rot) & 31;
-        /* Approximate 32-step circle at radius 47 using 7-bit lookup */
-        static const int8_t c32[32] = {
-            47,46,43,39,33,26,18,9,0,-9,-18,-26,-33,-39,-43,-46,
-            -47,-46,-43,-39,-33,-26,-18,-9,0,9,18,26,33,39,43,46
-        };
         int gx = cx + c32[a];
         int gy = cy + c32[(a + 8) & 31];
-        if (gx >= 0 && gx < SCREEN_W && gy >= 0 && gy < SCREEN_H) {
-            VRAM[gy * SCREEN_W + gx] = ((i & 1) == ((t >> 3) & 1)) ? RGB15(18, 22, 26) : RGB15(4, 6, 8);
+        if (gx >= 1 && gx < SCREEN_W - 1 && gy >= 1 && gy < SCREEN_H - 1) {
+            uint16_t gcol = (i & 1) ? RGB15(20, 24, 29) : RGB15(13, 16, 20);
+            VRAM[gy * SCREEN_W + gx] = gcol;
+            VRAM[gy * SCREEN_W + gx + 1] = RGB15(6, 7, 10);
         }
     }
-    /* 7 Chevrons lighting up around the Stargate */
-    int locked = ((t >> 5) % 9);
+    /* 7 Chevrons with V-housing */
     for (int i = 0; i < 7; i++) {
         int chx = cx + sg_chev_dx[i];
         int chy = cy + sg_chev_dy[i];
-        int lit = (i < locked) || (locked >= 7 && ((t >> 2) & 1));
-        uint16_t outer = lit ? RGB15(31, 14, 2) : RGB15(10, 6, 4);
-        uint16_t core  = lit ? RGB15(31, 28, 8) : RGB15(6, 4, 3);
+        int lit = (i < locked_count) || (i == 6 && last_pulse && ((t >> 1) & 1));
+        uint16_t frame_c = RGB15(14, 16, 20);
+        uint16_t outer   = lit ? RGB15(31, 12, 1) : RGB15(7, 5, 4);
+        uint16_t core    = lit ? RGB15(31, 29, 8) : RGB15(4, 3, 3);
+        fill_rect(chx - 4, chy - 4, 9, 9, frame_c);
         fill_rect(chx - 3, chy - 3, 7, 7, outer);
         fill_rect(chx - 1, chy - 1, 3, 3, core);
     }
 }
 
+static void stargate_init(void) {
+    stargate_active = 1;
+    stargate_frame = 0;
+    sg_state = SG_IDLE;
+    sg_state_timer = 0;
+    sg_chevrons_locked = 0;
+    sg_dial_step = 0;
+    sg_ring_angle = 0;
+    sg_ring_dir = 1;
+    for (int i = 0; i < SG_STAR_COUNT; i++) {
+        uint32_t r = (uint32_t)(i + 1) * 2654435761u;
+        sg_star_x[i] = (int16_t)(r % SCREEN_W);
+        sg_star_y[i] = (int16_t)((r >> 8) % SCREEN_H);
+        sg_star_b[i] = (uint8_t)(i % 3);
+    }
+    bgs_off();
+    title_star_prev_valid = 0;
+    clear_vram_fast(RGB15(0, 0, 1));
+    sg_draw_stars(0);
+    sg_draw_ring_and_chevrons(120, 80, 0, 0, 0, 0);
+}
+
+static void stargate_tick(void) {
+    if (!stargate_active) return;
+    stargate_frame++;
+    sg_state_timer++;
+    int t = (int)stargate_frame;
+    int shake_x = 0, shake_y = 0;
+    int last_pulse = 0;
+
+    if (sg_state == SG_IDLE) {
+        /* Show off empty space & stars behind the Stargate before dialing */
+        if (sg_state_timer >= 72) {
+            sg_state = SG_DIALING;
+            sg_state_timer = 0;
+            sg_chevrons_locked = 0;
+            sg_dial_step = 0;
+            sg_ring_dir = 1;
+        }
+    } else if (sg_state == SG_DIALING) {
+        /* Spin inner glyph ring to dial each chevron */
+        if (sg_dial_step < 28) {
+            sg_ring_angle += sg_ring_dir;
+            sg_dial_step++;
+            /* Right before the 7th (last) chevron locks in, make the screen shake a little */
+            if (sg_chevrons_locked == 6 && sg_dial_step >= 10) {
+                shake_x = ((t & 2) ? 2 : -2);
+                shake_y = (((t >> 1) & 1) ? 1 : -1);
+                last_pulse = 1;
+            }
+        } else {
+            sg_chevrons_locked++;
+            sg_dial_step = 0;
+            sg_ring_dir = -sg_ring_dir;
+            if (sg_chevrons_locked >= 7) {
+                sg_state = SG_KAWOOSH;
+                sg_state_timer = 0;
+            }
+        }
+    } else if (sg_state == SG_KAWOOSH) {
+        /* Explode outward toward the screen then pull back to the Stargate */
+        if (sg_state_timer < 24) {
+            shake_x = ((t & 1) ? 3 : -3);
+            shake_y = ((t & 2) ? 2 : -2);
+        }
+        if (sg_state_timer >= 48) {
+            sg_state = SG_OPEN;
+            sg_state_timer = 0;
+        }
+    } else if (sg_state == SG_OPEN) {
+        if (sg_state_timer >= 140) {
+            sg_state = SG_IDLE;
+            sg_state_timer = 0;
+            sg_chevrons_locked = 0;
+        }
+    }
+
+    int cx = 120 + shake_x;
+    int cy = 80 + shake_y;
+
+    clear_vram_fast(RGB15(0, 0, 1));
+    sg_draw_stars(t);
+    sg_draw_ring_and_chevrons(cx, cy, sg_ring_angle, sg_chevrons_locked, last_pulse, t);
+
+    if (sg_state == SG_OPEN) {
+        /* Shimmering SG-1 blue event horizon puddle inside the ring */
+        for (int dy = -40; dy <= 40; dy++) {
+            int py = cy + dy;
+            if (py < 0 || py >= SCREEN_H) continue;
+            int row = py * SCREEN_W;
+            for (int dx = -40; dx <= 40; dx++) {
+                int px = cx + dx;
+                if (px < 0 || px >= SCREEN_W) continue;
+                int d2 = dx * dx + dy * dy;
+                if (d2 <= 40 * 40) {
+                    int dist = (d2 >> 4);
+                    int wave = (dist - (t >> 1) + ((dx ^ dy) >> 2)) & 15;
+                    uint16_t col;
+                    if (wave < 2)       col = RGB15(26, 31, 31);
+                    else if (wave < 5)  col = RGB15(8, 26, 31);
+                    else if (wave < 9)  col = RGB15(2, 16, 31);
+                    else if (wave < 13) col = RGB15(1, 8, 22);
+                    else                col = RGB15(0, 4, 14);
+                    VRAM[row + px] = col;
+                }
+            }
+        }
+    } else if (sg_state == SG_KAWOOSH) {
+        /* Expanding vortex outward toward the screen (0..23), then retracting (24..47) */
+        int phase = sg_state_timer;
+        int rad = (phase < 24) ? (4 + phase * 6) : (148 - (phase - 24) * 5);
+        if (rad < 2) rad = 2;
+        if (rad > 150) rad = 150;
+        int r2_outer = rad * rad;
+        int r2_mid = (rad * 3 / 4) * (rad * 3 / 4);
+        int r2_core = (rad / 2) * (rad / 2);
+        for (int dy = -rad; dy <= rad; dy++) {
+            int py = cy + dy;
+            if (py < 0 || py >= SCREEN_H) continue;
+            int row = py * SCREEN_W;
+            for (int dx = -rad; dx <= rad; dx++) {
+                int px = cx + dx;
+                if (px < 0 || px >= SCREEN_W) continue;
+                int d2 = dx * dx + dy * dy;
+                if (d2 <= r2_outer) {
+                    uint16_t col;
+                    if (d2 <= r2_core)      col = RGB15(31, 31, 31);
+                    else if (d2 <= r2_mid)  col = RGB15(12, 29, 31);
+                    else                    col = RGB15(2, 16, 31);
+                    VRAM[row + px] = col;
+                }
+            }
+        }
+    }
+}
+
+/* === 3D SNOWFALL SCREENSAVER === */
+#define SNOW_COUNT 160
+static int snow_active = 0;
+struct SnowFlake { int16_t x, y, z; uint8_t speed, size; };
+EWRAM_BSS static struct SnowFlake snowflakes[SNOW_COUNT];
+static int16_t snow_prev_sx[SNOW_COUNT];
+static int16_t snow_prev_sy[SNOW_COUNT];
+static uint8_t snow_prev_sz[SNOW_COUNT];
+static uint32_t snow_frame = 0;
+
+static void snow_respawn(struct SnowFlake *sf, uint32_t *seed, int from_top) {
+    sf->x = (int16_t)((int)(umod_u32(lcg_next(seed), 240u)) - 120);
+    sf->y = from_top ? (int16_t)(-90 - (int)umod_u32(lcg_next(seed), 30u))
+                     : (int16_t)((int)umod_u32(lcg_next(seed), 160u) - 80);
+    sf->z = (int16_t)(24 + (int)umod_u32(lcg_next(seed), 220u));
+    sf->speed = (uint8_t)(1 + (lcg_next(seed) & 1u));
+    sf->size = (uint8_t)((sf->z < 90) ? 2 : 1);
+}
+
+static void snow_init(void) {
+    snow_active = 1;
+    snow_frame = 0;
+    bgs_off();
+    title_star_prev_valid = 0;
+    clear_vram_fast(RGB15(0, 0, 0));
+    uint32_t seed = 0x510FA11u ^ (uint32_t)REG_VCOUNT;
+    for (int i = 0; i < SNOW_COUNT; i++) {
+        snow_respawn(&snowflakes[i], &seed, 0);
+        snow_prev_sx[i] = -1;
+        snow_prev_sy[i] = -1;
+        snow_prev_sz[i] = 1;
+    }
+}
+
+static void snow_tick(void) {
+    if (!snow_active) return;
+    snow_frame++;
+    static uint32_t seed = 0x510FB22u;
+    for (int i = 0; i < SNOW_COUNT; i++) {
+        int px = snow_prev_sx[i], py = snow_prev_sy[i], sz = snow_prev_sz[i];
+        if (px >= 0 && py >= 0) fill_rect(px, py, sz, sz, RGB15(0, 0, 0));
+    }
+    int cx = SCREEN_W / 2, cy = SCREEN_H / 2;
+    for (int i = 0; i < SNOW_COUNT; i++) {
+        struct SnowFlake *sf = &snowflakes[i];
+        sf->y += sf->speed;
+        /* Gentle horizontal drift */
+        if (((snow_frame + (uint32_t)i) & 7u) == 0u) sf->x += ((i & 1) ? 1 : -1);
+        int z = sf->z; if (z < 20) z = 20;
+        int sx = cx + (sf->x * 110) / z;
+        int sy = cy + (sf->y * 110) / z;
+        if (sy >= SCREEN_H || sx < 0 || sx >= SCREEN_W) {
+            snow_respawn(sf, &seed, 1);
+            snow_prev_sx[i] = -1;
+            snow_prev_sy[i] = -1;
+            continue;
+        }
+        int sz = (z < 90) ? 2 : 1;
+        uint16_t col = (z < 90) ? RGB15(31, 31, 31) : ((z < 170) ? RGB15(21, 22, 26) : RGB15(12, 13, 18));
+        fill_rect(sx, sy, sz, sz, col);
+        snow_prev_sx[i] = (int16_t)sx;
+        snow_prev_sy[i] = (int16_t)sy;
+        snow_prev_sz[i] = (uint8_t)sz;
+    }
+}
 
 static void draw_calc_overlay(void) {
     if (!calc_full_redraw) {
@@ -5675,10 +5871,10 @@ reset_duel:
 
         if (duel_phase == PHASE_WIDGET_MENU) {
             if (pressed & KEY_UP) {
-                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 3 : widget_menu_sel - 1;
+                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 4 : widget_menu_sel - 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_DOWN) {
-                widget_menu_sel = (widget_menu_sel + 1 > 3) ? 0 : widget_menu_sel + 1;
+                widget_menu_sel = (widget_menu_sel + 1 > 4) ? 0 : widget_menu_sel + 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_B) {
                 duel_phase = PHASE_TITLE;
@@ -5687,6 +5883,10 @@ reset_duel:
                 bgs_off();
                 vsync(); draw_title_frame(&rng_seed);
             } else if (pressed & (KEY_A | KEY_START)) {
+                fireplace_active = 0;
+                stargate_active = 0;
+                snow_active = 0;
+                dvd_stop_logo();
                 if (widget_menu_sel == 0) {
                     duel_phase = PHASE_WIDGET_CALC;
                     calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
@@ -5698,9 +5898,12 @@ reset_duel:
                 } else if (widget_menu_sel == 2) {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
                     vsync(); fireplace_init();
-                } else {
+                } else if (widget_menu_sel == 3) {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
                     vsync(); stargate_init();
+                } else {
+                    duel_phase = PHASE_WIDGET_SLIDESHOW;
+                    vsync(); snow_init();
                 }
             } else vsync();
             prev_keys = keys; continue;
@@ -5723,6 +5926,7 @@ reset_duel:
             if (pressed & KEY_B) {
                 fireplace_active = 0;
                 stargate_active = 0;
+                snow_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync(); draw_widget_menu(widget_menu_sel);
@@ -5731,6 +5935,7 @@ reset_duel:
                 if (dvd_active) dvd_tick();
                 else if (fireplace_active) fireplace_tick();
                 else if (stargate_active) stargate_tick();
+                else if (snow_active) snow_tick();
             }
             prev_keys = keys; continue;
         }
