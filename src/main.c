@@ -111,7 +111,7 @@ const uint8_t gba_header[0xC0] = {
 #define FA_Y 6
 #define C_W            24
 #define C_H            32
-#define C_GAP          2
+#define C_GAP          3
 #define C_START_X      ((SCREEN_W - (ZONE_COUNT * C_W + (ZONE_COUNT - 1) * C_GAP)) / 2)
 #define OPP_CREATURE_Y 22
 #define PLR_CREATURE_Y 58
@@ -3211,8 +3211,12 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
                 try_[t] = ((sh->fy - sh->vy * (t + 1) * 2) >> 8)
                         - ((age > (t + 1) * 2) ? ((sh->arc * arc_unit[age - (t + 1) * 2]) >> 8) : 0);
             }
-            int bx0 = cx - rad - 1, bx1 = cx + rad + 1;
-            int by0 = cy - rad - 1, by1 = cy + rad + 1;
+            /* The impact ring is two pixels larger than the travelling core.
+             * Include that full radius in the restore rectangle or its outer
+             * edge leaves isolated coloured pixels behind on nearby cards. */
+            int impact_bound = rad + 2;
+            int bx0 = cx - impact_bound, bx1 = cx + impact_bound;
+            int by0 = cy - impact_bound, by1 = cy + impact_bound;
             /* There are exactly two trail points above. The old third
              * read walked past both arrays and produced random restore
              * rectangles, making board cards flicker during enemy attacks. */
@@ -4457,6 +4461,30 @@ static void draw_options_menu_overlay(int opt_sel) {
 static int casino_menu_shell_drawn = 0;
 static int casino_menu_prev_sel = -1;
 static int casino_game_force_redraw = 1; /* set when entering any casino minigame */
+
+/* Blackjack, Slots and Hold'em use the same inset casino frame. The wallet
+ * is right-aligned by its real width and its previous footprint is cleared,
+ * so larger balances never clip at the screen edge or leave white remnants. */
+static int casino_wallet_prev_width = 0;
+static void draw_casino_wallet_right(void) {
+    int width = prismatic_mana_wallet_width();
+    int clear_width = (casino_wallet_prev_width > width) ? casino_wallet_prev_width : width;
+    int left = SCREEN_W - 12 - clear_width;
+    if (left < 104) left = 104;
+    fill_rect(left, 5, SCREEN_W - 12 - left, 25, RGB15(0, 0, 0));
+    int x = SCREEN_W - 12 - width;
+    if (x < 104) x = 104;
+    draw_prismatic_mana_wallet(x, 6);
+    casino_wallet_prev_width = width;
+}
+static void draw_casino_chrome(const char *title) {
+    uint16_t cyan = RGB15(4, 30, 31);
+    clear_vram_fast(RGB15(0, 0, 0));
+    draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, cyan);
+    draw_text_5x7(14, 8, title, 1, RGB15(31, 26, 6));
+    casino_wallet_prev_width = 0;
+    draw_casino_wallet_right();
+}
 static void draw_casino_row(int i, int cas_sel) {
     static const char *opts[4] = { "50/50", "BLACKJACK", "SLOTS", "HOLD EM" };
     int bw = 140, bh = 18, gap = 6, bx = (SCREEN_W - bw) / 2, start_y = 52;
@@ -4690,7 +4718,7 @@ static void draw_blackjack_screen(void) {
     static int last_bj_plr_n = -1;
     static int last_bj_dlr_n = -1;
     static int last_bj_outcome = -1;
-    uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(4, 30, 31);
+    uint16_t bg_col = RGB15(0, 0, 0);
     if (casino_game_force_redraw) {
         last_bj_phase = -1;
         last_bj_bet = -1;
@@ -4703,25 +4731,22 @@ static void draw_blackjack_screen(void) {
     if (last_bj_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(bg_col);
-        draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
-        draw_text_5x7(14, 8, "BLACKJACK", 1, RGB15(31, 27, 10));
-        draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
+        draw_casino_chrome("BLACKJACK");
         last_bj_bet = -1;
     } else if (phase_changed) {
         /* Soft interior wipe BELOW header/wallet — avoid full-screen black flash */
         fill_rect(12, 30, SCREEN_W - 24, 112, bg_col);
-        draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
-        draw_text_5x7(14, 8, "BLACKJACK", 1, RGB15(31, 27, 10));
-        draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
+        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
+        draw_text_5x7(14, 8, "BLACKJACK", 1, RGB15(31, 26, 6));
+        draw_casino_wallet_right();
         last_bj_bet = -1;
         last_bj_plr_n = -1;
         last_bj_dlr_n = -1;
         last_bj_outcome = -1;
     }
     last_bj_phase = bj_phase;
-    /* Keep wallet crisp every frame */
-    draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
+    /* Keep the common casino wallet current without clipping. */
+    draw_casino_wallet_right();
     if (bj_phase == 0) {
         if (last_bj_bet < 0) {
             fill_rect(12, 30, SCREEN_W - 24, 112, bg_col);
@@ -4751,7 +4776,8 @@ static void draw_blackjack_screen(void) {
             draw_text_5x7(16, 32, "DLR", 1, RGB15(26, 20, 20));
             if (!hide_hole) draw_two_digits(16, 42, bj_hand_value(bj_dlr, bj_dlr_n), 1, RGB15(31, 26, 6));
             {
-                int d_gap = (bj_dlr_n > 4) ? 22 : 36;
+                int d_gap = (bj_dlr_n > 1) ? (SCREEN_W - 56 - 31) / (bj_dlr_n - 1) : 36;
+                if (d_gap > 36) d_gap = 36;
                 for (int i = 0; i < bj_dlr_n; i++) {
                     draw_bj_card(56 + i * d_gap, 30, bj_dlr[i], (hide_hole && i == 1));
                 }
@@ -4764,7 +4790,8 @@ static void draw_blackjack_screen(void) {
                 draw_two_digits(16, 96, pv, 1, RGB15(31, 30, 18));
             }
             {
-                int p_gap = (bj_plr_n > 4) ? 22 : 36;
+                int p_gap = (bj_plr_n > 1) ? (SCREEN_W - 56 - 31) / (bj_plr_n - 1) : 36;
+                if (p_gap > 36) p_gap = 36;
                 for (int i = 0; i < bj_plr_n; i++) {
                     draw_bj_card(56 + i * p_gap, 86, bj_plr[i], 0);
                 }
@@ -4903,25 +4930,22 @@ static void draw_holdem_screen(void) {
     if (last_he_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(bg_col);
-        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
-        draw_text_5x7(14, 8, "HOLD EM", 1, gold);
-        draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
+        draw_casino_chrome("HOLD EM");
         last_he_bet = -1;
     } else if (phase_changed) {
         /* Soft interior BELOW header/wallet so wallet bottom is never cropped */
         fill_rect(10, 30, SCREEN_W - 20, 112, bg_col);
         draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
-        draw_text_5x7(14, 8, "HOLD EM", 1, gold);
-        draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
+        draw_text_5x7(14, 8, "HOLD EM", 1, RGB15(31, 26, 6));
+        draw_casino_wallet_right();
         last_he_bet = -1;
         last_he_board_n = -1;
         last_he_outcome = -1;
         last_he_pot = -1;
     }
     last_he_phase = he_phase;
-    /* Always redraw wallet so soft wipes / pot labels never crop it */
-    draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
+    /* Always redraw the aligned wallet so pot labels cannot crop it. */
+    draw_casino_wallet_right();
     if (he_phase == 0) {
         if (last_he_bet < 0) {
             fill_rect(10, 30, SCREEN_W - 20, 112, bg_col);
@@ -5176,11 +5200,7 @@ static void draw_slots_screen(void) {
     if (need_full || (slot_phase != 1 && last_slot_phase < 0)) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(bg_col);
-        draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, RGB15(4, 30, 31));
-        draw_text_5x7(14, 8, "SLOTS", 1, gold);
-        fill_rect(SCREEN_W - 64, 5, 60, 24, bg_col);
-        draw_prismatic_mana_wallet(SCREEN_W - 60, 10);
+        draw_casino_chrome("SLOTS");
         fill_rect(34, 42, 172, 54, RGB15(0, 0, 0));
         draw_rect_outline(34, 42, 172, 54, gold);
         last_slot_bet = -1;
@@ -5194,8 +5214,8 @@ static void draw_slots_screen(void) {
         draw_rect_outline(rx - 2, ry - 2, 36, 36, RGB15(4, 30, 31));
         draw_slot_sprite_2x(rx, ry, slot_reels[i]);
     }
-    /* Always keep wallet current so wager spend/payout is visible */
-    draw_prismatic_mana_wallet(SCREEN_W - 60, 10);
+    /* Always keep the right-aligned wallet current after wager/payout. */
+    draw_casino_wallet_right();
     if (slot_phase == 0) {
         if (last_slot_bet < 0 || last_slot_phase != 0) {
             fill_rect(20, 104, SCREEN_W - 40, 44, bg_col);
@@ -7325,111 +7345,149 @@ static void mana_rain_tick(void) {
 
 
 /* === BEST CARDS SCREENSAVER ===
- * A flat, pixel-crisp card makes a slow 360-degree turn. The front and
- * ornate back each occupy half of the rotation. The face is always drawn
- * at native integer scale and then center-cropped as it turns edge-on, so
- * type marks and icons are never interpolated or softened. */
+ * Cache the crisp, native-resolution front/back once for the selected card.
+ * During the spin only the newly exposed edge columns are copied/cleared;
+ * repainting the entire card every tick exceeded the GBA's VBlank budget and
+ * caused the persistent visible flicker. */
 static int best_card_active = 0;
 static uint32_t best_card_frame = 0;
 static int best_card_sel = 0;
 static int best_card_angle = 0;       /* 0..63: one complete 360-degree turn */
 static int best_card_prev_keys = 0;
-static int best_card_spin_speed = 1;  /* 0 = still, 1 = slow, 4 = fast */
+static int best_card_spin_speed = 2;  /* 0 = still, 1..4 = faster; default is 2 */
 static int best_card_spin_acc = 0;
 static int best_card_manual_repeat = 0;
-static int best_card_px = -1, best_card_py = -1, best_card_pw = 0, best_card_ph = 0;
-/* Catalog indices: strongest examples from the card collection. */
-static const uint8_t best_card_ids[10] = { 91, 93, 92, 83, 97, 96, 86, 85, 15, 0 };
+static int best_card_cache_valid = 0;
+static int best_card_cache_side = -1;
+static int best_card_cache_sel = -1;
+static int best_card_prev_col0 = -1;
+static int best_card_prev_col1 = -1;
+/* One 88x116 RGB555 image: fits comfortably in EWRAM and is reused for both
+ * faces as the cosine sign changes, avoiding a second 20KB buffer. */
 #define BEST_CARD_COUNT 10
 #define BEST_CARD_BG RGB15(0, 0, 2)
 #define BEST_CARD_W 88
 #define BEST_CARD_H 116
 #define BEST_CARD_X ((SCREEN_W - BEST_CARD_W) / 2)
 #define BEST_CARD_Y 20
+EWRAM_BSS static uint16_t best_card_cache[BEST_CARD_W * BEST_CARD_H];
+static const uint8_t best_card_ids[BEST_CARD_COUNT] = { 91, 93, 92, 83, 97, 96, 86, 85, 15, 0 };
 
-static void best_card_draw(void) {
-    struct Card c;
-    get_catalog_card(best_card_ids[best_card_sel], &c);
-
-    /* Cosine is sampled from the existing 64-step GBA lookup table. */
-    int cosv = fp_sin[(best_card_angle + 16) & 63];
-    int abs_cos = (cosv < 0) ? -cosv : cosv;
-    int visible_w = 8 + (BEST_CARD_W - 8) * abs_cos / 127;
-    if (visible_w > BEST_CARD_W) visible_w = BEST_CARD_W;
-    int left = (SCREEN_W - visible_w) / 2;
+static void best_card_render_source(const struct Card *c, int show_back) {
     int x = BEST_CARD_X, y = BEST_CARD_Y, w = BEST_CARD_W, h = BEST_CARD_H;
-    int show_back = (cosv < 0);
-    uint16_t neon = card_neon_color(c.kind, RGB15(4, 30, 31));
+    uint16_t neon = card_neon_color(c->kind, RGB15(4, 30, 31));
     uint16_t gold = RGB15(31, 26, 6);
+    uint16_t fill = (c->kind == CARD_TRAP) ? RGB15(8, 2, 14)
+                  : (c->kind == CARD_GEAR) ? RGB15(12, 8, 1)
+                  : (c->kind == CARD_SPELL) ? RGB15(1, 4, 12) : RGB15(6, 3, 1);
 
-    /* Clear the fixed card footprint, including the old shadow. */
-    fill_rect(BEST_CARD_X - 8, BEST_CARD_Y - 4, BEST_CARD_W + 16, BEST_CARD_H + 14, BEST_CARD_BG);
-
-    /* Draw the face at full pixel scale first. The side-on perspective is
-     * created by masking its edges afterward, never by scaling the art. */
-    uint16_t fill = (c.kind == CARD_TRAP) ? RGB15(8, 2, 14)
-                  : (c.kind == CARD_GEAR) ? RGB15(12, 8, 1)
-                  : (c.kind == CARD_SPELL) ? RGB15(1, 4, 12) : RGB15(6, 3, 1);
     fill_rect(x, y, w, h, fill);
     draw_rect_outline(x, y, w, h, neon);
     draw_rect_outline(x + 2, y + 2, w - 4, h - 4, gold);
-
     if (show_back) {
         draw_prismatic_card_back(x + 3, y + 3, w - 6, h - 6);
     } else {
-        const char *nm = card_name(&c);
+        const char *nm = card_name(c);
         int nlen = str_len_simple(nm);
         fill_rect(x + 4, y + 4, w - 8, 11, RGB15(1, 2, 4));
         if (nlen > 0 && nlen * 6 <= w - 10)
             draw_text_5x7(x + (w - nlen * 6) / 2, y + 6, nm, 1, gold);
 
-        /* Keep all icon and text drawing at its native, crisp scale. */
         int art_y = y + 18, art_h = h - 40;
         fill_rect(x + 5, art_y, w - 10, art_h, RGB15(2, 3, 6));
         draw_rect_outline(x + 5, art_y, w - 10, art_h, dim_rgb15(neon, 1));
-        if (c.flags) {
-            draw_flag_icon(x + (w - 21) / 2, art_y + (art_h - 21) / 2, c.flags, 3);
+        if (c->flags) {
+            draw_flag_icon(x + (w - 21) / 2, art_y + (art_h - 21) / 2, c->flags, 3);
         } else {
-            const char *badge = card_type_badge(&c);
+            const char *badge = card_type_badge(c);
             draw_text_5x7(x + (w - 12 * 3) / 2, art_y + (art_h - 21) / 2, badge, 3, neon);
         }
         draw_filled_circle(x + w - 11, y + 24, 7, RGB15(4, 16, 28));
-        draw_two_digits(x + w - 17, y + 18, (int)c.cost, 1, RGB15(18, 26, 31));
+        draw_two_digits(x + w - 17, y + 18, (int)c->cost, 1, RGB15(18, 26, 31));
         {
             int by = y + h - 17;
-            if (c.kind == CARD_CREATURE || c.kind == CARD_GEAR) {
+            if (c->kind == CARD_CREATURE || c->kind == CARD_GEAR) {
                 draw_stat_icon(x + 6, by, 0, 2);
-                draw_two_digits(x + 22, by, (int)c.atk, 2, RGB15(31, 24, 6));
+                draw_two_digits(x + 22, by, (int)c->atk, 2, RGB15(31, 24, 6));
                 draw_stat_icon(x + w - 44, by, 2, 2);
-                draw_two_digits(x + w - 28, by, (int)c.hp, 2, RGB15(8, 31, 18));
-            } else if (c.kind == CARD_SPELL && c.card_id != 1) {
-                int v = (c.spell_effect == SPELL_HEAL) ? (int)c.hp : (int)c.atk;
+                draw_two_digits(x + w - 28, by, (int)c->hp, 2, RGB15(8, 31, 18));
+            } else if (c->kind == CARD_SPELL && c->card_id != 1) {
+                int v = (c->spell_effect == SPELL_HEAL) ? (int)c->hp : (int)c->atk;
                 if (v > 0) draw_two_digits(x + (w - 24) / 2, by, v, 2,
-                                          (c.spell_effect == SPELL_HEAL) ? RGB15(6, 31, 12) : RGB15(31, 14, 4));
+                                          (c->spell_effect == SPELL_HEAL) ? RGB15(6, 31, 12) : RGB15(31, 14, 4));
             }
         }
     }
+}
 
-    /* Center-crop both faces to simulate a flat card turning around its
-     * vertical axis. This preserves crisp source pixels and reveals the
-     * full back for the entire rear half of the turn. */
-    int right = left + visible_w;
-    if (left > x) fill_rect(x, y - 1, left - x, h + 2, BEST_CARD_BG);
-    if (right < x + w) fill_rect(right, y - 1, (x + w) - right, h + 2, BEST_CARD_BG);
-    if (visible_w >= 3) draw_rect_outline(left, y, visible_w, h, show_back ? gold : neon);
-    if (visible_w >= 10) draw_rect_outline(left + 2, y + 2, visible_w - 4, h - 4, gold);
-
-    /* A narrow gold edge gives the card a little thickness near edge-on. */
-    if (visible_w < 34) {
-        int edge_x = (best_card_angle < 16 || best_card_angle >= 48) ? right - 2 : left;
-        fill_rect(edge_x, y + 3, 2, h - 6, gold);
+static void best_card_copy_cache_columns(int col0, int col1) {
+    if (col0 < 0) col0 = 0;
+    if (col1 >= BEST_CARD_W) col1 = BEST_CARD_W - 1;
+    if (col0 > col1) return;
+    for (int row = 0; row < BEST_CARD_H; row++) {
+        volatile uint16_t *dst = VRAM + (BEST_CARD_Y + row) * SCREEN_W + BEST_CARD_X + col0;
+        const uint16_t *src = best_card_cache + row * BEST_CARD_W + col0;
+        for (int col = col0; col <= col1; col++) *dst++ = *src++;
     }
-    fill_rect(left + 4, y + h + 3, visible_w > 8 ? visible_w - 8 : 2, 3, RGB15(0, 0, 5));
+}
 
-    best_card_px = BEST_CARD_X - 8;
-    best_card_py = BEST_CARD_Y - 4;
-    best_card_pw = BEST_CARD_W + 16;
-    best_card_ph = BEST_CARD_H + 14;
+static void best_card_clear_columns(int col0, int col1) {
+    if (col0 < 0) col0 = 0;
+    if (col1 >= BEST_CARD_W) col1 = BEST_CARD_W - 1;
+    if (col0 <= col1)
+        fill_rect(BEST_CARD_X + col0, BEST_CARD_Y, col1 - col0 + 1, BEST_CARD_H, BEST_CARD_BG);
+}
+
+static void best_card_draw(void) {
+    struct Card c;
+    get_catalog_card(best_card_ids[best_card_sel], &c);
+    int cosv = fp_sin[(best_card_angle + 16) & 63];
+    int abs_cos = (cosv < 0) ? -cosv : cosv;
+    int visible_w = 8 + (BEST_CARD_W - 8) * abs_cos / 127;
+    if (visible_w > BEST_CARD_W) visible_w = BEST_CARD_W;
+    int col0 = (BEST_CARD_W - visible_w) / 2;
+    int col1 = col0 + visible_w - 1;
+    int show_back = (cosv < 0);
+    int rebuild = !best_card_cache_valid || best_card_cache_side != show_back || best_card_cache_sel != best_card_sel;
+    uint16_t edge_col = show_back ? RGB15(31, 26, 6) : card_neon_color(c.kind, RGB15(4, 30, 31));
+
+    if (rebuild) {
+        /* Render/copy only on card changes or when crossing front/back. */
+        best_card_render_source(&c, show_back);
+        for (int row = 0; row < BEST_CARD_H; row++) {
+            const volatile uint16_t *src = VRAM + (BEST_CARD_Y + row) * SCREEN_W + BEST_CARD_X;
+            uint16_t *dst = best_card_cache + row * BEST_CARD_W;
+            for (int col = 0; col < BEST_CARD_W; col++) dst[col] = src[col];
+        }
+        best_card_cache_valid = 1;
+        best_card_cache_side = show_back;
+        best_card_cache_sel = best_card_sel;
+        if (col0 > 0) best_card_clear_columns(0, col0 - 1);
+        if (col1 < BEST_CARD_W - 1) best_card_clear_columns(col1 + 1, BEST_CARD_W - 1);
+    } else {
+        /* Copy only columns that have just rotated into view. */
+        if (col0 < best_card_prev_col0) best_card_copy_cache_columns(col0, best_card_prev_col0 - 1);
+        else if (col0 > best_card_prev_col0) best_card_clear_columns(best_card_prev_col0, col0 - 1);
+        if (col1 > best_card_prev_col1) best_card_copy_cache_columns(best_card_prev_col1 + 1, col1);
+        else if (col1 < best_card_prev_col1) best_card_clear_columns(col1 + 1, best_card_prev_col1);
+        /* Restore the old inner edge strokes from the cache before drawing
+         * their new positions; otherwise they could linger as thin marks. */
+        if (best_card_prev_col0 >= 0 && best_card_prev_col0 + 2 < BEST_CARD_W)
+            best_card_copy_cache_columns(best_card_prev_col0 + 2, best_card_prev_col0 + 2);
+        if (best_card_prev_col1 >= 2)
+            best_card_copy_cache_columns(best_card_prev_col1 - 2, best_card_prev_col1 - 2);
+    }
+
+    best_card_prev_col0 = col0;
+    best_card_prev_col1 = col1;
+    /* Repaint the thin card outline and shadow only; these small writes stay
+     * well inside VBlank and remain perfectly crisp at native pixel scale. */
+    draw_rect_outline(BEST_CARD_X + col0, BEST_CARD_Y, visible_w, BEST_CARD_H, edge_col);
+    if (visible_w >= 10)
+        draw_rect_outline(BEST_CARD_X + col0 + 2, BEST_CARD_Y + 2, visible_w - 4, BEST_CARD_H - 4, RGB15(31, 26, 6));
+    fill_rect(BEST_CARD_X - 8, BEST_CARD_Y + BEST_CARD_H + 2, BEST_CARD_W + 16, 6, BEST_CARD_BG);
+    fill_rect(BEST_CARD_X + col0 + 4, BEST_CARD_Y + BEST_CARD_H + 3,
+              (visible_w > 8) ? visible_w - 8 : 2, 3, RGB15(0, 0, 5));
 }
 
 static void best_card_draw_speed_label(void) {
@@ -7450,7 +7508,10 @@ static void best_card_init(void) {
     best_card_spin_acc = 0;
     best_card_manual_repeat = 0;
     best_card_prev_keys = ~REG_KEYINPUT;
-    best_card_px = -1;
+    best_card_cache_valid = 0;
+    best_card_cache_side = -1;
+    best_card_cache_sel = -1;
+    best_card_prev_col0 = best_card_prev_col1 = -1;
     /* Best Cards is an isolated black showcase: no starfield underneath. */
     if (bgs_on) bgs_off();
     title_star_prev_valid = 0;
@@ -7475,8 +7536,7 @@ static void best_card_tick(void) {
     if (pressed & KEY_R) { best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT; redraw = 1; }
     else if (pressed & KEY_L) { best_card_sel = (best_card_sel + BEST_CARD_COUNT - 1) % BEST_CARD_COUNT; redraw = 1; }
 
-    /* Left/right adjust the rotation rate in four clear steps. A true
-     * zero stop is available; tap once per speed change. */
+    /* Each left/right tap changes speed by exactly one notch. */
     int speed_changed = 0;
     if (pressed & KEY_RIGHT) {
         if (best_card_spin_speed < 4) { best_card_spin_speed++; speed_changed = 1; }
@@ -7485,8 +7545,7 @@ static void best_card_tick(void) {
     }
     if (speed_changed) best_card_draw_speed_label();
 
-    /* Up/down turn the card manually in small steps; holding a direction
-     * repeats slowly instead of changing zoom. */
+    /* Up/down rotate manually in small, repeatable one-step increments. */
     if (pressed & KEY_UP) {
         best_card_angle = (best_card_angle + 63) & 63;
         best_card_manual_repeat = 0;
@@ -7507,8 +7566,7 @@ static void best_card_tick(void) {
         best_card_manual_repeat = 0;
     }
 
-    /* One full rotation takes about four seconds at speed 1 and under one
-     * second at speed 4. Zero leaves the selected face perfectly still. */
+    /* Speed 2 advances one angle notch every other frame; zero still stops. */
     if (best_card_spin_speed > 0) {
         best_card_spin_acc += best_card_spin_speed;
         if (best_card_spin_acc >= 4) {
@@ -7516,7 +7574,6 @@ static void best_card_tick(void) {
             best_card_angle = (best_card_angle + 1) & 63;
             redraw = 1;
         }
-        /* Keep the showcase cycling only while automatic rotation is on. */
         if ((best_card_frame % 360u) == 0u) {
             best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
             redraw = 1;
@@ -8636,7 +8693,7 @@ reset_duel:
                     struct Card played; copy_card(&played, &hand[hand_sel]);
                     int start_card_x = hand_card_x(hand_sel, hand_count);
                     int start_card_y = HAND_BASE_Y - lift[hand_sel];
-                    int src_x = hand_center_x(hand_sel, hand_count), placed = 0, next_row = FOCUS_HAND, touched_opp = -1, touched_plr = -1, touched_trap = -1, healed_all = 0;
+                    int src_x = hand_center_x(hand_sel, hand_count), placed = 0, touched_opp = -1, touched_plr = -1, touched_trap = -1, healed_all = 0;
                     int anim_tx = start_card_x, anim_ty = start_card_y, anim_w = CARD_W, anim_h = CARD_H, anim_is_cre = 0;
                     int gear_tap_ally = -1;
                     uint16_t anim_neon = card_border;
@@ -8646,7 +8703,7 @@ reset_duel:
                         if (slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = (played.flags & FLAG_RUSH) ? 0 : 1; played.gear_slot = -1;
                             anim_tx = C_START_X + slot * (C_W + C_GAP); anim_ty = PLR_CREATURE_Y; anim_w = C_W; anim_h = C_H; anim_is_cre = 1; anim_neon = creature_color;
-                            copy_card(&plr_cre[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); creatures_summoned_this_turn++; plr_cre_sel = mem_plr_cre_sel = slot; next_row = FOCUS_PLR_CREATURE; touched_plr = slot; placed = 1;
+                            copy_card(&plr_cre[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); creatures_summoned_this_turn++; plr_cre_sel = mem_plr_cre_sel = slot; touched_plr = slot; placed = 1;
                         }
                     } else if (played.kind == CARD_GEAR && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         int ally = pick_aligned_creature(plr_cre, src_x, mem_plr_cre_sel), slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
@@ -8654,15 +8711,15 @@ reset_duel:
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = (int8_t)ally;
                             anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
                             gear_tap_ally = ally;
-                            copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_cre[ally].gear_slot = -1; plr_cre[ally].atk = clamp_stat_35(plr_cre[ally].atk + played.atk); plr_cre[ally].hp = clamp_stat_35(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; touched_plr = ally; placed = 1;
+                            copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_cre[ally].gear_slot = -1; plr_cre[ally].atk = clamp_stat_35(plr_cre[ally].atk + played.atk); plr_cre[ally].hp = clamp_stat_35(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; touched_trap = slot; touched_plr = ally; placed = 1;
                         }
                     } else if (played.kind == CARD_SPELL && can_play_spell(&played, plr_cre, opp_cre) && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,16,31);
                         if (played.spell_effect == SPELL_FIREBOLT) { int target = pick_taunt_or_aligned_creature(opp_cre, src_x, mem_opp_cre_sel);
-                        if (target >= 0) { /* cast to centre (anim_tx/anim_ty already centre); damage lands after the spell-power volley below */ opp_cre_sel = mem_opp_cre_sel = target; next_row = FOCUS_OPP_CREATURE; touched_opp = target; } }
-                        else if (played.spell_effect == SPELL_HEAL) { int heal_amt = (played.hp > 0) ? played.hp : 2; for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { int h = plr_cre[z].hp + heal_amt; if (h > 35) h = 35; plr_cre[z].hp = (int8_t)h; } healed_all = 1; next_row = FOCUS_PLR_CREATURE; }
-                        else if (played.spell_effect == SPELL_DIRECT) { next_row = FOCUS_PLR_CREATURE; /* damage applied after float anim */ }
-                        else if (played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } next_row = FOCUS_PLR_CREATURE; }
+                        if (target >= 0) { /* cast to centre (anim_tx/anim_ty already centre); damage lands after the spell-power volley below */ opp_cre_sel = mem_opp_cre_sel = target; touched_opp = target; } }
+                        else if (played.spell_effect == SPELL_HEAL) { int heal_amt = (played.hp > 0) ? played.hp : 2; for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { int h = plr_cre[z].hp + heal_amt; if (h > 35) h = 35; plr_cre[z].hp = (int8_t)h; } healed_all = 1; }
+                        else if (played.spell_effect == SPELL_DIRECT) { /* damage applied after float anim */ }
+                        else if (played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } }
                         /* The Coin: grant +1 temporary mana instead of a normal effect */
                         if (played.card_id == 0 || played.card_id == 1 || (played.cost == 0 && played.atk == 0 && played.spell_effect == SPELL_DIRECT)) {
                             /* The Coin: +1 mana this turn only */
@@ -8678,13 +8735,27 @@ reset_duel:
                         if (slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = -1;
                             anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
-                            copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_trap_sel = mem_plr_trap_sel = slot; next_row = FOCUS_PLR_TRAP; touched_trap = slot; placed = 1;
+                            copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_trap_sel = mem_plr_trap_sel = slot; touched_trap = slot; placed = 1;
                         }
                     }
 
                     if (placed) {
                         for (int i = hand_sel; i < hand_count - 1; i++) copy_card(&hand[i], &hand[i + 1]);
-                        hand_count--; if (hand_count == 0) { hand_sel = 0; focus_row = next_row; } else { if (hand_sel >= hand_count) hand_sel = hand_count - 1; mem_hand_sel = hand_sel; }
+                        hand_count--;
+                        if (hand_count == 0) {
+                            int first_monster = -1;
+                            hand_sel = mem_hand_sel = 0;
+                            for (int z = 0; z < ZONE_COUNT; z++) {
+                                if (plr_cre[z].active && !plr_cre[z].exhausted) { first_monster = z; break; }
+                            }
+                            if (first_monster < 0) first_monster = pick_leftmost_creature(plr_cre);
+                            if (first_monster < 0) first_monster = 0;
+                            plr_cre_sel = mem_plr_cre_sel = first_monster;
+                            focus_row = FOCUS_PLR_CREATURE;
+                        } else {
+                            if (hand_sel >= hand_count) hand_sel = hand_count - 1;
+                            mem_hand_sel = hand_sel;
+                        }
                         for (int i = 0; i < MAX_HAND; i++) lift[i] = 0;
                         if (hand_count > 0 && focus_row == FOCUS_HAND) lift[hand_sel] = ELEVATE_PX;
                         vsync();
