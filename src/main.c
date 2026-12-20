@@ -74,7 +74,7 @@ const uint8_t gba_header[0xC0] = {
 #define TRAP_COUNT           5
 #define CARD_W               26
 #define CARD_H               28
-#define HAND_BASE_Y          118
+#define HAND_BASE_Y          116
 #define ELEVATE_PX           4
 #define LOAD_MIN_FRAMES      28
 #define LOAD_MAX_FRAMES      240
@@ -105,19 +105,19 @@ const uint8_t gba_header[0xC0] = {
 #define FA_H 148
 #define FA_X ((SCREEN_W - FA_W) / 2)
 #define FA_Y 6
-#define C_START_X      12
-#define C_W            28
-#define C_GAP          4
-#define C_H            22
-#define OPP_CREATURE_Y 34
-#define PLR_CREATURE_Y 68
+#define C_W            24
+#define C_H            32
+#define C_GAP          2
+#define C_START_X      ((SCREEN_W - (ZONE_COUNT * C_W + (ZONE_COUNT - 1) * C_GAP)) / 2)
+#define OPP_CREATURE_Y 22
+#define PLR_CREATURE_Y 58
 
-#define T_START_X      40
-#define T_W            18
-#define T_GAP          6
-#define T_H            12
-#define OPP_TRAP_Y     14
-#define PLR_TRAP_Y     96
+#define T_W            14
+#define T_H            10
+#define T_GAP          4
+#define T_START_X      ((SCREEN_W - (TRAP_COUNT * T_W + (TRAP_COUNT - 1) * T_GAP)) / 2)
+#define OPP_TRAP_Y     10
+#define PLR_TRAP_Y     94
 
 #define FLAG_RUSH      (1 << 0)
 #define FLAG_REGEN     (1 << 1)
@@ -506,6 +506,7 @@ static int star_spd_acc = 0;       /* fixed-point speed accumulator */
 /* Universal prismatic mana droplets wallet (session-persistent, max display for flex) */
 static uint32_t prismatic_mana = 0;
 static int hud_plr_mana = 0, hud_plr_max_mana = 0;
+static int g_ai_mana = 0, g_ai_max_mana = 0, g_ai_temp_mana = 0;
 #define MANA_MAX_DISPLAY 999999999u  /* 9 digits, as big as cleanly fits */
 
 static int star_qty_to_count(int pct) {
@@ -2034,15 +2035,22 @@ static void draw_prismatic_heart_big(int x, int y, uint32_t phase) {
         }
     }
 }
+/* Simple solid heart (no prismatic / no flicker) */
+static void draw_simple_heart(int x, int y) {
+    static const char *const spr[7] = {
+        ".##.##.", "#o#####", "#######", "#######", ".#####.", "..###..", "...#..."
+    };
+    for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
+        char ch = spr[r][c];
+        if (ch == '.') continue;
+        uint16_t col = (ch == 'o') ? RGB15(31, 24, 26) : RGB15(31, 6, 10);
+        int px = x + c, py = y + r;
+        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) VRAM[py * SCREEN_W + px] = col;
+    }
+}
 static void animate_hud_hearts_tick(uint16_t bg_color) {
-    static uint32_t hp_anim_tick = 0;
-    hp_anim_tick++;
-    if ((hp_anim_tick & 3u) != 0u) return;
-    uint32_t ph = hp_anim_tick >> 2;
-    fill_rect(191, 1, 12, 12, bg_color);
-    draw_prismatic_heart_big(192, 2, ph);
-    fill_rect(191, 147, 12, 12, bg_color);
-    draw_prismatic_heart_big(192, 148, ph + 3u);
+    /* no animated prismatic hearts — static redraw only when needed */
+    (void)bg_color;
 }
 static void draw_mana_crystals(int x, int y, int cur, int mx) {
     if (mx < 0) mx = 0;
@@ -2065,29 +2073,48 @@ static void draw_mana_crystals(int x, int y, int cur, int mx) {
 }
 
 static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
-    fill_rect(80, 150, 100, 9, bg_color);
-    draw_mana_crystals(82, 151, plr_mana, plr_max_mana);
+    /* Mana sits left-center bottom — does not overlap name (82-185) or HP (188+) */
+    fill_rect(40, 150, 42, 9, bg_color);
+    int cur = plr_mana, mx = plr_max_mana;
+    if (mx < 0) mx = 0; if (mx > MAX_MANA) mx = MAX_MANA;
+    if (cur < 0) cur = 0; if (cur > mx) cur = mx;
+    /* Compact: number only when many crystals would overflow */
+    if (mx <= 5) {
+        for (int i = 0; i < mx; i++) {
+            int px = 42 + i * 7;
+            if (i < cur) { fill_rect(px, 151, 5, 5, RGB15(4, 18, 31)); draw_rect_outline(px, 151, 5, 5, RGB15(10, 26, 31)); }
+            else draw_rect_outline(px, 151, 5, 5, RGB15(4, 8, 14));
+        }
+    } else {
+        draw_two_digits_3x5(42, 151, cur, RGB15(14, 24, 31));
+        draw_text_5x7(52, 151, "/", 1, RGB15(10, 14, 18));
+        draw_two_digits_3x5(58, 151, mx, RGB15(10, 16, 22));
+    }
 }
 
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
-    /* Legacy signature kept; mana drawn by draw_mana_hud when available */
-    (void)phase;
+    (void)phase; (void)ai_gy;
     int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > MAX_HP) ? MAX_HP : plr_hp);
     int a_hp = (ai_hp < 0) ? 0 : ((ai_hp > MAX_HP) ? MAX_HP : ai_hp);
-    fill_rect(2, 2, 76, 13, bg_color);
-    draw_text_5x7(4, 4, "AI", 1, RGB15(31,12,12));
-    draw_two_digits(20, 4, a_hp, 1, RGB15(31,20,20));
-    fill_rect(2, 147, 76, 13, bg_color);
-    draw_text_5x7(4, 150, "GY", 1, RGB15(22,14,30));
-    draw_two_digits(20, 150, plr_gy, 1, RGB15(26,20,31));
-    (void)ai_gy;
-    fill_rect(188, 147, 45, 13, bg_color);
-    draw_prismatic_heart_big(192, 148, 0);
-    draw_two_digits(206, 150, p_hp, 1, RGB15(18,31,22));
+
+    /* TOP: enemy HP only (clean, no second heart layer) */
+    fill_rect(188, 1, 50, 12, bg_color);
+    draw_simple_heart(190, 2);
+    draw_two_digits(200, 3, a_hp, 1, RGB15(31, 18, 18));
+
+    /* BOTTOM LEFT: GY */
+    fill_rect(2, 147, 36, 13, bg_color);
+    draw_text_5x7(4, 150, "GY", 1, RGB15(22, 14, 30));
+    draw_two_digits_3x5(20, 150, plr_gy, RGB15(26, 20, 31));
+
+    /* BOTTOM: mana (40-82), name bar owns 82-185, player HP 188+ */
     draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
+
+    fill_rect(188, 147, 50, 13, bg_color);
+    draw_simple_heart(190, 149);
+    draw_two_digits(200, 150, p_hp, 1, RGB15(18, 31, 22));
 }
 
-/* Hearthstone mana crystals: filled = available, empty outline = spent/max */
 static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_color) {
     static const struct Card *last_card = (const struct Card *)-1;
     static uint8_t last_active = 255;
@@ -2401,8 +2428,36 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
                          struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT], int *plr_hp, int *ai_hp, int *plr_gy, int *ai_gy,
                          uint16_t bg_color, uint16_t creature_col, uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
     if (*ai_deck_pos >= DECK_SIZE) *ai_deck_pos = 0;
-    struct Card c; copy_card(&c, &ai_deck[(*ai_deck_pos)++]);
+    /* HS AI: look ahead for a card it can afford this turn; otherwise skip play */
+    struct Card c;
+    int played_card = 0;
+    {
+        int found = -1;
+        for (int look = 0; look < 5 && (*ai_deck_pos + look) < DECK_SIZE; look++) {
+            struct Card trial;
+            copy_card(&trial, &ai_deck[*ai_deck_pos + look]);
+            if ((int)trial.cost <= available_mana(g_ai_mana, g_ai_temp_mana)) { found = look; break; }
+        }
+        if (found >= 0) {
+            /* rotate found card to front */
+            copy_card(&c, &ai_deck[*ai_deck_pos + found]);
+            for (int k = found; k > 0; k--) copy_card(&ai_deck[*ai_deck_pos + k], &ai_deck[*ai_deck_pos + k - 1]);
+            copy_card(&ai_deck[*ai_deck_pos], &c);
+            (*ai_deck_pos)++;
+            played_card = 1;
+        } else {
+            zero_card(&c);
+            /* still advance deck pointer slightly so AI doesn't soft-lock forever */
+            if (*ai_deck_pos < DECK_SIZE) (*ai_deck_pos)++;
+        }
+    }
     int opp_start_x = (SCREEN_W - CARD_W) / 2, opp_start_y = -CARD_H - 2;
+    if (!played_card) {
+        /* no affordable card: skip straight to attacks */
+        goto ai_combat_phase;
+    }
+    /* spend mana for the chosen card */
+    try_spend_mana(&g_ai_mana, &g_ai_temp_mana, (int)c.cost);
 
     /* Human-like think: 1..3 seconds with animated ... before every action */
     {
@@ -2523,6 +2578,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     }
     bgs_draw_current();
 
+ai_combat_phase:
     if (*plr_hp <= 0 || *ai_hp <= 0) return;
     for (int i = 0; i < ZONE_COUNT; i++) {
         if (!opp_cre[i].active || opp_cre[i].exhausted) continue;
@@ -4201,8 +4257,13 @@ reset_duel:
                     bgs_clip_load_bar = 0;
                 }
                 /* HS: start-of-turn mana for whoever goes first */
-                if (first_turn_phase == PHASE_PLR_TURN) start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
-                else start_of_turn_mana(&ai_mana, &ai_max_mana, &plr_temp_mana); /* ai uses same temp unused */
+                if (first_turn_phase == PHASE_PLR_TURN) {
+                    start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
+                    hud_plr_mana = plr_mana; hud_plr_max_mana = plr_max_mana;
+                } else {
+                    start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
+                    ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
+                }
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
@@ -4243,6 +4304,9 @@ reset_duel:
 
         if (view_mode == VIEW_BOARD && (pressed & KEY_SELECT)) {
             armed_cre_idx = -1; reset_creature_exhaustion(plr_cre); duel_phase = PHASE_AI_TURN;
+            reset_creature_exhaustion(opp_cre); /* AI minions wake up at start of AI turn */
+            start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
+            ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
             vsync(); draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color); bgs_draw_current();
             ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy,
                          bg_color, creature_color, trap_color, glow_outer, glow_inner);
@@ -4256,6 +4320,7 @@ reset_duel:
             }
             duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
             start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
+            hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
             if (plr_first_turn_skip_draw) plr_first_turn_skip_draw = 0; else draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
             if (hand_count > 0) { focus_row = FOCUS_HAND; hand_sel = 0; mem_hand_sel = 0; }
             for (int i = 0; i < MAX_HAND; i++) { lift[i] = (i < hand_count && focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0; prev_lift[i] = lift[i]; }
