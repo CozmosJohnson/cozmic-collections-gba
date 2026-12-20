@@ -3081,78 +3081,145 @@ static const uint16_t *fireball_pick_palette(void) {
     return fireball_pal[idx];
 }
 
-static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
-                                    int old_hp, int new_hp, uint16_t bg_color) {
-    /* Match HUD heart positions exactly — never draw a second heart style */
-    int hx = 208, hy = is_ai_hp_target ? 3 : 150;
-    int frames = 17;
+
+/* EPIC VOLLEY: exactly `power` fireballs, one per point of ATK / spell
+ * power (20 ATK = 20 fireballs), launched in a fast staggered stream.
+ * Every fireball rolls its own random colour family, origin/target
+ * jitter and arc, so the stream reads as a volley, not one fat blob.
+ * Small attacks launch every 2 frames, big ones every frame; the
+ * balls shrink a touch as the count grows so 20+ stay readable.
+ * Each ball pops in a little burst of its own colour on impact.
+ * Returns the last ball's palette so the caller's big explosion can
+ * match the final hit. power <= 0 fires nothing and returns NULL. */
+#define FB_VOLLEY_SLOTS 24
+static const uint16_t *animate_fireball_volley(int from_x, int from_y,
+                                               int to_x, int to_y, int power) {
+    if (power <= 0) return (const uint16_t *)0;
     int saved_bgs = bgs_on;
     bgs_on = 0;
-    const uint16_t *fpal = fireball_pick_palette();
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-
-    int px = -999, py = -999;
-    int prev_tx[3] = { -1, -1, -1 }, prev_ty[3] = { -1, -1, -1 };
-    const int pad = 10, pw = 16, ph = 16; /* fireball needs bigger erase */
-    for (int f = 1; f <= frames; f++) {
-        int inv = frames - f;
-        int num = frames * frames - inv * inv;
-        int den = frames * frames;
-        int cx = from_x + (int)idiv_s32((int32_t)(hx - from_x) * num, den);
-        int cy = from_y + (int)idiv_s32((int32_t)(hy - from_y) * num, den);
-        int arc = (int)idiv_s32(6 * f * (frames - f) * 4, den);
-        cy -= arc;
+    int adx = to_x - from_x; if (adx < 0) adx = -adx;
+    int ady = to_y - from_y; if (ady < 0) ady = -ady;
+    int dist = (adx > ady) ? adx : ady;
+    int flight = 10 + dist / 36; if (flight > 14) flight = 14;
+    int gap = (power >= 7) ? 1 : 2;
+    int rad_base = (power >= 14) ? 2 : ((power >= 6) ? 3 : 4);
+    int arc_den = (flight * flight) / 4; if (arc_den < 1) arc_den = 1;
+    struct FbShot {
+        const uint16_t *pal;
+        int sx, sy, tx, ty, arc, launch;
+        int bx0, by0, bx1, by1, drawn;
+    } shots[FB_VOLLEY_SLOTS];
+    for (int i = 0; i < FB_VOLLEY_SLOTS; i++) { shots[i].launch = -999; shots[i].drawn = 0; shots[i].pal = (const uint16_t *)0; }
+    const uint16_t *last_pal = (const uint16_t *)0;
+    int total = (power - 1) * gap + flight;
+    for (int f = 0; f <= total; f++) {
         vsync();
-        if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
-        for (int t = 0; t < 3; t++) {
-            if (prev_tx[t] >= 0 && prev_ty[t] >= 0) {
-                restore_rect_from_snapshot(prev_tx[t] - 1, prev_ty[t] - 1, 3, 3);
-                prev_tx[t] = -1; prev_ty[t] = -1;
+        /* Erase every ball/trail/impact from last frame first, so
+         * overlapping balls never erase each other. */
+        for (int i = 0; i < FB_VOLLEY_SLOTS; i++) {
+            if (shots[i].drawn) {
+                restore_rect_from_snapshot(shots[i].bx0, shots[i].by0,
+                                           shots[i].bx1 - shots[i].bx0 + 1,
+                                           shots[i].by1 - shots[i].by0 + 1);
+                shots[i].drawn = 0;
             }
         }
-        /* Random-colour fireball with glowing core and ember trail */
-        uint16_t fire_core = fpal[0];
-        uint16_t fire_yellow = fpal[1];
-        uint16_t fire_orange = fpal[2];
-        uint16_t fire_red = fpal[3];
-        int rad = 4 + (f & 1);
-        for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
-            int d2 = dx * dx + dy * dy;
-            if (d2 <= rad * rad) {
-                int qx = cx + dx, qy = cy + dy;
-                if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H) {
-                    uint16_t fcol;
-                    if (d2 <= 2) fcol = fire_core;
-                    else if (d2 <= 6) fcol = fire_yellow;
-                    else if (d2 <= 12) fcol = fire_orange;
-                    else fcol = fire_red;
-                    VRAM[qy * SCREEN_W + qx] = fcol;
+        /* Launch the next ball in the volley, if one is due. */
+        if ((f % gap) == 0 && f / gap < power) {
+            struct FbShot *sh = &shots[(f / gap) % FB_VOLLEY_SLOTS];
+            uint32_t r1 = lcg_next(&fireball_rng_state) >> 16;
+            uint32_t r2 = lcg_next(&fireball_rng_state) >> 16;
+            sh->pal = fireball_pick_palette();
+            last_pal = sh->pal;
+            sh->sx = from_x + (int)(r1 % 9u) - 4;
+            sh->sy = from_y + (int)((r1 >> 4) % 7u) - 3;
+            sh->tx = to_x + (int)(r2 % 9u) - 4;
+            sh->ty = to_y + (int)((r2 >> 4) % 7u) - 3;
+            sh->arc = 2 + (int)((r2 >> 8) % 7u);
+            sh->launch = f;
+            sh->drawn = 0;
+        }
+        for (int i = 0; i < FB_VOLLEY_SLOTS; i++) {
+            struct FbShot *sh = &shots[i];
+            int age = f - sh->launch;
+            if (!sh->pal || age < 0 || age > flight) continue;
+            int bx0 = SCREEN_W, by0 = SCREEN_H, bx1 = -1, by1 = -1;
+            if (age == flight) {
+                /* Impact pop in this ball's own colour. */
+                int rad = rad_base + 2;
+                for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 > rad * rad) continue;
+                    if (d2 < (rad - 2) * (rad - 2) && rad > 3) continue; /* hollow ring */
+                    int qx = sh->tx + dx, qy = sh->ty + dy;
+                    if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
+                    VRAM[qy * SCREEN_W + qx] = sh->pal[(d2 <= 4) ? 0 : ((d2 <= 16) ? 2 : 3)];
                 }
+                bx0 = sh->tx - rad; by0 = sh->ty - rad;
+                bx1 = sh->tx + rad; by1 = sh->ty + rad;
+            } else {
+                int cx = sh->sx + (int)idiv_s32((int32_t)(sh->tx - sh->sx) * age, flight);
+                int cy = sh->sy + (int)idiv_s32((int32_t)(sh->ty - sh->sy) * age, flight)
+                         - (sh->arc * age * (flight - age)) / arc_den;
+                /* Ember trail: where this ball was 1/2/3 frames ago. */
+                for (int t = 1; t <= 3; t++) {
+                    int pa = age - t;
+                    if (pa < 0) break;
+                    int px = sh->sx + (int)idiv_s32((int32_t)(sh->tx - sh->sx) * pa, flight);
+                    int py = sh->sy + (int)idiv_s32((int32_t)(sh->ty - sh->sy) * pa, flight)
+                             - (sh->arc * pa * (flight - pa)) / arc_den;
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+                        VRAM[py * SCREEN_W + px] = sh->pal[3 + t];
+                        if (t == 1 && px + 1 < SCREEN_W) VRAM[py * SCREEN_W + px + 1] = sh->pal[4];
+                    }
+                    if (px < bx0) bx0 = px; if (px + 1 > bx1) bx1 = px + 1;
+                    if (py < by0) by0 = py; if (py > by1) by1 = py;
+                }
+                int rad = rad_base + (((age + i) & 1) && rad_base < 4 ? 1 : 0);
+                for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 > rad * rad) continue;
+                    int qx = cx + dx, qy = cy + dy;
+                    if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
+                    VRAM[qy * SCREEN_W + qx] =
+                        sh->pal[(d2 <= 2) ? 0 : ((d2 <= 6) ? 1 : ((d2 <= 12) ? 2 : 3))];
+                }
+                if (cx - rad < bx0) bx0 = cx - rad;
+                if (cy - rad < by0) by0 = cy - rad;
+                if (cx + rad > bx1) bx1 = cx + rad;
+                if (cy + rad > by1) by1 = cy + rad;
             }
+            if (bx0 < 0) bx0 = 0; if (by0 < 0) by0 = 0;
+            if (bx1 >= SCREEN_W) bx1 = SCREEN_W - 1;
+            if (by1 >= SCREEN_H) by1 = SCREEN_H - 1;
+            sh->bx0 = bx0; sh->by0 = by0; sh->bx1 = bx1; sh->by1 = by1;
+            sh->drawn = 1;
         }
-        /* ember trail */
-        const uint16_t *trail_cols = fpal + 4;
-        for (int t = 1; t <= 3; t++) {
-            int tx = cx - (cx - from_x) * t / 12;
-            int ty = cy - (cy - from_y) * t / 12;
-            if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H) {
-                VRAM[ty * SCREEN_W + tx] = trail_cols[t - 1];
-                prev_tx[t - 1] = tx;
-                prev_ty[t - 1] = ty;
-            }
-        }
-        px = cx; py = cy;
     }
     vsync();
-    if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
-    for (int t = 0; t < 3; t++) {
-        if (prev_tx[t] >= 0 && prev_ty[t] >= 0) {
-            restore_rect_from_snapshot(prev_tx[t] - 1, prev_ty[t] - 1, 3, 3);
-        }
+    for (int i = 0; i < FB_VOLLEY_SLOTS; i++) {
+        if (shots[i].drawn)
+            restore_rect_from_snapshot(shots[i].bx0, shots[i].by0,
+                                       shots[i].bx1 - shots[i].bx0 + 1,
+                                       shots[i].by1 - shots[i].by0 + 1);
     }
+    bgs_on = saved_bgs;
+    return last_pal;
+}
+
+static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
+                                    int old_hp, int new_hp, int power, uint16_t bg_color) {
+    /* Match HUD heart positions exactly — never draw a second heart style */
+    int hx = 208, hy = is_ai_hp_target ? 3 : 150;
+    /* Volley size = ATK / spell power exactly, even on overkill
+     * (power is passed in, not derived from old_hp - new_hp). */
+    const uint16_t *fpal = animate_fireball_volley(from_x, from_y, hx + 4, hy + 3, power);
+    int saved_bgs = bgs_on;
+    bgs_on = 0;
 
     /* Refined fireball explosion directly on the lifepoint counter */
-    {
+    if (fpal) {
         const uint16_t *exp_cols = fpal; /* burst matches the fireball */
         int ix = hx + 4, iy = hy + 3; /* centered on HP counter */
         for (int s = 0; s < 7; s++) {
@@ -3505,35 +3572,12 @@ static int difficulty_prompt_choose(void) {
     }
 }
 
-static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to_y) {
-    int frames = 16;
+static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to_y, int power) {
+    /* Volley size = the attacking creature's ATK exactly. */
+    const uint16_t *fpal = animate_fireball_volley(from_x, from_y, to_x, to_y, power);
+    if (!fpal) return;
     int saved_bgs = bgs_on;
     bgs_on = 0;
-    const uint16_t *fpal = fireball_pick_palette();
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    int px = -999, py = -999;
-    const int pad = 10;
-    for (int f = 1; f <= frames; f++) {
-        int inv = frames - f;
-        int num = frames * frames - inv * inv;
-        int den = frames * frames;
-        int cx = from_x + (int)idiv_s32((int32_t)(to_x - from_x) * num, den);
-        int cy = from_y + (int)idiv_s32((int32_t)(to_y - from_y) * num, den);
-        int arc = (int)idiv_s32(4 * f * (frames - f) * 4, den);
-        cy -= arc;
-        vsync();
-        if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pad * 2 + 1, pad * 2 + 1);
-        int rad = 3 + (f & 1);
-        for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
-            int d2 = dx * dx + dy * dy;
-            if (d2 > rad * rad) continue;
-            int qx = cx + dx, qy = cy + dy;
-            if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
-            uint16_t fcol = (d2 <= 2) ? fpal[0] : ((d2 <= 6) ? fpal[1] : ((d2 <= 12) ? fpal[2] : fpal[3]));
-            VRAM[qy * SCREEN_W + qx] = fcol;
-        }
-        px = cx; py = cy;
-    }
     for (int s = 0; s < 8; s++) {
         vsync();
         restore_rect_from_snapshot(to_x - 16, to_y - 16, 33, 33);
@@ -3550,7 +3594,6 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
     }
     vsync();
     restore_rect_from_snapshot(to_x - 16, to_y - 16, 33, 33);
-    if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pad * 2 + 1, pad * 2 + 1);
     bgs_on = saved_bgs;
 }
 
@@ -3579,7 +3622,10 @@ static void player_creature_attack_target(int atk_idx, int target,
     draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 1, 1, &plr_cre[atk_idx], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
     draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, 1, 0, &opp_cre[target], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
     animate_creature_attack_hit(creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2,
-                                creature_center_x(target), OPP_CREATURE_Y + C_H / 2);
+                                creature_center_x(target), OPP_CREATURE_Y + C_H / 2, atk_dmg);
+    /* Simultaneous trade: the defender volleys back with its own ATK. */
+    animate_creature_attack_hit(creature_center_x(target), OPP_CREATURE_Y + C_H / 2,
+                                creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2, def_dmg);
     opp_cre[target].hp = (int8_t)(opp_cre[target].hp - atk_dmg);
     plr_cre[atk_idx].hp = (int8_t)(plr_cre[atk_idx].hp - def_dmg);
     if (opp_cre[target].hp <= 0) destroy_creature_and_gear(opp_cre, target, opp_trap, ai_gy);
@@ -3612,7 +3658,7 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
             *ai_hp -= atk_dmg; if (*ai_hp < 0) *ai_hp = 0;
             vsync();
             draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, 1, 1, &plr_cre[z], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
-            animate_direct_hp_attack(creature_center_x(z), PLR_CREATURE_Y + C_H / 2, 1, old, *ai_hp, bg_color);
+            animate_direct_hp_attack(creature_center_x(z), PLR_CREATURE_Y + C_H / 2, 1, old, *ai_hp, atk_dmg, bg_color);
             draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, 0, 0, &plr_cre[z], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
         }
         draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
@@ -3760,16 +3806,19 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             if (c.spell_effect == SPELL_DIRECT) {
                 int old = *plr_hp;
                 *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
-                animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, bg_color);
+                animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, c.atk, bg_color);
             } else {
                 int t_cre = pick_taunt_or_aligned_creature(plr_cre, SCREEN_W / 2, -1);
                 if (t_cre >= 0) {
+                    /* Spell-power volley: c.atk fireballs into the target. */
+                    animate_fireball_volley(tx + CARD_W / 2, ty + CARD_H / 2,
+                                            creature_center_x(t_cre), PLR_CREATURE_Y + C_H / 2, c.atk);
                     plr_cre[t_cre].hp = (int8_t)(plr_cre[t_cre].hp - c.atk);
                     if (plr_cre[t_cre].hp <= 0) destroy_creature_and_gear(plr_cre, t_cre, plr_trap, plr_gy);
                 } else {
                     int old = *plr_hp;
                     *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
-                    animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, bg_color);
+                    animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, c.atk, bg_color);
                 }
             }
         }
@@ -3819,7 +3868,7 @@ ai_combat_phase:
                 draw_creature_slot_at(ax, OPP_CREATURE_Y, 1, 1, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                 int old = *plr_hp;
                 *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
-                animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, bg_color);
+                animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color);
                 vsync();
                 draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                 draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -3836,6 +3885,13 @@ ai_combat_phase:
                 int target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
                 if (target >= 0) {
                     int px = C_START_X + target * (C_W + C_GAP);
+                    /* ATK-sized volley in, defender's ATK volley back. */
+                    animate_creature_attack_hit(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
+                                                creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
+                                                opp_cre[i].atk);
+                    animate_creature_attack_hit(creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
+                                                ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
+                                                plr_cre[target].atk);
                     plr_cre[target].hp = (int8_t)(plr_cre[target].hp - opp_cre[i].atk);
                     opp_cre[i].hp = (int8_t)(opp_cre[i].hp - plr_cre[target].atk);
                     if (plr_cre[target].hp <= 0) destroy_creature_and_gear(plr_cre, target, plr_trap, plr_gy);
@@ -3848,7 +3904,7 @@ ai_combat_phase:
                 } else {
                     int old = *plr_hp;
                     *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
-                    animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, bg_color);
+                    animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color);
                     vsync();
                     draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                     draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -6275,6 +6331,7 @@ static void fireplace_draw_dynamic(void) {
     fireplace_draw_grate();
     fireplace_draw_extras();
 }
+static void fireplace_tick(void);
 static void fireplace_init(void) {
     fireplace_active = 1;
     fireplace_frame = 0;
@@ -6298,15 +6355,28 @@ static void fireplace_init(void) {
     for (int i = 0; i < 28; i++) fp_crack_prev[i] = 0xFFu;
     bgs_off();
     title_star_prev_valid = 0;
-    REG_BLDCNT = 0x0000u;
-    REG_BLDY = 0x0000u;
+    /* Fade in from black over ~1 second (60 frames). Go fully black
+     * BEFORE any fireplace pixels are drawn, build and warm the
+     * scene behind the black, then run fireplace_tick() on every
+     * frame of the fade: the fire is already alive as it reveals,
+     * and the grey stone / fire pop-ins all happen unseen behind
+     * the fade instead of on screen. B during the fade bails out
+     * with the blend cleared so the menu is never left dark. */
+    REG_BLDCNT = 0x00E4u;
+    REG_BLDY = 16u;
     fireplace_draw_static();
     for (int i = 0; i < 12; i++) {
         fireplace_frame += 2;
         fireplace_sim_step();
     }
     fireplace_draw_dynamic();
-    vsync();
+    for (int f = 0; f < 60 && !fp_b_latched; f++) {
+        vsync();
+        REG_BLDY = (uint16_t)(16 - ((f * 16) / 59));
+        fireplace_tick();
+    }
+    REG_BLDCNT = 0x0000u;
+    REG_BLDY = 0x0000u;
 }
 static void fireplace_tick(void) {
     if (!fireplace_active) return;
@@ -6474,6 +6544,7 @@ static uint32_t portal_frame = 0;
 static int pr_state, pr_timer, pr_k, pr_rem, pr_dir, pr_vel;
 static int pr_off, pr_prev_off, pr_R, pr_amp, pr_zoom, pr_glow, pr_glow_drawn, pr_pal_set;
 static int pr_overlay_dirty;
+static int pr_spin_acc, pr_tph_acc, pr_star_acc[3]; /* 85%-speed fractional carries */
 static uint32_t pr_rng = 12345u;
 static int pr_tph = 0;
 static uint8_t pr_gem_lvl[PR_LOCKS], pr_gem_drawn[PR_LOCKS], pr_latch[PR_LOCKS], pr_flash[PR_LOCKS];
@@ -6597,10 +6668,19 @@ static uint16_t pr_star_col(int i, int t) {
     return RGB15((tc[0] * f) >> 4, (tc[1] * f) >> 4, (tc[2] * f) >> 4);
 }
 static void pr_stars_step(int t, int move) {
+    /* 15% slower drift: layer speeds 2/4/8 sixteenths per frame at
+     * 85%, fractional part carried per layer so it stays smooth. */
+    int step[3] = { 0, 0, 0 };
+    if (move) {
+        static const uint8_t base_v[3] = { 2, 4, 8 };
+        for (int l = 0; l < 3; l++) {
+            int tot = base_v[l] * 85 + pr_star_acc[l];
+            step[l] = tot / 100; pr_star_acc[l] = tot % 100;
+        }
+    }
     for (int i = 0; i < PR_STARS; i++) {
         if (move) {
-            int v = pr_sl[i] == 0 ? 2 : (pr_sl[i] == 1 ? 4 : 8);
-            int nx = (int)pr_sx[i] - v; if (nx < 0) nx += 240 * 16;
+            int nx = (int)pr_sx[i] - step[pr_sl[i]]; if (nx < 0) nx += 240 * 16;
             pr_sx[i] = (uint16_t)nx;
         }
         int x = pr_sx[i] >> 4, y = pr_sy[i];
@@ -6762,7 +6842,7 @@ static void pr_draw_scene(void) {
         for (int dx = -hw; dx <= hw; dx++) row[dx] = lut[dx * dx + dy * dy];
     }
     for (int i = 0; i < PR_STARS; i++) { pr_dx_[i] = -1; pr_dy_[i] = -1; }
-    pr_stars_step((int)portal_frame, 0);
+    pr_stars_step(((int)portal_frame * 85) / 100, 0);
     pr_force_overlay(0);
 }
 
@@ -6779,7 +6859,7 @@ static void pr_start_spin(int k) {
     int d = pr_dir > 0 ? tgt - pr_off : pr_off - tgt;
     d = pr_wrap(d);
     if (d < 70) d += PR_UNITS;
-    pr_rem = d; pr_vel = 0; pr_state = PR_S_SPIN; pr_timer = 0;
+    pr_rem = d; pr_vel = 0; pr_spin_acc = 0; pr_state = PR_S_SPIN; pr_timer = 0;
 }
 
 static void portal_init(void) {
@@ -6787,7 +6867,8 @@ static void portal_init(void) {
     bgs_off(); title_star_prev_valid = 0;
     pr_build_tables();
     pr_stars_init();
-    pr_rng = 0xA5C3E1u; pr_off = 0;
+    pr_rng = 0xA5C3E1u; pr_off = 0; pr_spin_acc = 0; pr_tph_acc = 0;
+    pr_star_acc[0] = pr_star_acc[1] = pr_star_acc[2] = 0;
     pr_view(256, 0, 0);
     pr_reset_sequence();
 }
@@ -6795,8 +6876,14 @@ static void portal_init(void) {
 static void portal_tick(void) {
     if (!portal_active) return;
     portal_frame++;
-    pr_tph += 4; if (pr_tph >= PR_UNITS) pr_tph -= PR_UNITS;
-    int t = (int)portal_frame;
+    /* Whole gate at 85% speed (15% slower): vortex phase and the
+     * time handed to vortex/stars are scaled here, ring spin and
+     * star drift carry fractional steps, and every state duration
+     * below is stretched by 1/0.85 with its curve coefficients
+     * rescaled so each phase still lands on the same endpoint. */
+    pr_tph_acc += 340; pr_tph += pr_tph_acc / 100; pr_tph_acc %= 100;
+    if (pr_tph >= PR_UNITS) pr_tph -= PR_UNITS;
+    int t = ((int)portal_frame * 85) / 100;
     int moved = 0, rf = 0, st = pr_state;
     pr_timer++;
     /* Reset BG2 affine viewport during VBlank before heavy bitmap writes. */
@@ -6804,42 +6891,44 @@ static void portal_tick(void) {
 
     switch (pr_state) {
     case PR_S_INTRO:
-        if (pr_timer >= 110) pr_start_spin(0);
+        if (pr_timer >= 129) pr_start_spin(0);
         break;
     case PR_S_SPIN: {
         int desired = (pr_rem >> 3) + 1; if (desired > 4) desired = 4;
         if (pr_vel < desired) pr_vel++; else if (pr_vel > desired) pr_vel--;
-        int step = pr_vel; if (step > pr_rem) step = pr_rem;
-        pr_off = pr_wrap(pr_off + pr_dir * step); pr_rem -= step; moved = 1;
-        if (pr_k == 6) { int a = pr_timer >> 2; if (a > 2) a = 2; pr_amp = a; if (pr_timer > 8) pr_glow = pr_timer >> 3; }
+        pr_spin_acc += pr_vel * 85;
+        int step = pr_spin_acc / 100; pr_spin_acc %= 100;
+        if (step > pr_rem) { step = pr_rem; pr_spin_acc = 0; }
+        if (step > 0) { pr_off = pr_wrap(pr_off + pr_dir * step); pr_rem -= step; moved = 1; }
+        if (pr_k == 6) { int a = pr_timer / 5; if (a > 2) a = 2; pr_amp = a; if (pr_timer > 9) pr_glow = pr_timer / 9; }
         if (pr_rem <= 0) { pr_state = (pr_k == 6) ? PR_S_HOLD : PR_S_PAUSE; pr_timer = 0; pr_vel = 0; }
     } break;
     case PR_S_PAUSE:
-        if (pr_timer >= 8) { pr_state = PR_S_LOCK; pr_timer = 0; }
+        if (pr_timer >= 9) { pr_state = PR_S_LOCK; pr_timer = 0; }
         break;
     case PR_S_LOCK:
         if (pr_timer == 1) { pr_glyph_lit[pr_addr[pr_k]] = 1; pr_gem_lvl[pr_k] = 2; pr_latch[pr_k] = 1; pr_overlay_dirty = 1; moved = 1; pr_prev_off = pr_off; }
         /* Brief impact rumble as each chevron seats, then settle cleanly. */
         if (pr_timer == 2) pr_amp = 3;
-        if (pr_timer == 3) pr_amp = 1;
-        if (pr_timer == 4) pr_amp = 3;
-        if (pr_timer == 5) { pr_amp = 1; pr_latch[pr_k] = 2; pr_gem_lvl[pr_k] = 3; }
-        if (pr_timer == 7) pr_amp = 0;
-        if (pr_timer == 9) pr_gem_lvl[pr_k] = 1;
-        if (pr_timer >= 18) { pr_k++; pr_start_spin(pr_k); }
+        if (pr_timer == 4) pr_amp = 1;
+        if (pr_timer == 5) pr_amp = 3;
+        if (pr_timer == 6) { pr_amp = 1; pr_latch[pr_k] = 2; pr_gem_lvl[pr_k] = 3; }
+        if (pr_timer == 8) pr_amp = 0;
+        if (pr_timer == 11) pr_gem_lvl[pr_k] = 1;
+        if (pr_timer >= 21) { pr_k++; pr_start_spin(pr_k); }
         break;
     case PR_S_HOLD: {   /* final lock: everything rumbles and the opening swells with light */
-        int ramp = pr_timer < 50 ? pr_timer : 50;
+        int ramp = pr_timer < 59 ? (pr_timer * 85) / 100 : 50;
         pr_amp = 2 + (ramp >> 4);
         pr_glow = 5 + (ramp >> 2) + ((pr_timer >> 1) & 1) * 2; if (pr_glow > 15) pr_glow = 15;
-        pr_gem_lvl[6] = ((pr_timer >> 2) & 1) ? 3 : 0;
-        if (pr_timer >= 70) { pr_state = PR_S_SLAM; pr_timer = 0; }
+        pr_gem_lvl[6] = ((pr_timer / 5) & 1) ? 3 : 0;
+        if (pr_timer >= 82) { pr_state = PR_S_SLAM; pr_timer = 0; }
     } break;
     case PR_S_SLAM:
         if (pr_timer == 1) { pr_glyph_lit[pr_addr[6]] = 1; pr_gem_lvl[6] = 2; pr_latch[6] = 2; pr_prev_off = pr_off; moved = 1; }
-        pr_amp = 7 - (pr_timer >> 1); if (pr_amp < 3) pr_amp = 3;
-        if (pr_timer == 6) pr_gem_lvl[6] = 1;
-        if (pr_timer >= 14) {
+        pr_amp = 7 - ((pr_timer * 85) / 200); if (pr_amp < 3) pr_amp = 3;
+        if (pr_timer == 7) pr_gem_lvl[6] = 1;
+        if (pr_timer >= 16) {
             pr_state = PR_S_OUT; pr_timer = 0; pr_R = PR_VR + 1;
             /* Start the burst from a freshly composed gate, not the last
                impact frame; this prevents stale lower-screen afterimages. */
@@ -6848,12 +6937,12 @@ static void portal_tick(void) {
         }
         break;
     case PR_S_OUT: {
-        /* Burst-to-stable (OUT+FLASH+IN+FLARE) scaled 112 -> 84 frames,
-         * 25% shorter; coefficients rescaled so each phase still reaches
-         * the same endpoint in its shorter time. */
-        int N = 15, f = pr_timer;
-        int R = 36 + ((124 * f * (2 * N - f) * 290) >> 16); if (R > 160 || f >= N) R = 160;
-        pr_zoom = 256 - ((f * 34 * 274) >> 12); pr_amp = 4 + ((f * 43) >> 8);
+        /* Burst-to-stable at 85% speed: OUT 15 -> 18 frames, curve
+         * coefficients rescaled so it still reaches the same
+         * radius/zoom/amp endpoints, just 15% slower. */
+        int N = 18, f = pr_timer;
+        int R = 36 + ((124 * f * (2 * N - f) * 201) >> 16); if (R > 160 || f >= N) R = 160;
+        pr_zoom = 256 - ((f * 34 * 228) >> 12); pr_amp = 4 + ((f * 36) >> 8);
         {
             int rin = pr_R - 26;
             if (rin < PR_VR) rin = PR_VR;
@@ -6865,14 +6954,14 @@ static void portal_tick(void) {
     } break;
     case PR_S_FLASH: {
         static const uint16_t fc[4] = { RGB15(31, 31, 31), RGB15(26, 31, 31), RGB15(10, 28, 31), RGB15(7, 2, 15) };
-        static const uint8_t fc_idx[3] = { 0, 2, 3 }; /* same colours, sampled in 3 frames */
+        static const uint8_t fc_idx[4] = { 0, 1, 2, 3 }; /* 3 -> 4 frames at 85% speed */
         pr_amp = 6;
         clear_vram_fast(fc[fc_idx[pr_timer - 1]]);
-        if (pr_timer >= 3) { pr_state = PR_S_IN; pr_timer = 0; pr_pal_set = 3; }
+        if (pr_timer >= 4) { pr_state = PR_S_IN; pr_timer = 0; pr_pal_set = 3; }
     } break;
     case PR_S_IN: {
-        int N = 18, f = pr_timer;
-        int R = 160 - ((125 * f * f * 203) >> 16);
+        int N = 21, f = pr_timer; /* 18 -> 21 frames, coefficients rescaled */
+        int R = 160 - ((125 * f * f * 149) >> 16);
         if (R < PR_VR || f >= N) R = PR_VR;
         pr_band(R * R, pr_R, R, 1);
         {
@@ -6882,22 +6971,22 @@ static void portal_tick(void) {
         }
         pr_draw_vortex(t);
         pr_R = R; rf = R;
-        pr_zoom = 222 + ((f * 34 * 228) >> 12); if (pr_zoom > 256) pr_zoom = 256; pr_amp = 5 - ((f * 43) >> 8);
+        pr_zoom = 222 + ((f * 34 * 195) >> 12); if (pr_zoom > 256) pr_zoom = 256; pr_amp = 5 - ((f * 37) >> 8);
         if (f >= N) { pr_state = PR_S_FLARE; pr_timer = 0; pr_R = PR_VR; rf = 0; pr_overlay_dirty = 1; }
     } break;
     case PR_S_FLARE: {
-        pr_zoom = 256; pr_amp = (pr_timer < 15) ? 2 - (pr_timer / 6) : 0; if (pr_amp < 0) pr_amp = 0;
-        pr_pal_set = 3 - (pr_timer / 12); if (pr_pal_set < 0) pr_pal_set = 0;
+        pr_zoom = 256; pr_amp = (pr_timer < 18) ? 2 - (pr_timer / 7) : 0; if (pr_amp < 0) pr_amp = 0;
+        pr_pal_set = 3 - (pr_timer / 14); if (pr_pal_set < 0) pr_pal_set = 0;
         pr_draw_vortex(t);
-        if (pr_timer >= 48) { pr_state = PR_S_OPEN; pr_timer = 0; pr_pal_set = 0; }
+        if (pr_timer >= 56) { pr_state = PR_S_OPEN; pr_timer = 0; pr_pal_set = 0; }
     } break;
     case PR_S_OPEN:
         pr_draw_vortex(t);
-        if (pr_timer >= 1800) { pr_state = PR_S_CLOSE; pr_timer = 0; pr_R = PR_VR; }
+        if (pr_timer >= 2118) { pr_state = PR_S_CLOSE; pr_timer = 0; pr_R = PR_VR; }
         break;
     case PR_S_CLOSE: {
-        int N = 30, f = pr_timer;
-        int R = PR_VR - ((PR_VR * f * f * 73) >> 16); if (R < 0 || f >= N) R = 0;
+        int N = 35, f = pr_timer; /* 30 -> 35 frames, coefficient rescaled */
+        int R = PR_VR - ((PR_VR * f * f * 54) >> 16); if (R < 0 || f >= N) R = 0;
         pr_band(R * R, pr_R, R, 1);
         pr_band((R - 8 < 0) ? -1 : (R - 8) * (R - 8), R, R, 0);
         pr_R = R;
@@ -6925,9 +7014,9 @@ static void portal_tick(void) {
     }
 
     /* Tiny viewport jolt on each chevron impact; identity is restored next tick. */
-    if (st == PR_S_LOCK && pr_timer >= 2 && pr_timer <= 5) {
-        int sx = ((pr_timer == 2 || pr_timer == 4) ? ((pr_k & 1) ? 1 : -1) : 0);
-        int sy = (pr_timer == 3 || pr_timer == 5) ? 1 : 0;
+    if (st == PR_S_LOCK && pr_timer >= 2 && pr_timer <= 6) {
+        int sx = ((pr_timer == 2 || pr_timer == 5) ? ((pr_k & 1) ? 1 : -1) : 0);
+        int sy = (pr_timer == 4 || pr_timer == 6) ? 1 : 0;
         REG_BG2X = sx * 256;
         REG_BG2Y = sy * 256;
     }
@@ -7943,6 +8032,7 @@ reset_duel:
         if (duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
             if ((pressed & KEY_B) || fireplace_take_b_latch()) {
                 fireplace_active = 0;
+                REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u; /* never leave a fade on the menu */
                 portal_stop();
                 snow_active = 0;
                 mana_rain_active = 0;
@@ -8232,7 +8322,7 @@ reset_duel:
                         }
                     } else if (played.kind == CARD_SPELL && can_play_spell(&played, plr_cre, opp_cre) && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,16,31);
-                        if (played.spell_effect == SPELL_FIREBOLT) { int target = pick_taunt_or_aligned_creature(opp_cre, src_x, mem_opp_cre_sel); if (target >= 0) { anim_tx = C_START_X + target * (C_W + C_GAP); anim_ty = OPP_CREATURE_Y; opp_cre[target].hp = (int8_t)(opp_cre[target].hp - played.atk); if (opp_cre[target].hp <= 0) destroy_creature_and_gear(opp_cre, target, opp_trap, &ai_gy); opp_cre_sel = mem_opp_cre_sel = target; next_row = FOCUS_OPP_CREATURE; touched_opp = target; } }
+                        if (played.spell_effect == SPELL_FIREBOLT) { int target = pick_taunt_or_aligned_creature(opp_cre, src_x, mem_opp_cre_sel); if (target >= 0) { /* cast to centre (anim_tx/anim_ty already centre); damage lands after the spell-power volley below */ opp_cre_sel = mem_opp_cre_sel = target; next_row = FOCUS_OPP_CREATURE; touched_opp = target; } }
                         else if (played.spell_effect == SPELL_HEAL) { int heal_amt = (played.hp > 0) ? played.hp : 2; for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { int h = plr_cre[z].hp + heal_amt; if (h > 35) h = 35; plr_cre[z].hp = (int8_t)h; } healed_all = 1; next_row = FOCUS_PLR_CREATURE; }
                         else if (played.spell_effect == SPELL_DIRECT) { next_row = FOCUS_PLR_CREATURE; /* damage applied after float anim */ }
                         else if (played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } next_row = FOCUS_PLR_CREATURE; }
@@ -8323,7 +8413,7 @@ reset_duel:
                             } else {
                                 int old = ai_hp;
                                 ai_hp -= played.atk; if (ai_hp < 0) ai_hp = 0;
-                                animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, bg_color);
+                                animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, played.atk, bg_color);
                             }
                             {
                                 /* Snapshot restore only — avoid solid black boxes between slots */
@@ -8335,6 +8425,14 @@ reset_duel:
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
                             redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
                         } else if (played.kind == CARD_SPELL) {
+                            if (played.spell_effect == SPELL_FIREBOLT && touched_opp >= 0) {
+                                /* Spell-power volley: played.atk fireballs, then damage. */
+                                animate_fireball_volley(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2,
+                                                        creature_center_x(touched_opp), OPP_CREATURE_Y + C_H / 2,
+                                                        played.atk);
+                                opp_cre[touched_opp].hp = (int8_t)(opp_cre[touched_opp].hp - played.atk);
+                                if (opp_cre[touched_opp].hp <= 0) destroy_creature_and_gear(opp_cre, touched_opp, opp_trap, &ai_gy);
+                            }
                             /* FIREBOLT / other targeted spells: wipe residue + redraw touched slots */
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
                             if (touched_opp >= 0) draw_creature_slot_at(C_START_X + touched_opp * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && opp_cre_sel == touched_opp), 0, &opp_cre[touched_opp], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
