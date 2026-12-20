@@ -1589,8 +1589,8 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
     if (buflen < 10) { if (buflen > 0) buf[0] = 0; return; }
     static const char *const named_mimics[11] = {
         "MANA COIN", "BABY MIMIC", "ONION MIMIC", "BONSAI MIMIC", "EGG MIMIC",
-        "TREASURE MIM", "PLANET MIMIC", "PUMPKIN MIM", "ROOMBA MIMIC",
-        "PITBULL MIM", "DRONE MIMIC"
+        "CHEST MIMIC", "PLANET MIMIC", "PUMPKIN MIMIC", "ROOMBA MIMIC",
+        "PITBULL MIMIC", "DRONE MIMIC"
     };
     const char *src_name = 0;
     if (idx >= 0 && idx <= 10) {
@@ -1599,31 +1599,31 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
         int slot_mod = idx % 20;
         if (slot_mod == 17 || slot_mod == 18) {
             static const char *const sec_names[5] = {
-                "PULSE WARD", "NOVA SNARE", "VOID WIPE", "AURA SEAL", "MEND TRAP"
+                "HP ZAP TRAP", "FIRE TRAP", "VOID WIPE", "HEAL TRAP", "LIFE TRAP"
             };
             src_name = sec_names[(idx / 20) % 5];
         } else if (slot_mod == 15 || slot_mod == 16) {
             static const char *const sp_names[5] = {
-                "BOLT SHOT", "STAR AOE", "BLACKHOLE", "AOE MEND", "LIFE RAY"
+                "DIRECT ZAP", "FIREBOLT", "BLACKHOLE", "PARTY HEAL", "SINGLE HEAL"
             };
             src_name = sp_names[(idx / 15) % 5];
         } else if (slot_mod == 19) {
             static const char *const gear_names[4] = {
-                "HULL MOD", "ION CLAW", "WARP COIL", "SHIELD RIG"
+                "HULL ARMOR", "ION CLAW", "WARP COIL", "SHIELD RIG"
             };
             src_name = gear_names[(idx / 20) % 4];
         } else {
             static const char *const mimic_pre[16] = {
-                "COSMIC", "CRATER", "ORBIT", "COMET", "QUASAR", "AIRLOCK", "CARGO", "BEACON",
-                "METEOR", "SOLAR", "NEBULA", "DRIFT", "ASTEROID", "POD", "TURRET", "VOID"
+                "COSMIC", "CRATER", "ORBIT", "COMET", "QUASAR", "LOCKER", "CARGO", "BEACON",
+                "METEOR", "SOLAR", "NEBULA", "DRIFT", "ROVER", "POD", "TURRET", "VOID"
             };
             static char tmp[16];
             const char *pre = mimic_pre[(idx / 20) % 16];
             int p = 0;
-            for (int i = 0; pre[i] && p < 6; i++) tmp[p++] = pre[i];
+            for (int i = 0; pre[i] && p < 7; i++) tmp[p++] = pre[i];
             tmp[p++] = ' ';
             const char *suf = "MIMIC";
-            for (int i = 0; suf[i] && p < 14; i++) tmp[p++] = suf[i];
+            for (int i = 0; suf[i] && p < 15; i++) tmp[p++] = suf[i];
             tmp[p] = 0;
             src_name = tmp;
         }
@@ -1766,7 +1766,10 @@ static void draw_card_list_screen(void) {
         draw_text_5x7(10, 148, "B BACK", 1, cyan);
         card_list_shell_drawn = 1;
     }
-    /* Update cursor counter only */
+    /* Update sort mode label & cursor counter only (zero screen blink) */
+    static const char *const sort_labels[6] = { "SORT:ABC", "SORT:ATK", "SORT:HP", "SORT:SPL", "SORT:HEAL", "SORT:SEC" };
+    fill_rect(10, 19, 70, 9, bg);
+    draw_text_5x7(10, 20, sort_labels[card_list_sort % 6], 1, cyan);
     fill_rect(164, 19, 39, 9, bg);
     int v = card_list_cursor + 1, rev[6], n = 0;
     do { rev[n++] = v % 10; v /= 10; } while (v && n < 6);
@@ -2556,11 +2559,11 @@ static const char *card_type_badge(const struct Card *card) {
 }
 static const char *card_name(const struct Card *card) {
     if (!card || !card->active) return "EMPTY";
-    static char namebuf[12];
+    static char namebuf[16];
     int idx = (int)card->card_id - 1;
     if (idx < 0) idx = 0;
-    if (idx == 0) return "THE COIN";
-    catalog_short_name(idx, namebuf, 12);
+    if (idx == 0) return "MANA COIN";
+    catalog_short_name(idx, namebuf, 16);
     return namebuf;
 }
 static int str_len_simple(const char *s) {
@@ -2879,13 +2882,16 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (h >= 14)
             draw_text_5x7(x + (w > 14 ? (w - 11) / 2 : 1), y + (h - 7) / 2, "--", 1, RGB15(6, 8, 12));
     }
-        /* Hollow/transparent yellow oval shield around creatures with FLAG_SHIELD */
-        if (occupied && card->kind == CARD_CREATURE && (card->flags & FLAG_SHIELD) && w >= 16 && h >= 16) {
+        /* Animated flexing yellow oval energy field — ONLY on board after played */
+        if (occupied && is_creature_zone && card->kind == CARD_CREATURE && (card->flags & FLAG_SHIELD) && w >= 16 && h >= 16) {
+            int flex = ((int)(REG_VCOUNT >> 5) & 1);
             int cx = x + w / 2, cy = y + h / 2;
-            int rx = w / 2 + 2, ry = h / 2 + 2;
-            uint16_t y_rim = RGB15(31, 28, 4);
-            uint16_t y_hi  = RGB15(31, 31, 18);
+            int rx = w / 2 + 1 + flex, ry = h / 2 + 2 - (flex & 1);
+            uint16_t y_rim = RGB15(31, 27, 2);
+            uint16_t y_hi  = RGB15(31, 31, 20);
             int rx2 = rx * rx, ry2 = ry * ry;
+            int outer = rx2 * ry2;
+            int inner = ((rx - 1) * (rx - 1)) * ((ry - 1) * (ry - 1));
             for (int dy = -ry; dy <= ry; dy++) {
                 int py = cy + dy;
                 if (py < 0 || py >= SCREEN_H) continue;
@@ -2893,18 +2899,100 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                     int px = cx + dx;
                     if (px < 0 || px >= SCREEN_W) continue;
                     int d2 = dx * dx * ry2 + dy * dy * rx2;
-                    int outer = rx2 * ry2;
-                    int inner = ((rx - 1) * (rx - 1)) * ((ry - 1) * (ry - 1));
                     if (d2 <= outer && d2 >= inner) {
-                        VRAM[py * SCREEN_W + px] = (dx < 0 && dy < 0) ? y_hi : y_rim;
+                        VRAM[py * SCREEN_W + px] = ((dx + dy + flex) < 0) ? y_hi : y_rim;
                     }
                 }
             }
+        }
+        /* Red crosshair overlay on active Taunt creatures on the board */
+        if (occupied && is_creature_zone && card->kind == CARD_CREATURE && (card->flags & FLAG_TAUNT) && w >= 16 && h >= 16) {
+            int cx = x + w / 2, cy = y + h / 2;
+            uint16_t red_ch = RGB15(31, 4, 4);
+            for (int i = -6; i <= 6; i++) {
+                if (i >= -1 && i <= 1) continue;
+                if (cx + i >= 0 && cx + i < SCREEN_W && cy >= 0 && cy < SCREEN_H) VRAM[cy * SCREEN_W + cx + i] = red_ch;
+                if (cx >= 0 && cx < SCREEN_W && cy + i >= 0 && cy + i < SCREEN_H) VRAM[(cy + i) * SCREEN_W + cx] = red_ch;
+            }
+            draw_rect_outline(cx - 4, cy - 4, 9, 9, red_ch);
         }
     (void)glow_inner;
 }
 
 /* Turn a broken bubble shield into drifting cyan/white dust particles */
+/* Green mist power-up with lots of particles that rise and fade off */
+static void animate_regen_green_mist(int cx, int cy) {
+    static const int8_t px_off[16] = { -10,-7,-4,-1,2,5,8,10,-8,-3,1,6,-6,0,4,9 };
+    static const int8_t py_off[16] = { 10,8,12,6,11,7,9,13,2,4,1,5,-3,0,-2,3 };
+    for (int f = 0; f < 16; f++) {
+        vsync();
+        restore_rect_from_snapshot(cx - 14, cy - 18, 28, 36);
+        uint16_t col = (f < 5) ? RGB15(10, 31, 14) : ((f < 11) ? RGB15(4, 24, 8) : RGB15(1, 12, 3));
+        for (int i = 0; i < 16; i++) {
+            int px = cx + px_off[i] + (((f + i) & 1) ? 1 : -1);
+            int py = cy + py_off[i] - f;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+                VRAM[py * SCREEN_W + px] = col;
+                if (f < 10 && py + 1 < SCREEN_H) VRAM[(py + 1) * SCREEN_W + px] = dim_rgb15(col, 1);
+            }
+        }
+    }
+    restore_rect_from_snapshot(cx - 14, cy - 18, 28, 36);
+}
+
+/* Puff of wind animation when a Rush card is summoned */
+static void animate_rush_wind_puff(int cx, int cy) {
+    for (int f = 0; f < 12; f++) {
+        vsync();
+        restore_rect_from_snapshot(cx - 18, cy - 14, 36, 28);
+        uint16_t col = (f < 6) ? RGB15(26, 31, 31) : RGB15(12, 18, 22);
+        int span = 4 + f;
+        for (int s = -1; s <= 1; s++) {
+            int y = cy + s * 6;
+            draw_line_15(cx - span, y, cx - span / 2, y - 1, col);
+            draw_line_15(cx + span / 2, y + 1, cx + span, y, col);
+        }
+    }
+    restore_rect_from_snapshot(cx - 18, cy - 14, 36, 28);
+}
+
+/* Red angry emoji face with steaming ears, dispersing into particles */
+static void animate_taunt_angry_emoji(int cx, int cy) {
+    for (int f = 0; f < 18; f++) {
+        vsync();
+        restore_rect_from_snapshot(cx - 16, cy - 16, 32, 32);
+        if (f < 10) {
+            /* Red angry circle face */
+            for (int dy = -6; dy <= 6; dy++) for (int dx = -6; dx <= 6; dx++) {
+                if (dx * dx + dy * dy <= 36) {
+                    int px = cx + dx, py = cy + dy;
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px] = RGB15(31, 4, 4);
+                }
+            }
+            /* Angry slanted eyes */
+            draw_line_15(cx - 4, cy - 2, cx - 2, cy - 1, RGB15(31, 31, 24));
+            draw_line_15(cx + 4, cy - 2, cx + 2, cy - 1, RGB15(31, 31, 24));
+            /* Frown */
+            draw_line_15(cx - 3, cy + 3, cx + 3, cy + 3, RGB15(4, 0, 0));
+            /* Steaming white puffs out both ears */
+            int st = (f & 3);
+            fill_rect(cx - 10 - st, cy - 2 - st, 3, 3, RGB15(31, 31, 31));
+            fill_rect(cx + 8 + st, cy - 2 - st, 3, 3, RGB15(31, 31, 31));
+        } else {
+            int p = f - 10;
+            uint16_t col = (p < 4) ? RGB15(31, 10, 8) : RGB15(18, 4, 4);
+            for (int i = 0; i < 8; i++) {
+                int ox = ((i & 1) ? 1 : -1) * (2 + p * 2);
+                int oy = ((i & 2) ? 1 : -1) * (1 + p);
+                int px = cx + ox, py = cy + oy;
+                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) VRAM[py * SCREEN_W + px] = col;
+            }
+        }
+    }
+    restore_rect_from_snapshot(cx - 16, cy - 16, 32, 32);
+}
+
 static void animate_shield_shatter_dust(int cx, int cy) {
     static const int8_t dx_lut[10] = { -6, -3, 0, 3, 6, -5, -1, 2, 5, 0 };
     static const int8_t dy_lut[10] = { -8, -10, -7, -9, -6, 2, 4, 3, 1, -2 };
@@ -4200,6 +4288,8 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             copy_card(&opp_cre[slot], &c);
             vsync();
             draw_creature_slot_at(tx, OPP_CREATURE_Y, 0, 0, &opp_cre[slot], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+            if (opp_cre[slot].flags & FLAG_RUSH) animate_rush_wind_puff(tx + C_W / 2, OPP_CREATURE_Y + C_H / 2);
+            if (opp_cre[slot].flags & FLAG_TAUNT) animate_taunt_angry_emoji(tx + C_W / 2, OPP_CREATURE_Y + C_H / 2);
             draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
             bgs_draw_current();
             wait_frames(10);
