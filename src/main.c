@@ -4796,6 +4796,9 @@ static uint32_t fireplace_frame = 0;
 #define FP_SPARKS 40
 EWRAM_BSS static uint8_t fire_heat[FP_GRID_W * FP_GRID_H];
 EWRAM_BSS static uint8_t fp_prev[FP_GRID_W * FP_GRID_H];
+#define FP_MASK_Y0 96
+#define FP_MASK_H 18 /* y96..113: logs, ember bed and grate over the fire */
+EWRAM_BSS static uint8_t fp_occl[(FP_GRID_W * 2 * FP_MASK_H) / 8];
 static uint8_t fp_base_row[FP_GRID_W];
 static uint16_t fp_pal[256];
 static uint16_t fp_tip_pal[32];
@@ -4811,11 +4814,12 @@ static const int8_t fp_sin[64] = {
 struct FpSpark { int16_t x, y; int8_t vx; uint8_t life, hue; };
 static struct FpSpark fp_sparks[FP_SPARKS];
 
-static uint32_t fp_hash(int x, int y) {
+static uint32_t fp_hash32(int x, int y) {
     uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
     h = (h ^ (h >> 13)) * 1274126177u;
-    return h >> 24;
+    return h;
 }
+static uint32_t fp_hash(int x, int y) { return fp_hash32(x, y) >> 24; }
 static uint16_t fp_mix(uint16_t a, uint16_t b, int t) { /* t: 0..256, weight of b */
     int r = ((int)(a & 31) * (256 - t) + (int)(b & 31) * t) >> 8;
     int g = ((int)((a >> 5) & 31) * (256 - t) + (int)((b >> 5) & 31) * t) >> 8;
@@ -4868,6 +4872,58 @@ static uint16_t fp_breast_color_at(int x, int y) {
     if (b > 31) b = 31; if (b < 0) b = 0;
     return RGB15(r, g, b);
 }
+/* Pixels the logs / ember bed / grate cover. The fire render must never
+ * paint these: it used to paint fire over the logs every frame and the
+ * logs were repainted right after, so any scanout overlap showed the
+ * logs flickering between fire colour and log colour. */
+static int fp_log_covers(int x, int y, int x0, int y0, int x1, int y1) {
+    if (x >= x0 && x <= x1) {
+        int step = ((y1 - y0) << 8) / (x1 - x0);
+        int yc = ((y0 << 8) + step * (x - x0)) >> 8;
+        if (y >= yc - 3 && y <= yc + 3) return 1;
+    }
+    int dx = x - x0, dy = y - y0;
+    if (dx * dx + dy * dy <= 16) return 1;
+    dx = x - x1; dy = y - y1;
+    if (dx * dx + dy * dy <= 16) return 1;
+    return 0;
+}
+static int fp_pixel_occluded(int x, int y) {
+    if (fp_log_covers(x, y, 56, 108, 184, 106)) return 1;
+    if (fp_log_covers(x, y, 50, 114, 126, 104)) return 1;
+    if (fp_log_covers(x, y, 114, 104, 190, 114)) return 1;
+    if (y >= 112 && x >= 54) { /* pulsing ember bed blocks */
+        int bx = 54 + ((x - 54) / 6) * 6;
+        if (bx <= 186 && x - bx < 5) {
+            int cy = 112 + (int)(fp_hash(bx, 7) & 3u);
+            if (y >= cy && y < cy + 2) return 1;
+        }
+    }
+    if (x >= 60 && x <= 180 && y >= 99 && y <= 100) return 1; /* grate top rail */
+    if (y >= 100 && x >= 66 && x <= 175 && ((x - 66) % 18) < 2) return 1; /* bars */
+    if (y >= 96 && y <= 100) { /* finials */
+        for (int k = 0; k < 7; k++) {
+            int dx = x - (67 + k * 18), dy = y - 98;
+            if (dx * dx + dy * dy <= 4) return 1;
+        }
+    }
+    return 0;
+}
+static void fireplace_build_occl(void) {
+    for (int i = 0; i < (int)sizeof(fp_occl); i++) fp_occl[i] = 0;
+    for (int y = 0; y < FP_MASK_H; y++)
+        for (int x = 0; x < FP_GRID_W * 2; x++)
+            if (fp_pixel_occluded(FP_X0 + x, FP_MASK_Y0 + y)) {
+                int idx = y * (FP_GRID_W * 2) + x;
+                fp_occl[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+            }
+}
+static int fp_occluded_px(int px, int py) {
+    int mx = px - FP_X0, my = py - FP_MASK_Y0;
+    if (mx < 0 || mx >= FP_GRID_W * 2 || my < 0 || my >= FP_MASK_H) return 0;
+    int idx = my * (FP_GRID_W * 2) + mx;
+    return (fp_occl[idx >> 3] >> (idx & 7)) & 1;
+}
 static void fireplace_build_tables(void) {
     if (fp_tables_ready) return;
     fp_tables_ready = 1;
@@ -4902,6 +4958,7 @@ static void fireplace_build_tables(void) {
     }
     for (int y = 0; y < FP_GRID_H; y++)
         fp_back[y] = RGB15(2 + y * 11 / 40, 2 + y * 2 / 40, 7 - y * 4 / 40);
+    fireplace_build_occl();
 }
 
 static void fireplace_draw_static(void) {
@@ -5124,12 +5181,14 @@ static void fireplace_draw_logs(void) {
     fp_draw_log_diag(50, 114, 126, 104, 47);  /* crossed front logs */
     fp_draw_log_diag(114, 104, 190, 114, 83);
     for (int k = 0; k < 28; k++) {            /* glowing cracks */
-        uint32_t h = fp_hash(k, 19);
+        uint32_t h = fp_hash32(k, 19);
         int x = 58 + (int)(h % 124u), y = 106 + (int)((h >> 8) % 9u);
-        if (fp_noise[(k * 37 + (int)(fireplace_frame >> 2)) & 255] < 150) {
-            VRAM[y * SCREEN_W + x] = RGB15(31, 18, 3);
-            VRAM[y * SCREEN_W + x + 1] = RGB15(25, 7, 1);
-        }
+        if (!fp_log_covers(x, y, 56, 108, 184, 106) &&
+            !fp_log_covers(x, y, 50, 114, 126, 104) &&
+            !fp_log_covers(x, y, 114, 104, 190, 114)) continue;
+        int lvl = (fp_sin[((fireplace_frame >> 3) + (uint32_t)k * 9u) & 63u] + 127) >> 6;
+        VRAM[y * SCREEN_W + x] = (lvl >= 2) ? RGB15(31, 18, 3) : RGB15(25, 10, 2);
+        VRAM[y * SCREEN_W + x + 1] = (lvl >= 1) ? RGB15(25, 7, 1) : RGB15(18, 5, 1);
     }
     for (int x = 64; x < 178; x += 9)         /* front embers */
         fill_rect(x, 116 + (int)(fp_hash(x, 13) & 1u), 6, 2, fp_ember_color(x + 40));
@@ -5229,9 +5288,11 @@ static void fireplace_render(void) {
                 int cap = (28 - y) * 11;
                 uint8_t n = fp_noise[(x * 23 + y * 41) & 255];
                 if (blend > cap) blend = cap;
-                blend += (n >> 3) - 16;
+                blend += (n >> 4) - 8;
                 if (blend < 0) blend = 0;
                 if (blend > 215) blend = 215;
+                int edge = (x < FP_GRID_W - 1 - x) ? x : FP_GRID_W - 1 - x;
+                if (edge < 6) blend = blend * edge / 6;
                 uint16_t tc = fp_tip_pal[((x >> 2) + (y >> 3) +
                                           (int)(fireplace_frame >> 4) + (n >> 7)) & 31];
                 int bright = 120 + h;
@@ -5245,9 +5306,16 @@ static void fireplace_render(void) {
                 fp_prev[idx] = 0xFF;     /* force repaint next frame */
             }
             int px = FP_X0 + x * 2;
-            uint32_t pair = ((uint32_t)col << 16) | (uint32_t)col;
-            VRAM32[(py * SCREEN_W + px) >> 1] = pair;
-            VRAM32[((py + 1) * SCREEN_W + px) >> 1] = pair;
+            if (py + 1 >= FP_MASK_Y0) {
+                for (int dy = 0; dy < 2; dy++)
+                    for (int dx = 0; dx < 2; dx++)
+                        if (!fp_occluded_px(px + dx, py + dy))
+                            VRAM[(py + dy) * SCREEN_W + px + dx] = col;
+            } else {
+                uint32_t pair = ((uint32_t)col << 16) | (uint32_t)col;
+                VRAM32[(py * SCREEN_W + px) >> 1] = pair;
+                VRAM32[((py + 1) * SCREEN_W + px) >> 1] = pair;
+            }
         }
     }
 }
@@ -5258,6 +5326,9 @@ static void fireplace_draw_sparks(void) {
             int cellx = (s->x - FP_X0) >> 1, celly = (s->y - FP_Y0) >> 1;
             if (cellx >= 0 && cellx < FP_GRID_W && celly >= 0 && celly < FP_GRID_H)
                 fp_prev[celly * FP_GRID_W + cellx] = 0xFF; /* erase trail next render */
+            int celly2 = ((s->y + 1) - FP_Y0) >> 1;
+            if (cellx >= 0 && cellx < FP_GRID_W && celly2 >= 0 && celly2 < FP_GRID_H && celly2 != celly)
+                fp_prev[celly2 * FP_GRID_W + cellx] = 0xFF; /* tail pixel cell too */
             s->life--;
             s->y = (int16_t)(s->y - ((s->life & 1) ? 1 : 2));
             if ((fireplace_frame & 3u) == 0) s->x = (int16_t)(s->x + s->vx);
@@ -5267,7 +5338,7 @@ static void fireplace_draw_sparks(void) {
             if (s->y < 38 || s->x < 42 || s->x > 198) s->life = 0;
         }
         if (!s->life) {
-            uint32_t h = fp_hash(i, (int)fireplace_frame);
+            uint32_t h = fp_hash32(i, (int)fireplace_frame);
             if ((h & 3u) != 0) continue;
             s->x = (int16_t)(58 + (int)((h >> 8) % 124u));
             s->y = (int16_t)(106 + (int)((h >> 16) & 7u));
@@ -5324,15 +5395,25 @@ static void fireplace_draw_extras(void) {
         if (lvl > 3) lvl = 3;
         fill_rect(x, 118, 14, 2, hearth_glow[lvl]);
     }
-    /* Shimmering reflection streaks on the rug. */
-    for (int y = 139; y < 155; y++) fill_rect(70, y, 101, 1, RGB15(13, 4, 8));
+    /* Shimmering reflection streaks on the rug. Erase only last frame's
+     * streaks; repainting the whole rug band every frame ate the vblank
+     * budget the fire and logs need. */
+    static int rug_prev_x[10], rug_prev_len[10];
+    int rug_x[10], rug_len[10];
+    uint16_t rug_c[10];
     for (int k = 0; k < 10; k++) {
         uint8_t n = fp_noise[(k * 41 + (int)(fireplace_frame >> 4)) & 255];
-        int x = 76 + k * 10 + (n & 3), len = 4 + ((n >> 4) & 5) + bl;
-        uint16_t c = (k & 1)
+        rug_x[k] = 76 + k * 10 + (n & 3);
+        rug_len[k] = 4 + ((n >> 4) & 5) + bl;
+        rug_c[k] = (k & 1)
             ? fp_mix(fp_tip_pal[(k * 3 + (int)(fireplace_frame >> 4)) & 31], RGB15(13, 4, 8), 185)
             : RGB15(17 + bl, 7 + (bl >> 1), 5);
-        fill_rect(x, 140, 2, len, c);
+        if (rug_prev_len[k] > 0)
+            fill_rect(rug_prev_x[k], 140, 2, rug_prev_len[k], RGB15(13, 4, 8));
+    }
+    for (int k = 0; k < 10; k++) {
+        fill_rect(rug_x[k], 140, 2, rug_len[k], rug_c[k]);
+        rug_prev_x[k] = rug_x[k]; rug_prev_len[k] = rug_len[k];
     }
     fp_candle_flame(193, 7, 0);
     fp_candle_flame(206, 9, 23);
@@ -6938,9 +7019,21 @@ reset_duel:
                 if (hand_count > 0) { focus_row = FOCUS_HAND; hand_sel = 0; mem_hand_sel = 0; }
                 for (int i = 0; i < MAX_HAND; i++) lift[i] = (i < hand_count && focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0;
                 vsync();
-                draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
-                                       plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
-                                       bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
+                if (duel_player_second) {
+                    /* AI just ended its first turn and the board is already
+                     * drawn: redraw in place, never clear to black. */
+                    draw_board_inplace_after_ai(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                                plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
+                                                bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
+                    hud_plr_mana = plr_mana + plr_temp_mana;
+                    hud_plr_max_mana = plr_max_mana;
+                    draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
+                    draw_enemy_mana_hud(g_ai_mana + g_ai_temp_mana, g_ai_max_mana, bg_color);
+                } else {
+                    draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                           plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
+                                           bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
+                }
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
 
                 for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
