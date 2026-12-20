@@ -258,6 +258,7 @@ static void copy_card(struct Card *dst, const struct Card *src) {
     for (unsigned int i = 0; i < sizeof(struct Card); i++) d[i] = s[i];
 }
 static void bgs_tick(void);
+static void bgs_off(void);
 static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 static void clear_vram_fast(uint16_t color) {
