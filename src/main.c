@@ -2850,6 +2850,27 @@ static void init_starter_cards(struct Card plr_deck[DECK_SIZE], int *plr_deck_po
     for (int t = 0; t < TRAP_COUNT; t++) { plr_trap[t].active = 0; opp_trap[t].active = 0; }
 }
 
+/* Field-wipe mark: the one purple swirl, drawn center-bottom. */
+static void draw_field_wipe_swirl(int cx, int cy, int r) {
+    static const int8_t sxo[8] = {0, 2, 3, 2, 0, -2, -3, -2};
+    static const int8_t syo[8] = {-3, -2, 0, 2, 3, 2, 0, -2};
+    for (int k = 0; k < 8; k++) {
+        int px = cx + (sxo[k] * r) / 3;
+        int py = cy + (syo[k] * r) / 3;
+        uint16_t col = (k & 1) ? RGB15(28, 8, 31) : RGB15(18, 4, 26);
+        if (r >= 5) fill_rect(px, py, 2, 2, col);
+        else if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+            VRAM[py * SCREEN_W + px] = col;
+    }
+    for (int k = 0; k < 4; k++) {
+        int px = cx + (sxo[k * 2] * r) / 6;
+        int py = cy + (syo[k * 2] * r) / 6;
+        if (r >= 5) fill_rect(px, py, 2, 2, RGB15(24, 12, 31));
+        else if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+            VRAM[py * SCREEN_W + px] = RGB15(24, 12, 31);
+    }
+}
+
 /* No prismatic / foil frames — type color only for easy eye-ID */
 static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, int armed, const struct Card *card,
                                   int is_creature_zone, uint16_t bg_color, uint16_t zone_neon, uint16_t glow_outer, uint16_t glow_inner) {
@@ -2865,7 +2886,13 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 
     if (occupied) {
         uint16_t fill;
-        if (card->kind == CARD_TRAP)       fill = RGB15(8, 2, 14);
+        int is_field_wipe = (card->spell_effect == SPELL_BLACKHOLE &&
+                             (card->kind == CARD_SPELL || card->kind == CARD_TRAP));
+        if (is_field_wipe) {
+            /* Every field wipe is dark purple on the duel field. */
+            fill = RGB15(7, 1, 13);
+            frame_col = RGB15(17, 4, 25);
+        } else if (card->kind == CARD_TRAP) fill = RGB15(8, 2, 14);
         else if (card->kind == CARD_GEAR)  fill = RGB15(12, 8, 1);
         else if (card->kind == CARD_SPELL) {
             if (card->spell_effect == SPELL_CONT) {
@@ -2874,7 +2901,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             } else if (card->spell_effect == SPELL_HEAL) {
                 fill = RGB15(1, 9, 3);
                 frame_col = RGB15(6, 31, 12);
-            } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT || card->spell_effect == SPELL_BLACKHOLE) {
+            } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
                 fill = RGB15(10, 1, 2);
                 frame_col = RGB15(31, 6, 6);
             } else {
@@ -2890,8 +2917,10 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (h >= 14 && w >= 14) {
             int art_x = x + 2, art_y = y + 2, art_w = w - 4, art_h = h - 10;
             if (art_h > 4) {
-                fill_rect(art_x, art_y, art_w, art_h, RGB15(2, 3, 6));
-                draw_rect_outline(art_x, art_y, art_w, art_h, dim_rgb15(frame_col, 1));
+                fill_rect(art_x, art_y, art_w, art_h,
+                          is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6));
+                draw_rect_outline(art_x, art_y, art_w, art_h,
+                                  is_field_wipe ? RGB15(13, 3, 20) : dim_rgb15(frame_col, 1));
             }
         }
 
@@ -2949,10 +2978,12 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 if (sx >= x && sx < x + w && sy >= y && sy < y + h)
                     VRAM[sy * SCREEN_W + sx] = foil_shim[(phase + (uint32_t)i) & 7u];
             }
-            /* Bright multi-color rim */
-            uint16_t rim = foil_shim[phase & 7u];
-            draw_rect_outline(x - 1, y - 1, w + 2, h + 2, rim);
-            draw_rect_outline(x, y, w, h, RGB15(31, 31, 28));
+            /* Bright multi-color rim (field wipes stay dark purple) */
+            if (!is_field_wipe) {
+                uint16_t rim = foil_shim[phase & 7u];
+                draw_rect_outline(x - 1, y - 1, w + 2, h + 2, rim);
+                draw_rect_outline(x, y, w, h, RGB15(31, 31, 28));
+            }
         }
 
         /* ATK / HP in 9px fields: ATK spans x+1..x+9, HP spans
@@ -2971,7 +3002,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         } else if (card->kind == CARD_TRAP) {
             int cx = x + w / 2, cy = y + h / 2 - 1;
             if (card->spell_effect == SPELL_BLACKHOLE) {
-                draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(26, 8, 31));
+                draw_field_wipe_swirl(x + w / 2, y + h - 5, 3);
             } else if (card->spell_effect == SPELL_FIREBOLT) {
                 draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_DIRECT) {
@@ -2980,23 +3011,13 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 if (card->atk > 0) draw_simple_heart(cx - 3, cy - 3);
                 else draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(6, 31, 12));
             }
-            draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1), y + h - 8, "S", 1, RGB15(28, 14, 31));
+            if (card->spell_effect != SPELL_BLACKHOLE)
+                draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1), y + h - 8, "S", 1, RGB15(28, 14, 31));
         } else if (card->kind == CARD_SPELL) {
             int cx = x + w / 2, cy = y + h / 2 - 1;
             if (card->spell_effect == SPELL_BLACKHOLE) {
-                /* Purple swirl boardwipe mark */
-                static const int8_t sxo[8] = {0,2,3,2,0,-2,-3,-2};
-                static const int8_t syo[8] = {-3,-2,0,2,3,2,0,-2};
-                for (int k = 0; k < 8; k++) {
-                    int px = cx + sxo[k], py = cy + syo[k];
-                    if (px >= x && px < x + w && py >= y && py < y + h)
-                        VRAM[py * SCREEN_W + px] = (k & 1) ? RGB15(28, 8, 31) : RGB15(18, 4, 26);
-                }
-                for (int k = 0; k < 4; k++) {
-                    int px = cx + sxo[k*2]/2, py = cy + syo[k*2]/2;
-                    if (px >= x && px < x + w && py >= y && py < y + h)
-                        VRAM[py * SCREEN_W + px] = RGB15(24, 12, 31);
-                }
+                /* Only mark: purple swirl, center-bottom. */
+                draw_field_wipe_swirl(x + w / 2, y + h - 5, 3);
             } else if (card->spell_effect == SPELL_HEAL) {
                 if (card->atk > 0) {
                     /* Green heart for single-target heal */
@@ -3521,28 +3542,36 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
     bgs_on = saved_bgs;
 }
 
-/* Prismatic slash segment: white-hot core, rainbow edges, tapered ends.
- * Used for monster-vs-monster attacks only. Magic missiles
+/* Single diagonal slash in one rolled colour: bright core of that
+ * colour, main colour beside it, dark shade on the tapered edges.
+ * Used for monster-vs-monster attacks only; spinning fireballs
  * (animate_fireball_volley) are reserved for direct HP attacks and
- * spell/trap damage. half_thick 0 = core only, 1 = claw streak,
- * 2 = full slash cut. dim fades the whole segment for the after-cut. */
-static void draw_prismatic_slash(int x0, int y0, int x1, int y1,
-                                 int hue, int half_thick, int dim) {
-    static const uint16_t slash_cols[8] = {
-        RGB15(31,31,24), RGB15(4,30,31), RGB15(31,8,28), RGB15(31,26,4),
-        RGB15(8,31,18), RGB15(20,10,31), RGB15(31,14,10), RGB15(18,31,31)
+ * spell/trap damage. half_thick 1 = thin cut, 2 = full cut.
+ * dim fades the whole segment for the after-cut. */
+static void draw_color_slash(int x0, int y0, int x1, int y1,
+                             int pal_idx, int half_thick, int dim) {
+    /* bright, main, dark for each slash colour */
+    static const uint16_t slash_pal[8][3] = {
+        { RGB15(24,31,31), RGB15(4,26,31),  RGB15(2,12,24)  }, /* cyan   */
+        { RGB15(31,24,31), RGB15(31,8,26),  RGB15(20,3,18)  }, /* magenta*/
+        { RGB15(31,31,24), RGB15(31,24,4),  RGB15(24,14,1)  }, /* gold   */
+        { RGB15(24,31,24), RGB15(8,31,14),  RGB15(3,20,6)   }, /* green  */
+        { RGB15(28,24,31), RGB15(20,10,31), RGB15(12,4,24)  }, /* purple */
+        { RGB15(31,26,22), RGB15(31,12,8),  RGB15(22,4,3)   }, /* red    */
+        { RGB15(24,28,31), RGB15(8,16,31),  RGB15(3,6,24)   }, /* blue   */
+        { RGB15(31,28,24), RGB15(31,18,6),  RGB15(24,8,2)   }  /* orange */
     };
+    const uint16_t *pal = slash_pal[pal_idx & 7];
     int dx = x1 - x0, dy = y1 - y0;
     int sdx = (dx > 0) ? 1 : ((dx < 0) ? -1 : 0);
     int sdy = (dy > 0) ? 1 : ((dy < 0) ? -1 : 0);
     /* Unit-ish perpendicular to the cut direction. */
     int px = -sdy, py = sdx;
     for (int o = -half_thick; o <= half_thick; o++) {
-        uint16_t col = (o == 0) ? RGB15(31,31,31)
-                                : slash_cols[(unsigned)(hue + o + 8) & 7u];
-        if (dim || (half_thick > 0 && (o == half_thick || o == -half_thick)))
-            col = dim_rgb15(col, 1);
-        int inset = ((o < 0) ? -o : o) * 2;
+        int ao = (o < 0) ? -o : o;
+        uint16_t col = (ao == 0) ? pal[0] : ((ao == 1) ? pal[1] : pal[2]);
+        if (dim) col = dim_rgb15(col, 1);
+        int inset = ao * 2;
         draw_line_15(x0 + px * o + sdx * inset, y0 + py * o + sdy * inset,
                      x1 + px * o - sdx * inset, y1 + py * o - sdy * inset, col);
     }
@@ -3565,7 +3594,7 @@ static const uint16_t fireball_pal[8][7] = {
 };
 static uint32_t fireball_rng_state = 0x9E3779B9u;
 static int fireball_last_pal = -1;
-static __attribute__((unused)) const uint16_t *fireball_pick_palette(void) {
+static const uint16_t *fireball_pick_palette(void) {
     fireball_rng_state ^= (uint32_t)REG_VCOUNT * 2654435761u;
     int idx = (int)(lcg_next(&fireball_rng_state) >> 29);
     if (idx == fireball_last_pal) idx = (idx + 1) & 7;
@@ -3574,13 +3603,11 @@ static __attribute__((unused)) const uint16_t *fireball_pick_palette(void) {
 }
 
 
-/* EPIC VOLLEY: exactly `power` fireballs, one per point of ATK / spell
- * power (20 ATK = 20 fireballs), launched in a fast staggered stream.
- * Every fireball rolls its own random colour family, origin/target
- * jitter and arc, so the stream reads as a volley, not one fat blob.
- * Small attacks launch every 2 frames, big ones every frame; the
- * balls shrink a touch as the count grows so 20+ stay readable.
- * Each ball pops in a little burst of its own colour on impact.
+/* EPIC VOLLEY: exactly `power` spinning fireballs, one per point of
+ * ATK / spell power (35 ATK = 35 fireballs). Every ball rolls its own
+ * random colour, fans out sideways, then tracks back onto the target.
+ * Launch spacing starts wide and smooth and tightens as the count
+ * grows, so 70 balls stream much faster per ball than 35.
  * Returns the last ball's palette so the caller's big explosion can
  * match the final hit. power <= 0 fires nothing and returns NULL. */
 #define FB_VOLLEY_SLOTS 24
@@ -3597,111 +3624,159 @@ static void restore_rect_fast(int x, int y, int w, int h) {
         for (int rx = 0; rx < w; rx++) dst[rx] = src[rx];
     }
 }
-/* Half-widths of a filled disc by radius (2..5) and |dy|. */
-static const int8_t fb_span[4][6] = {
-    { 2, 1, 0, 0, 0, 0 },   /* r=2 */
-    { 3, 2, 2, 0, 0, 0 },   /* r=3 */
-    { 4, 3, 3, 2, 0, 0 },   /* r=4 */
-    { 5, 4, 4, 4, 3, 0 }    /* r=5 */
-};
-/* Volley of fireballs: exactly `power` balls, launched in a stream.
- * Positions are 8.8 fixed point stepped incrementally, so a frame costs
- * no divisions at all. If a frame's drawing still overruns VBlank into
- * scanout, it is held for one extra VBlank before being erased, which
- * guarantees every frame gets one full scanout. Returns the palette of
- * the last ball for the impact burst, or NULL if power <= 0. */
-static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power) {
-    if (power <= 0) return NULL;
-    static const uint16_t fb_palettes[5][4] = {
-        { RGB15(31,31,26), RGB15(31,24,6),  RGB15(31,12,2),  RGB15(24,4,0)  },  /* orange */
-        { RGB15(31,30,31), RGB15(31,10,24), RGB15(24,4,18),  RGB15(14,2,10) },  /* pink   */
-        { RGB15(30,31,31), RGB15(8,24,31),  RGB15(4,10,28),  RGB15(2,4,16)  },  /* blue   */
-        { RGB15(31,31,28), RGB15(20,31,10), RGB15(8,24,4),   RGB15(3,14,2)  },  /* green  */
-        { RGB15(31,30,31), RGB15(24,12,31), RGB15(16,4,26),  RGB15(8,2,14)  }   /* purple */
-    };
-    static const uint16_t pspark[8] = {
-        RGB15(31, 31, 31), RGB15(31, 31, 20), RGB15(4, 30, 31), RGB15(31, 12, 28),
-        RGB15(12, 31, 20), RGB15(26, 14, 31), RGB15(31, 22, 6), RGB15(16, 28, 31)
-    };
-    int dist = abs_i(to_x - from_x) + abs_i(to_y - from_y);
-    int flight = 14 + (dist * 4) / 180; if (flight > 18) flight = 18;
-    int gap = (power >= 12) ? 3 : 4;
-    int total = (power - 1) * gap + flight + 2;
-    int arc_unit[24];
-    {
-        int den = (flight * flight) / 4; if (den < 1) den = 1;
-        for (int a = 0; a < 24; a++)
-            arc_unit[a] = (int)idiv_s32(a * (flight - a) * 256, den);
-    }
-    /* Full-screen snapshot guarantees zero leftover pixels anywhere on the board */
+/* Spinning fireballs that spread out, then seek the target. Positions
+ * come from a precomputed ease/curve table, so a frame costs no
+ * divisions. If drawing overruns VBlank into scanout, the frame is held
+ * for one extra VBlank before being erased, guaranteeing one full
+ * scanout. Returns the palette of the last ball for the impact burst,
+ * or NULL if power <= 0. */
+static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const int *from_ys,
+                                                     const int *src_powers, int n_src,
+                                                     int to_x, int to_y, int power) {
+    if (power <= 0 || n_src <= 0) return NULL;
+    if (n_src > ZONE_COUNT) n_src = ZONE_COUNT;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    int saved_bgs = bgs_on;
+    bgs_on = 0;
+
+    int dist = abs_i(to_x - from_xs[0]) + abs_i(to_y - from_ys[0]);
+    int flight = 17 + dist / 90;
+    if (flight > 22) flight = 22;
+    if (power >= 46 && flight > 18) flight = 18;
+    else if (power >= 29 && flight > 20) flight = 20;
+
+    /* Frames between launches, as a fraction so spacing can tighten
+     * smoothly past one ball every two frames. */
+    int gap_num, gap_den;
+    if (power <= 2)       { gap_num = 6; gap_den = 1; }
+    else if (power <= 3)  { gap_num = 5; gap_den = 1; }
+    else if (power <= 5)  { gap_num = 4; gap_den = 1; }
+    else if (power <= 8)  { gap_num = 7; gap_den = 2; }
+    else if (power <= 12) { gap_num = 3; gap_den = 1; }
+    else if (power <= 18) { gap_num = 5; gap_den = 2; }
+    else if (power <= 28) { gap_num = 2; gap_den = 1; }
+    else if (power <= 45) { gap_num = 3; gap_den = 2; }
+    else                  { gap_num = 1; gap_den = 1; }
+    int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
+    int total = launch_span + flight + 3;
+    int rad = (power >= 46) ? 2 : ((power >= 9) ? 3 : 4);
+
+    /* ease: gentle launch, accelerating homing finish. curve: 0 at both
+     * ends, peak mid-flight; drives the sideways fan-out and the bow. */
+    int ease_lut[24], curve_lut[24];
+    for (int a = 0; a <= flight; a++) {
+        int tt = (a * 256) / flight;
+        ease_lut[a] = (tt / 2) + ((tt * tt) >> 9);
+        curve_lut[a] = (4 * a * (flight - a) * 256) / (flight * flight);
+    }
+    static const int8_t spin_x[8] = { 0, 3, 4, 3, 0, -3, -4, -3 };
+    static const int8_t spin_y[8] = { -4, -3, 0, 3, 4, 3, 0, -3 };
+
     struct FbShot {
         const uint16_t *pal;
-        int fx, fy;      /* 8.8 position */
-        int vx, vy;      /* 8.8 per frame */
-        int dx_n, dy_n;  /* normalized direction * 256 */
-        int arc, launch, rad;
+        int sx, sy, tx, ty, dx_n, dy_n;
+        int arc, spread, launch, spin, phase;
         int bx, by, bw, bh, drawn;
     };
     struct FbShot shots[FB_VOLLEY_SLOTS];
-    for (int i = 0; i < FB_VOLLEY_SLOTS; i++) { shots[i].pal = NULL; shots[i].launch = -999; shots[i].drawn = 0; }
-    const uint16_t *last_pal = fb_palettes[0];
-    int saved_bgs = bgs_on;
-    bgs_on = 0;
-    uint32_t seed = 0xFB011u ^ (uint32_t)(from_x * 131 + to_y * 17 + power * 7919);
+    for (int s = 0; s < FB_VOLLEY_SLOTS; s++) { shots[s].drawn = 0; shots[s].launch = -999; }
+
+    static uint32_t fb_seed_state = 0xF17EB411u;
+    uint32_t seed = lcg_next(&fb_seed_state) ^ ((uint32_t)REG_VCOUNT * 2654435761u)
+                  ^ (uint32_t)(from_xs[0] * 131 + from_ys[0] * 17 + to_x * 7 + to_y + power * 101);
+    /* Which monster launches ball k: interleaved in proportion to each
+     * attacker's ATK, so every monster fires exactly its ATK in balls
+     * and a 35 + 35 attack-all loads one 70-ball volley. */
+    int src_of[256];
+    {
+        int assigned[ZONE_COUNT];
+        for (int s = 0; s < ZONE_COUNT; s++) assigned[s] = 0;
+        int mapped = (power < 256) ? power : 256;
+        for (int k = 0; k < mapped; k++) {
+            int best = 0, best_score = -1000000;
+            for (int s = 0; s < n_src; s++) {
+                if (assigned[s] >= src_powers[s]) continue;
+                int score = (k + 1) * src_powers[s] - assigned[s] * power;
+                if (score > best_score) { best_score = score; best = s; }
+            }
+            src_of[k] = best;
+            assigned[best]++;
+        }
+    }
+    const uint16_t *last_pal = fireball_pal[0];
+    int next_slot = 0;
+
     for (int f = 0; f < total; f++) {
         vsync();
-        for (int i = 0; i < FB_VOLLEY_SLOTS; i++) {
-            if (!shots[i].drawn) continue;
-            restore_rect_fast(shots[i].bx, shots[i].by, shots[i].bw, shots[i].bh);
-            shots[i].drawn = 0;
+        for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
+            if (!shots[s].drawn) continue;
+            restore_rect_fast(shots[s].bx, shots[s].by, shots[s].bw, shots[s].bh);
+            shots[s].drawn = 0;
         }
-        /* Launch any missiles due this frame. */
+        /* Launch every ball due this frame. */
         for (int k = 0; k < power; k++) {
-            if (k * gap != f) continue;
-            struct FbShot *sh = &shots[k % FB_VOLLEY_SLOTS];
+            int launch_frame = (k * gap_num) / gap_den;
+            if (launch_frame != f) continue;
+            struct FbShot *sh = &shots[next_slot];
+            next_slot++;
+            if (next_slot >= FB_VOLLEY_SLOTS) next_slot = 0;
             if (sh->drawn) { restore_rect_fast(sh->bx, sh->by, sh->bw, sh->bh); sh->drawn = 0; }
-            uint32_t r1 = lcg_next(&seed), r2 = lcg_next(&seed);
-            int sx = from_x + (int)(r1 % 5u) - 2;
-            int sy = from_y + (int)(r2 % 5u) - 2;
-            int tx = to_x + (int)((r1 >> 8) % 7u) - 3;
-            int ty = to_y + (int)((r2 >> 8) % 7u) - 3;
-            sh->pal = fb_palettes[(r1 >> 16) % 5u];
+            uint32_t r = lcg_next(&seed) ^ (uint32_t)(k * 0x9E3779B9u);
+            sh->pal = fireball_pick_palette();
             last_pal = sh->pal;
-            sh->fx = sx << 8; sh->fy = sy << 8;
-            sh->vx = (int)idiv_s32((tx - sx) << 8, flight);
-            sh->vy = (int)idiv_s32((ty - sy) << 8, flight);
-            int adx = abs_i(tx - sx), ady = abs_i(ty - sy);
-            int mag = (adx > ady) ? (adx + ady / 2) : (ady + adx / 2);
-            if (mag < 1) mag = 1;
-            sh->dx_n = (int)idiv_s32((tx - sx) << 8, mag);
-            sh->dy_n = (int)idiv_s32((ty - sy) << 8, mag);
-            sh->arc = 1 + (int)((r2 >> 16) % 4u);
-            sh->rad = (power >= 14) ? 2 : 3;
+            int src = (k < 256) ? src_of[k] : (k % n_src);
+            sh->sx = from_xs[src] + (int)(r % 9u) - 4;
+            sh->sy = from_ys[src] + (int)((r >> 4) % 9u) - 4;
+            sh->tx = to_x + (int)((r >> 8) % 7u) - 3;
+            sh->ty = to_y + (int)((r >> 12) % 7u) - 3;
+            int ddx = sh->tx - sh->sx, ddy = sh->ty - sh->sy;
+            int dlen = abs_i(ddx) + abs_i(ddy);
+            if (dlen < 1) dlen = 1;
+            sh->dx_n = (int)idiv_s32((int32_t)ddx * 256, dlen);
+            sh->dy_n = (int)idiv_s32((int32_t)ddy * 256, dlen);
+            /* Fan out: alternate sides so the volley spreads wide, then
+             * the curve term pulls every ball back onto the target. */
+            int mag = 12 + (int)((r >> 20) % 17u);
+            if (power >= 19) mag += 4;
+            if (mag > 30) mag = 30;
+            if (power <= 1) mag = 10;
+            sh->spread = ((k & 1) || (power <= 1 && (r & 1u))) ? -mag : mag;
+            sh->arc = 2 + (int)((r >> 24) % 5u);
+            sh->spin = ((r >> 28) & 1u) ? 1 : -1;
+            sh->phase = (int)((r >> 5) & 7u);
             sh->launch = f;
+            sh->drawn = 0;
         }
-        for (int i = 0; i < FB_VOLLEY_SLOTS; i++) {
-            struct FbShot *sh = &shots[i];
+        for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
+            struct FbShot *sh = &shots[s];
             int age = f - sh->launch;
-            if (!sh->pal || age < 0 || age > flight) continue;
-            int cx = sh->fx >> 8;
-            int cy = (sh->fy >> 8) - ((sh->arc * arc_unit[age]) >> 8);
-            int dnx = sh->dx_n, dny = sh->dy_n;
-            int px_n = -dny, py_n = dnx; /* perpendicular unit * 256 */
-            int rad = sh->rad;
-            /* Compute tight dirty rect covering head, tapered tail, and all sparkles */
-            int bx0 = cx - 10, bx1 = cx + 10;
-            int by0 = cy - 10, by1 = cy + 10;
-            int trx[6], try_[6];
-            for (int t = 0; t < 6; t++) {
-                int back = t + 1;
-                trx[t] = (sh->fx - sh->vx * back) >> 8;
-                try_[t] = ((sh->fy - sh->vy * back) >> 8)
-                        - ((age > back) ? ((sh->arc * arc_unit[age - back]) >> 8) : 0);
-                if (trx[t] - 5 < bx0) bx0 = trx[t] - 5;
-                if (trx[t] + 5 > bx1) bx1 = trx[t] + 5;
-                if (try_[t] - 5 < by0) by0 = try_[t] - 5;
-                if (try_[t] + 5 > by1) by1 = try_[t] + 5;
+            if (age < 0 || age > flight) continue;
+            const uint16_t *pal = sh->pal;
+            int perp_x = -sh->dy_n, perp_y = sh->dx_n;
+            /* Head plus trail samples along the same seeking curve. */
+            int px_arr[5], py_arr[5], p_ok[5];
+            for (int t = 0; t < 5; t++) {
+                int a = age - t;
+                if (a < 0) { p_ok[t] = 0; px_arr[t] = 0; py_arr[t] = 0; continue; }
+                p_ok[t] = 1;
+                int ease = ease_lut[a];
+                int curve = curve_lut[a];
+                int lateral = (sh->spread * curve) >> 8;
+                px_arr[t] = sh->sx + (((sh->tx - sh->sx) * ease) >> 8)
+                          + ((perp_x * lateral) >> 8);
+                py_arr[t] = sh->sy + (((sh->ty - sh->sy) * ease) >> 8)
+                          + ((perp_y * lateral) >> 8)
+                          - ((sh->arc * curve) >> 8);
+            }
+            int cx = px_arr[0], cy = py_arr[0];
+            int bx0 = cx - rad - 5, bx1 = cx + rad + 5;
+            int by0 = cy - rad - 5, by1 = cy + rad + 5;
+            for (int t = 1; t < 5; t++) {
+                if (!p_ok[t]) continue;
+                if (px_arr[t] - 3 < bx0) bx0 = px_arr[t] - 3;
+                if (px_arr[t] + 3 > bx1) bx1 = px_arr[t] + 3;
+                if (py_arr[t] - 3 < by0) by0 = py_arr[t] - 3;
+                if (py_arr[t] + 3 > by1) by1 = py_arr[t] + 3;
             }
             if (bx0 < 0) bx0 = 0;
             if (by0 < 0) by0 = 0;
@@ -3711,80 +3786,95 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
             sh->bw = bx1 - bx0 + 1; sh->bh = by1 - by0 + 1;
             sh->drawn = 1;
 
-            /* Abundant shimmering sparkles radiating from the magic missile tail */
-            for (int t = 5; t >= 0; t--) {
-                int tx = trx[t], ty = try_[t];
-                uint16_t core_c = (t < 2) ? sh->pal[0] : ((t < 4) ? sh->pal[1] : pspark[(age + i + t) & 7]);
-                if (tx >= bx0 && tx <= bx1 && ty >= by0 && ty <= by1)
-                    VRAM[ty * SCREEN_W + tx] = core_c;
-                if (t < 4) {
-                    int w = (t < 2) ? 1 : 0;
-                    for (int s = -w; s <= w; s++) {
-                        int qx = tx + ((px_n * s) >> 8);
-                        int qy = ty + ((py_n * s) >> 8);
-                        if (qx >= bx0 && qx <= bx1 && qy >= by0 && qy <= by1)
-                            VRAM[qy * SCREEN_W + qx] = (s == 0) ? core_c : sh->pal[2];
-                    }
-                }
-                /* Two drifting sparkle motes per tail segment */
-                for (int m = 0; m < 2; m++) {
-                    int side = ((age + i + t + m) & 1) ? 1 : -1;
-                    int spread = 1 + ((t + m) & 3);
-                    int sx = tx + ((px_n * side * spread) >> 8) + (((age * 3 + t + m) & 1) ? 0 : side);
-                    int sy = ty + ((py_n * side * spread) >> 8) + (((age + m * 2) & 2) ? 1 : -1);
-                    if (sx >= bx0 && sx <= bx1 && sy >= by0 && sy <= by1)
-                        VRAM[sy * SCREEN_W + sx] = pspark[(age * 2 + i + t + m * 3) & 7];
-                }
-            }
-
             if (age == flight) {
-                /* Starburst impact ring */
+                /* Impact ring in the ball's own colour. */
                 int rr = rad + 3;
-                for (int dy = -rr; dy <= rr; dy++) for (int dx = -rr; dx <= rr; dx++) {
-                    int d2 = dx * dx + dy * dy;
-                    if (d2 > rr * rr || d2 < (rr - 2) * (rr - 2)) continue;
-                    int px = cx + dx, py = cy + dy;
-                    if (px >= bx0 && px <= bx1 && py >= by0 && py <= by1)
-                        VRAM[py * SCREEN_W + px] = (d2 <= 4) ? sh->pal[0] : pspark[(dx + dy + age) & 7];
+                for (int k = 0; k < 8; k++) {
+                    int px = cx + (spin_x[k] * rr) / 4;
+                    int py = cy + (spin_y[k] * rr) / 4;
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px] = (k & 1) ? pal[1] : pal[2];
                 }
-            } else {
-                /* Pointed Magic Missile arrowhead + glowing spine */
-                for (int s = -4; s <= 4; s++) {
-                    int mx = cx + ((dnx * s) >> 8);
-                    int my = cy + ((dny * s) >> 8);
-                    int hw = (s >= 3) ? 0 : ((s >= 1) ? 1 : ((s >= -2) ? 2 : 1));
-                    for (int w = -hw; w <= hw; w++) {
-                        int px = mx + ((px_n * w) >> 8);
-                        int py = my + ((py_n * w) >> 8);
-                        if (px < bx0 || px > bx1 || py < by0 || py > by1) continue;
-                        uint16_t col;
-                        if (w == 0 && s >= 0) col = sh->pal[0];
-                        else if (abs_i(w) <= 1 && s >= -2) col = sh->pal[1];
-                        else col = sh->pal[2];
-                        VRAM[py * SCREEN_W + px] = col;
-                    }
+                if (cx >= 0 && cx < SCREEN_W && cy >= 0 && cy < SCREEN_H)
+                    VRAM[cy * SCREEN_W + cx] = pal[0];
+                continue;
+            }
+            /* Ember trail in the ball's colour family. */
+            for (int t = 4; t >= 1; t--) {
+                if (!p_ok[t]) continue;
+                int tx = px_arr[t], ty = py_arr[t];
+                uint16_t tc = (t <= 2) ? pal[4] : pal[5];
+                if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H)
+                    VRAM[ty * SCREEN_W + tx] = tc;
+                if (t == 1 && tx + 1 < SCREEN_W && tx >= 0 && ty >= 0 && ty < SCREEN_H)
+                    VRAM[ty * SCREEN_W + tx + 1] = pal[3];
+            }
+            /* Spinning flame tongues whipping around the ball. */
+            {
+                static const int8_t tongue_off[3] = { 0, 3, 5 };
+                int base_a = sh->phase + sh->spin * age;
+                for (int k = 0; k < 3; k++) {
+                    int ai = (base_a + tongue_off[k]) & 7;
+                    int dist_o = rad + 2;
+                    int px = cx + (spin_x[ai] * dist_o) / 4;
+                    int py = cy + (spin_y[ai] * dist_o) / 4;
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px] = pal[2];
+                    int qx = cx + (spin_x[ai] * (dist_o - 1)) / 4;
+                    int qy = cy + (spin_y[ai] * (dist_o - 1)) / 4;
+                    if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H)
+                        VRAM[qy * SCREEN_W + qx] = pal[3];
                 }
             }
-            sh->fx += sh->vx;
-            sh->fy += sh->vy;
+            /* The ball itself: round, hot core, swirling highlight. */
+            for (int dy = -rad; dy <= rad; dy++) {
+                int py = cy + dy;
+                if (py < 0 || py >= SCREEN_H) continue;
+                for (int dx = -rad; dx <= rad; dx++) {
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 > rad * rad + rad / 2) continue;
+                    int px = cx + dx;
+                    if (px < 0 || px >= SCREEN_W) continue;
+                    uint16_t col = (d2 <= 2) ? pal[0]
+                                 : ((d2 <= rad) ? pal[1]
+                                 : ((d2 <= rad * rad - rad) ? pal[2] : pal[3]));
+                    VRAM[py * SCREEN_W + px] = col;
+                }
+            }
+            {
+                int ai = (sh->phase - sh->spin * age) & 7;
+                int hx = cx + spin_x[ai] / 4;
+                int hy = cy + spin_y[ai] / 4;
+                if (hx >= 0 && hx < SCREEN_W && hy >= 0 && hy < SCREEN_H)
+                    VRAM[hy * SCREEN_W + hx] = pal[0];
+            }
         }
         if (REG_VCOUNT < 160) vsync();
     }
     vsync();
-    for (int i = 0; i < FB_VOLLEY_SLOTS; i++)
-        if (shots[i].drawn) restore_rect_fast(shots[i].bx, shots[i].by, shots[i].bw, shots[i].bh);
+    for (int s = 0; s < FB_VOLLEY_SLOTS; s++)
+        if (shots[s].drawn) restore_rect_fast(shots[s].bx, shots[s].by, shots[s].bw, shots[s].bh);
     bgs_on = saved_bgs;
     return last_pal;
 }
 
-static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
-                                    int old_hp, int new_hp, int power, uint16_t bg_color) {
+static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power) {
+    int xs[1], ys[1], ps[1];
+    xs[0] = from_x; ys[0] = from_y; ps[0] = power;
+    return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power);
+}
+
+static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_ys,
+                                           const int *src_powers, int n_src,
+                                           int is_ai_hp_target,
+                                           int old_hp, int new_hp, int power, uint16_t bg_color) {
     /* Match HUD heart positions exactly — never draw a second heart style */
     int hx = 208, hy = is_ai_hp_target ? 3 : 150;
-    /* Direct attack: magic missiles, reserved for hitting HP.
+    /* Direct attack: spinning fireballs, reserved for hitting HP.
      * Volley size = ATK / spell power exactly, even on overkill
      * (power is passed in, not derived from old_hp - new_hp). */
-    const uint16_t *fpal = animate_fireball_volley(from_x, from_y, hx + 4, hy + 3, power);
+    const uint16_t *fpal = animate_fireball_volley_multi(from_xs, from_ys, src_powers, n_src,
+                                                         hx + 4, hy + 3, power);
     int saved_bgs = bgs_on;
     bgs_on = 0;
 
@@ -3847,6 +3937,13 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
     draw_simple_heart(198, is_ai_hp_target ? 2 : 149);
     draw_two_digits(208, is_ai_hp_target ? 3 : 150, new_hp, 1, RGB15(31, 20, 22));
     bgs_on = saved_bgs;
+}
+
+static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
+                                     int old_hp, int new_hp, int power, uint16_t bg_color) {
+    int xs[1], ys[1], ps[1];
+    xs[0] = from_x; ys[0] = from_y; ps[0] = power;
+    animate_direct_hp_attack_multi(xs, ys, ps, 1, is_ai_hp_target, old_hp, new_hp, power, bg_color);
 }
 
 static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int new_mana, int max_mana, uint16_t bg_color) {
@@ -4143,107 +4240,114 @@ static int difficulty_prompt_choose(void) {
 }
 
 static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to_y, int power) {
-    /* Monster attacking a monster on the field: prismatic slash, never
-     * magic missiles. Missiles stay reserved for direct HP attacks
-     * (animate_direct_hp_attack) and spell/trap damage. Bigger ATK cuts
-     * wider and adds crossing strokes: 1 slash, 2 from 4 ATK (an X),
-     * 3 from 9 ATK (X plus a horizontal finisher). The defender's
-     * counterattack calls this with from/to swapped, so its slash
-     * automatically cuts back along the mirrored diagonal. */
+    /* Monster attacking a monster: one diagonal slash per point of ATK
+     * (35 ATK = 35 slashes), every slash rolling its own random colour.
+     * All cuts share the same diagonal, offset a little each time so
+     * they read as separate hits, never an X. Launch spacing is wide
+     * and smooth for small ATK and tightens as the count grows, so 70
+     * slashes stream much faster per cut than 35 instead of doubling
+     * the wait. The counterattack calls this with from/to swapped, so
+     * its slashes cut back along the mirrored diagonal. */
     if (power <= 0) return;
     static const uint16_t spark_cols[8] = {
-        RGB15(31,31,31), RGB15(4,30,31), RGB15(31,8,28), RGB15(31,26,4),
-        RGB15(8,31,18), RGB15(20,10,31), RGB15(31,14,10), RGB15(18,31,31)
+        RGB15(4,26,31), RGB15(31,8,26), RGB15(31,24,4), RGB15(8,31,14),
+        RGB15(20,10,31), RGB15(31,12,8), RGB15(8,16,31), RGB15(31,18,6)
     };
     int saved_bgs = bgs_on;
     bgs_on = 0;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
     int dir_y = (to_y >= from_y) ? 1 : -1;
-    int strokes = (power >= 9) ? 3 : ((power >= 4) ? 2 : 1);
-    int grow = (power > 10) ? 5 : power / 2;
-    int half_w = 15 + grow, half_h = 17 + grow;
-    int prev_x = 0, prev_y = 0, prev_w = 0, prev_h = 0, have_prev = 0;
+    int life = (power <= 2) ? 10 : ((power <= 7) ? 9 : ((power <= 18) ? 8 : 7));
+    int gap_num, gap_den;
+    if (power <= 2)       { gap_num = 6; gap_den = 1; }
+    else if (power <= 3)  { gap_num = 5; gap_den = 1; }
+    else if (power <= 5)  { gap_num = 4; gap_den = 1; }
+    else if (power <= 8)  { gap_num = 7; gap_den = 2; }
+    else if (power <= 12) { gap_num = 3; gap_den = 1; }
+    else if (power <= 18) { gap_num = 5; gap_den = 2; }
+    else if (power <= 28) { gap_num = 2; gap_den = 1; }
+    else if (power <= 45) { gap_num = 3; gap_den = 2; }
+    else if (power <= 70) { gap_num = 1; gap_den = 1; }
+    else                  { gap_num = 1; gap_den = 2; }
+    int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
+    int total = launch_span + life + 2;
 
-    /* Slash stroke endpoints across the defender's card. */
-    int sx[3], sy[3], ex[3], ey[3];
-    for (int s = 0; s < 3; s++) {
-        if (s == 2) {
-            sx[s] = to_x - half_w - 3; ex[s] = to_x + half_w + 3;
-            sy[s] = to_y - 4 * dir_y;  ey[s] = to_y + 4 * dir_y;
-        } else {
-            int slope = dir_y * ((s & 1) ? -1 : 1);
-            sx[s] = to_x - half_w; ex[s] = to_x + half_w;
-            sy[s] = to_y - slope * half_h; ey[s] = to_y + slope * half_h;
-        }
-    }
+    struct SlashShot {
+        int launch, pal, off, along, half_w, half_h;
+        uint32_t seed;
+    };
+    struct SlashShot shots[16];
+    for (int s = 0; s < 16; s++) shots[s].launch = -999;
 
-    /* Phase 1: three prismatic claw streaks race attacker -> defender. */
-    {
-        int dist = abs_i(to_x - from_x) + abs_i(to_y - from_y);
-        if (dist < 1) dist = 1;
-        int tail_dx = (int)idiv_s32((int32_t)(to_x - from_x) * 12, dist);
-        int tail_dy = (int)idiv_s32((int32_t)(to_y - from_y) * 12, dist);
-        for (int f = 1; f <= 8; f++) {
-            int num = f * f; /* ease-in: slow windup, fast strike */
-            int cx = from_x + (int)idiv_s32((int32_t)(to_x - from_x) * num, 64);
-            int cy = from_y + (int)idiv_s32((int32_t)(to_y - from_y) * num, 64);
-            vsync();
-            if (have_prev) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
-            prev_x = cx - 22; prev_y = cy - 22; prev_w = 45; prev_h = 45; have_prev = 1;
-            for (int claw = -1; claw <= 1; claw++) {
-                int hx = cx + claw * 6, hy = cy + claw * 2 * dir_y;
-                draw_prismatic_slash(hx - tail_dx, hy - tail_dy, hx, hy,
-                                     f + claw * 2, 1, 0);
-                if (hx >= 0 && hx < SCREEN_W && hy >= 0 && hy < SCREEN_H)
-                    VRAM[hy * SCREEN_W + hx] = spark_cols[(f + claw + 8) & 7];
-            }
-        }
-    }
+    static uint32_t slash_seed_state = 0x51A51A51u;
+    uint32_t seed = lcg_next(&slash_seed_state) ^ ((uint32_t)REG_VCOUNT * 2654435761u)
+                  ^ (uint32_t)(from_x * 131 + from_y * 17 + to_x * 7 + to_y + power * 101);
+    int last_pal = -1;
+    int next_slot = 0;
 
-    /* Phase 2: slash stroke(s) cut across the defender, sparks flying. */
-    for (int s = 0; s < strokes; s++) {
-        for (int f = 1; f <= 7; f++) {
-            vsync();
-            if (have_prev) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
-            prev_x = to_x - 32; prev_y = to_y - 32; prev_w = 65; prev_h = 65; have_prev = 1;
-            /* Earlier strokes linger as thin fading cuts (the X builds up). */
-            for (int p = 0; p < s; p++)
-                draw_prismatic_slash(sx[p], sy[p], ex[p], ey[p], p * 3, 0, 1);
-            int back = f - 4; if (back < 0) back = 0;
-            int bx = sx[s] + (int)idiv_s32((int32_t)(ex[s] - sx[s]) * back, 7);
-            int by = sy[s] + (int)idiv_s32((int32_t)(ey[s] - sy[s]) * back, 7);
-            int tx = sx[s] + (int)idiv_s32((int32_t)(ex[s] - sx[s]) * f, 7);
-            int ty = sy[s] + (int)idiv_s32((int32_t)(ey[s] - sy[s]) * f, 7);
-            draw_prismatic_slash(bx, by, tx, ty, s * 3 + f, 2, 0);
-            for (int k = 0; k < 8; k++) {
-                int spread = ((k * 7 + f * 3 + s * 5) % 9) - 4;
-                int out = 2 + ((k + f) % 5);
-                int qx = tx + spread;
-                int qy = ty + ((k & 1) ? out : -out);
-                if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H)
-                    VRAM[qy * SCREEN_W + qx] = spark_cols[(k + f + s) & 7];
-            }
-            if (f == 4) { /* impact star as the blade crosses the center */
-                draw_line_15(to_x - 6, to_y, to_x + 6, to_y, spark_cols[(s * 3) & 7]);
-                draw_line_15(to_x, to_y - 6, to_x, to_y + 6, spark_cols[(s * 3 + 2) & 7]);
-                draw_line_15(to_x - 4, to_y - 4, to_x + 4, to_y + 4, RGB15(31,31,31));
-                draw_line_15(to_x - 4, to_y + 4, to_x + 4, to_y - 4, RGB15(31,31,31));
-            }
-        }
-    }
+    /* One clamped dirty rect around the defender for every frame. */
+    int rx = to_x - 34, ry = to_y - 34;
+    if (rx < 0) rx = 0;
+    if (ry < 0) ry = 0;
+    int rw = 69, rh = 69;
+    if (rx + rw > SCREEN_W) rw = SCREEN_W - rx;
+    if (ry + rh > SCREEN_H) rh = SCREEN_H - ry;
 
-    /* Phase 3: the cut(s) fade out, no afterimage left behind. */
-    for (int f = 1; f <= 3; f++) {
+    for (int f = 0; f < total; f++) {
         vsync();
-        if (have_prev) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
-        prev_x = to_x - 32; prev_y = to_y - 32; prev_w = 65; prev_h = 65; have_prev = 1;
-        for (int s = 0; s < strokes; s++)
-            draw_prismatic_slash(sx[s], sy[s], ex[s], ey[s],
-                                 s * 3 + f, (f == 1) ? 1 : 0, 1);
+        restore_rect_fast(rx, ry, rw, rh);
+        /* Launch every slash due this frame. */
+        for (int k = 0; k < power; k++) {
+            int launch_frame = (k * gap_num) / gap_den;
+            if (launch_frame != f) continue;
+            struct SlashShot *sh = &shots[next_slot];
+            next_slot = (next_slot + 1) & 15;
+            uint32_t r = lcg_next(&seed) ^ (uint32_t)(k * 0x9E3779B9u);
+            int pal = (int)((r >> 16) & 7u);
+            if (pal == last_pal) pal = (pal + 1 + (int)((r >> 21) & 3u)) & 7;
+            last_pal = pal;
+            sh->pal = pal;
+            sh->off = (int)((r >> 8) % 13u) - 6;
+            sh->along = (int)((r >> 24) % 7u) - 3;
+            sh->half_w = 14 + (int)((r >> 4) % 5u);
+            sh->half_h = 16 + (int)((r >> 12) % 5u);
+            sh->seed = r;
+            sh->launch = f;
+        }
+        /* Draw oldest first so the newest cut lands on top. */
+        for (int age = life - 1; age >= 0; age--) {
+            for (int s = 0; s < 16; s++) {
+                struct SlashShot *sh = &shots[s];
+                if (f - sh->launch != age) continue;
+                int shift_x = -(dir_y * sh->off * 3) / 4 + sh->along;
+                int shift_y = (sh->off * 2) / 3 + dir_y * sh->along;
+                int sx = to_x - sh->half_w + shift_x;
+                int sy = to_y - dir_y * sh->half_h + shift_y;
+                int ex = to_x + sh->half_w + shift_x;
+                int ey = to_y + dir_y * sh->half_h + shift_y;
+                int grow = life - 2;
+                int prog = age + 1;
+                if (prog > grow) prog = grow;
+                int tx = sx + (int)idiv_s32((int32_t)(ex - sx) * prog, grow);
+                int ty = sy + (int)idiv_s32((int32_t)(ey - sy) * prog, grow);
+                int half_thick = (age == 0 || age >= life - 1) ? 1 : 2;
+                int dim = (age >= life - 2) ? 1 : 0;
+                draw_color_slash(sx, sy, tx, ty, sh->pal, half_thick, dim);
+                if (age < grow) {
+                    for (int k = 0; k < 4; k++) {
+                        uint32_t sr = sh->seed >> (k * 5 + age);
+                        int qx = tx + (int)(sr % 7u) - 3;
+                        int qy = ty + (int)((sr >> 3) % 7u) - 3;
+                        if (qx >= rx && qx < rx + rw && qy >= ry && qy < ry + rh)
+                            VRAM[qy * SCREEN_W + qx] = spark_cols[sh->pal];
+                    }
+                }
+            }
+        }
     }
     vsync();
-    if (have_prev) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
+    restore_rect_fast(rx, ry, rw, rh);
     bgs_on = saved_bgs;
 }
 
@@ -4367,135 +4471,6 @@ static void player_creature_attack_target(int atk_idx, int target,
  * hits the leftmost taunt while any taunt is up; once the taunts are gone the
  * remaining monsters go straight to enemy HP (non-taunt monsters are ignored).
  * With no taunt up at all, the whole ready board goes to enemy HP. */
-/* Full "block out the sun" simultaneous volley from all ready monsters */
-static void animate_simultaneous_direct_volley(const int xs[ZONE_COUNT], const int powers[ZONE_COUNT], int n_atk, int to_x, int to_y) {
-    if (n_atk <= 0) return;
-    static const uint16_t fb_pals[6][3] = {
-        { RGB15(31,31,24), RGB15(31,20,4),  RGB15(31,8,2)   },
-        { RGB15(31,28,31), RGB15(31,10,24), RGB15(20,4,18)  },
-        { RGB15(28,31,31), RGB15(6,26,31),  RGB15(4,12,28)  },
-        { RGB15(31,31,24), RGB15(14,31,8),  RGB15(4,22,4)   },
-        { RGB15(31,26,31), RGB15(22,10,31), RGB15(14,4,26)  },
-        { RGB15(31,31,20), RGB15(31,26,6),  RGB15(24,14,2)  }
-    };
-    static const uint16_t pspark[6] = {
-        RGB15(31,31,24), RGB15(4,30,31), RGB15(31,10,28),
-        RGB15(10,31,18), RGB15(26,12,31), RGB15(31,22,4)
-    };
-    static const int8_t loff_x[8] = { 0, 3, 5, 3, 0, -3, -5, -3 };
-    static const int8_t loff_y[8] = { -5, -3, 0, 3, 5, 3, 0, -3 };
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    int saved_bgs = bgs_on;
-    bgs_on = 0;
-
-    int flight = 14;
-    int sy0 = PLR_CREATURE_Y + C_H / 2;
-    /* Up to 4 projectiles per attacking monster, stepped in 8.8 fixed point
-     * with per-orb dirty-rect restore so the GBA never stalls copying full VRAM. */
-    struct SimOrb {
-        int fx, fy, vx, vy;
-        int delay, pal, arc_dir;
-        int bx, by, bw, bh, drawn;
-    };
-    struct SimOrb orbs[ZONE_COUNT * 4];
-    int n_orbs = 0;
-    uint32_t seed = 0x51100A11u ^ (uint32_t)REG_VCOUNT;
-    for (int a = 0; a < n_atk; a++) {
-        int shots = powers[a];
-        if (shots < 1) shots = 1;
-        if (shots > 4) shots = 4;
-        for (int s = 0; s < shots && n_orbs < ZONE_COUNT * 4; s++) {
-            uint32_t r = lcg_next(&seed);
-            int sx = xs[a] + (int)(r % 9u) - 4;
-            int sy = sy0 + (int)((r >> 8) % 7u) - 3;
-            int tx = to_x + (int)((r >> 16) % 9u) - 4;
-            int ty = to_y + (int)((r >> 24) % 9u) - 4;
-            orbs[n_orbs].fx = sx << 8;
-            orbs[n_orbs].fy = sy << 8;
-            orbs[n_orbs].vx = (int)idiv_s32((tx - sx) << 8, flight);
-            orbs[n_orbs].vy = (int)idiv_s32((ty - sy) << 8, flight);
-            orbs[n_orbs].delay = s;
-            orbs[n_orbs].pal = (a + s) % 6;
-            orbs[n_orbs].arc_dir = (n_orbs & 1) ? 1 : -1;
-            orbs[n_orbs].drawn = 0;
-            n_orbs++;
-        }
-    }
-    int arc_lut[16];
-    {
-        int den = flight * flight + 1;
-        for (int age = 0; age <= flight; age++)
-            arc_lut[age] = (int)idiv_s32(age * (flight - age) * 10, den);
-    }
-    int total = flight + 4;
-    for (int f = 0; f <= total; f++) {
-        vsync();
-        for (int o = 0; o < n_orbs; o++) {
-            if (!orbs[o].drawn) continue;
-            restore_rect_fast(orbs[o].bx, orbs[o].by, orbs[o].bw, orbs[o].bh);
-            orbs[o].drawn = 0;
-        }
-        for (int o = 0; o < n_orbs; o++) {
-            int age = f - orbs[o].delay;
-            if (age < 0 || age > flight) continue;
-            int cx = orbs[o].fx >> 8;
-            int cy = (orbs[o].fy >> 8) - ((orbs[o].arc_dir > 0) ? arc_lut[age] : -(arc_lut[age] >> 1));
-            const uint16_t *pal = fb_pals[orbs[o].pal];
-            int bx0 = cx - 6, bx1 = cx + 6;
-            int by0 = cy - 6, by1 = cy + 6;
-            int tx_arr[3], ty_arr[3], t_valid[3];
-            for (int t = 0; t < 3; t++) {
-                int ta = age - (t + 1) * 2;
-                if (ta < 0) { t_valid[t] = 0; continue; }
-                t_valid[t] = 1;
-                int back = (t + 1) * 2;
-                tx_arr[t] = (orbs[o].fx - orbs[o].vx * back) >> 8;
-                ty_arr[t] = ((orbs[o].fy - orbs[o].vy * back) >> 8) - ((orbs[o].arc_dir > 0) ? arc_lut[ta] : -(arc_lut[ta] >> 1));
-                if (tx_arr[t] - 1 < bx0) bx0 = tx_arr[t] - 1;
-                if (tx_arr[t] + 2 > bx1) bx1 = tx_arr[t] + 2;
-                if (ty_arr[t] - 1 < by0) by0 = ty_arr[t] - 1;
-                if (ty_arr[t] + 1 > by1) by1 = ty_arr[t] + 1;
-            }
-            if (bx0 < 0) bx0 = 0;
-            if (by0 < 0) by0 = 0;
-            if (bx1 >= SCREEN_W) bx1 = SCREEN_W - 1;
-            if (by1 >= SCREEN_H) by1 = SCREEN_H - 1;
-            orbs[o].bx = bx0; orbs[o].by = by0;
-            orbs[o].bw = bx1 - bx0 + 1; orbs[o].bh = by1 - by0 + 1;
-            orbs[o].drawn = 1;
-            /* Prismatic tail & smoke */
-            for (int t = 2; t >= 0; t--) {
-                if (!t_valid[t]) continue;
-                int tx = tx_arr[t], ty = ty_arr[t];
-                uint16_t tc = (t == 2) ? RGB15(8, 8, 12) : pspark[(age + o + t) % 6];
-                if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H) VRAM[ty * SCREEN_W + tx] = tc;
-                if (tx + 1 < SCREEN_W && ty >= 0 && ty < SCREEN_H && tx >= 0) VRAM[ty * SCREEN_W + tx + 1] = pal[2];
-            }
-            /* Fast encircling lightning streak */
-            int l0 = (age * 3 + o) & 7;
-            int l1 = (l0 + 1) & 7;
-            draw_line_15(cx + loff_x[l0], cy + loff_y[l0], cx + loff_x[l1], cy + loff_y[l1],
-                         (age & 1) ? RGB15(31, 31, 31) : RGB15(8, 30, 31));
-            /* Fireball core */
-            for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
-                int d2 = dx * dx + dy * dy;
-                if (d2 <= 5) {
-                    int px = cx + dx, py = cy + dy;
-                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                        VRAM[py * SCREEN_W + px] = (d2 <= 1) ? pal[0] : ((d2 <= 4) ? pal[1] : pal[2]);
-                }
-            }
-            orbs[o].fx += orbs[o].vx;
-            orbs[o].fy += orbs[o].vy;
-        }
-        if (REG_VCOUNT < 160) vsync();
-    }
-    vsync();
-    for (int o = 0; o < n_orbs; o++)
-        if (orbs[o].drawn) restore_rect_fast(orbs[o].bx, orbs[o].by, orbs[o].bw, orbs[o].bh);
-    bgs_on = saved_bgs;
-}
-
 static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Card opp_cre[ZONE_COUNT],
                                      struct Card plr_trap[TRAP_COUNT], struct Card opp_trap[TRAP_COUNT],
                                      int plr_hp, int *ai_hp, int *plr_gy, int *ai_gy, enum DuelPhase phase,
@@ -4503,7 +4478,7 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
                                      uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
     /* First resolve any attackers blocked by taunt, then fire ALL remaining
      * ready monsters simultaneously at the enemy HP ("block out the sun"). */
-    int xs[ZONE_COUNT], powers[ZONE_COUNT];
+    int xs[ZONE_COUNT], ys[ZONE_COUNT], powers[ZONE_COUNT];
     int n_atk = 0, total_dmg = 0;
     for (int z = 0; z < ZONE_COUNT; z++) {
         if (*ai_hp <= 0) break;
@@ -4523,6 +4498,7 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
                 continue;
             }
             xs[n_atk] = creature_center_x(z);
+            ys[n_atk] = PLR_CREATURE_Y + C_H / 2;
             powers[n_atk] = plr_cre[z].atk;
             total_dmg += plr_cre[z].atk;
             n_atk++;
@@ -4532,15 +4508,16 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
     }
     draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
     if (n_atk > 0 && *ai_hp > 0) {
-        (void)total_dmg;
-        for (int k = 0; k < n_atk && *ai_hp > 0; k++) {
-            int old_hp = *ai_hp;
-            *ai_hp -= powers[k];
-            if (*ai_hp < 0) *ai_hp = 0;
-            animate_direct_hp_attack(xs[k], PLR_CREATURE_Y + C_H / 2, 1, old_hp, *ai_hp, powers[k], bg_color);
-            vsync();
-            draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
-        }
+        /* One combined volley: every attacker fires exactly its ATK in
+         * spinning fireballs at the life points, interleaved, with the
+         * launch rate scaled by the total loaded (35 + 35 = 70 balls
+         * streaming at the 70 rate, not two separate 35s). */
+        int old_hp = *ai_hp;
+        *ai_hp -= total_dmg;
+        if (*ai_hp < 0) *ai_hp = 0;
+        animate_direct_hp_attack_multi(xs, ys, powers, n_atk, 1, old_hp, *ai_hp, total_dmg, bg_color);
+        vsync();
+        draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
         for (int z = 0; z < ZONE_COUNT; z++) {
             draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, 0, 0, &plr_cre[z],
                                   bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
@@ -4822,7 +4799,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
                 }
                 if (target >= 0 && plr_cre[target].active) {
                     int px = C_START_X + target * (C_W + C_GAP);
-                    /* Prismatic slash in, defender's prismatic slash back. */
+                    /* Diagonal slashes in, defender's diagonal slashes back. */
                     animate_creature_attack_hit(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
                                                 creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
                                                 opp_cre[i].atk);
@@ -5162,6 +5139,20 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
 static void draw_mana_coin_full_art(int art_x, int art_y, int art_w, int art_h, const char *nm) {
     draw_mana_coin_full_art_ex(art_x, art_y, art_w, art_h, nm, 0);
 }
+/* Refined mana cost bubble: soft shadow, bright rim, shaded blue body,
+ * top-left highlight, cost digits with a drop shadow. */
+static void draw_mana_cost_bubble(int cx, int cy, int cost) {
+    draw_filled_circle(cx + 1, cy + 2, 8, RGB15(0, 2, 8));
+    draw_filled_circle(cx, cy, 9, RGB15(1, 5, 16));
+    draw_filled_circle(cx, cy, 8, RGB15(8, 22, 31));
+    draw_filled_circle(cx, cy, 7, RGB15(3, 13, 28));
+    draw_filled_circle(cx - 1, cy - 1, 6, RGB15(4, 18, 31));
+    fill_rect(cx - 4, cy - 5, 3, 2, RGB15(20, 30, 31));
+    fill_rect(cx - 5, cy - 3, 2, 2, RGB15(14, 26, 31));
+    fill_rect(cx - 3, cy + 5, 7, 1, RGB15(2, 8, 22));
+    draw_two_digits(cx - 6, cy - 2, cost, 1, RGB15(1, 4, 14));
+    draw_two_digits(cx - 6, cy - 3, cost, 1, 0x7FFF);
+}
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer) {
     uint16_t art_bg = RGB15(2,4,8), panel_bg = RGB15(1,2,4);
     uint16_t gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
@@ -5170,13 +5161,12 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
         if (card && card->active && card->card_id == 1) {
             draw_mana_coin_full_art(art_x, art_y, art_w, art_h, nm);
-            /* Refined blue mana dot with cost on Mana Coin full art */
-            int mx = art_x + art_w - 13, my = art_y + 22;
-            draw_filled_circle(mx, my, 9, RGB15(2, 8, 20));
-            draw_filled_circle(mx, my, 7, RGB15(4, 18, 31));
-            draw_two_digits(mx - 6, my - 3, (int)card->cost, 1, 0x7FFF);
+            /* Refined mana bubble, nudged up, on Mana Coin full art */
+            draw_mana_cost_bubble(art_x + art_w - 13, art_y + 18, (int)card->cost);
             return;
         }
+        int is_field_wipe = (card && card->active && card->spell_effect == SPELL_BLACKHOLE &&
+                             (card->kind == CARD_SPELL || card->kind == CARD_TRAP));
         /* Name banner */
         fill_rect(art_x + 3, art_y + 3, art_w - 6, 12, RGB15(1,2,4));
         int nlen = str_len_simple(nm);
@@ -5184,11 +5174,13 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         if (tx < art_x + 4) tx = art_x + 4;
         draw_text_5x7(tx, art_y + 5, nm, 1, gold_txt);
         /* Art window */
-        fill_rect(art_x + 8, art_y + 18, art_w - 16, art_h - 46, art_bg);
-        draw_rect_outline(art_x + 8, art_y + 18, art_w - 16, art_h - 46, glow_outer);
+        fill_rect(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
+                  is_field_wipe ? RGB15(4, 0, 9) : art_bg);
+        draw_rect_outline(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
+                          is_field_wipe ? RGB15(17, 4, 25) : glow_outer);
         const char *badge = card_type_badge(card);
         uint16_t badge_col = (card && card->active) ? card_neon_color(card->kind, glow_outer) : RGB15(12,14,18);
-        if (card && card->active && card->kind == CARD_SPELL) {
+        if (card && card->active && card->kind == CARD_SPELL && !is_field_wipe) {
             int icx = art_x + art_w / 2, icy = art_y + 18 + (art_h - 46) / 2;
             if (card->spell_effect == SPELL_HEAL) {
                 badge_col = RGB15(6, 31, 12);
@@ -5218,17 +5210,6 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                 badge_col = RGB15(6, 22, 31);
                 draw_rect_outline(icx - 8, icy - 14, 16, 16, RGB15(6, 22, 31));
                 draw_rect_outline(icx - 5, icy - 11, 10, 10, RGB15(14, 28, 31));
-            } else if (card->spell_effect == SPELL_BLACKHOLE) {
-                /* Purple swirl for field wipe */
-                badge_col = RGB15(26, 8, 31);
-                static const int8_t sxo[8] = {0, 5, 8, 5, 0, -5, -8, -5};
-                static const int8_t syo[8] = {-8, -5, 0, 5, 8, 5, 0, -5};
-                for (int k = 0; k < 8; k++) {
-                    fill_rect(icx + sxo[k] - 1, icy - 7 + syo[k] - 1, 3, 3, (k & 1) ? RGB15(28, 8, 31) : RGB15(18, 4, 26));
-                }
-                for (int k = 0; k < 4; k++) {
-                    fill_rect(icx + sxo[k*2]/2 - 1, icy - 7 + syo[k*2]/2 - 1, 2, 2, RGB15(24, 12, 31));
-                }
             } else if (card->spell_effect == SPELL_FIREBOLT) {
                 /* Red hollow circle for AOE damage */
                 badge_col = RGB15(31, 6, 6);
@@ -5253,23 +5234,21 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                 }
             }
         }
-        draw_text_5x7(art_x + (art_w - 12 * 2) / 2, art_y + 18 + (art_h - 46 - 14) / 2 + ((card && card->kind == CARD_SPELL) ? 10 : 0), badge, 2, badge_col);
+        if (!is_field_wipe)
+            draw_text_5x7(art_x + (art_w - 12 * 2) / 2, art_y + 18 + (art_h - 46 - 14) / 2 + ((card && card->kind == CARD_SPELL) ? 10 : 0), badge, 2, badge_col);
         /* Bottom stats bar */
         fill_rect(art_x + 4, art_y + art_h - 24, art_w - 8, 20, RGB15(1,2,4));
-        draw_rect_outline(art_x + 4, art_y + art_h - 24, art_w - 8, 20, gold_txt);
+        draw_rect_outline(art_x + 4, art_y + art_h - 24, art_w - 8, 20,
+                          is_field_wipe ? RGB15(17, 4, 25) : gold_txt);
         int atk = (card && card->active) ? card->atk : 0;
         int hp  = (card && card->active) ? card->hp  : 0;
         int by = art_y + art_h - 21;
-        if (card && card->active && card->kind == CARD_SPELL) {
+        if (is_field_wipe) {
+            /* Only mark on the card: purple swirl, center-bottom. */
+            draw_field_wipe_swirl(art_x + art_w / 2, by + 7, 5);
+        } else if (card && card->active && card->kind == CARD_SPELL) {
             int scx = art_x + art_w / 2;
-            if (card->spell_effect == SPELL_BLACKHOLE) {
-                /* Field wipe: purple swirl, no number needed */
-                static const int8_t sxo[8] = {0, 3, 5, 3, 0, -3, -5, -3};
-                static const int8_t syo[8] = {-5, -3, 0, 3, 5, 3, 0, -3};
-                for (int k = 0; k < 8; k++) {
-                    fill_rect(scx + sxo[k], by + 6 + syo[k], 2, 2, (k & 1) ? RGB15(28, 8, 31) : RGB15(18, 4, 26));
-                }
-            } else if (card->spell_effect == SPELL_HEAL) {
+            if (card->spell_effect == SPELL_HEAL) {
                 int hv = (hp > 0) ? hp : ((atk > 0) ? atk : 2);
                 if (atk > 0) {
                     /* Green heart + green number */
@@ -5317,14 +5296,10 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             draw_two_digits(art_x + 72, by, hp, 2, soft_txt);
         }
         /* Keyword mark top-left of full art (lightning / plus / shield / diamond) — no text labels */
-        if (card && card->flags) draw_flag_icon(art_x + 10, art_y + 20, card->flags, 2);
-        /* Refined blue mana dot with cost top-right on all fullarts */
-        if (card && card->active) {
-            int mx = art_x + art_w - 13, my = art_y + 22;
-            draw_filled_circle(mx, my, 9, RGB15(2, 8, 20));
-            draw_filled_circle(mx, my, 7, RGB15(4, 18, 31));
-            draw_two_digits(mx - 6, my - 3, (int)card->cost, 1, 0x7FFF);
-        }
+        if (card && card->flags && !is_field_wipe) draw_flag_icon(art_x + 10, art_y + 20, card->flags, 2);
+        /* Refined mana bubble, nudged up, top-right on all full arts */
+        if (card && card->active)
+            draw_mana_cost_bubble(art_x + art_w - 13, art_y + 18, (int)card->cost);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_DESC) {
         int px = 8, py = 6, pw = SCREEN_W - 16;
         const char *d1 = "", *d2 = "";
@@ -5377,12 +5352,15 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
         if (art_side == ART_FRONT) {
             uint16_t fa_bg = RGB15(6, 4, 2), fa_rim = gold_txt, fa_in = RGB15(20, 15, 4);
-            if (card && card->active && card->kind == CARD_SPELL) {
+            if (card && card->active && card->spell_effect == SPELL_BLACKHOLE &&
+                (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
+                fa_bg = RGB15(7, 1, 13); fa_rim = RGB15(17, 4, 25); fa_in = RGB15(11, 2, 19);
+            } else if (card && card->active && card->kind == CARD_SPELL) {
                 if (card->spell_effect == SPELL_HEAL) {
                     fa_bg = RGB15(1, 9, 3); fa_rim = RGB15(6, 31, 12); fa_in = RGB15(3, 18, 6);
                 } else if (card->spell_effect == SPELL_CONT) {
                     fa_bg = RGB15(1, 5, 16); fa_rim = RGB15(6, 22, 31); fa_in = RGB15(3, 12, 24);
-                } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT || card->spell_effect == SPELL_BLACKHOLE) {
+                } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
                     fa_bg = RGB15(10, 1, 2); fa_rim = RGB15(31, 6, 6); fa_in = RGB15(18, 3, 4);
                 }
             }
@@ -5424,7 +5402,16 @@ static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, ui
 static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     bgs_off();
     clear_vram_fast(bg_color); draw_inspection_tabs_only(mode, bar_color, glow_outer);
-    if (mode == VIEW_FULL_ART) { int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y; draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer); draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner); }
+    if (mode == VIEW_FULL_ART) {
+        int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
+        int wipe_frame = (art_side == ART_FRONT && card && card->active &&
+                          card->spell_effect == SPELL_BLACKHOLE &&
+                          (card->kind == CARD_SPELL || card->kind == CARD_TRAP));
+        draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4,
+                          wipe_frame ? RGB15(13, 3, 20) : glow_outer);
+        draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2,
+                          wipe_frame ? RGB15(17, 4, 25) : glow_inner);
+    }
     draw_inspection_card_body(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner);
 }
 static int step_active_row_wrap(int focus_row, int hand_count, int dir, int *hand_sel, int *mem_hand_sel, int *plr_trap_sel, int *mem_plr_trap_sel,
@@ -9415,9 +9402,13 @@ static const uint8_t best_card_ids[BEST_CARD_COUNT] = { 91, 93, 92, 83, 97, 96, 
 
 static void best_card_render_source(const struct Card *c, int show_back) {
     int x = BEST_CARD_X, y = BEST_CARD_Y, w = BEST_CARD_W, h = BEST_CARD_H;
-    uint16_t neon = card_neon_color(c->kind, RGB15(4, 30, 31));
-    uint16_t gold = RGB15(31, 26, 6);
-    uint16_t fill = (c->kind == CARD_TRAP) ? RGB15(8, 2, 14)
+    int is_field_wipe = (c->spell_effect == SPELL_BLACKHOLE &&
+                         (c->kind == CARD_SPELL || c->kind == CARD_TRAP));
+    uint16_t neon = is_field_wipe ? RGB15(17, 4, 25)
+                                  : card_neon_color(c->kind, RGB15(4, 30, 31));
+    uint16_t gold = is_field_wipe ? RGB15(11, 2, 19) : RGB15(31, 26, 6);
+    uint16_t fill = is_field_wipe ? RGB15(7, 1, 13)
+                  : (c->kind == CARD_TRAP) ? RGB15(8, 2, 14)
                   : (c->kind == CARD_GEAR) ? RGB15(12, 8, 1)
                   : (c->kind == CARD_SPELL) ? RGB15(1, 4, 12) : RGB15(6, 3, 1);
 
@@ -9434,17 +9425,19 @@ static void best_card_render_source(const struct Card *c, int show_back) {
             draw_text_5x7(x + (w - nlen * 6) / 2, y + 6, nm, 1, gold);
 
         int art_y = y + 18, art_h = h - 40;
-        fill_rect(x + 5, art_y, w - 10, art_h, RGB15(2, 3, 6));
+        fill_rect(x + 5, art_y, w - 10, art_h,
+                  is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6));
         draw_rect_outline(x + 5, art_y, w - 10, art_h, dim_rgb15(neon, 1));
-        if (c->flags) {
+        if (is_field_wipe) {
+            /* Only mark: purple swirl, center-bottom. */
+            draw_field_wipe_swirl(x + w / 2, y + h - 10, 5);
+        } else if (c->flags) {
             draw_flag_icon(x + (w - 21) / 2, art_y + (art_h - 21) / 2, c->flags, 3);
         } else {
             const char *badge = card_type_badge(c);
             draw_text_5x7(x + (w - 12 * 3) / 2, art_y + (art_h - 21) / 2, badge, 3, neon);
         }
-        draw_filled_circle(x + w - 11, y + 24, 9, RGB15(2, 8, 20));
-        draw_filled_circle(x + w - 11, y + 24, 7, RGB15(4, 18, 31));
-        draw_two_digits(x + w - 17, y + 21, (int)c->cost, 1, 0x7FFF);
+        draw_mana_cost_bubble(x + w - 11, y + 20, (int)c->cost);
         {
             int by = y + h - 17;
             if (c->kind == CARD_CREATURE || c->kind == CARD_GEAR) {
@@ -9452,7 +9445,7 @@ static void best_card_render_source(const struct Card *c, int show_back) {
                 draw_two_digits(x + 22, by, (int)c->atk, 2, RGB15(31, 24, 6));
                 draw_stat_icon(x + w - 44, by, 2, 2);
                 draw_two_digits(x + w - 28, by, (int)c->hp, 2, RGB15(8, 31, 18));
-            } else if (c->kind == CARD_SPELL && c->card_id != 1) {
+            } else if (c->kind == CARD_SPELL && c->card_id != 1 && !is_field_wipe) {
                 int v = (c->spell_effect == SPELL_HEAL) ? (int)c->hp : (int)c->atk;
                 if (v > 0) draw_two_digits(x + (w - 24) / 2, by, v, 2,
                                           (c->spell_effect == SPELL_HEAL) ? RGB15(6, 31, 12) : RGB15(31, 14, 4));
