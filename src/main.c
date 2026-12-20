@@ -636,7 +636,6 @@ static uint8_t title_fg_mask[(SCREEN_W * SCREEN_H) / 8];
 static int title_mask_ready = 0;
 static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
-dvd_stop_logo();
 
 /* Classic bouncing DVD-style logo for BONUS screensaver */
 #define DVD_LOGO_W 40
