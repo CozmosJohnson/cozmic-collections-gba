@@ -621,7 +621,7 @@ static int star_qty_to_count(int pct) {
     return 1 + (int)udiv_u32((uint32_t)(pct - 1) * (uint32_t)(TITLE_STAR_COUNT - 1), (uint32_t)(STAR_PCT_MAX - 1));
 }
 
-static uint8_t title_fg_mask[(SCREEN_W * SCREEN_H) / 8];
+EWRAM_BSS static uint8_t title_fg_mask[(SCREEN_W * SCREEN_H) / 8];
 static int title_mask_ready = 0;
 static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
@@ -744,14 +744,14 @@ static int bgs_clip_board = 0;   /* duel: stars only drawn in the side borders *
 static int bgs_active_count = TITLE_STAR_COUNT;
 static uint16_t bgs_bg[BGS_MAX_BG];
 static int bgs_bg_count = 0;
-static uint8_t bgs_cnt[TITLE_STAR_COUNT];
-static uint8_t bgs_skip[TITLE_STAR_COUNT];
+EWRAM_BSS static uint8_t bgs_cnt[TITLE_STAR_COUNT];
+EWRAM_BSS static uint8_t bgs_skip[TITLE_STAR_COUNT];
 EWRAM_BSS static uint16_t bgs_idx[TITLE_STAR_COUNT][BGS_MAX_PX];
 EWRAM_BSS static uint16_t bgs_col[TITLE_STAR_COUNT][BGS_MAX_PX];
 EWRAM_BSS static uint16_t bgs_under[TITLE_STAR_COUNT][BGS_MAX_PX];
 EWRAM_BSS static uint32_t bgs_recip[BGS_Z_MAX + 1];
 static uint16_t bgs_lut[7][3];
-static uint8_t bgs_mod7[TITLE_STAR_COUNT + 8];
+EWRAM_BSS static uint8_t bgs_mod7[TITLE_STAR_COUNT + 8];
 static int bgs_tables_ready = 0;
 
 #define STAR_FRAME_TICKS 274
@@ -976,7 +976,7 @@ static void draw_title_banner_solid(void) {
 static void step_and_draw_starfield_3d_title(uint32_t *seed) {
     struct Star3D *stars = get_starfield_3d();
     bgs_off();
-    EWRAM_BSS static int16_t prev_sx[TITLE_STAR_COUNT], prev_sy[TITLE_STAR_COUNT]; static uint8_t prev_sz[TITLE_STAR_COUNT];
+    EWRAM_BSS static int16_t prev_sx[TITLE_STAR_COUNT], prev_sy[TITLE_STAR_COUNT]; EWRAM_BSS static uint8_t prev_sz[TITLE_STAR_COUNT];
     if (!title_screensaver_mode && !title_mask_ready) build_title_text_mask();
     if (!title_star_prev_valid) {
         clear_vram_fast(RGB15(0, 0, 0));
@@ -1666,7 +1666,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
  * are defined today; remaining positions are intentionally reserved. */
 static int card_list_cursor = 0;
 static int card_list_sort = 0; /* 0:ABC, 1:MON ATK, 2:HP, 3:SPELLS, 4:HEALS, 5:SECRETS */
-static int card_list_order[CARD_CATALOG_SIZE];
+EWRAM_BSS static int card_list_order[CARD_CATALOG_SIZE];
 static int card_list_order_ready = 0;
 static int card_list_hold_frames = 0;
 static int card_list_hold_dir = 0;
@@ -3160,7 +3160,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
 
 /* Full-screen snapshot buffer for zero-afterimage card float animations */
 EWRAM_BSS static uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
-static uint16_t float_save_buf[(C_W + 10) * (CARD_H + 10)];
+EWRAM_BSS static uint16_t float_save_buf[(C_W + 10) * (CARD_H + 10)];
 
 static void save_rect_pixels(int x, int y, int w, int h, uint16_t *buf) {
     for (int ry = 0; ry < h; ry++) {
@@ -3194,7 +3194,7 @@ static void restore_rect_from_snapshot(int x, int y, int w, int h) {
 }
 
 /* Pixel thought bubble with animated "..." while AI draws a card */
-static uint16_t bubble_save_buf[58 * 32];
+EWRAM_BSS static uint16_t bubble_save_buf[58 * 32];
 static int bubble_saved = 0;
 static void draw_ai_thought_bubble(int dot_count, uint16_t bg_color) {
     int bx = (SCREEN_W - 54) / 2, by = 16, bw = 54, bh = 18;
@@ -6153,12 +6153,12 @@ static uint32_t fireplace_frame = 0;
  * times a frame, and EWRAM byte accesses were a big part of the fire
  * running slow / dropping frames. Prev-heat stays in EWRAM: it holds
  * the heat each cell was last painted at (0xFF = force repaint). */
-static uint8_t fire_heat[FP_GRID_W * FP_GRID_H];
+EWRAM_BSS static uint8_t fire_heat[FP_GRID_W * FP_GRID_H];
 EWRAM_BSS static uint8_t fp_prev[FP_GRID_W * FP_GRID_H];
 #define FP_MASK_Y0 96
 #define FP_MASK_H 18 /* y96..113: logs, ember bed and grate over the fire */
 EWRAM_BSS static uint8_t fp_occl[(FP_GRID_W * 2 * FP_MASK_H) / 8];
-static uint8_t fp_occl_cell[9 * FP_GRID_W]; /* per-cell 2x2 occlusion bits, rows y32..40 */
+EWRAM_BSS static uint8_t fp_occl_cell[9 * FP_GRID_W]; /* per-cell 2x2 occlusion bits, rows y32..40 */
 EWRAM_BSS static uint16_t fp_low_pal[FP_GRID_H][36]; /* pre-blended low-heat colours */
 static uint32_t fp_sim_frame = 0; /* sim clock: runs a touch faster than frame clock */
 static uint8_t fp_base_row[FP_GRID_W];
