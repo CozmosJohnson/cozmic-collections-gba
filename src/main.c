@@ -1601,6 +1601,80 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
     draw_text_5x7(20, 132, "L/R CARD  U/D +10  B BACK", 1, RGB15(18,22,31));
 }
 
+/* Text-only 10,000-slot card index. Only the first 100 catalog entries
+ * are defined today; remaining positions are intentionally reserved. */
+static int card_list_cursor = 0;
+static int card_list_sort = 0; /* 0 alphabetic, then ATK/HP/COST/DMG/HEAL/WIPE */
+static int card_list_order[CARD_CATALOG_SIZE];
+static int card_list_order_ready = 0;
+static int card_list_hold_frames = 0;
+static int card_list_hold_dir = 0;
+static int card_list_last_sort = -1;
+static const char *const card_list_sort_names[7] = { "NAME", "ATK", "HP", "MANA", "SP DMG", "SP HEAL", "WIPE" };
+static int card_list_metric(int id, int mode) {
+    struct Card c; get_catalog_card(id, &c);
+    if (mode == 1) return c.atk;
+    if (mode == 2) return c.hp;
+    if (mode == 3) return c.cost;
+    if (mode == 4) return (c.kind == CARD_SPELL && c.spell_effect != SPELL_HEAL && c.spell_effect != SPELL_BLACKHOLE) ? c.atk : 0;
+    if (mode == 5) return (c.kind == CARD_SPELL && c.spell_effect == SPELL_HEAL) ? c.hp : 0;
+    if (mode == 6) return (c.kind == CARD_SPELL && c.spell_effect == SPELL_BLACKHOLE) ? 1 : 0;
+    return 0;
+}
+static int card_name_less(int a, int b) {
+    char x[16], y[16]; catalog_short_name(a, x, 16); catalog_short_name(b, y, 16);
+    int i = 0; while (x[i] && y[i] && x[i] == y[i]) i++;
+    return (unsigned char)x[i] < (unsigned char)y[i];
+}
+static void card_list_build_order(void) {
+    if (card_list_order_ready && card_list_last_sort == card_list_sort) return;
+    for (int i = 0; i < CARD_CATALOG_SIZE; i++) card_list_order[i] = i;
+    for (int i = 1; i < CARD_CATALOG_SIZE; i++) {
+        int v = card_list_order[i], j = i - 1;
+        while (j >= 0) {
+            int a = card_list_order[j], move;
+            if (card_list_sort == 0) move = card_name_less(v, a);
+            else { int av = card_list_metric(a, card_list_sort), vv = card_list_metric(v, card_list_sort);
+                   move = (vv < av) || (vv == av && card_name_less(v, a)); }
+            if (!move) break;
+            card_list_order[j + 1] = a; j--;
+        }
+        card_list_order[j + 1] = v;
+    }
+    card_list_last_sort = card_list_sort; card_list_order_ready = 1;
+}
+static void draw_card_list_screen(void) {
+    uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
+    card_list_build_order(); clear_vram_fast(bg);
+    draw_rect_outline(4, 4, 232, 152, cyan);
+    draw_text_5x7(10, 8, "CARD INDEX", 1, gold);
+    draw_text_5x7(102, 8, "R:SORT", 1, cyan);
+    draw_text_5x7(10, 20, card_list_sort_names[card_list_sort], 1, RGB15(22,26,30));
+    int v = card_list_cursor + 1, rev[6], n = 0;
+    do { rev[n++] = v % 10; v /= 10; } while (v && n < 6);
+    { char b[8]; int q=0; while(n) b[q++] = (char)('0'+rev[--n]); b[q]=0; draw_text_5x7(174,20,b,1,gold); }
+    draw_text_5x7(204,20,"/10000",1,RGB15(15,18,22));
+    for (int row=0; row<8; row++) {
+        int pos = card_list_cursor - 3 + row;
+        int y = 34 + row*13;
+        if (pos < 0 || pos >= 10000) continue;
+        int selected = (pos == card_list_cursor);
+        if (selected) fill_rect(8,y-1,224,12,RGB15(2,10,16));
+        char line[16];
+        if (pos < CARD_CATALOG_SIZE) catalog_short_name(card_list_order[pos],line,16);
+        else { line[0]='?';line[1]='?';line[2]='?';line[3]='?';line[4]='?';line[5]='?';line[6]='?';line[7]=0; }
+        draw_text_5x7(12,y,line,1,selected?gold:RGB15(20,23,27));
+        if (pos < CARD_CATALOG_SIZE) {
+            struct Card c; get_catalog_card(card_list_order[pos],&c);
+            draw_two_digits_3x5(150,y+1,card_list_metric(card_list_order[pos],1),selected?cyan:RGB15(12,18,22));
+            draw_two_digits_3x5(174,y+1,c.hp,selected?cyan:RGB15(12,18,22));
+            draw_two_digits_3x5(198,y+1,c.cost,selected?cyan:RGB15(12,18,22));
+        }
+    }
+    draw_text_5x7(10,140,"HOLD U/D: FAST SCROLL",1,RGB15(15,19,24));
+    draw_text_5x7(10,150,"B BACK",1,cyan);
+}
+
 /* Dark Duel Stories style two-pane deck builder */
 static __attribute__((unused)) void draw_deck_builder_screen(int slot, int cat_idx) {
     (void)cat_idx;
@@ -1691,7 +1765,7 @@ static void draw_sub_menu_stub(enum SubMenuKind kind) {
     const char *title = "STUB", *note = "PLACEHOLDER SCREEN";
     uint16_t accent = RGB15(4,30,31);
     if (kind == SUB_DECK) { title = "DECK"; note = "PLACEHOLDER - COMING SOON"; accent = RGB15(4,30,31); }
-    else if (kind == SUB_CARDS) { title = "CARDS"; note = "PLACEHOLDER - COMING SOON"; accent = RGB15(4,30,31); }
+    else if (kind == SUB_CARDS) { title = "CARDS"; note = "10,000 SLOT CARD INDEX"; accent = RGB15(4,30,31); }
     else if (kind == SUB_RULES) { title = "CASINO"; note = "CASINO LOBBY STUB"; accent = RGB15(4,30,31); }
     else if (kind == SUB_OPT) { title = "OPTIONS"; note = "OPTIONS STUB"; accent = RGB15(4,30,31); }
     title_star_prev_valid = 0;
@@ -7893,7 +7967,9 @@ reset_duel:
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
                     sub_menu_kind = (enum SubMenuKind)menu_sel;
-                    duel_phase = PHASE_SUB_MENU; vsync(); draw_sub_menu_stub(sub_menu_kind);
+                    duel_phase = PHASE_SUB_MENU;
+                    if (sub_menu_kind == SUB_CARDS) { card_list_cursor = 0; card_list_sort = 0; card_list_order_ready = 0; card_list_hold_frames = 0; vsync(); draw_card_list_screen(); }
+                    else { vsync(); draw_sub_menu_stub(sub_menu_kind); }
                 }
                 prev_keys = keys; continue;
             }
@@ -7932,8 +8008,34 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_SUB_MENU) {
-            /* Deck builder + card gallery removed — placeholder screens only */
-            if (pressed & KEY_B) {
+            if (sub_menu_kind == SUB_CARDS) {
+                int dir = 0;
+                if (pressed & KEY_B) {
+                    duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
+                    for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
+                    vsync(); draw_main_menu_shell();
+                    for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
+                    prev_menu_sel = menu_sel; bgs_draw_current();
+                } else {
+                    if (pressed & KEY_R) { card_list_sort = (card_list_sort + 1) % 7; card_list_order_ready = 0; card_list_hold_frames = 0; vsync(); draw_card_list_screen(); }
+                    if (pressed & KEY_UP) dir = -1;
+                    else if (pressed & KEY_DOWN) dir = 1;
+                    else if (keys & (KEY_UP | KEY_DOWN)) dir = (keys & KEY_DOWN) ? 1 : -1;
+                    if (dir) {
+                        if (dir != card_list_hold_dir || (pressed & (KEY_UP | KEY_DOWN))) card_list_hold_frames = 0;
+                        else if (card_list_hold_frames < 240) card_list_hold_frames++;
+                        card_list_hold_dir = dir;
+                        int step = 1;
+                        if (card_list_hold_frames > 18) step = 1 + (card_list_hold_frames - 18) / 5;
+                        if (step > 100) step = 100;
+                        if (card_list_hold_frames > 100 && (card_list_hold_frames % 3) == 0) step *= 2;
+                        card_list_cursor += dir * step;
+                        if (card_list_cursor < 0) card_list_cursor = 0;
+                        if (card_list_cursor > 9999) card_list_cursor = 9999;
+                        vsync(); draw_card_list_screen();
+                    } else { card_list_hold_frames = 0; card_list_hold_dir = 0; vsync(); }
+                }
+            } else if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                 vsync(); draw_main_menu_shell();
@@ -8345,6 +8447,8 @@ reset_duel:
                 if (widget_menu_page != 0) {
                     widget_menu_page = 0;
                     widget_menu_sel = 0; widget_menu_scroll = 0;
+                    widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                    prev_keys = ~REG_KEYINPUT;
                     vsync(); draw_widget_menu(widget_menu_sel);
                 } else {
                     widget_menu_on_screen = 0;
@@ -8365,7 +8469,8 @@ reset_duel:
                     calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
                     vsync(); draw_calc_overlay();
                 } else {
-                    widget_menu_on_screen = 0;
+                    widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                    prev_keys = ~REG_KEYINPUT;
                     fireplace_active = 0;
                     portal_stop();
                     snow_active = 0;
@@ -8424,6 +8529,8 @@ reset_duel:
                 best_card_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
+                widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                prev_keys = ~REG_KEYINPUT;
                 bgs_off();
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else {
