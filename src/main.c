@@ -4845,6 +4845,12 @@ static const int8_t fp_sin[64] = {
 };
 struct FpSpark { int16_t x, y; int8_t vx; uint8_t life, hue; };
 static struct FpSpark fp_sparks[FP_SPARKS];
+static int fp_logs_drawn = 0;
+static int fp_grate_drawn = 0;
+static int fp_glow_prev_bl = -1;
+static uint16_t fp_ember_prev[23];
+static uint16_t fp_front_ember_prev[13];
+static uint8_t fp_crack_prev[28];
 
 static uint32_t fp_hash32(int x, int y) {
     uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
@@ -5020,10 +5026,6 @@ static void fireplace_draw_static(void) {
     }
     fill_rect(62, 138, 116, 2, RGB15(20, 12, 6));
     fill_rect(48, 157, 144, 2, RGB15(20, 12, 6));
-    fp_diamond(60, 148, 4, RGB15(6, 22, 25));
-    fp_diamond(180, 148, 4, RGB15(24, 8, 22));
-    fp_diamond(60, 148, 2, RGB15(26, 18, 6));
-    fp_diamond(180, 148, 2, RGB15(26, 18, 6));
     /* Stone chimney breast, one course at a time. */
     for (int y = 0; y < 120; y++) {
         int course = y / 11, off = (course & 1) ? 14 : 0, x = 22;
@@ -5080,15 +5082,10 @@ static void fireplace_draw_static(void) {
     draw_rect_outline(204, 40, 16, 6, RGB15(5, 5, 8));
     draw_rect_outline(20, 110, 16, 10, RGB15(5, 5, 8));
     draw_rect_outline(204, 110, 16, 10, RGB15(5, 5, 8));
-    /* Hearth slab with prismatic inlay. */
+    /* Hearth slab. */
     fill_rect(18, 118, 204, 7, RGB15(16, 13, 14));
     fill_rect(18, 118, 204, 1, RGB15(26, 20, 17));
     for (int x = 42; x < 222; x += 24) fill_rect(x, 118, 1, 7, RGB15(6, 5, 7));
-    static const uint16_t inlay[5] = {
-        RGB15(4, 22, 25), RGB15(24, 8, 22), RGB15(25, 17, 5),
-        RGB15(7, 22, 12), RGB15(13, 7, 24)
-    };
-    for (int k = 0; k < 5; k++) fp_diamond(42 + k * 39, 122, 2, inlay[k]);
     fill_rect(14, 125, 212, 8, RGB15(11, 9, 11));
     fill_rect(14, 125, 212, 1, RGB15(22, 17, 15));
     for (int x = 42; x < 226; x += 28) fill_rect(x, 125, 1, 8, RGB15(5, 4, 6));
@@ -5197,35 +5194,87 @@ static void fp_draw_log_diag(int x0, int y0, int x1, int y1, int seed) {
     VRAM[y1 * SCREEN_W + x1] = RGB15(28, 22, 14);
 }
 static uint16_t fp_ember_color(int x) {
-    int pulse = (fp_sin[((fireplace_frame >> 2) + (uint32_t)x) & 63u] + 127) >> 5;
+    int pulse = (fp_sin[((fireplace_frame >> 3) + (uint32_t)x) & 63u] + 127) >> 5;
     if (pulse < 2) return RGB15(16, 3, 1);
     if (pulse < 4) return RGB15(26, 7, 1);
     if (pulse < 6) return RGB15(31, 14, 2);
     return RGB15(31, 22, 5);
 }
+/* Grate pixels, so cached ember/crack updates never paint over the ironwork
+ * now that the grate itself is only drawn once. */
+static int fp_grate_covers(int x, int y) {
+    if (x >= 60 && x <= 180 && ((y >= 99 && y <= 100) || (y >= 115 && y <= 116)))
+        return 1; /* top and bottom rails */
+    if (y >= 100 && y <= 116 && x >= 66 && x <= 175 && ((x - 66) % 18) < 2)
+        return 1; /* bars */
+    if (y >= 117 && y <= 118 && ((x >= 58 && x <= 65) || (x >= 174 && x <= 181)))
+        return 1; /* feet */
+    if (y >= 96 && y <= 100) { /* finials */
+        for (int k = 0; k < 7; k++) {
+            int dx = x - (67 + k * 18), dy = y - 98;
+            if (dx * dx + dy * dy <= 4) return 1;
+        }
+    }
+    return 0;
+}
+static void fp_fill_ember_rect(int x, int y, int w, int h, uint16_t col,
+                               int skip_front_logs) {
+    for (int py = y; py < y + h; py++)
+        for (int px = x; px < x + w; px++) {
+            if (fp_grate_covers(px, py)) continue;
+            if (skip_front_logs &&
+                (fp_log_covers(px, py, 50, 114, 126, 104) ||
+                 fp_log_covers(px, py, 114, 104, 190, 114))) continue;
+            VRAM[py * SCREEN_W + px] = col;
+        }
+}
+/* Log bodies are static: draw them once instead of repainting them every
+ * frame, which spilled past VBlank and tore against scanout (the remaining
+ * log flicker). After that only embers/cracks whose colour actually
+ * changed are touched, and they skip the log/grate pixels they sit behind. */
 static void fireplace_draw_logs(void) {
-    fp_draw_log_diag(56, 108, 184, 106, 11); /* back log */
-    for (int x = 54; x < 188; x += 6) {      /* pulsing ember bed */
+    int first = !fp_logs_drawn;
+    if (first) fp_draw_log_diag(56, 108, 184, 106, 11); /* back log */
+    int bi = 0;
+    for (int x = 54; x < 188; x += 6, bi++) {      /* pulsing ember bed */
         int cy = 112 + (int)(fp_hash(x, 7) & 3u);
         uint16_t c = ((fp_hash(x, 21) & 3u) == 0) ? RGB15(8, 3, 2) : fp_ember_color(x);
-        fill_rect(x, cy, 5, 2, c);
+        if (first || fp_ember_prev[bi] != c) {
+            fp_fill_ember_rect(x, cy, 5, 2, c, 1);
+            fp_ember_prev[bi] = c;
+        }
     }
-    fp_draw_log_diag(50, 114, 126, 104, 47);  /* crossed front logs */
-    fp_draw_log_diag(114, 104, 190, 114, 83);
+    if (first) {
+        fp_draw_log_diag(50, 114, 126, 104, 47);  /* crossed front logs */
+        fp_draw_log_diag(114, 104, 190, 114, 83);
+    }
     for (int k = 0; k < 28; k++) {            /* glowing cracks */
         uint32_t h = fp_hash32(k, 19);
         int x = 58 + (int)(h % 124u), y = 106 + (int)((h >> 8) % 9u);
         if (!fp_log_covers(x, y, 56, 108, 184, 106) &&
             !fp_log_covers(x, y, 50, 114, 126, 104) &&
             !fp_log_covers(x, y, 114, 104, 190, 114)) continue;
-        int lvl = (fp_sin[((fireplace_frame >> 3) + (uint32_t)k * 9u) & 63u] + 127) >> 6;
-        VRAM[y * SCREEN_W + x] = (lvl >= 2) ? RGB15(31, 18, 3) : RGB15(25, 10, 2);
-        VRAM[y * SCREEN_W + x + 1] = (lvl >= 1) ? RGB15(25, 7, 1) : RGB15(18, 5, 1);
+        int lvl = (fp_sin[((fireplace_frame >> 4) + (uint32_t)k * 9u) & 63u] + 127) >> 6;
+        if (!first && fp_crack_prev[k] == (uint8_t)lvl) continue;
+        fp_crack_prev[k] = (uint8_t)lvl;
+        if (!fp_grate_covers(x, y))
+            VRAM[y * SCREEN_W + x] = (lvl >= 2) ? RGB15(31, 18, 3) : RGB15(25, 10, 2);
+        if (!fp_grate_covers(x + 1, y))
+            VRAM[y * SCREEN_W + x + 1] = (lvl >= 1) ? RGB15(25, 7, 1) : RGB15(18, 5, 1);
     }
-    for (int x = 64; x < 178; x += 9)         /* front embers */
-        fill_rect(x, 116 + (int)(fp_hash(x, 13) & 1u), 6, 2, fp_ember_color(x + 40));
+    int fi = 0;
+    for (int x = 64; x < 178; x += 9, fi++) {        /* front embers */
+        uint16_t c = fp_ember_color(x + 40);
+        if (first || fp_front_ember_prev[fi] != c) {
+            fp_fill_ember_rect(x, 116 + (int)(fp_hash(x, 13) & 1u), 6, 2, c, 0);
+            fp_front_ember_prev[fi] = c;
+        }
+    }
+    fp_logs_drawn = 1;
 }
 static void fireplace_draw_grate(void) {
+    if (fp_grate_drawn) return; /* static ironwork, like the logs */
+    fp_grate_drawn = 1;
     uint16_t iron = RGB15(3, 3, 5), hi = RGB15(15, 15, 19);
     fill_rect(60, 99, 121, 2, iron);
     fill_rect(60, 99, 121, 1, hi);
@@ -5385,8 +5434,12 @@ static void fireplace_draw_sparks(void) {
                    (((tc >> 5) & 31) * bright) >> 8,
                    (((tc >> 10) & 31) * bright) >> 8);
         if (s->life > 44) tc = fp_mix(tc, RGB15(31, 31, 26), 120);
-        VRAM[s->y * SCREEN_W + s->x] = tc;
-        if (s->life > 40 && s->y > 40)
+        /* Never in front of the logs/ember bed/grate: a spark there read
+         * as a stray coloured orb floating in the foreground. It stays
+         * hidden behind them and emerges into the open fire. */
+        if (!fp_pixel_occluded(s->x, s->y))
+            VRAM[s->y * SCREEN_W + s->x] = tc;
+        if (s->life > 40 && s->y > 40 && !fp_pixel_occluded(s->x, s->y + 1))
             VRAM[(s->y + 1) * SCREEN_W + s->x] = fp_mix(tc, RGB15(0, 0, 0), 140);
     }
 }
@@ -5408,45 +5461,31 @@ static void fp_candle_flame(int cx, int base_y, int phase) {
 static void fireplace_draw_extras(void) {
     int bl = (fp_sin[(fireplace_frame >> 3) & 63u] + 127) >> 6;
     if (bl > 3) bl = 3;
-    /* Firelight breathing on the inner jambs and hearth edge. */
-    static const uint16_t jamb_glow[4] = {
-        RGB15(11, 5, 3), RGB15(13, 6, 3), RGB15(16, 8, 4), RGB15(19, 10, 4)
-    };
-    for (int band = 0; band < 3; band++) {
-        int lvl = bl + band - 1;
-        if (lvl < 0) lvl = 0;
-        if (lvl > 3) lvl = 3;
-        fill_rect(39, 52 + band * 22, 1, 22, jamb_glow[lvl]);
-        fill_rect(200, 52 + band * 22, 1, 22, jamb_glow[lvl]);
+    /* Firelight breathing on the inner jambs and hearth edge, repainted
+     * only when the level actually changes. */
+    if (bl != fp_glow_prev_bl) {
+        fp_glow_prev_bl = bl;
+        static const uint16_t jamb_glow[4] = {
+            RGB15(11, 5, 3), RGB15(13, 6, 3), RGB15(16, 8, 4), RGB15(19, 10, 4)
+        };
+        for (int band = 0; band < 3; band++) {
+            int lvl = bl + band - 1;
+            if (lvl < 0) lvl = 0;
+            if (lvl > 3) lvl = 3;
+            fill_rect(39, 52 + band * 22, 1, 22, jamb_glow[lvl]);
+            fill_rect(200, 52 + band * 22, 1, 22, jamb_glow[lvl]);
+        }
+        static const uint16_t hearth_glow[4] = {
+            RGB15(18, 9, 4), RGB15(22, 12, 5), RGB15(26, 15, 6), RGB15(29, 19, 8)
+        };
+        for (int x = 64; x < 178; x += 16) {
+            int lvl = bl + ((x >> 4) & 1);
+            if (lvl > 3) lvl = 3;
+            fill_rect(x, 118, 14, 2, hearth_glow[lvl]);
+        }
     }
-    static const uint16_t hearth_glow[4] = {
-        RGB15(18, 9, 4), RGB15(22, 12, 5), RGB15(26, 15, 6), RGB15(29, 19, 8)
-    };
-    for (int x = 64; x < 178; x += 16) {
-        int lvl = bl + ((x >> 4) & 1);
-        if (lvl > 3) lvl = 3;
-        fill_rect(x, 118, 14, 2, hearth_glow[lvl]);
-    }
-    /* Shimmering reflection streaks on the rug. Erase only last frame's
-     * streaks; repainting the whole rug band every frame ate the vblank
-     * budget the fire and logs need. */
-    static int rug_prev_x[10], rug_prev_len[10];
-    int rug_x[10], rug_len[10];
-    uint16_t rug_c[10];
-    for (int k = 0; k < 10; k++) {
-        uint8_t n = fp_noise[(k * 41 + (int)(fireplace_frame >> 4)) & 255];
-        rug_x[k] = 76 + k * 10 + (n & 3);
-        rug_len[k] = 4 + ((n >> 4) & 5) + bl;
-        rug_c[k] = (k & 1)
-            ? fp_mix(fp_tip_pal[(k * 3 + (int)(fireplace_frame >> 4)) & 31], RGB15(13, 4, 8), 185)
-            : RGB15(17 + bl, 7 + (bl >> 1), 5);
-        if (rug_prev_len[k] > 0)
-            fill_rect(rug_prev_x[k], 140, 2, rug_prev_len[k], RGB15(13, 4, 8));
-    }
-    for (int k = 0; k < 10; k++) {
-        fill_rect(rug_x[k], 140, 2, rug_len[k], rug_c[k]);
-        rug_prev_x[k] = rug_x[k]; rug_prev_len[k] = rug_len[k];
-    }
+    /* No reflection streaks on the rug: they read as moving lines that
+     * do not belong there, so the rug stays plain. */
     fp_candle_flame(193, 7, 0);
     fp_candle_flame(206, 9, 23);
     /* Crystal sparkle, one facet at a time. */
@@ -5482,8 +5521,8 @@ static void fireplace_draw_extras(void) {
 }
 static void fireplace_draw_dynamic(void) {
     fireplace_render();
+    fireplace_draw_sparks(); /* behind the logs/grate, not in front */
     fireplace_draw_logs();
-    fireplace_draw_sparks();
     fireplace_draw_grate();
     fireplace_draw_extras();
 }
@@ -5496,6 +5535,12 @@ static void fireplace_init(void) {
         fp_prev[i] = 0xFF;
     }
     for (int i = 0; i < FP_SPARKS; i++) fp_sparks[i].life = 0;
+    fp_logs_drawn = 0;
+    fp_grate_drawn = 0;
+    fp_glow_prev_bl = -1;
+    for (int i = 0; i < 23; i++) fp_ember_prev[i] = 0xFFFFu;
+    for (int i = 0; i < 13; i++) fp_front_ember_prev[i] = 0xFFFFu;
+    for (int i = 0; i < 28; i++) fp_crack_prev[i] = 0xFFu;
     bgs_off();
     title_star_prev_valid = 0;
     REG_BLDCNT = 0x00E4u;
@@ -5947,9 +5992,12 @@ static void portal_tick(void) {
         }
         break;
     case PR_S_OUT: {
-        int N = 20, f = pr_timer;
-        int R = 36 + ((124 * f * (2 * N - f) * 163) >> 16); if (R > 160 || f >= N) R = 160;
-        pr_zoom = 256 - ((f * 34 * 205) >> 12); pr_amp = 4 + (f >> 3);
+        /* Burst-to-stable (OUT+FLASH+IN+FLARE) scaled 112 -> 84 frames,
+         * 25% shorter; coefficients rescaled so each phase still reaches
+         * the same endpoint in its shorter time. */
+        int N = 15, f = pr_timer;
+        int R = 36 + ((124 * f * (2 * N - f) * 290) >> 16); if (R > 160 || f >= N) R = 160;
+        pr_zoom = 256 - ((f * 34 * 274) >> 12); pr_amp = 4 + ((f * 43) >> 8);
         {
             int rin = pr_R - 26;
             if (rin < PR_VR) rin = PR_VR;
@@ -5961,13 +6009,14 @@ static void portal_tick(void) {
     } break;
     case PR_S_FLASH: {
         static const uint16_t fc[4] = { RGB15(31, 31, 31), RGB15(26, 31, 31), RGB15(10, 28, 31), RGB15(7, 2, 15) };
+        static const uint8_t fc_idx[3] = { 0, 2, 3 }; /* same colours, sampled in 3 frames */
         pr_amp = 6;
-        clear_vram_fast(fc[(pr_timer - 1) & 3]);
-        if (pr_timer >= 4) { pr_state = PR_S_IN; pr_timer = 0; pr_pal_set = 3; }
+        clear_vram_fast(fc[fc_idx[pr_timer - 1]]);
+        if (pr_timer >= 3) { pr_state = PR_S_IN; pr_timer = 0; pr_pal_set = 3; }
     } break;
     case PR_S_IN: {
-        int N = 24, f = pr_timer;
-        int R = 160 - ((125 * f * f * 114) >> 16);
+        int N = 18, f = pr_timer;
+        int R = 160 - ((125 * f * f * 203) >> 16);
         if (R < PR_VR || f >= N) R = PR_VR;
         pr_band(R * R, pr_R, R, 1);
         {
@@ -5977,14 +6026,14 @@ static void portal_tick(void) {
         }
         pr_draw_vortex(t);
         pr_R = R; rf = R;
-        pr_zoom = 222 + ((f * 34 * 171) >> 12); if (pr_zoom > 256) pr_zoom = 256; pr_amp = 5 - (f >> 3);
+        pr_zoom = 222 + ((f * 34 * 228) >> 12); if (pr_zoom > 256) pr_zoom = 256; pr_amp = 5 - ((f * 43) >> 8);
         if (f >= N) { pr_state = PR_S_FLARE; pr_timer = 0; pr_R = PR_VR; rf = 0; pr_overlay_dirty = 1; }
     } break;
     case PR_S_FLARE: {
-        pr_zoom = 256; pr_amp = (pr_timer < 20) ? 2 - (pr_timer >> 3) : 0; if (pr_amp < 0) pr_amp = 0;
-        pr_pal_set = 3 - (pr_timer >> 4); if (pr_pal_set < 0) pr_pal_set = 0;
+        pr_zoom = 256; pr_amp = (pr_timer < 15) ? 2 - (pr_timer / 6) : 0; if (pr_amp < 0) pr_amp = 0;
+        pr_pal_set = 3 - (pr_timer / 12); if (pr_pal_set < 0) pr_pal_set = 0;
         pr_draw_vortex(t);
-        if (pr_timer >= 64) { pr_state = PR_S_OPEN; pr_timer = 0; pr_pal_set = 0; }
+        if (pr_timer >= 48) { pr_state = PR_S_OPEN; pr_timer = 0; pr_pal_set = 0; }
     } break;
     case PR_S_OPEN:
         pr_draw_vortex(t);
@@ -6029,7 +6078,7 @@ static void portal_tick(void) {
 }
 
 /* === 3D SNOWFALL SCREENSAVER === */
-#define SNOW_COUNT 160
+#define SNOW_COUNT 176 /* a little more snow, not much */
 static int snow_active = 0;
 struct SnowFlake { int16_t x, y, z; uint8_t speed, size; };
 EWRAM_BSS static struct SnowFlake snowflakes[SNOW_COUNT];
@@ -6038,11 +6087,30 @@ static int16_t snow_prev_sy[SNOW_COUNT];
 static uint8_t snow_prev_sz[SNOW_COUNT];
 static uint32_t snow_frame = 0;
 
+/* Spawn inside the view frustum for the flake's depth. The old spawn picked
+ * x/y in world units independent of z, so projection squeezed most flakes
+ * into the centre columns (edges almost empty), far flakes popped in
+ * mid-screen, and near flakes spent ages off-screen above/to the side:
+ * the gaps. Picking a screen position first and back-projecting by z
+ * fills the whole frame evenly at every depth. */
 static void snow_respawn(struct SnowFlake *sf, uint32_t *seed, int from_top) {
-    sf->x = (int16_t)((int)(umod_u32(lcg_next(seed), 240u)) - 120);
-    sf->y = from_top ? (int16_t)(-90 - (int)umod_u32(lcg_next(seed), 30u))
-                     : (int16_t)((int)umod_u32(lcg_next(seed), 160u) - 80);
-    sf->z = (int16_t)(24 + (int)umod_u32(lcg_next(seed), 220u));
+    if (from_top) {
+        sf->z = (int16_t)(24 + (int)umod_u32(lcg_next(seed), 220u));
+    } else {
+        /* Initial flakes biased far (max of two draws), like the steady
+         * state where near flakes cross and leave quickly, so the first
+         * seconds do not burst with big foreground flakes. */
+        int z1 = 24 + (int)umod_u32(lcg_next(seed), 220u);
+        int z2 = 24 + (int)umod_u32(lcg_next(seed), 220u);
+        sf->z = (int16_t)(z1 > z2 ? z1 : z2);
+    }
+    int sx = (int)umod_u32(lcg_next(seed), 240u);
+    sf->x = (int16_t)(((sx - 120) * sf->z) / 110);
+    int sy = from_top ? (-2 - (int)umod_u32(lcg_next(seed), 18u))
+                      : (-20 + (int)umod_u32(lcg_next(seed), 180u));
+    int ynum = (sy - 80) * sf->z;
+    sf->y = (int16_t)(ynum / 110);
+    if (ynum < 0 && (ynum % 110) != 0) sf->y--; /* floor: above, not on, the top edge */
     sf->speed = (uint8_t)(1 + (lcg_next(seed) & 1u));
     sf->size = (uint8_t)((sf->z < 90) ? 2 : 1);
 }
@@ -6079,11 +6147,22 @@ static void snow_tick(void) {
         int z = sf->z; if (z < 20) z = 20;
         int sx = cx + (sf->x * 110) / z;
         int sy = cy + (sf->y * 110) / z;
-        if (sy >= SCREEN_H || sx < 0 || sx >= SCREEN_W) {
+        if (sy >= SCREEN_H) {
             snow_respawn(sf, &seed, 1);
             snow_prev_sx[i] = -1;
             snow_prev_sy[i] = -1;
             continue;
+        }
+        if (sx < 0 || sx >= SCREEN_W) {
+            /* Wrap sideways instead of respawning at the top, so the
+             * sideways drift does not drain the edge columns. */
+            sf->x = (int16_t)(sf->x + ((sx < 0) ? (240 * z) / 110 : -(240 * z) / 110));
+            sx = cx + (sf->x * 110) / z;
+            if (sx < 0 || sx >= SCREEN_W) {
+                snow_prev_sx[i] = -1;
+                snow_prev_sy[i] = -1;
+                continue;
+            }
         }
         int sz = (z < 90) ? 2 : 1;
         /* Do not draw a partially clipped flake at the top edge: fill_rect()
