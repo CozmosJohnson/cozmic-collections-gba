@@ -2040,6 +2040,16 @@ static int pick_aligned_creature(const struct Card slots[ZONE_COUNT], int target
     }
     return best_idx;
 }
+/* Closest monster that is available to attack (active and not exhausted). */
+static int pick_aligned_ready_creature(const struct Card slots[ZONE_COUNT], int target_x, int memory_idx) {
+    int best_idx = -1, best_score = 999999;
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        if (!slots[i].active || slots[i].exhausted) continue;
+        int score = abs_i(creature_center_x(i) - target_x) * 4 + ((memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0);
+        if (score < best_score) { best_score = score; best_idx = i; }
+    }
+    return best_idx;
+}
 static int count_active_creatures(const struct Card slots[ZONE_COUNT]) { int n = 0; for (int i = 0; i < ZONE_COUNT; i++) if (slots[i].active) n++; return n; }
 static int pick_nearest_creature(const struct Card slots[ZONE_COUNT], int src_idx) {
     if (src_idx >= 0 && src_idx < ZONE_COUNT && slots[src_idx].active) return src_idx;
@@ -2131,6 +2141,25 @@ static int pick_aligned_trap(const struct Card slots[TRAP_COUNT], int target_x, 
         if (score < best_score) { best_score = score; best_idx = i; }
     }
     return best_idx;
+}
+/* Enemy secrets stay secret: only public cards in the enemy trap row
+ * (gear) can ever receive focus. Returns -1 if only secrets / empty. */
+static int pick_aligned_public_trap(const struct Card slots[TRAP_COUNT], int target_x, int memory_idx) {
+    int best_idx = -1, best_score = 999999;
+    for (int i = 0; i < TRAP_COUNT; i++) {
+        if (!slots[i].active || slots[i].kind == CARD_TRAP) continue;
+        int score = abs_i(trap_center_x(i) - target_x) * 4 + ((memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0);
+        if (score < best_score) { best_score = score; best_idx = i; }
+    }
+    return best_idx;
+}
+static int step_public_trap_row_wrap(const struct Card slots[TRAP_COUNT], int cur_idx, int dir) {
+    int idx = cur_idx;
+    for (int step = 0; step < TRAP_COUNT; step++) {
+        idx = (dir > 0) ? ((idx + 1 >= TRAP_COUNT) ? 0 : idx + 1) : ((idx - 1 < 0) ? TRAP_COUNT - 1 : idx - 1);
+        if (slots[idx].active && slots[idx].kind != CARD_TRAP) return idx;
+    }
+    return cur_idx;
 }
 static int pick_center_outward_creature_slot(const struct Card slots[ZONE_COUNT]) {
     static const int order[ZONE_COUNT] = { 3, 2, 4, 1, 5, 0, 6 };
@@ -3519,7 +3548,7 @@ static int step_active_row_wrap(int focus_row, int hand_count, int dir, int *han
     if (focus_row == FOCUS_PLR_TRAP) { *plr_trap_sel = step_card_row_wrap(plr_trap, TRAP_COUNT, *plr_trap_sel, dir); *mem_plr_trap_sel = *plr_trap_sel; return *plr_trap_sel; }
     if (focus_row == FOCUS_PLR_CREATURE) { *plr_cre_sel = step_ready_creature_wrap(plr_cre, *plr_cre_sel, dir); *mem_plr_cre_sel = *plr_cre_sel; return *plr_cre_sel; }
     if (focus_row == FOCUS_OPP_CREATURE) { *opp_cre_sel = step_card_row_wrap(opp_cre, ZONE_COUNT, *opp_cre_sel, dir); *mem_opp_cre_sel = *opp_cre_sel; return *opp_cre_sel; }
-    *opp_trap_sel = step_card_row_wrap(opp_trap, TRAP_COUNT, *opp_trap_sel, dir); *mem_opp_trap_sel = *opp_trap_sel; return *opp_trap_sel;
+    *opp_trap_sel = step_public_trap_row_wrap(opp_trap, *opp_trap_sel, dir); *mem_opp_trap_sel = *opp_trap_sel; return *opp_trap_sel;
 }
 static const struct Card *resolve_focused_card(int focus_row, int hand_count, const struct Card hand[MAX_HAND], int hand_sel,
                                                const struct Card plr_trap[TRAP_COUNT], int plr_trap_sel, const struct Card plr_cre[ZONE_COUNT], int plr_cre_sel,
@@ -3529,7 +3558,10 @@ static const struct Card *resolve_focused_card(int focus_row, int hand_count, co
     if (focus_row == FOCUS_PLR_TRAP) return &plr_trap[plr_trap_sel];
     if (focus_row == FOCUS_PLR_CREATURE) return &plr_cre[plr_cre_sel];
     if (focus_row == FOCUS_OPP_CREATURE) return &opp_cre[opp_cre_sel];
-    if (focus_row == FOCUS_OPP_TRAP) return &opp_trap[opp_trap_sel];
+    if (focus_row == FOCUS_OPP_TRAP) {
+        if (opp_trap[opp_trap_sel].active && opp_trap[opp_trap_sel].kind == CARD_TRAP) return &empty_card;
+        return &opp_trap[opp_trap_sel];
+    }
     return &empty_card;
 }
 
@@ -7085,10 +7117,10 @@ reset_duel:
             prev_view_mode = VIEW_BOARD; prev_focus_row = focus_row; prev_hand_sel = hand_sel;
             prev_plr_trap_sel = plr_trap_sel; prev_plr_cre_sel = plr_cre_sel;
             prev_opp_cre_sel = opp_cre_sel; prev_opp_trap_sel = opp_trap_sel;
-        } else if (pressed & KEY_R) {
+        } else if ((pressed & KEY_R) && !(focus_row == FOCUS_OPP_TRAP && opp_trap[opp_trap_sel].active && opp_trap[opp_trap_sel].kind == CARD_TRAP)) {
             if (view_mode == VIEW_FULL_ART) { art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT; need_body_flip = 1; }
             else { view_mode = VIEW_FULL_ART; art_side = ART_FRONT; need_full_overlay = 1; }
-        } else if (pressed & KEY_L) {
+        } else if ((pressed & KEY_L) && !(focus_row == FOCUS_OPP_TRAP && opp_trap[opp_trap_sel].active && opp_trap[opp_trap_sel].kind == CARD_TRAP)) {
             if (view_mode == VIEW_DETAILS) { detail_side = (detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC; need_body_flip = 1; }
             else if (view_mode == VIEW_FULL_ART) { view_mode = VIEW_DETAILS; detail_side = DETAIL_DESC; need_tab_and_body = 1; }
             else { view_mode = VIEW_DETAILS; detail_side = DETAIL_DESC; need_full_overlay = 1; }
@@ -7301,15 +7333,47 @@ reset_duel:
                 }
             } else if (pressed & KEY_UP) {
                 int idx;
-                if (focus_row == FOCUS_HAND) { if ((idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel)) >= 0) { plr_trap_sel = mem_plr_trap_sel = idx; focus_row = FOCUS_PLR_TRAP; } else if ((idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; } }
-                else if (focus_row == FOCUS_PLR_TRAP) { if ((idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; } else if ((idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel)) >= 0) { opp_cre_sel = mem_opp_cre_sel = idx; focus_row = FOCUS_OPP_CREATURE; } }
-                else if (focus_row == FOCUS_PLR_CREATURE) { if ((idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel)) >= 0) { opp_cre_sel = mem_opp_cre_sel = idx; focus_row = FOCUS_OPP_CREATURE; } else if ((idx = pick_aligned_trap(opp_trap, cur_x, mem_opp_trap_sel)) >= 0) { opp_trap_sel = mem_opp_trap_sel = idx; focus_row = FOCUS_OPP_TRAP; } }
-                else if (focus_row == FOCUS_OPP_CREATURE) { if ((idx = pick_aligned_trap(opp_trap, cur_x, mem_opp_trap_sel)) >= 0) { opp_trap_sel = mem_opp_trap_sel = idx; focus_row = FOCUS_OPP_TRAP; } }
+                /* UP skips empty rows all the way to the enemy field, so enemy
+                 * units are reachable (and L/R-inspectable) even with nothing
+                 * of your own in play. With no secret/gear of yours in play,
+                 * UP from hand lands on the closest monster that can attack.
+                 * Enemy secrets are never a focus target; enemy gear is. */
+                if (focus_row == FOCUS_HAND) {
+                    if ((idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel)) >= 0) { plr_trap_sel = mem_plr_trap_sel = idx; focus_row = FOCUS_PLR_TRAP; }
+                    else if ((idx = pick_aligned_ready_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; }
+                    else if ((idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; }
+                    else if ((idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel)) >= 0) { opp_cre_sel = mem_opp_cre_sel = idx; focus_row = FOCUS_OPP_CREATURE; }
+                    else if ((idx = pick_aligned_public_trap(opp_trap, cur_x, mem_opp_trap_sel)) >= 0) { opp_trap_sel = mem_opp_trap_sel = idx; focus_row = FOCUS_OPP_TRAP; }
+                }
+                else if (focus_row == FOCUS_PLR_TRAP) {
+                    if ((idx = pick_aligned_ready_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; }
+                    else if ((idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; }
+                    else if ((idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel)) >= 0) { opp_cre_sel = mem_opp_cre_sel = idx; focus_row = FOCUS_OPP_CREATURE; }
+                    else if ((idx = pick_aligned_public_trap(opp_trap, cur_x, mem_opp_trap_sel)) >= 0) { opp_trap_sel = mem_opp_trap_sel = idx; focus_row = FOCUS_OPP_TRAP; }
+                }
+                else if (focus_row == FOCUS_PLR_CREATURE) {
+                    if ((idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel)) >= 0) { opp_cre_sel = mem_opp_cre_sel = idx; focus_row = FOCUS_OPP_CREATURE; }
+                    else if ((idx = pick_aligned_public_trap(opp_trap, cur_x, mem_opp_trap_sel)) >= 0) { opp_trap_sel = mem_opp_trap_sel = idx; focus_row = FOCUS_OPP_TRAP; }
+                }
+                else if (focus_row == FOCUS_OPP_CREATURE) {
+                    if ((idx = pick_aligned_public_trap(opp_trap, cur_x, mem_opp_trap_sel)) >= 0) { opp_trap_sel = mem_opp_trap_sel = idx; focus_row = FOCUS_OPP_TRAP; }
+                }
                 repeat_timer = 14;
             } else if (pressed & KEY_DOWN) {
                 int idx;
-                if (focus_row == FOCUS_OPP_TRAP) { if ((idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel)) >= 0) { opp_cre_sel = mem_opp_cre_sel = idx; focus_row = FOCUS_OPP_CREATURE; } else if ((idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; } }
-                else if (focus_row == FOCUS_OPP_CREATURE) { if ((idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; } else if ((idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel)) >= 0) { plr_trap_sel = mem_plr_trap_sel = idx; focus_row = FOCUS_PLR_TRAP; } else if (hand_count > 0) { hand_sel = mem_hand_sel = pick_aligned_hand(hand_count, cur_x, mem_hand_sel); focus_row = FOCUS_HAND; } }
+                if (focus_row == FOCUS_OPP_TRAP) {
+                    if ((idx = pick_aligned_creature(opp_cre, cur_x, mem_opp_cre_sel)) >= 0) { opp_cre_sel = mem_opp_cre_sel = idx; focus_row = FOCUS_OPP_CREATURE; }
+                    else if ((idx = pick_aligned_ready_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; }
+                    else if ((idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; }
+                    else if ((idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel)) >= 0) { plr_trap_sel = mem_plr_trap_sel = idx; focus_row = FOCUS_PLR_TRAP; }
+                    else if (hand_count > 0) { hand_sel = mem_hand_sel = pick_aligned_hand(hand_count, cur_x, mem_hand_sel); focus_row = FOCUS_HAND; }
+                }
+                else if (focus_row == FOCUS_OPP_CREATURE) {
+                    if ((idx = pick_aligned_ready_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; }
+                    else if ((idx = pick_aligned_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; }
+                    else if ((idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel)) >= 0) { plr_trap_sel = mem_plr_trap_sel = idx; focus_row = FOCUS_PLR_TRAP; }
+                    else if (hand_count > 0) { hand_sel = mem_hand_sel = pick_aligned_hand(hand_count, cur_x, mem_hand_sel); focus_row = FOCUS_HAND; }
+                }
                 else if (focus_row == FOCUS_PLR_CREATURE) { if ((idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel)) >= 0) { plr_trap_sel = mem_plr_trap_sel = idx; focus_row = FOCUS_PLR_TRAP; } else if (hand_count > 0) { int oh = plr_cre[plr_cre_sel].origin_hand; hand_sel = mem_hand_sel = (oh >= 0 && oh < hand_count) ? oh : pick_aligned_hand(hand_count, cur_x, mem_hand_sel); focus_row = FOCUS_HAND; } }
                 else if (focus_row == FOCUS_PLR_TRAP && hand_count > 0) { int oh = plr_trap[plr_trap_sel].origin_hand; hand_sel = mem_hand_sel = (oh >= 0 && oh < hand_count) ? oh : pick_aligned_hand(hand_count, cur_x, mem_hand_sel); focus_row = FOCUS_HAND; }
                 repeat_timer = 14;
