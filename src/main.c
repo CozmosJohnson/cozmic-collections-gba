@@ -3336,10 +3336,8 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         draw_two_digits(art_x + 26, by, atk, 2, soft_txt);
         draw_stat_icon(art_x + 62, by + 4, 2, 1);
         draw_two_digits(art_x + 72, by, hp, 2, soft_txt);
-        if (card && (card->flags & FLAG_RUSH)) draw_text_5x7(art_x + 12, art_y + art_h - 38, "RUSH", 1, glow_outer);
-        else if (card && (card->flags & FLAG_REGEN)) draw_text_5x7(art_x + 12, art_y + art_h - 38, "REGEN", 1, glow_outer);
-        else if (card && (card->flags & FLAG_TAUNT)) draw_text_5x7(art_x + 12, art_y + art_h - 38, "TAUNT", 1, glow_outer);
-        else if (card && (card->flags & FLAG_SHIELD)) draw_text_5x7(art_x + 12, art_y + art_h - 38, "SHIELD", 1, glow_outer);
+        /* Keyword mark top-left of full art (lightning / plus / shield / diamond) — no text labels */
+        if (card && card->flags) draw_flag_icon(art_x + 10, art_y + 20, card->flags, 2);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_DESC) {
         int px = 8, py = 6, pw = SCREEN_W - 16;
         const char *d1 = "", *d2 = "";
@@ -4648,173 +4646,17 @@ static void draw_calc_lcd(void) {
 }
 
 
-/* === STOPWATCH (slime-calculator inspired body, 3 lap times) === */
-static int sw_running = 0;
-static uint32_t sw_ticks = 0;          /* centiseconds while running (approx 1/100s via frames) */
-static uint32_t sw_base_ticks = 0;     /* accumulated when stopped */
-static int sw_lap_count = 0;
-static uint32_t sw_laps[3];
-static int sw_dirty = 1;
-static int sw_full_redraw = 1;
-static uint32_t sw_last_shown = 0xFFFFFFFFu;
-
-static uint32_t sw_now_cs(void) {
-    /* ~60 fps: each frame ≈ 1.666 cs; use ticks*100/60 */
-    uint32_t total = sw_base_ticks;
-    if (sw_running) total += (sw_ticks * 100u) / 60u;
-    return total;
-}
-static void sw_format_cs(uint32_t cs, char out[16]) {
-    uint32_t total_s = cs / 100u;
-    uint32_t cent = cs - total_s * 100u;
-    uint32_t mins = total_s / 60u;
-    uint32_t secs = total_s - mins * 60u;
-    if (mins > 99u) mins = 99u;
-    out[0] = (char)('0' + (mins / 10u));
-    out[1] = (char)('0' + (mins % 10u));
-    out[2] = ':';
-    out[3] = (char)('0' + (secs / 10u));
-    out[4] = (char)('0' + (secs % 10u));
-    out[5] = '.';
-    out[6] = (char)('0' + (cent / 10u));
-    out[7] = (char)('0' + (cent % 10u));
-    out[8] = '\0';
-}
-static void sw_reset_all(void) {
-    sw_running = 0;
-    sw_ticks = 0;
-    sw_base_ticks = 0;
-    sw_lap_count = 0;
-    sw_laps[0] = sw_laps[1] = sw_laps[2] = 0;
-    sw_dirty = 1;
-    sw_full_redraw = 1;
-    sw_last_shown = 0xFFFFFFFFu;
-}
-static void sw_reset_laps_and_time(void) {
-    /* R: reset lap timers and stopwatch */
-    sw_reset_all();
-}
-static void draw_sw_lcd(uint32_t cs) {
-    uint16_t c_lcd = RGB15(19, 25, 17);
-    uint16_t c_lcd_rim = RGB15(9, 13, 9);
-    uint16_t c_lcd_txt = RGB15(1, 3, 2);
-    int body_x = 56, body_y = 6, body_w = 128;
-    int lcd_x = body_x + 12, lcd_y = body_y + 18, lcd_w = body_w - 24, lcd_h = 26;
-    fill_rect(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd);
-    draw_rect_outline(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd_rim);
-    char buf[16];
-    sw_format_cs(cs, buf);
-    int nlen = 0; while (buf[nlen]) nlen++;
-    int sc = 2;
-    int tw = nlen * 6 * sc - sc;
-    int tx = lcd_x + (lcd_w - tw) / 2;
-    int ty = lcd_y + 6;
-    draw_text_5x7(tx, ty, buf, sc, c_lcd_txt);
-    if (sw_running) draw_text_5x7(lcd_x + 3, lcd_y + 3, "RUN", 1, RGB15(4, 18, 4));
-    else if (cs > 0) draw_text_5x7(lcd_x + 3, lcd_y + 3, "STP", 1, RGB15(12, 12, 4));
-}
-static void draw_sw_laps(void) {
-    int body_x = 56, body_y = 6;
-    int y0 = body_y + 52;
-    uint16_t c_yellow = RGB15(31, 28, 6);
-    uint16_t c_txt = RGB15(2, 2, 2);
-    uint16_t c_dim = RGB15(10, 12, 8);
-    fill_rect(body_x + 10, y0, 108, 72, RGB15(6, 18, 4));
-    draw_text_5x7(body_x + 14, y0 + 2, "LAPS", 1, c_yellow);
-    for (int i = 0; i < 3; i++) {
-        int ly = y0 + 14 + i * 18;
-        char lab[4] = { 'L', (char)('1' + i), ':', '\0' };
-        draw_text_5x7(body_x + 14, ly, lab, 1, c_yellow);
-        if (i < sw_lap_count) {
-            char buf[16];
-            sw_format_cs(sw_laps[i], buf);
-            draw_text_5x7(body_x + 40, ly, buf, 1, c_txt);
-        } else {
-            draw_text_5x7(body_x + 40, ly, "--:--.--", 1, c_dim);
-        }
-    }
-}
-static void draw_stopwatch_overlay(void) {
-    /* Same slime/star calculator shell as calc, repurposed for stopwatch */
-    uint16_t c_green = RGB15(8, 28, 6);
-    uint16_t c_green_hi = RGB15(14, 31, 10);
-    uint16_t c_green_lo = RGB15(4, 14, 3);
-    uint16_t c_orange = RGB15(31, 18, 4);
-    uint16_t c_pink = RGB15(28, 14, 22);
-    uint16_t c_pink_hi = RGB15(31, 20, 26);
-    uint16_t bg = RGB15(0, 0, 1);
-    int body_x = 56, body_y = 6, body_w = 128, body_h = 148;
-
-    if (sw_full_redraw) {
-        title_star_prev_valid = 0;
-        bgs_off();
-        clear_vram_fast(bg);
-        /* Soft green slime body */
-        fill_rect(body_x + 8, body_y, body_w - 16, body_h, c_green);
-        fill_rect(body_x, body_y + 10, body_w, body_h - 20, c_green);
-        draw_filled_circle(body_x + 18, body_y + 18, 18, c_green);
-        draw_filled_circle(body_x + body_w - 18, body_y + 18, 18, c_green);
-        draw_filled_circle(body_x + 18, body_y + body_h - 18, 18, c_green);
-        draw_filled_circle(body_x + body_w - 18, body_y + body_h - 18, 18, c_green);
-        draw_filled_circle(body_x + body_w / 2, body_y + 6, 14, c_green_hi);
-        draw_filled_circle(body_x + body_w / 2, body_y + body_h - 10, 6, c_orange);
-        /* Orange brand bar */
-        fill_rect(body_x + 16, body_y + 8, body_w - 32, 10, c_orange);
-        draw_text_5x7(body_x + 28, body_y + 9, "STOPWATCH", 1, RGB15(31, 31, 28));
-        /* Pink cloud bezel around LCD */
-        int lcd_x = body_x + 12, lcd_y = body_y + 18, lcd_w = body_w - 24, lcd_h = 26;
-        draw_filled_circle(lcd_x + 14, lcd_y + 4, 12, c_pink);
-        draw_filled_circle(lcd_x + 38, lcd_y + 1, 14, c_pink_hi);
-        draw_filled_circle(lcd_x + 64, lcd_y + 2, 14, c_pink);
-        draw_filled_circle(lcd_x + 88, lcd_y + 5, 12, c_pink);
-        fill_rect(lcd_x - 3, lcd_y - 3, lcd_w + 6, lcd_h + 6, c_pink);
-        /* Help strip */
-        fill_rect(4, SCREEN_H - 12, SCREEN_W - 8, 10, RGB15(0, 0, 0));
-        draw_text_5x7(6, SCREEN_H - 11, "A RUN/STOP B CLR L LAP R RST SEL EXIT", 1, RGB15(20, 24, 28));
-        sw_full_redraw = 0;
-    }
-    uint32_t cs = sw_now_cs();
-    draw_sw_lcd(cs);
-    draw_sw_laps();
-    sw_last_shown = cs;
-    sw_dirty = 0;
-}
-static void sw_handle_input(uint16_t pressed) {
-    if (pressed & KEY_A) {
-        if (sw_running) {
-            /* stop: fold current ticks into base */
-            sw_base_ticks += (sw_ticks * 100u) / 60u;
-            sw_ticks = 0;
-            sw_running = 0;
-        } else {
-            sw_running = 1;
-            sw_ticks = 0;
-        }
-        sw_dirty = 1;
-    } else if (pressed & KEY_B) {
-        /* Clear time + laps */
-        sw_reset_all();
-    } else if (pressed & KEY_L) {
-        if (sw_lap_count < 3) {
-            sw_laps[sw_lap_count++] = sw_now_cs();
-            sw_dirty = 1;
-        }
-    } else if (pressed & KEY_R) {
-        sw_reset_laps_and_time();
-    }
-}
-
 static int widget_menu_sel = 0;
 static void draw_widget_menu(int sel) {
-    static const char *labels[5] = { "CALCULATOR", "STOPWATCH", "TIMER", "NOTEPAD", "SLIDESHOW" };
+    static const char *labels[3] = { "CALCULATOR", "NOTEPAD", "SLIDESHOW" };
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     bgs_set(bg);
     clear_vram_fast(bg);
     draw_rect_outline(24, 16, SCREEN_W - 48, SCREEN_H - 32, cyan);
     draw_text_5x7((SCREEN_W - 11 * 6) / 2, 24, "WIDGET MENU", 1, gold);
-    for (int i = 0; i < 5; i++) {
-        int y = 44 + i * 16;
+    for (int i = 0; i < 3; i++) {
+        int y = 44 + i * 20;
         int is_sel = (i == sel);
         if (is_sel) fill_rect(36, y - 2, SCREEN_W - 72, 14, RGB15(1, 6, 10));
         draw_text_5x7(48, y, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(18,22,28));
@@ -5054,22 +4896,14 @@ reset_duel:
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
             } else if (pressed & (KEY_START | KEY_A)) {
-                /* Skip title loading bar — jump straight to main menu (path toward duel) */
+                /* Screensaver / title -> loading bar -> main menu */
                 calc_open = 0;
-                title_screensaver_mode = 0;
-                duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
-                for (int i = 0; i < MENU_BTN_COUNT; i++) {
-                    menu_fill[i] = 0; prev_menu_fill_w[i] = -1; menu_fill_acc[i] = 0;
-                    menu_drain_acc[i] = 0; menu_draining[i] = 0; menu_spark[i] = 0;
-                    for (int p = 0; p < 3; p++) { menu_sparks[i][p].active = 0; menu_sparks[i][p].prev_active = 0; }
-                    for (int g = 0; g < MENU_SAND_GRAINS; g++) { menu_sand[i][g].life = 0; menu_sand[i][g].prev_active = 0; }
-                }
-                vsync(); draw_main_menu_shell();
-                for (int i = 0; i < MENU_BTN_COUNT; i++) {
-                    draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
-                    prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
-                }
-                prev_menu_sel = menu_sel; bgs_draw_current();
+                title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
+                load_pal = roll_load_palette(&rng_seed); active_load_frames = roll_load_frames(&rng_seed);
+                load_frame = 0; load_prev_fill_w = -1; load_stall_active = 0; load_stall_phase = 0;
+                vsync(); draw_loading_bar_init(0, &load_pal);
+                draw_loading_bar_step_ex(duel_phase, 0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
+                bgs_draw_current();
             } else {
                 vsync(); draw_title_frame(&rng_seed);
             }
@@ -5562,10 +5396,10 @@ reset_duel:
 
         if (duel_phase == PHASE_WIDGET_MENU) {
             if (pressed & KEY_UP) {
-                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 4 : widget_menu_sel - 1;
+                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 2 : widget_menu_sel - 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_DOWN) {
-                widget_menu_sel = (widget_menu_sel + 1 > 4) ? 0 : widget_menu_sel + 1;
+                widget_menu_sel = (widget_menu_sel + 1 > 2) ? 0 : widget_menu_sel + 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_B) {
                 duel_phase = PHASE_TITLE;
@@ -5579,14 +5413,6 @@ reset_duel:
                     calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
                     vsync(); draw_calc_overlay();
                 } else if (widget_menu_sel == 1) {
-                    duel_phase = PHASE_WIDGET_STOPWATCH;
-                    sw_reset_all();
-                    sw_full_redraw = 1;
-                    vsync(); draw_stopwatch_overlay();
-                } else if (widget_menu_sel == 2) {
-                    duel_phase = PHASE_WIDGET_TIMER;
-                    vsync(); draw_widget_stub("TIMER");
-                } else if (widget_menu_sel == 3) {
                     duel_phase = PHASE_WIDGET_NOTEPAD;
                     vsync(); draw_widget_stub("NOTEPAD");
                 } else {
@@ -5610,25 +5436,7 @@ reset_duel:
             }
             prev_keys = keys; continue;
         }
-        if (duel_phase == PHASE_WIDGET_STOPWATCH) {
-            if (pressed & KEY_SELECT) {
-                sw_running = 0;
-                duel_phase = PHASE_WIDGET_MENU;
-                vsync(); draw_widget_menu(widget_menu_sel);
-            } else {
-                sw_handle_input(pressed);
-                if (sw_running) {
-                    sw_ticks++;
-                    /* refresh LCD every frame while running for smooth digits */
-                    sw_dirty = 1;
-                }
-                vsync();
-                if (sw_dirty || sw_full_redraw) draw_stopwatch_overlay();
-            }
-            prev_keys = keys; continue;
-        }
-        if (duel_phase == PHASE_WIDGET_TIMER ||
-            duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
+        if (duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
             if (pressed & KEY_B) {
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync(); draw_widget_menu(widget_menu_sel);
@@ -5732,18 +5540,7 @@ reset_duel:
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0u; prev_keys = keys; continue;
             }
             if (pressed & KEY_A) {
-               
-                /* Short prismatic loading bar instead of long blank starfield portal */
-                {
-                    struct LoadBarPalette d20_pal = roll_load_palette(&rng_seed);
-                    int d20_frames = 36 + (int)(lcg_next(&rng_seed) & 15u);
-                    int d20_prev_w = -1;
-                    vsync(); draw_loading_bar_init(0, &d20_pal);
-                    for (int lf = 0; lf <= d20_frames; lf++) {
-                        load_bar_present(PHASE_LOADING, lf, d20_frames, 0, &d20_pal, &d20_prev_w);
-                    }
-                    bgs_clip_load_bar = 0;
-                }
+                /* No loading bar after D20 — go straight into the duel board */
                 /* Hearthstone start-of-duel rules:
                  * - Starting hand is 5 cards no matter who goes first (OPENING_HAND == 5).
                  * - Dice loser (goes second) receives the animated prismatic Coin on the duel board.
