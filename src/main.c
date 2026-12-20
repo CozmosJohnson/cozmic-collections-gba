@@ -526,6 +526,80 @@ static void draw_gear_icon(int x, int y) {
         }
     }
 }
+/* Blue infinity mark for continuous cards: 9x5 at scale 1 (duel field
+ * and the top-left corner icon), 18x10 at scale 2 (full-art center). */
+static void draw_blue_infinity_icon(int x, int y, int scale) {
+    static const char *const spr[5] = {
+        ".##...##.", "#..#.#..#", "#...#...#", "#..#.#..#", ".##...##."
+    };
+    if (scale < 1) scale = 1;
+    for (int r = 0; r < 5; r++) for (int c = 0; c < 9; c++) {
+        if (spr[r][c] != '#') continue;
+        uint16_t col = (r == 0) ? RGB15(18, 28, 31) : RGB15(6, 22, 31);
+        for (int sy = 0; sy < scale; sy++) for (int sx = 0; sx < scale; sx++) {
+            int px = x + c * scale + sx, py = y + r * scale + sy;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = col;
+        }
+    }
+}
+/* Card type icon only, no letters, shrunk into an 11x11 box for the
+ * very top-left corner of the card art. Field wipes keep their single
+ * center-bottom swirl, so they get no corner icon. */
+static void draw_card_type_icon_corner(const struct Card *card, int x, int y, uint16_t outline_col) {
+    if (!card || !card->active) return;
+    if (card->spell_effect == SPELL_BLACKHOLE &&
+        (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) return;
+    fill_rect(x, y, 11, 11, RGB15(1, 2, 4));
+    draw_rect_outline(x, y, 11, 11, outline_col);
+    if (card->kind == CARD_GEAR) { draw_gear_icon(x + 1, y + 1); return; }
+    if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT) {
+        draw_blue_infinity_icon(x + 1, y + 3, 1);
+        return;
+    }
+    {
+        static const char *const spr_monster[7] = {
+            "#.....#", "##...##", ".#####.", "#o###o#", "#######", "#.#.#.#", ".#####."
+        };
+        static const char *const spr_secret[7] = {
+            ".#####.", "#######", "##...##", "##.o.##", "##...##", "#######", ".#####."
+        };
+        static const char *const spr_heal[7] = {
+            "..###..", "..###..", "#######", "###o###", "#######", "..###..", "..###.."
+        };
+        static const char *const spr_bolt[7] = {
+            "....##.", "...##..", "..####.", "...###.", "..##...", ".##....", "#......"
+        };
+        static const char *const spr_spark[7] = {
+            ".......", "...#...", "..###..", ".##o##.", "..###..", "...#...", "......."
+        };
+        static const char *const spr_coin[7] = {
+            ".......", ".#####.", "#.....#", "#..o..#", "#.....#", ".#####.", "......."
+        };
+        const char *const *spr = spr_spark;
+        uint16_t main_col = RGB15(6, 22, 31);
+        uint16_t alt_col = RGB15(24, 31, 31);
+        if (card->kind == CARD_CREATURE) {
+            spr = spr_monster; main_col = RGB15(28, 16, 5); alt_col = RGB15(31, 28, 18);
+        } else if (card->kind == CARD_TRAP) {
+            spr = spr_secret; main_col = RGB15(22, 10, 30); alt_col = RGB15(31, 26, 31);
+        } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL) {
+            spr = spr_heal; main_col = RGB15(6, 31, 12); alt_col = RGB15(22, 31, 24);
+        } else if (card->kind == CARD_SPELL && card->card_id == 1 && card->atk == 0 && card->hp == 0) {
+            spr = spr_coin; main_col = RGB15(31, 22, 4); alt_col = RGB15(8, 24, 31);
+        } else if (card->kind == CARD_SPELL &&
+                   (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT)) {
+            spr = spr_bolt; main_col = RGB15(31, 8, 6); alt_col = RGB15(31, 20, 6);
+        }
+        for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
+            char ch = spr[r][c];
+            if (ch == '.') continue;
+            int px = x + 2 + c, py = y + 2 + r;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = (ch == 'o') ? alt_col : main_col;
+        }
+    }
+}
 static const char *flag_label(uint8_t flags) {
     if (flags & FLAG_RUSH) return "RUSH";
     if (flags & FLAG_REGEN) return "REGEN";
@@ -1723,7 +1797,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
     draw_text_5x7(126, 44, cat_suffixes[idx % 10], 1, RGB15(31,31,24));
     draw_text_5x7(86, 60, card_type_badge(&c), 1, card_neon_color(c.kind, cyan));
     draw_text_5x7(110, 60, flag_label(c.flags), 1, RGB15(26,28,31));
-    if (c.flags) draw_flag_icon(146, 59, c.flags, 1);
+    if (c.flags && !(c.kind == CARD_SPELL && c.spell_effect == SPELL_CONT)) draw_flag_icon(146, 59, c.flags, 1);
     draw_stat_icon(86, 88, 0, 1);
     draw_two_digits(98, 88, c.atk, 1, RGB15(31,24,6));
     draw_stat_icon(126, 88, 2, 1);
@@ -2962,7 +3036,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             }
         }
 
-        if (card->flags && h >= 16)
+        /* Continuous flags pick the sub-effect, they are not a keyword. */
+        if (card->flags && h >= 16 &&
+            !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT))
             draw_flag_icon(x + 1, y + 1, card->flags, 1);
 
         if (h >= 16 && w >= 18)
@@ -3097,6 +3173,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, sc);
             }
         }
+        /* Continuous on the field: blue infinity, very top-left. */
+        if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && w >= 14 && h >= 10)
+            draw_blue_infinity_icon(x + 1, y + 1, 1);
     } else {
         fill_rect(x, y, w, h, RGB15(1, 2, 4));
         draw_rect_outline(x, y, w, h, dim_rgb15(zone_neon, 2));
@@ -3430,7 +3509,7 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         while (i < len && nm[i]) { tmp[i] = nm[i]; i++; }
         tmp[i] = 0;
         draw_text_5x7(tx, by + 2, tmp, 1, RGB15(31, 31, 24));
-        if (card->flags) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
+        if (card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
     }
 }
 static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_sel, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
@@ -5282,13 +5361,51 @@ static void draw_mana_cost_bubble(int cx, int cy, int cost) {
     draw_two_digits(cx - 6, cy - 2, cost, 1, RGB15(1, 4, 14));
     draw_two_digits(cx - 6, cy - 3, cost, 1, 0x7FFF);
 }
-static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer) {
+/* Full-art frame colors by type: field wipes darkest purple, secrets
+ * a lighter purple, heals green, continuous blue. */
+static void full_art_frame_colors(const struct Card *card, uint16_t *bg, uint16_t *rim, uint16_t *in) {
+    *bg = RGB15(6, 4, 2); *rim = RGB15(31, 26, 6); *in = RGB15(20, 15, 4);
+    if (!card || !card->active) return;
+    if (card->spell_effect == SPELL_BLACKHOLE &&
+        (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
+        *bg = RGB15(7, 1, 13); *rim = RGB15(17, 4, 25); *in = RGB15(11, 2, 19);
+    } else if (card->kind == CARD_TRAP) {
+        *bg = RGB15(14, 5, 22); *rim = RGB15(24, 10, 31); *in = RGB15(18, 7, 27);
+    } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL) {
+        *bg = RGB15(2, 14, 5); *rim = RGB15(8, 31, 14); *in = RGB15(4, 22, 8);
+    } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT) {
+        *bg = RGB15(2, 8, 20); *rim = RGB15(6, 22, 31); *in = RGB15(4, 16, 28);
+    } else if (card->kind == CARD_SPELL &&
+               (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT)) {
+        *bg = RGB15(10, 1, 2); *rim = RGB15(31, 6, 6); *in = RGB15(18, 3, 4);
+    }
+}
+static void full_art_outer_colors(const struct Card *card, uint16_t glow_outer, uint16_t glow_inner,
+                                  uint16_t *outer, uint16_t *inner) {
+    *outer = glow_outer; *inner = glow_inner;
+    if (!card || !card->active) return;
+    if (card->spell_effect == SPELL_BLACKHOLE &&
+        (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
+        *outer = RGB15(13, 3, 20); *inner = RGB15(17, 4, 25);
+    } else if (card->kind == CARD_TRAP) {
+        *outer = RGB15(18, 7, 27); *inner = RGB15(24, 10, 31);
+    } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL) {
+        *outer = RGB15(4, 22, 8); *inner = RGB15(8, 31, 14);
+    } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT) {
+        *outer = RGB15(3, 12, 24); *inner = RGB15(6, 22, 31);
+    }
+}
+static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
     uint16_t art_bg = RGB15(2,4,8), panel_bg = RGB15(1,2,4);
     uint16_t gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
     const char *nm = card_name(card);
     if (mode == VIEW_FULL_ART && art_side == ART_FRONT) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
         if (card && card->active && card->card_id == 1) {
+            uint16_t outer_col, inner_col;
+            full_art_outer_colors(card, glow_outer, glow_inner, &outer_col, &inner_col);
+            draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
+            draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
             draw_mana_coin_full_art(art_x, art_y, art_w, art_h, nm);
             /* Refined mana bubble, nudged up, on Mana Coin full art */
             draw_mana_cost_bubble(art_x + art_w - 13, art_y + 18, (int)card->cost);
@@ -5296,19 +5413,45 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         }
         int is_field_wipe = (card && card->active && card->spell_effect == SPELL_BLACKHOLE &&
                              (card->kind == CARD_SPELL || card->kind == CARD_TRAP));
+        int is_secret = (card && card->active && card->kind == CARD_TRAP && !is_field_wipe);
+        int is_heal = (card && card->active && card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL);
+        int is_cont = (card && card->active && card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT);
+        uint16_t badge_col = (card && card->active) ? card_neon_color(card->kind, glow_outer) : RGB15(12,14,18);
+        if (card && card->active && card->kind == CARD_CREATURE) badge_col = RGB15(28, 16, 5);
+        else if (is_secret) badge_col = RGB15(24, 10, 31);
+        else if (is_heal) badge_col = RGB15(6, 31, 12);
+        else if (is_cont) badge_col = RGB15(6, 22, 31);
+        else if (card && card->active && card->kind == CARD_SPELL &&
+                 (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT))
+            badge_col = RGB15(31, 6, 6);
+        /* Repaint the whole frame so flipping cards in full art also
+         * flips the frame color (secret / heal / continuous / wipe). */
+        {
+            uint16_t fa_bg, fa_rim, fa_in, outer_col, inner_col;
+            full_art_frame_colors(card, &fa_bg, &fa_rim, &fa_in);
+            full_art_outer_colors(card, glow_outer, glow_inner, &outer_col, &inner_col);
+            draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
+            draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
+            fill_rect(art_x, art_y, art_w, art_h, fa_bg);
+            draw_rect_outline(art_x, art_y, art_w, art_h, fa_rim);
+            draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, fa_in);
+        }
+        uint16_t panel_tint = is_field_wipe ? RGB15(4, 0, 9)
+                            : is_secret ? RGB15(9, 3, 16)
+                            : is_heal ? RGB15(1, 8, 3)
+                            : is_cont ? RGB15(1, 4, 14) : RGB15(1, 2, 4);
         /* Name banner */
-        fill_rect(art_x + 3, art_y + 3, art_w - 6, 12, RGB15(1,2,4));
+        fill_rect(art_x + 3, art_y + 3, art_w - 6, 12, panel_tint);
         int nlen = str_len_simple(nm);
         int tx = art_x + (art_w - nlen * 6) / 2;
-        if (tx < art_x + 4) tx = art_x + 4;
+        if (tx < art_x + 14) tx = art_x + 14; /* clear of the corner type icon */
         draw_text_5x7(tx, art_y + 5, nm, 1, gold_txt);
         /* Art window */
         fill_rect(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
-                  is_field_wipe ? RGB15(4, 0, 9) : art_bg);
+                  (is_field_wipe || is_secret || is_heal || is_cont) ? panel_tint : art_bg);
         draw_rect_outline(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
-                          is_field_wipe ? RGB15(17, 4, 25) : glow_outer);
-        const char *badge = card_type_badge(card);
-        uint16_t badge_col = (card && card->active) ? card_neon_color(card->kind, glow_outer) : RGB15(12,14,18);
+                          is_field_wipe ? RGB15(17, 4, 25)
+                          : (is_secret || is_heal || is_cont) ? badge_col : glow_outer);
         if (card && card->active && card->kind == CARD_SPELL && !is_field_wipe) {
             int icx = art_x + art_w / 2, icy = art_y + 18 + (art_h - 46) / 2;
             if (card->spell_effect == SPELL_HEAL) {
@@ -5337,8 +5480,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                 }
             } else if (card->spell_effect == SPELL_CONT) {
                 badge_col = RGB15(6, 22, 31);
-                draw_rect_outline(icx - 8, icy - 14, 16, 16, RGB15(6, 22, 31));
-                draw_rect_outline(icx - 5, icy - 11, 10, 10, RGB15(14, 28, 31));
+                draw_blue_infinity_icon(icx - 9, icy - 12, 2);
             } else if (card->spell_effect == SPELL_FIREBOLT) {
                 /* Red hollow circle for AOE damage */
                 badge_col = RGB15(31, 6, 6);
@@ -5363,12 +5505,13 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                 }
             }
         }
-        /* Type badge no longer sits center-art: it moves to the
-         * top-left corner pill below, shrunk to scale 1. */
+        /* No type letters anywhere on the art: the type icon alone
+         * sits in the very top-left corner, drawn below. */
         /* Bottom stats bar */
-        fill_rect(art_x + 4, art_y + art_h - 24, art_w - 8, 20, RGB15(1,2,4));
+        fill_rect(art_x + 4, art_y + art_h - 24, art_w - 8, 20, panel_tint);
         draw_rect_outline(art_x + 4, art_y + art_h - 24, art_w - 8, 20,
-                          is_field_wipe ? RGB15(17, 4, 25) : gold_txt);
+                          is_field_wipe ? RGB15(17, 4, 25)
+                          : (is_secret || is_heal || is_cont) ? badge_col : gold_txt);
         int atk = (card && card->active) ? card->atk : 0;
         int hp  = (card && card->active) ? card->hp  : 0;
         int by = art_y + art_h - 21;
@@ -5430,19 +5573,13 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             draw_stat_icon(art_x + 62, by + 4, 2, 1);
             draw_two_digits(art_x + 72, by, hp, 2, soft_txt);
         }
-        /* Type pill top-left of the full art frame, shrunk to fit:
-         * gear gets its gold cog icon beside WP, every other type
-         * just its two letters. Field wipes keep only their swirl. */
-        if (!is_field_wipe && card && card->active) {
-            int is_gear = (card->kind == CARD_GEAR);
-            int pill_w = is_gear ? 25 : 15;
-            fill_rect(art_x + 9, art_y + 19, pill_w, 11, RGB15(1, 2, 4));
-            draw_rect_outline(art_x + 9, art_y + 19, pill_w, 11, dim_rgb15(badge_col, 1));
-            if (is_gear) draw_gear_icon(art_x + 10, art_y + 20);
-            draw_text_5x7(art_x + (is_gear ? 21 : 11), art_y + 21, badge, 1, badge_col);
-        }
-        /* Keyword mark under the type pill (lightning / plus / shield / diamond) */
-        if (card && card->flags && !is_field_wipe) draw_flag_icon(art_x + 10, art_y + 32, card->flags, 2);
+        /* Type icon only, no letters, shrunk into the very top-left
+         * corner of the full art. Field wipes keep only their swirl.
+         * Continuous gets the blue infinity here too. */
+        if (!is_field_wipe && card && card->active)
+            draw_card_type_icon_corner(card, art_x + 2, art_y + 2, badge_col);
+        /* Keyword mark in the art window (lightning / plus / shield / diamond) */
+        if (card && card->flags && !is_field_wipe && !is_cont) draw_flag_icon(art_x + 10, art_y + 32, card->flags, 2);
         /* Refined mana bubble, nudged up, top-right on all full arts */
         if (card && card->active)
             draw_mana_cost_bubble(art_x + art_w - 13, art_y + 18, (int)card->cost);
@@ -5470,7 +5607,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                 draw_text_5x7(px + 18, py + 50, d2, 1, soft_txt);
             }
         }
-        if (card && card->flags) draw_flag_icon(px + pw - 30, py + 36, card->flags, 2);
+        if (card && card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(px + pw - 30, py + 36, card->flags, 2);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_STATS) {
         int px = 8, py = 6, pw = SCREEN_W - 16, max_bw = pw - 88;
         /* Header with card name */
@@ -5497,24 +5634,13 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
     if (mode == VIEW_FULL_ART) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
         if (art_side == ART_FRONT) {
-            uint16_t fa_bg = RGB15(6, 4, 2), fa_rim = gold_txt, fa_in = RGB15(20, 15, 4);
-            if (card && card->active && card->spell_effect == SPELL_BLACKHOLE &&
-                (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
-                fa_bg = RGB15(7, 1, 13); fa_rim = RGB15(17, 4, 25); fa_in = RGB15(11, 2, 19);
-            } else if (card && card->active && card->kind == CARD_SPELL) {
-                if (card->spell_effect == SPELL_HEAL) {
-                    fa_bg = RGB15(1, 9, 3); fa_rim = RGB15(6, 31, 12); fa_in = RGB15(3, 18, 6);
-                } else if (card->spell_effect == SPELL_CONT) {
-                    fa_bg = RGB15(1, 5, 16); fa_rim = RGB15(6, 22, 31); fa_in = RGB15(3, 12, 24);
-                } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
-                    fa_bg = RGB15(10, 1, 2); fa_rim = RGB15(31, 6, 6); fa_in = RGB15(18, 3, 4);
-                }
-            }
+            uint16_t fa_bg, fa_rim, fa_in;
+            full_art_frame_colors(card, &fa_bg, &fa_rim, &fa_in);
             fill_rect(art_x, art_y, art_w, art_h, fa_bg);
             draw_rect_outline(art_x, art_y, art_w, art_h, fa_rim);
             draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, fa_in);
             mana_coin_base_ready = 0;
-            update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
+            update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer, glow_inner);
         } else {
             draw_prismatic_card_back(art_x, art_y, art_w, art_h);
         }
@@ -5527,7 +5653,7 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
         draw_rect_outline(px + 2, py + 2, pw - 4, ph - 4, RGB15(31, 27, 10));
         draw_rect_outline(px + 4, py + 4, pw - 8, ph - 8, RGB15(12, 8, 2));
         if (detail_side == DETAIL_STATS) {
-            update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
+            update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer, glow_inner);
         } else {
             const char *d1 = "", *d2 = "";
             const char *nm = card_name(card);
@@ -5550,13 +5676,11 @@ static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_si
     clear_vram_fast(bg_color); draw_inspection_tabs_only(mode, bar_color, glow_outer);
     if (mode == VIEW_FULL_ART) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
-        int wipe_frame = (art_side == ART_FRONT && card && card->active &&
-                          card->spell_effect == SPELL_BLACKHOLE &&
-                          (card->kind == CARD_SPELL || card->kind == CARD_TRAP));
-        draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4,
-                          wipe_frame ? RGB15(13, 3, 20) : glow_outer);
-        draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2,
-                          wipe_frame ? RGB15(17, 4, 25) : glow_inner);
+        uint16_t outer_col = glow_outer, inner_col = glow_inner;
+        if (art_side == ART_FRONT)
+            full_art_outer_colors(card, glow_outer, glow_inner, &outer_col, &inner_col);
+        draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
+        draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
     }
     draw_inspection_card_body(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner);
 }
@@ -9553,42 +9677,60 @@ static void best_card_render_source(const struct Card *c, int show_back) {
     uint16_t neon = is_field_wipe ? RGB15(17, 4, 25)
                                   : card_neon_color(c->kind, RGB15(4, 30, 31));
     uint16_t gold = is_field_wipe ? RGB15(11, 2, 19) : RGB15(31, 26, 6);
+    uint16_t inner_col = gold;
     uint16_t fill = is_field_wipe ? RGB15(7, 1, 13)
                   : (c->kind == CARD_TRAP) ? RGB15(8, 2, 14)
                   : (c->kind == CARD_GEAR) ? RGB15(12, 8, 1)
                   : (c->kind == CARD_SPELL) ? RGB15(1, 4, 12) : RGB15(6, 3, 1);
+    uint16_t art_fill = is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6);
+    uint16_t name_fill = RGB15(1, 2, 4);
+    /* Same full-art type colors: secret lighter purple, heal green,
+     * continuous blue, damage spells red. */
+    if (!is_field_wipe && c->kind == CARD_TRAP) {
+        fill = RGB15(13, 4, 20); neon = RGB15(24, 10, 31); inner_col = RGB15(18, 7, 27);
+        art_fill = RGB15(9, 3, 16); name_fill = RGB15(9, 3, 16);
+    } else if (!is_field_wipe && c->kind == CARD_SPELL && c->spell_effect == SPELL_HEAL) {
+        fill = RGB15(2, 14, 5); neon = RGB15(8, 31, 14); inner_col = RGB15(4, 22, 8);
+        art_fill = RGB15(1, 8, 3); name_fill = RGB15(1, 8, 3);
+    } else if (!is_field_wipe && c->kind == CARD_SPELL && c->spell_effect == SPELL_CONT) {
+        fill = RGB15(2, 8, 20); neon = RGB15(6, 22, 31); inner_col = RGB15(4, 16, 28);
+        art_fill = RGB15(1, 4, 14); name_fill = RGB15(1, 4, 14);
+    } else if (!is_field_wipe && c->kind == CARD_SPELL &&
+               (c->spell_effect == SPELL_FIREBOLT || c->spell_effect == SPELL_DIRECT) &&
+               !(c->card_id == 1 && c->atk == 0 && c->hp == 0)) {
+        fill = RGB15(10, 1, 2); neon = RGB15(31, 6, 6); inner_col = RGB15(18, 3, 4);
+    }
 
     fill_rect(x, y, w, h, fill);
     draw_rect_outline(x, y, w, h, neon);
-    draw_rect_outline(x + 2, y + 2, w - 4, h - 4, gold);
+    draw_rect_outline(x + 2, y + 2, w - 4, h - 4, inner_col);
     if (show_back) {
         draw_prismatic_card_back(x + 3, y + 3, w - 6, h - 6);
     } else {
         const char *nm = card_name(c);
         int nlen = str_len_simple(nm);
-        fill_rect(x + 4, y + 4, w - 8, 11, RGB15(1, 2, 4));
-        if (nlen > 0 && nlen * 6 <= w - 10)
-            draw_text_5x7(x + (w - nlen * 6) / 2, y + 6, nm, 1, gold);
+        fill_rect(x + 4, y + 4, w - 8, 11, name_fill);
+        if (nlen > 0 && nlen * 6 <= w - 10) {
+            int tx = x + (w - nlen * 6) / 2;
+            if (tx < x + 14 && nlen * 6 <= w - 24) tx = x + 14; /* clear of corner icon */
+            draw_text_5x7(tx, y + 6, nm, 1, gold);
+        }
 
         int art_y = y + 18, art_h = h - 40;
-        fill_rect(x + 5, art_y, w - 10, art_h,
-                  is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6));
+        fill_rect(x + 5, art_y, w - 10, art_h, art_fill);
         draw_rect_outline(x + 5, art_y, w - 10, art_h, dim_rgb15(neon, 1));
         if (is_field_wipe) {
             /* Only mark: purple swirl, center-bottom. */
             draw_field_wipe_swirl(x + w / 2, y + h - 10, 5);
         } else {
-            if (c->flags)
+            if (c->kind == CARD_SPELL && c->spell_effect == SPELL_CONT)
+                draw_blue_infinity_icon(x + (w - 18) / 2, art_y + (art_h - 10) / 2, 2);
+            else if (c->flags)
                 draw_flag_icon(x + (w - 21) / 2, art_y + (art_h - 21) / 2, c->flags, 3);
-            /* Same top-left type pill as full art, gear cog included. */
-            {
-                int is_gear = (c->kind == CARD_GEAR);
-                int pill_w = is_gear ? 25 : 15;
-                fill_rect(x + 6, art_y + 1, pill_w, 11, RGB15(1, 2, 4));
-                draw_rect_outline(x + 6, art_y + 1, pill_w, 11, dim_rgb15(neon, 1));
-                if (is_gear) draw_gear_icon(x + 7, art_y + 2);
-                draw_text_5x7(x + (is_gear ? 18 : 8), art_y + 3, card_type_badge(c), 1, neon);
-            }
+            /* Same corner type icon as full art: icon only, no letters,
+             * shrunk into the very top-left corner. */
+            draw_card_type_icon_corner(c, x + 2, y + 2,
+                                       (c->kind == CARD_CREATURE) ? RGB15(28, 16, 5) : neon);
         }
         draw_mana_cost_bubble(x + w - 11, y + 20, (int)c->cost);
         {
@@ -10153,7 +10295,7 @@ reset_duel:
                         if (card_list_view_mode == 1 && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                             struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                             if (cc.card_id == 1)
-                                update_inspection_slot_only(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(4,30,31));
+                                update_inspection_slot_only(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(4,30,31), RGB15(2,14,16));
                         }
                     }
                 } else if (pressed & KEY_B) {
@@ -11143,7 +11285,7 @@ reset_duel:
             else if (view_mode == VIEW_FULL_ART && art_side == ART_FRONT) {
                 const struct Card *fc = resolve_focused_card(focus_row, hand_count, hand, hand_sel, plr_trap, plr_trap_sel, plr_cre, plr_cre_sel, opp_cre, opp_cre_sel, opp_trap, opp_trap_sel);
                 if (fc && fc->active && fc->card_id == 1)
-                    update_inspection_slot_only(VIEW_FULL_ART, ART_FRONT, detail_side, focus_row, 0, fc, glow_outer);
+                    update_inspection_slot_only(VIEW_FULL_ART, ART_FRONT, detail_side, focus_row, 0, fc, glow_outer, glow_inner);
             }
         } else {
             int cur_x = current_focus_center_x(focus_row, hand_count, hand_sel, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel);
@@ -11499,7 +11641,7 @@ reset_duel:
             if (need_full_overlay) draw_inspection_overlay_full(view_mode, art_side, detail_side, focus_row, active_slot, active_card, bg_color, bar_color, glow_outer, glow_inner);
             else if (need_tab_and_body) { draw_inspection_tabs_only(view_mode, bar_color, glow_outer); draw_inspection_card_body(view_mode, art_side, detail_side, focus_row, active_slot, active_card, bg_color, bar_color, glow_outer, glow_inner); }
             else if (need_body_flip) draw_inspection_card_body(view_mode, art_side, detail_side, focus_row, active_slot, active_card, bg_color, bar_color, glow_outer, glow_inner);
-            else if (need_slot_only) update_inspection_slot_only(view_mode, art_side, detail_side, focus_row, active_slot, active_card, glow_outer);
+            else if (need_slot_only) update_inspection_slot_only(view_mode, art_side, detail_side, focus_row, active_slot, active_card, glow_outer, glow_inner);
         } else {
             if (prev_view_mode != VIEW_BOARD) {
                 draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx, plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
