@@ -153,7 +153,7 @@ enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
 };
 enum CardKind { CARD_NONE = 0, CARD_CREATURE = 1, CARD_TRAP = 2, CARD_GEAR = 3, CARD_SPELL = 4 };
-enum SpellEffect { SPELL_NONE = 0, SPELL_FIREBOLT = 1, SPELL_HEAL = 2, SPELL_DIRECT = 3, SPELL_BLACKHOLE = 4 };
+enum SpellEffect { SPELL_NONE = 0, SPELL_FIREBOLT = 1, SPELL_HEAL = 2, SPELL_DIRECT = 3, SPELL_BLACKHOLE = 4, SPELL_CONT = 5 };
 
 struct Card {
     uint8_t active, kind, card_id;
@@ -1232,7 +1232,7 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 }
 
 
-#define CARD_CATALOG_SIZE 2000
+#define CARD_CATALOG_SIZE 2005
 #define DECK_SLOT_COUNT   10
 #define DECK_POOL_SIZE    100  /* first 100 balanced cards in the deck builder pool */
 
@@ -1436,7 +1436,7 @@ static uint8_t compute_balanced_mana_cost(const struct Card *c) {
         return (uint8_t)cost;
     }
     if (c->kind == CARD_SPELL) {
-        int base = (c->spell_effect == SPELL_BLACKHOLE) ? 6 : ((c->spell_effect == SPELL_HEAL) ? 2 : (1 + (int)c->atk / 3));
+        int base = (c->spell_effect == SPELL_BLACKHOLE) ? 6 : ((c->spell_effect == SPELL_CONT) ? 3 : ((c->spell_effect == SPELL_HEAL) ? 2 : (1 + (int)c->atk / 3)));
         if (base < 1) base = 1;
         if (base > MAX_MANA) base = MAX_MANA;
         return (uint8_t)base;
@@ -1472,6 +1472,22 @@ static void get_catalog_card(int idx, struct Card *out) {
         out->kind = CARD_SPELL;
         out->spell_effect = SPELL_DIRECT;
         out->atk = 0; out->hp = 0; out->cost = 0;
+        return;
+    }
+
+    /* Continuous spells in slots 2001-2005 (indices 2000..2004) */
+    if (idx >= 2000 && idx <= 2004) {
+        out->kind = CARD_SPELL;
+        out->spell_effect = SPELL_CONT;
+        out->card_id = (uint8_t)(246 + (idx - 2000)); /* 246..250 */
+        out->flags = (uint8_t)(idx - 2000);           /* 0..4 sub-effect selector */
+        switch (idx - 2000) {
+            case 0: out->atk = 1; out->hp = 0; out->cost = 2; break; /* STARFORGE: +1 HP enemy dmg on enemy turn */
+            case 1: out->atk = 0; out->hp = 2; out->cost = 3; break; /* AETHER WELL: +2 HP heal player on player turn */
+            case 2: out->atk = 1; out->hp = 0; out->cost = 3; break; /* ION STORM: 1 dmg to all enemy units on enemy turn */
+            case 3: out->atk = 0; out->hp = 1; out->cost = 2; break; /* NEBULA MEND: +1 HP to all ally units on player turn */
+            case 4: out->atk = 1; out->hp = 1; out->cost = 4; break; /* VOID SIPHON: drain 1 HP from enemy to player on player turn */
+        }
         return;
     }
 
@@ -1598,50 +1614,33 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
     };
     static char tmp[16];
     const char *src_name = 0;
-    if (idx >= 0 && idx <= 10) {
+    if (idx >= 2000 && idx <= 2004) {
+        static const char *const cont_names[5] = {
+            "STARBURN AURA", "AETHER WELL", "ION STORM", "NEBULA MEND", "VOID SIPHON"
+        };
+        src_name = cont_names[idx - 2000];
+    } else if (idx >= 0 && idx <= 10) {
         src_name = named_mimics[idx];
     } else {
         int slot_mod = idx % 20;
         int group = idx / 20;
         if (slot_mod == 17 || slot_mod == 18) {
             static const char *const sec_names[5] = {
-                "HP ZAP", "FIRE TRP", "VOID WP", "HEAL TRP", "LIFE TRP"
+                "ZAP TRAP", "FLAME TRAP", "VOID TRAP", "MEND TRAP", "LIFE TRAP"
             };
-            int n = ((group / 5) * 2) + (slot_mod - 17) + 1;
-            const char *base = sec_names[group % 5];
-            int p = 0;
-            for (int i = 0; base[i] && p < 11; i++) tmp[p++] = base[i];
-            tmp[p++] = ' ';
-            if (n >= 10) tmp[p++] = (char)('0' + (n / 10));
-            tmp[p++] = (char)('0' + (n % 10));
-            tmp[p] = 0;
-            src_name = tmp;
+            src_name = sec_names[group % 5];
         } else if (slot_mod == 15 || slot_mod == 16) {
-            static const char *const sp_names[5] = {
-                "DIR ZAP", "FIREBLT", "BLKHLE", "PRTY HL", "SGL HL"
+            static const char *const sp_names[10] = {
+                "STAR BOLT", "SOLAR FLARE", "NOVA BLAST", "VOID RIFT", "STAR MEND",
+                "LIFE SURGE", "COMET LANCE", "PYRO WAVE", "BLACK HOLE", "AETHER HEAL"
             };
-            int n = ((group / 5) * 2) + (slot_mod - 15) + 1;
-            const char *base = sp_names[group % 5];
-            int p = 0;
-            for (int i = 0; base[i] && p < 11; i++) tmp[p++] = base[i];
-            tmp[p++] = ' ';
-            if (n >= 10) tmp[p++] = (char)('0' + (n / 10));
-            tmp[p++] = (char)('0' + (n % 10));
-            tmp[p] = 0;
-            src_name = tmp;
+            int sm = (idx / 15) % 5;
+            src_name = sp_names[sm * 2 + (slot_mod - 15)];
         } else if (slot_mod == 19) {
             static const char *const gear_names[4] = {
-                "HULL ARM", "ION CLAW", "WARP CL", "SHLD RIG"
+                "HULL ARMOR", "ION CLAW", "WARP COIL", "SHIELD RIG"
             };
-            int n = (group / 4) + 1;
-            const char *base = gear_names[group % 4];
-            int p = 0;
-            for (int i = 0; base[i] && p < 11; i++) tmp[p++] = base[i];
-            tmp[p++] = ' ';
-            if (n >= 10) tmp[p++] = (char)('0' + (n / 10));
-            tmp[p++] = (char)('0' + (n % 10));
-            tmp[p] = 0;
-            src_name = tmp;
+            src_name = gear_names[group % 4];
         } else {
             static const char *const mimic_pre[32] = {
                 "COSMIC", "CRATER", "ORBIT", "COMET", "QUASAR", "LOCKER", "CARGO", "BEACON",
@@ -1649,17 +1648,9 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
                 "ASTRO", "LUNAR", "NOVA", "DUSK", "VOLT", "PYRO", "CRYO", "FLUX",
                 "IRON", "JADE", "ONYX", "RUBY", "TITAN", "ECHO", "MAGMA", "GALE"
             };
-            int pre_idx = idx % 32;
-            int n = (idx / 32) + 1;
-            const char *pre = mimic_pre[pre_idx];
+            const char *pre = mimic_pre[idx % 32];
             int p = 0;
-            for (int i = 0; pre[i] && p < 6; i++) tmp[p++] = pre[i];
-            if (n >= 10) {
-                tmp[p++] = (char)('0' + (n / 10));
-                tmp[p++] = (char)('0' + (n % 10));
-            } else {
-                tmp[p++] = (char)('0' + n);
-            }
+            for (int i = 0; pre[i] && p < 9; i++) tmp[p++] = pre[i];
             tmp[p++] = ' ';
             const char *suf = "MIMIC";
             for (int i = 0; suf[i] && p < 15; i++) tmp[p++] = suf[i];
@@ -2557,6 +2548,36 @@ static void apply_regen_to_side(struct Card cre[ZONE_COUNT]) {
     }
 }
 
+static void tick_continuous_spells(struct Card traps[TRAP_COUNT], int is_owner_turn,
+                                   struct Card owner_cre[ZONE_COUNT], struct Card foe_cre[ZONE_COUNT],
+                                   int *owner_hp, int *foe_hp) {
+    for (int t = 0; t < TRAP_COUNT; t++) {
+        struct Card *c = &traps[t];
+        if (!c->active || c->kind != CARD_SPELL || c->spell_effect != SPELL_CONT) continue;
+        uint8_t sub = c->flags;
+        if (is_owner_turn) {
+            if (sub == 1) { /* AETHER WELL: heal owner +2 HP */
+                *owner_hp += 2; if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
+            } else if (sub == 3) { /* NEBULA MEND: +1 HP all allies */
+                for (int z = 0; z < ZONE_COUNT; z++) {
+                    if (owner_cre[z].active) { int h = owner_cre[z].hp + 1; if (h > 35) h = 35; owner_cre[z].hp = (int8_t)h; }
+                }
+            } else if (sub == 4) { /* VOID SIPHON: drain 1 HP */
+                if (*foe_hp > 0) *foe_hp -= 1;
+                *owner_hp += 1; if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
+            }
+        } else {
+            if (sub == 0) { /* STARBURN AURA: 1 dmg to foe HP */
+                if (*foe_hp > 0) *foe_hp -= 1;
+            } else if (sub == 2) { /* ION STORM: 1 dmg to all foe units */
+                for (int z = 0; z < ZONE_COUNT; z++) {
+                    if (foe_cre[z].active) damage_creature_shield(&foe_cre[z], 1);
+                }
+            }
+        }
+    }
+}
+
 
 static int can_play_spell(const struct Card *spell, const struct Card plr_cre[ZONE_COUNT], const struct Card opp_cre[ZONE_COUNT]) {
     if (!spell || spell->kind != CARD_SPELL) return 0;
@@ -2564,6 +2585,7 @@ static int can_play_spell(const struct Card *spell, const struct Card plr_cre[ZO
     if (spell->spell_effect == SPELL_HEAL) return count_active_creatures(plr_cre) > 0;
     if (spell->card_id == 1) return 1; /* The Coin is always playable (+1 temp mana) */
     if (spell->spell_effect == SPELL_DIRECT) return spell->atk > 0;
+    if (spell->spell_effect == SPELL_CONT) return 1;
     if (spell->spell_effect == SPELL_BLACKHOLE) return (count_active_creatures(plr_cre) + count_active_creatures(opp_cre)) > 0;
     return 0;
 }
@@ -2635,6 +2657,7 @@ static const char *card_type_badge(const struct Card *card) {
     if (card->kind == CARD_SPELL) {
         if (card->spell_effect == SPELL_BLACKHOLE) return "SW";
         if (card->spell_effect == SPELL_HEAL) return "HL";
+        if (card->spell_effect == SPELL_CONT) return "CT";
         if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) return "FB";
         return "SP";
     }
@@ -2646,6 +2669,10 @@ static const char *card_name(const struct Card *card) {
     int idx = (int)card->card_id - 1;
     if (idx < 0) idx = 0;
     if (idx == 0) return "MANA COIN";
+    if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && card->flags < 5) {
+        catalog_short_name(2000 + card->flags, namebuf, 16);
+        return namebuf;
+    }
     catalog_short_name(idx, namebuf, 16);
     return namebuf;
 }
@@ -2677,7 +2704,13 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         else if (card->spell_effect == SPELL_HEAL) { *line1 = "HEAL TRAP"; *line2 = "HEALS YOUR HP"; }
         else { *line1 = "TRAP CARD"; *line2 = "SET ON TRAP ROW"; }
     } else if (card->kind == CARD_SPELL) {
-        if (card->spell_effect == SPELL_FIREBOLT) { *line1 = "FIREBOLT SPELL"; *line2 = "DMG ONE ENEMY"; }
+        if (card->spell_effect == SPELL_CONT) {
+            if (card->flags == 0)      { *line1 = "CONT: ENEMY TURN"; *line2 = "1 DMG TO ENEMY HP"; }
+            else if (card->flags == 1) { *line1 = "CONT: YOUR TURN";  *line2 = "HEAL 2 HP TO YOU"; }
+            else if (card->flags == 2) { *line1 = "CONT: ENEMY TURN"; *line2 = "1 DMG ALL FOES"; }
+            else if (card->flags == 3) { *line1 = "CONT: YOUR TURN";  *line2 = "+1 HP ALL ALLIES"; }
+            else                       { *line1 = "CONT: YOUR TURN";  *line2 = "DRAIN 1 HP FOE"; }
+        } else if (card->spell_effect == SPELL_FIREBOLT) { *line1 = "FIREBOLT SPELL"; *line2 = "DMG ONE ENEMY"; }
         else if (card->spell_effect == SPELL_HEAL && card->atk > 0) { *line1 = "SINGLE HEAL"; *line2 = "HEALS ONE ALLY"; }
         else if (card->spell_effect == SPELL_HEAL) { *line1 = "PARTY HEAL"; *line2 = "HEALS ALL ALLIES"; }
         else if (card->spell_effect == SPELL_DIRECT) { *line1 = "BLAST SPELL"; *line2 = "DMG ENEMY HP"; }
@@ -2834,7 +2867,10 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (card->kind == CARD_TRAP)       fill = RGB15(8, 2, 14);
         else if (card->kind == CARD_GEAR)  fill = RGB15(12, 8, 1);
         else if (card->kind == CARD_SPELL) {
-            if (card->spell_effect == SPELL_HEAL) {
+            if (card->spell_effect == SPELL_CONT) {
+                fill = RGB15(1, 5, 16);
+                frame_col = RGB15(6, 20, 31);
+            } else if (card->spell_effect == SPELL_HEAL) {
                 fill = RGB15(1, 9, 3);
                 frame_col = RGB15(6, 31, 12);
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT || card->spell_effect == SPELL_BLACKHOLE) {
@@ -5066,7 +5102,22 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         fill_rect(art_x + 8, art_y + 18, art_w - 16, art_h - 46, art_bg);
         draw_rect_outline(art_x + 8, art_y + 18, art_w - 16, art_h - 46, glow_outer);
         const char *badge = card_type_badge(card);
-        draw_text_5x7(art_x + (art_w - 12 * 2) / 2, art_y + 18 + (art_h - 46 - 14) / 2, badge, 2, (card && card->active) ? card_neon_color(card->kind, glow_outer) : RGB15(12,14,18));
+        uint16_t badge_col = (card && card->active) ? card_neon_color(card->kind, glow_outer) : RGB15(12,14,18);
+        if (card && card->active && card->kind == CARD_SPELL) {
+            int icx = art_x + art_w / 2, icy = art_y + 18 + (art_h - 46) / 2;
+            if (card->spell_effect == SPELL_HEAL) {
+                badge_col = RGB15(6, 31, 12);
+                draw_simple_heart(icx - 3, icy - 10);
+            } else if (card->spell_effect == SPELL_CONT) {
+                badge_col = RGB15(6, 22, 31);
+                draw_rect_outline(icx - 8, icy - 14, 16, 16, RGB15(6, 22, 31));
+                draw_rect_outline(icx - 5, icy - 11, 10, 10, RGB15(14, 28, 31));
+            } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT || card->spell_effect == SPELL_BLACKHOLE) {
+                badge_col = RGB15(31, 8, 8);
+                draw_flag_icon(icx - 7, icy - 14, FLAG_RUSH, 2);
+            }
+        }
+        draw_text_5x7(art_x + (art_w - 12 * 2) / 2, art_y + 18 + (art_h - 46 - 14) / 2 + ((card && card->kind == CARD_SPELL) ? 10 : 0), badge, 2, badge_col);
         /* Bottom stats bar: ATK + HP only (Hearthstone) */
         fill_rect(art_x + 4, art_y + art_h - 24, art_w - 8, 20, RGB15(1,2,4));
         draw_rect_outline(art_x + 4, art_y + art_h - 24, art_w - 8, 20, gold_txt);
@@ -5130,9 +5181,19 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
     if (mode == VIEW_FULL_ART) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
         if (art_side == ART_FRONT) {
-            fill_rect(art_x, art_y, art_w, art_h, RGB15(6, 4, 2));
-            draw_rect_outline(art_x, art_y, art_w, art_h, gold_txt);
-            draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, RGB15(20, 15, 4));
+            uint16_t fa_bg = RGB15(6, 4, 2), fa_rim = gold_txt, fa_in = RGB15(20, 15, 4);
+            if (card && card->active && card->kind == CARD_SPELL) {
+                if (card->spell_effect == SPELL_HEAL) {
+                    fa_bg = RGB15(1, 9, 3); fa_rim = RGB15(6, 31, 12); fa_in = RGB15(3, 18, 6);
+                } else if (card->spell_effect == SPELL_CONT) {
+                    fa_bg = RGB15(1, 5, 16); fa_rim = RGB15(6, 22, 31); fa_in = RGB15(3, 12, 24);
+                } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT || card->spell_effect == SPELL_BLACKHOLE) {
+                    fa_bg = RGB15(10, 1, 2); fa_rim = RGB15(31, 6, 6); fa_in = RGB15(18, 3, 4);
+                }
+            }
+            fill_rect(art_x, art_y, art_w, art_h, fa_bg);
+            draw_rect_outline(art_x, art_y, art_w, art_h, fa_rim);
+            draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, fa_in);
             mana_coin_base_ready = 0;
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer);
         } else {
@@ -10678,6 +10739,8 @@ reset_duel:
             reset_creature_exhaustion(opp_cre); /* AI minions wake up at start of AI turn */
             start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
             apply_regen_to_side(opp_cre);
+            tick_continuous_spells(opp_trap, 1, opp_cre, plr_cre, &ai_hp, &plr_hp);
+            tick_continuous_spells(plr_trap, 0, plr_cre, opp_cre, &plr_hp, &ai_hp);
             if (g_ai_has_coin) { g_ai_temp_mana += 1; g_ai_has_coin = 0; }
             ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
             vsync(); draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color); bgs_draw_current();
@@ -10694,6 +10757,8 @@ reset_duel:
             duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
             start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
             apply_regen_to_side(plr_cre);
+            tick_continuous_spells(plr_trap, 1, plr_cre, opp_cre, &plr_hp, &ai_hp);
+            tick_continuous_spells(opp_trap, 0, opp_cre, plr_cre, &ai_hp, &plr_hp);
             hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
             if (plr_first_turn_skip_draw) plr_first_turn_skip_draw = 0;
             else if (plr_deck_pos >= DECK_SIZE) { g_plr_fatigue++; plr_hp -= g_plr_fatigue; if (plr_hp < 0) plr_hp = 0; }
@@ -10773,6 +10838,13 @@ reset_duel:
                             anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
                             gear_tap_ally = ally;
                             copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_cre[ally].gear_slot = (int8_t)slot; plr_cre[ally].atk = clamp_stat_35(plr_cre[ally].atk + played.atk); plr_cre[ally].hp = clamp_stat_35(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; touched_trap = slot; touched_plr = ally; placed = 1;
+                        }
+                    } else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_CONT && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
+                        int slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
+                        if (slot >= 0) {
+                            played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = -1;
+                            anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = RGB15(6, 20, 31);
+                            copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_trap_sel = mem_plr_trap_sel = slot; touched_trap = slot; placed = 1;
                         }
                     } else if (played.kind == CARD_SPELL && can_play_spell(&played, plr_cre, opp_cre) && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,16,31);
