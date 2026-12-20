@@ -3942,12 +3942,19 @@ static void draw_blackjack_screen(void) {
     static const int bets[4] = { 1, 3, 5, 10 };
     static int last_bj_phase = -1;
     static int last_bj_bet = -1;
+    static int last_bj_plr_n = -1;
+    static int last_bj_dlr_n = -1;
+    static int last_bj_outcome = -1;
     uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(4, 30, 31);
     if (casino_game_force_redraw) {
         last_bj_phase = -1;
         last_bj_bet = -1;
+        last_bj_plr_n = -1;
+        last_bj_dlr_n = -1;
+        last_bj_outcome = -1;
         casino_game_force_redraw = 0;
     }
+    int phase_changed = (last_bj_phase < 0) || (bj_phase != last_bj_phase);
     if (last_bj_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
@@ -3956,13 +3963,16 @@ static void draw_blackjack_screen(void) {
         draw_text_5x7(16, 10, "BLACKJACK", 1, RGB15(31, 27, 10));
         draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
         last_bj_bet = -1;
-    } else if (bj_phase != last_bj_phase) {
+    } else if (phase_changed) {
         /* Soft interior wipe BELOW header/wallet — avoid full-screen black flash */
         fill_rect(12, 30, SCREEN_W - 24, 112, bg_col);
         draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
         draw_text_5x7(16, 10, "BLACKJACK", 1, RGB15(31, 27, 10));
         draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
         last_bj_bet = -1;
+        last_bj_plr_n = -1;
+        last_bj_dlr_n = -1;
+        last_bj_outcome = -1;
     }
     last_bj_phase = bj_phase;
     /* Keep wallet crisp every frame */
@@ -3988,29 +3998,34 @@ static void draw_blackjack_screen(void) {
         }
     } else {
         int hide_hole = (bj_phase == 1);
-        /* Full dealer band wipe so hole reveal / multi-card never layers */
-        fill_rect(12, 30, SCREEN_W - 24, 50, RGB15(0, 0, 0));
-        draw_text_5x7(16, 32, "DLR", 1, RGB15(26, 20, 20));
-        if (!hide_hole) draw_two_digits(16, 42, bj_hand_value(bj_dlr, bj_dlr_n), 1, RGB15(31, 26, 6));
-        {
-            int d_gap = (bj_dlr_n > 4) ? 22 : 36;
-            for (int i = 0; i < bj_dlr_n; i++) {
-                draw_bj_card(56 + i * d_gap, 30, bj_dlr[i], (hide_hole && i == 1));
+        int cards_changed = phase_changed || (bj_plr_n != last_bj_plr_n) || (bj_dlr_n != last_bj_dlr_n) || (bj_outcome != last_bj_outcome);
+        if (cards_changed) {
+            /* Redraw dealer band only when cards/phase actually change — reduces flicker */
+            fill_rect(12, 30, SCREEN_W - 24, 50, RGB15(0, 0, 0));
+            draw_text_5x7(16, 32, "DLR", 1, RGB15(26, 20, 20));
+            if (!hide_hole) draw_two_digits(16, 42, bj_hand_value(bj_dlr, bj_dlr_n), 1, RGB15(31, 26, 6));
+            {
+                int d_gap = (bj_dlr_n > 4) ? 22 : 36;
+                for (int i = 0; i < bj_dlr_n; i++) {
+                    draw_bj_card(56 + i * d_gap, 30, bj_dlr[i], (hide_hole && i == 1));
+                }
             }
-        }
-        /* Full player band wipe each frame so hits/stand never layer numbers or card edges */
-        fill_rect(12, 84, SCREEN_W - 24, 52, RGB15(0, 0, 0));
-        draw_text_5x7(16, 86, "YOU", 1, RGB15(18, 31, 22));
-        {
-            int pv = bj_hand_value(bj_plr, bj_plr_n);
-            draw_two_digits(15, 95, pv, 1, RGB15(4, 4, 2));
-            draw_two_digits(16, 96, pv, 1, RGB15(31, 30, 18));
-        }
-        {
-            int p_gap = (bj_plr_n > 4) ? 22 : 36;
-            for (int i = 0; i < bj_plr_n; i++) {
-                draw_bj_card(56 + i * p_gap, 86, bj_plr[i], 0);
+            fill_rect(12, 84, SCREEN_W - 24, 52, RGB15(0, 0, 0));
+            draw_text_5x7(16, 86, "YOU", 1, RGB15(18, 31, 22));
+            {
+                int pv = bj_hand_value(bj_plr, bj_plr_n);
+                draw_two_digits(15, 95, pv, 1, RGB15(4, 4, 2));
+                draw_two_digits(16, 96, pv, 1, RGB15(31, 30, 18));
             }
+            {
+                int p_gap = (bj_plr_n > 4) ? 22 : 36;
+                for (int i = 0; i < bj_plr_n; i++) {
+                    draw_bj_card(56 + i * p_gap, 86, bj_plr[i], 0);
+                }
+            }
+            last_bj_plr_n = bj_plr_n;
+            last_bj_dlr_n = bj_dlr_n;
+            last_bj_outcome = bj_outcome;
         }
         if (bj_phase == 1) {
             fill_rect(12, 138, SCREEN_W - 24, 14, RGB15(0, 0, 0));
@@ -4021,7 +4036,6 @@ static void draw_blackjack_screen(void) {
             if (bj_outcome == 1) { msg = "YOU WIN!"; mcol = RGB15(8, 31, 18); }
             else if (bj_outcome == 2) { msg = "PUSH"; mcol = RGB15(31, 28, 12); }
             else if (bj_outcome == 3) { msg = "BLACKJACK!"; mcol = RGB15(31, 31, 18); }
-            /* Clear full footer so result + prompt never overlap */
             fill_rect(12, 136, SCREEN_W - 24, 18, RGB15(0, 0, 0));
             int mlen = 0; while (msg[mlen]) mlen++;
             draw_text_5x7((SCREEN_W - mlen * 6) / 2, 137, msg, 1, mcol);
@@ -4029,7 +4043,6 @@ static void draw_blackjack_screen(void) {
         }
     }
 }
-
 
 
 /* === CASINO TEXAS HOLD'EM POKER === */
@@ -4127,12 +4140,19 @@ static void draw_holdem_screen(void) {
     static const int bets[4] = { 1, 3, 5, 10 };
     static int last_he_phase = -1;
     static int last_he_bet = -1;
+    static int last_he_board_n = -1;
+    static int last_he_outcome = -1;
+    static int last_he_pot = -1;
     uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(31, 26, 6);
     if (casino_game_force_redraw) {
         last_he_phase = -1;
         last_he_bet = -1;
+        last_he_board_n = -1;
+        last_he_outcome = -1;
+        last_he_pot = -1;
         casino_game_force_redraw = 0;
     }
+    int phase_changed = (last_he_phase < 0) || (he_phase != last_he_phase);
     if (last_he_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
@@ -4141,13 +4161,16 @@ static void draw_holdem_screen(void) {
         draw_text_5x7(14, 8, "HOLD EM", 1, gold);
         draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
         last_he_bet = -1;
-    } else if (he_phase != last_he_phase) {
+    } else if (phase_changed) {
         /* Soft interior BELOW header/wallet so wallet bottom is never cropped */
         fill_rect(10, 30, SCREEN_W - 20, 112, bg_col);
         draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
         draw_text_5x7(14, 8, "HOLD EM", 1, gold);
         draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
         last_he_bet = -1;
+        last_he_board_n = -1;
+        last_he_outcome = -1;
+        last_he_pot = -1;
     }
     last_he_phase = he_phase;
     /* Always redraw wallet so soft wipes / pot labels never crop it */
@@ -4172,27 +4195,35 @@ static void draw_holdem_screen(void) {
             last_he_bet = he_bet_idx;
         }
     } else {
-        /* Pot display — erase first so multi-digit changes never stack */
-        fill_rect(86, 6, 50, 14, RGB15(0, 0, 0));
-        draw_text_5x7(86, 8, "POT", 1, RGB15(18, 28, 31));
-        draw_two_digits(110, 8, he_pot, 1, gold);
-        /* CPU hole cards — keep clear of wallet */
-        fill_rect(10, 30, SCREEN_W - 20, 28, bg_col);
-        draw_text_5x7(14, 32, "CPU", 1, RGB15(28, 16, 16));
-        draw_holdem_mini_card(40, 28, he_cpu[0], he_phase < 5);
-        draw_holdem_mini_card(72, 28, he_cpu[1], he_phase < 5);
-        if (he_phase == 5) draw_text_5x7(104, 36, he_rank_name(he_cpu_rank), 1, RGB15(28, 16, 16));
-        /* Board cards — spacing matches 24x34 mini cards */
-        for (int i = 0; i < 5; i++) {
-            int bx = 40 + i * 30;
-            if (i < he_board_n) draw_holdem_mini_card(bx, 64, he_board[i], 0);
-            else draw_rect_outline(bx, 64, 24, 34, RGB15(4, 14, 18));
+        int need_table = phase_changed || (he_board_n != last_he_board_n) || (he_outcome != last_he_outcome) || (he_pot != last_he_pot);
+        if (need_table) {
+            /* Pot display — erase first so multi-digit changes never stack */
+            fill_rect(86, 6, 50, 14, RGB15(0, 0, 0));
+            draw_text_5x7(86, 8, "POT", 1, RGB15(18, 28, 31));
+            draw_two_digits(110, 8, he_pot, 1, gold);
+            /* CPU hole cards — keep clear of wallet */
+            fill_rect(10, 30, SCREEN_W - 20, 28, bg_col);
+            draw_text_5x7(14, 32, "CPU", 1, RGB15(28, 16, 16));
+            draw_holdem_mini_card(40, 28, he_cpu[0], he_phase < 5);
+            draw_holdem_mini_card(72, 28, he_cpu[1], he_phase < 5);
+            if (he_phase == 5) draw_text_5x7(104, 36, he_rank_name(he_cpu_rank), 1, RGB15(28, 16, 16));
+            /* Board cards — spacing matches 24x34 mini cards */
+            fill_rect(36, 60, SCREEN_W - 50, 40, bg_col);
+            for (int i = 0; i < 5; i++) {
+                int bx = 40 + i * 30;
+                if (i < he_board_n) draw_holdem_mini_card(bx, 64, he_board[i], 0);
+                else draw_rect_outline(bx, 64, 24, 34, RGB15(4, 14, 18));
+            }
+            /* Player hole cards */
+            fill_rect(10, 100, SCREEN_W - 20, 36, bg_col);
+            draw_text_5x7(14, 110, "YOU", 1, RGB15(16, 31, 20));
+            draw_holdem_mini_card(40, 100, he_plr[0], 0);
+            draw_holdem_mini_card(72, 100, he_plr[1], 0);
+            draw_text_5x7(104, 110, he_rank_name(he_eval_hand(he_plr, he_board, he_board_n)), 1, RGB15(16, 31, 20));
+            last_he_board_n = he_board_n;
+            last_he_outcome = he_outcome;
+            last_he_pot = he_pot;
         }
-        /* Player hole cards */
-        draw_text_5x7(14, 110, "YOU", 1, RGB15(16, 31, 20));
-        draw_holdem_mini_card(40, 100, he_plr[0], 0);
-        draw_holdem_mini_card(72, 100, he_plr[1], 0);
-        draw_text_5x7(104, 110, he_rank_name(he_eval_hand(he_plr, he_board, he_board_n)), 1, RGB15(16, 31, 20));
         if (he_phase < 5) {
             fill_rect(12, 140, SCREEN_W - 24, 14, RGB15(0, 0, 0));
             draw_text_5x7((SCREEN_W - 18 * 6) / 2, 142, "A CALL/NEXT  B FOLD", 1, RGB15(18, 22, 31));
@@ -4208,6 +4239,7 @@ static void draw_holdem_screen(void) {
         }
     }
 }
+
 
 /* === CASINO SLOT MACHINE WITH ATTACHED RETRO PIXEL ART === */
 #define SLOT_SYM_COUNT 8
@@ -4615,6 +4647,163 @@ static void draw_calc_lcd(void) {
     draw_text_5x7(tx, ty, numbuf, sc, c_lcd_txt);
 }
 
+
+/* === STOPWATCH (slime-calculator inspired body, 3 lap times) === */
+static int sw_running = 0;
+static uint32_t sw_ticks = 0;          /* centiseconds while running (approx 1/100s via frames) */
+static uint32_t sw_base_ticks = 0;     /* accumulated when stopped */
+static int sw_lap_count = 0;
+static uint32_t sw_laps[3];
+static int sw_dirty = 1;
+static int sw_full_redraw = 1;
+static uint32_t sw_last_shown = 0xFFFFFFFFu;
+
+static uint32_t sw_now_cs(void) {
+    /* ~60 fps: each frame ≈ 1.666 cs; use ticks*100/60 */
+    uint32_t total = sw_base_ticks;
+    if (sw_running) total += (sw_ticks * 100u) / 60u;
+    return total;
+}
+static void sw_format_cs(uint32_t cs, char out[16]) {
+    uint32_t total_s = cs / 100u;
+    uint32_t cent = cs - total_s * 100u;
+    uint32_t mins = total_s / 60u;
+    uint32_t secs = total_s - mins * 60u;
+    if (mins > 99u) mins = 99u;
+    out[0] = (char)('0' + (mins / 10u));
+    out[1] = (char)('0' + (mins % 10u));
+    out[2] = ':';
+    out[3] = (char)('0' + (secs / 10u));
+    out[4] = (char)('0' + (secs % 10u));
+    out[5] = '.';
+    out[6] = (char)('0' + (cent / 10u));
+    out[7] = (char)('0' + (cent % 10u));
+    out[8] = '\0';
+}
+static void sw_reset_all(void) {
+    sw_running = 0;
+    sw_ticks = 0;
+    sw_base_ticks = 0;
+    sw_lap_count = 0;
+    sw_laps[0] = sw_laps[1] = sw_laps[2] = 0;
+    sw_dirty = 1;
+    sw_full_redraw = 1;
+    sw_last_shown = 0xFFFFFFFFu;
+}
+static void sw_reset_laps_and_time(void) {
+    /* R: reset lap timers and stopwatch */
+    sw_reset_all();
+}
+static void draw_sw_lcd(uint32_t cs) {
+    uint16_t c_lcd = RGB15(19, 25, 17);
+    uint16_t c_lcd_rim = RGB15(9, 13, 9);
+    uint16_t c_lcd_txt = RGB15(1, 3, 2);
+    int body_x = 56, body_y = 6, body_w = 128;
+    int lcd_x = body_x + 12, lcd_y = body_y + 18, lcd_w = body_w - 24, lcd_h = 26;
+    fill_rect(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd);
+    draw_rect_outline(lcd_x, lcd_y, lcd_w, lcd_h, c_lcd_rim);
+    char buf[16];
+    sw_format_cs(cs, buf);
+    int nlen = 0; while (buf[nlen]) nlen++;
+    int sc = 2;
+    int tw = nlen * 6 * sc - sc;
+    int tx = lcd_x + (lcd_w - tw) / 2;
+    int ty = lcd_y + 6;
+    draw_text_5x7(tx, ty, buf, sc, c_lcd_txt);
+    if (sw_running) draw_text_5x7(lcd_x + 3, lcd_y + 3, "RUN", 1, RGB15(4, 18, 4));
+    else if (cs > 0) draw_text_5x7(lcd_x + 3, lcd_y + 3, "STP", 1, RGB15(12, 12, 4));
+}
+static void draw_sw_laps(void) {
+    int body_x = 56, body_y = 6;
+    int y0 = body_y + 52;
+    uint16_t c_yellow = RGB15(31, 28, 6);
+    uint16_t c_txt = RGB15(2, 2, 2);
+    uint16_t c_dim = RGB15(10, 12, 8);
+    fill_rect(body_x + 10, y0, 108, 72, RGB15(6, 18, 4));
+    draw_text_5x7(body_x + 14, y0 + 2, "LAPS", 1, c_yellow);
+    for (int i = 0; i < 3; i++) {
+        int ly = y0 + 14 + i * 18;
+        char lab[4] = { 'L', (char)('1' + i), ':', '\0' };
+        draw_text_5x7(body_x + 14, ly, lab, 1, c_yellow);
+        if (i < sw_lap_count) {
+            char buf[16];
+            sw_format_cs(sw_laps[i], buf);
+            draw_text_5x7(body_x + 40, ly, buf, 1, c_txt);
+        } else {
+            draw_text_5x7(body_x + 40, ly, "--:--.--", 1, c_dim);
+        }
+    }
+}
+static void draw_stopwatch_overlay(void) {
+    /* Same slime/star calculator shell as calc, repurposed for stopwatch */
+    uint16_t c_green = RGB15(8, 28, 6);
+    uint16_t c_green_hi = RGB15(14, 31, 10);
+    uint16_t c_green_lo = RGB15(4, 14, 3);
+    uint16_t c_orange = RGB15(31, 18, 4);
+    uint16_t c_pink = RGB15(28, 14, 22);
+    uint16_t c_pink_hi = RGB15(31, 20, 26);
+    uint16_t bg = RGB15(0, 0, 1);
+    int body_x = 56, body_y = 6, body_w = 128, body_h = 148;
+
+    if (sw_full_redraw) {
+        title_star_prev_valid = 0;
+        bgs_off();
+        clear_vram_fast(bg);
+        /* Soft green slime body */
+        fill_rect(body_x + 8, body_y, body_w - 16, body_h, c_green);
+        fill_rect(body_x, body_y + 10, body_w, body_h - 20, c_green);
+        draw_filled_circle(body_x + 18, body_y + 18, 18, c_green);
+        draw_filled_circle(body_x + body_w - 18, body_y + 18, 18, c_green);
+        draw_filled_circle(body_x + 18, body_y + body_h - 18, 18, c_green);
+        draw_filled_circle(body_x + body_w - 18, body_y + body_h - 18, 18, c_green);
+        draw_filled_circle(body_x + body_w / 2, body_y + 6, 14, c_green_hi);
+        draw_filled_circle(body_x + body_w / 2, body_y + body_h - 10, 6, c_orange);
+        /* Orange brand bar */
+        fill_rect(body_x + 16, body_y + 8, body_w - 32, 10, c_orange);
+        draw_text_5x7(body_x + 28, body_y + 9, "STOPWATCH", 1, RGB15(31, 31, 28));
+        /* Pink cloud bezel around LCD */
+        int lcd_x = body_x + 12, lcd_y = body_y + 18, lcd_w = body_w - 24, lcd_h = 26;
+        draw_filled_circle(lcd_x + 14, lcd_y + 4, 12, c_pink);
+        draw_filled_circle(lcd_x + 38, lcd_y + 1, 14, c_pink_hi);
+        draw_filled_circle(lcd_x + 64, lcd_y + 2, 14, c_pink);
+        draw_filled_circle(lcd_x + 88, lcd_y + 5, 12, c_pink);
+        fill_rect(lcd_x - 3, lcd_y - 3, lcd_w + 6, lcd_h + 6, c_pink);
+        /* Help strip */
+        fill_rect(4, SCREEN_H - 12, SCREEN_W - 8, 10, RGB15(0, 0, 0));
+        draw_text_5x7(6, SCREEN_H - 11, "A RUN/STOP B CLR L LAP R RST SEL EXIT", 1, RGB15(20, 24, 28));
+        sw_full_redraw = 0;
+    }
+    uint32_t cs = sw_now_cs();
+    draw_sw_lcd(cs);
+    draw_sw_laps();
+    sw_last_shown = cs;
+    sw_dirty = 0;
+}
+static void sw_handle_input(uint16_t pressed) {
+    if (pressed & KEY_A) {
+        if (sw_running) {
+            /* stop: fold current ticks into base */
+            sw_base_ticks += (sw_ticks * 100u) / 60u;
+            sw_ticks = 0;
+            sw_running = 0;
+        } else {
+            sw_running = 1;
+            sw_ticks = 0;
+        }
+        sw_dirty = 1;
+    } else if (pressed & KEY_B) {
+        /* Clear time + laps */
+        sw_reset_all();
+    } else if (pressed & KEY_L) {
+        if (sw_lap_count < 3) {
+            sw_laps[sw_lap_count++] = sw_now_cs();
+            sw_dirty = 1;
+        }
+    } else if (pressed & KEY_R) {
+        sw_reset_laps_and_time();
+    }
+}
+
 static int widget_menu_sel = 0;
 static void draw_widget_menu(int sel) {
     static const char *labels[5] = { "CALCULATOR", "STOPWATCH", "TIMER", "NOTEPAD", "SLIDESHOW" };
@@ -4865,13 +5054,22 @@ reset_duel:
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
             } else if (pressed & (KEY_START | KEY_A)) {
-               
+                /* Skip title loading bar — jump straight to main menu (path toward duel) */
                 calc_open = 0;
-                title_screensaver_mode = 0; duel_phase = PHASE_LOADING;
-                load_pal = roll_load_palette(&rng_seed); active_load_frames = roll_load_frames(&rng_seed);
-                load_frame = 0; load_prev_fill_w = -1; load_stall_active = 0; load_stall_phase = 0; vsync(); draw_loading_bar_init(0, &load_pal);
-                draw_loading_bar_step_ex(duel_phase, 0, active_load_frames, 0, &load_pal, &load_prev_fill_w);
-                bgs_draw_current();
+                title_screensaver_mode = 0;
+                duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
+                for (int i = 0; i < MENU_BTN_COUNT; i++) {
+                    menu_fill[i] = 0; prev_menu_fill_w[i] = -1; menu_fill_acc[i] = 0;
+                    menu_drain_acc[i] = 0; menu_draining[i] = 0; menu_spark[i] = 0;
+                    for (int p = 0; p < 3; p++) { menu_sparks[i][p].active = 0; menu_sparks[i][p].prev_active = 0; }
+                    for (int g = 0; g < MENU_SAND_GRAINS; g++) { menu_sand[i][g].life = 0; menu_sand[i][g].prev_active = 0; }
+                }
+                vsync(); draw_main_menu_shell();
+                for (int i = 0; i < MENU_BTN_COUNT; i++) {
+                    draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
+                    prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
+                }
+                prev_menu_sel = menu_sel; bgs_draw_current();
             } else {
                 vsync(); draw_title_frame(&rng_seed);
             }
@@ -4909,12 +5107,11 @@ reset_duel:
                     duel_phase = PHASE_D20_ROLL; skip_title = 1;
                     transition_duel_to_d20_smooth(plr_d20, ai_d20, first_turn_phase, &rng_seed);
                 } else if (menu_sel == 3) {
-                    duel_phase = PHASE_CASINO_LOAD;
-                    load_pal = roll_load_palette(&rng_seed);
-                    active_load_frames = roll_load_frames(&rng_seed);
-                    load_frame = 0; load_prev_fill_w = -1;
-                    vsync(); draw_loading_bar_init(0, &load_pal);
-                    bgs_draw_current();
+                    /* Direct to casino — no loading screen */
+                    duel_phase = PHASE_CASINO;
+                    casino_menu_shell_drawn = 0;
+                    cas_sel = 0;
+                    vsync(); draw_casino_menu(cas_sel);
                 } else if (menu_sel == 4) {
                     duel_phase = PHASE_SHOP; shop_sel = 0; shop_shell_drawn = 0;
                     vsync(); draw_shop_screen(shop_sel);
@@ -5066,15 +5263,10 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_CASINO_LOAD) {
-           
-            load_frame++;
-            load_bar_present(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
-            if (load_frame >= active_load_frames) {
-                /* brief unload style transition into casino */
-                duel_phase = PHASE_CASINO;
-                cas_sel = 0; casino_menu_shell_drawn = 0;
-                vsync(); draw_casino_menu(cas_sel);
-            }
+            /* Loading removed: jump straight into casino lobby */
+            duel_phase = PHASE_CASINO;
+            cas_sel = 0; casino_menu_shell_drawn = 0;
+            vsync(); draw_casino_menu(cas_sel);
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_CASINO) {
@@ -5082,16 +5274,18 @@ reset_duel:
             if (pressed & KEY_DOWN) { cas_sel = (cas_sel + 1 > 3) ? 0 : cas_sel + 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_UP) { cas_sel = (cas_sel - 1 < 0) ? 3 : cas_sel - 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_B) {
-                /* Unload transition back to main menu instead of hard cut */
-                unload_to_menu = 1;
-                duel_phase = PHASE_UNLOADING;
-                load_pal = roll_load_palette(&rng_seed);
-                active_load_frames = roll_unload_frames(&rng_seed);
-                load_frame = active_load_frames;
-                load_prev_fill_w = -1; load_stall_active = 0; load_stall_phase = 0;
-                vsync(); draw_loading_bar_init(1, &load_pal);
-                draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
-                bgs_draw_current();
+                /* Direct back to main menu — no unload screen */
+                duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
+                for (int i = 0; i < MENU_BTN_COUNT; i++) {
+                    menu_fill[i] = 0; prev_menu_fill_w[i] = -1; menu_fill_acc[i] = 0;
+                    menu_drain_acc[i] = 0; menu_draining[i] = 0; menu_spark[i] = 0;
+                }
+                vsync(); draw_main_menu_shell();
+                for (int i = 0; i < MENU_BTN_COUNT; i++) {
+                    draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
+                    prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
+                }
+                prev_menu_sel = menu_sel; bgs_draw_current();
             } else if (pressed & (KEY_A | KEY_START)) {
                 if (cas_sel == 0) {
                     coin_phase = 0; coin_bet = 0; coin_side = 0; coin_result = 0; coin_won = 0;
@@ -5386,7 +5580,9 @@ reset_duel:
                     vsync(); draw_calc_overlay();
                 } else if (widget_menu_sel == 1) {
                     duel_phase = PHASE_WIDGET_STOPWATCH;
-                    vsync(); draw_widget_stub("STOPWATCH");
+                    sw_reset_all();
+                    sw_full_redraw = 1;
+                    vsync(); draw_stopwatch_overlay();
                 } else if (widget_menu_sel == 2) {
                     duel_phase = PHASE_WIDGET_TIMER;
                     vsync(); draw_widget_stub("TIMER");
@@ -5401,18 +5597,37 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_CALC) {
-            if (pressed & KEY_B) {
+            if (pressed & KEY_SELECT) {
+                /* Select closes calculator back to widget menu */
                 calc_open = 0;
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else {
+                /* B clears (handled inside calc_handle_input); A activates button */
                 calc_handle_input(pressed);
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
             }
             prev_keys = keys; continue;
         }
-        if (duel_phase == PHASE_WIDGET_STOPWATCH || duel_phase == PHASE_WIDGET_TIMER ||
+        if (duel_phase == PHASE_WIDGET_STOPWATCH) {
+            if (pressed & KEY_SELECT) {
+                sw_running = 0;
+                duel_phase = PHASE_WIDGET_MENU;
+                vsync(); draw_widget_menu(widget_menu_sel);
+            } else {
+                sw_handle_input(pressed);
+                if (sw_running) {
+                    sw_ticks++;
+                    /* refresh LCD every frame while running for smooth digits */
+                    sw_dirty = 1;
+                }
+                vsync();
+                if (sw_dirty || sw_full_redraw) draw_stopwatch_overlay();
+            }
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_WIDGET_TIMER ||
             duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
             if (pressed & KEY_B) {
                 duel_phase = PHASE_WIDGET_MENU;
