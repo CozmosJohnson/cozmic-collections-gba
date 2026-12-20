@@ -158,7 +158,7 @@ struct Card {
     int8_t gear_slot;
     uint8_t spell_effect;
     uint8_t cost;                  /* mana cost 0..10 */
-    uint8_t foil;                  /* always 0 — prismatic frames removed */
+    uint8_t foil;                  /* 1 = holographic / PRISMATIC foil treatment */
 };
 struct Star3D { int16_t x, y, z; uint8_t speed, pad; uint16_t color; };
 struct LoadBarPalette { uint16_t bg, tube_dark, glass, rim, gas_core, gas_glow, plasma, spark; };
@@ -172,6 +172,8 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                                       int is_creature_zone, uint16_t bg_color, uint16_t zone_neon, uint16_t glow_outer, uint16_t glow_inner);
 static void draw_card_gallery_screen(int idx);
 static void draw_deck_builder_screen(int slot, int cat_idx);
+static void get_catalog_card(int idx, struct Card *out);
+static void pack_generate_cards(struct Card out[5], uint32_t *seed);
 static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone, uint16_t bg_color,
                                uint16_t neon, uint16_t glow_outer, uint16_t glow_inner, int frames);
@@ -1094,6 +1096,123 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 #define CARD_CATALOG_SIZE 100
 #define DECK_SLOT_COUNT   10
 #define DECK_POOL_SIZE    100  /* first 100 balanced cards in the deck builder pool */
+
+/* ========================================================================
+ * BOOSTER PACK RARITY SYSTEM (bones for up to 10,000 future cards)
+ * ========================================================================
+ * Conceptual pool size: PACK_POOL_MAX = 10000 card IDs (1..10000).
+ * Currently only the first CARD_CATALOG_SIZE (100) known cards exist;
+ * pack pulls always resolve to a known catalog index for now.
+ *
+ * Rarity drop chart (weights out of 10000 for precision):
+ *   COMMON      ~4500 / 10000  (45.00%)
+ *   UNCOMMON    ~3000 / 10000  (30.00%)
+ *   RARE        ~1500 / 10000  (15.00%)
+ *   EPIC         ~700 / 10000   (7.00%)
+ *   LEGENDARY    ~280 / 10000   (2.80%)
+ *   PRISMATIC     ~20 / 10000   (0.20%)  <-- extremely rare foil
+ *
+ * Pack of 5: independent rolls. If any PRISMATIC is rolled, it is forced
+ * to the LAST reveal slot so the holographic reveal is always dramatic.
+ * ======================================================================== */
+#define PACK_POOL_MAX           10000
+#define PACK_SIZE               5
+#define RARITY_COMMON           0
+#define RARITY_UNCOMMON         1
+#define RARITY_RARE             2
+#define RARITY_EPIC             3
+#define RARITY_LEGENDARY        4
+#define RARITY_PRISMATIC        5
+#define RARITY_COUNT            6
+
+/* Cumulative weight table (out of 10000) */
+static const uint16_t k_rarity_weight_end[RARITY_COUNT] = {
+    4500,   /* COMMON ends */
+    7500,   /* UNCOMMON ends */
+    9000,   /* RARE ends */
+    9700,   /* EPIC ends */
+    9980,   /* LEGENDARY ends */
+    10000   /* PRISMATIC ends */
+};
+
+static const char *const k_rarity_name[RARITY_COUNT] = {
+    "COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "PRISMATIC"
+};
+
+/* Map a known catalog index (0..CARD_CATALOG_SIZE-1) onto a default rarity
+ * so existing cards already occupy the tiers. Higher cost / special tiers
+ * trend rarer. Future real card defs will carry an explicit rarity field. */
+static int catalog_default_rarity(int idx) {
+    if (idx <= 0) return RARITY_COMMON;
+    int cost = idx / 10;
+    int tier = idx % 10;
+    if (idx >= 90) return RARITY_LEGENDARY;
+    if (tier == 9) return RARITY_RARE;          /* secrets */
+    if (tier == 7 || tier == 8) return RARITY_UNCOMMON; /* weapons */
+    if (cost >= 8) return RARITY_EPIC;
+    if (cost >= 5) return RARITY_RARE;
+    if (cost >= 2) return RARITY_UNCOMMON;
+    return RARITY_COMMON;
+}
+
+/* Roll one rarity according to the weight chart */
+static int pack_roll_rarity(uint32_t *seed) {
+    uint32_t r = umod_u32(lcg_next(seed) >> 8, 10000u);
+    for (int i = 0; i < RARITY_COUNT; i++) {
+        if (r < (uint32_t)k_rarity_weight_end[i]) return i;
+    }
+    return RARITY_COMMON;
+}
+
+/* Pick a known catalog card that matches (or is closest to) the desired rarity.
+ * Falls back to any known card if the tier is empty (current catalog is small). */
+static int pack_pick_catalog_for_rarity(int want_rarity, uint32_t *seed) {
+    int candidates[CARD_CATALOG_SIZE];
+    int n = 0;
+    for (int i = 1; i < CARD_CATALOG_SIZE; i++) { /* skip Coin (0) */
+        if (catalog_default_rarity(i) == want_rarity) {
+            candidates[n++] = i;
+        }
+    }
+    if (n == 0) {
+        /* No card of that rarity yet — fall back to whole known pool */
+        return 1 + (int)umod_u32(lcg_next(seed), (uint32_t)(CARD_CATALOG_SIZE - 1));
+    }
+    return candidates[(int)umod_u32(lcg_next(seed), (uint32_t)n)];
+}
+
+/* Fill a PACK_SIZE array of cards for a booster. Forces any PRISMATIC / foil
+ * card into the final reveal slot. Sets card.foil = 1 for PRISMATIC. */
+static void pack_generate_cards(struct Card out[PACK_SIZE], uint32_t *seed) {
+    int rarities[PACK_SIZE];
+    int prismatic_slot = -1;
+    for (int i = 0; i < PACK_SIZE; i++) {
+        rarities[i] = pack_roll_rarity(seed);
+        if (rarities[i] == RARITY_PRISMATIC) prismatic_slot = i;
+    }
+    /* Guarantee at most one prismatic and move it to the end for dramatic reveal */
+    if (prismatic_slot >= 0) {
+        for (int i = 0; i < PACK_SIZE; i++) {
+            if (i != prismatic_slot && rarities[i] == RARITY_PRISMATIC)
+                rarities[i] = RARITY_LEGENDARY;
+        }
+        /* swap prismatic into last slot */
+        int tmp = rarities[prismatic_slot];
+        rarities[prismatic_slot] = rarities[PACK_SIZE - 1];
+        rarities[PACK_SIZE - 1] = tmp;
+    } else {
+        /* Testing: ~15% chance to force a prismatic in the last slot so foil can be seen */
+        if ((lcg_next(seed) & 7u) == 0u) {
+            rarities[PACK_SIZE - 1] = RARITY_PRISMATIC;
+        }
+    }
+    for (int i = 0; i < PACK_SIZE; i++) {
+        int idx = pack_pick_catalog_for_rarity(rarities[i], seed);
+        get_catalog_card(idx, &out[i]);
+        out[i].foil = (rarities[i] == RARITY_PRISMATIC) ? 1 : 0;
+    }
+}
+
 
 struct CardDef {
     uint8_t id, kind;
@@ -2134,6 +2253,25 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             /* gold rim pulse */
             uint16_t gold = shim[phase & 7u];
             draw_rect_outline(x, y, w, h, gold);
+        }
+        /* Holographic / PRISMATIC foil treatment */
+        if (card->foil && w >= 12 && h >= 12) {
+            static const uint16_t foil_shim[8] = {
+                RGB15(31,31,28), RGB15(20,31,31), RGB15(28,18,31), RGB15(31,12,24),
+                RGB15(31,28,8), RGB15(12,31,20), RGB15(8,20,31), RGB15(31,20,12)
+            };
+            uint32_t phase = (uint32_t)REG_VCOUNT * 2u + (uint32_t)(x * 3 + y);
+            int ax = x + 1, ay = y + 1, aw = w - 2, ah = h - 2;
+            for (int i = 0; i < 10; i++) {
+                int sx = ax + (int)((phase * 5 + (uint32_t)i * 7) % (uint32_t)(aw > 1 ? aw : 1));
+                int sy = ay + (int)((phase * 3 + (uint32_t)i * 11) % (uint32_t)(ah > 1 ? ah : 1));
+                if (sx >= x && sx < x + w && sy >= y && sy < y + h)
+                    VRAM[sy * SCREEN_W + sx] = foil_shim[(phase + (uint32_t)i) & 7u];
+            }
+            /* Bright multi-color rim */
+            uint16_t rim = foil_shim[phase & 7u];
+            draw_rect_outline(x - 1, y - 1, w + 2, h + 2, rim);
+            draw_rect_outline(x, y, w, h, RGB15(31, 31, 28));
         }
 
         if (card->kind == CARD_CREATURE || is_creature_zone) {
@@ -3341,59 +3479,97 @@ static void animate_shop_pack_open(int mult) {
     draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
     draw_text_5x7(16, 10, "OPENING", 1, RGB15(31, 26, 6));
     draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
-    /* Pack closed */
-    draw_shop_booster_pack(SCREEN_W / 2, 52, 0);
-    for (int f = 0; f < 10; f++) vsync();
-    /* Tear open */
-    clear_vram_fast(bg_col);
-    draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
-    draw_text_5x7(16, 10, "OPENING", 1, RGB15(31, 26, 6));
-    draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
-    draw_shop_booster_pack(SCREEN_W / 2, 52, 1);
-    for (int f = 0; f < 8; f++) vsync();
-    /* Build 5 revealed cards from catalog (weighted by mult) */
-    struct Card revealed[5];
-    uint32_t seed = 0xC021C05Bu ^ (uint32_t)mult * 2654435761u ^ (uint32_t)REG_VCOUNT;
-    for (int i = 0; i < 5; i++) {
-        int idx = 1 + (int)umod_u32(lcg_next(&seed), (uint32_t)(DECK_POOL_SIZE - 1));
-        get_catalog_card(idx, &revealed[i]);
-    }
-    int card_w = 36, card_h = 48;
-    int gap = 8;
-    int total_w = 5 * card_w + 4 * gap;
+
+    /* Generate pack using rarity system (bones for 10k future cards) */
+    struct Card revealed[PACK_SIZE];
+    uint32_t seed = 0xC021C05Bu ^ (uint32_t)mult * 2654435761u ^ (uint32_t)REG_VCOUNT ^ (uint32_t)prismatic_mana;
+    pack_generate_cards(revealed, &seed);
+
+    const int card_w = 38, card_h = 50;
+    const int gap = 6;
+    int total_w = PACK_SIZE * card_w + (PACK_SIZE - 1) * gap;
     int start_x = (SCREEN_W - total_w) / 2;
-    int target_y = 78;
-    /* Slide 5 centered backs down — erase pack so no leftover art behind cards */
-    for (int step = 0; step <= 18; step++) {
-        vsync();
-        fill_rect(12, 24, SCREEN_W - 24, 120, bg_col);
-        draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
-        draw_text_5x7(16, 10, "OPENING", 1, RGB15(31, 26, 6));
-        draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
-        for (int i = 0; i < 5; i++) {
-            int tx = start_x + i * (card_w + gap);
-            int sy = 40;
-            int cy = sy + ((target_y - sy) * step) / 18;
-            draw_card_back_mini(tx, cy, card_w, card_h);
-        }
-    }
-    /* Flip to faces, centered row */
-    for (int i = 0; i < 5; i++) {
-        vsync();
+    int row_y = 54;
+
+    /* Show all card backs in a centered row (no sliding from top) */
+    for (int i = 0; i < PACK_SIZE; i++) {
         int tx = start_x + i * (card_w + gap);
-        fill_rect(tx - 1, target_y - 1, card_w + 2, card_h + 2, bg_col);
-        draw_mini_full_card_frame(tx, target_y, card_w, card_h, 0, 0, &revealed[i],
+        draw_card_back_mini(tx, row_y, card_w, card_h);
+    }
+    for (int f = 0; f < 12; f++) vsync();
+
+    /* Smooth left-to-right wave flip: each card does a quick scale-in flip */
+    for (int i = 0; i < PACK_SIZE; i++) {
+        int tx = start_x + i * (card_w + gap);
+        /* Flip animation: shrink width to 2 then expand with face */
+        for (int step = 0; step <= 6; step++) {
+            vsync();
+            int half = card_w / 2;
+            int cur_w;
+            if (step <= 3) {
+                cur_w = card_w - (card_w * step) / 3;
+                if (cur_w < 2) cur_w = 2;
+                fill_rect(tx - 1, row_y - 1, card_w + 2, card_h + 2, bg_col);
+                int ox = tx + (card_w - cur_w) / 2;
+                draw_card_back_mini(ox, row_y, cur_w, card_h);
+            } else {
+                int s2 = step - 3;
+                cur_w = 2 + ((card_w - 2) * s2) / 3;
+                if (cur_w > card_w) cur_w = card_w;
+                fill_rect(tx - 1, row_y - 1, card_w + 2, card_h + 2, bg_col);
+                int ox = tx + (card_w - cur_w) / 2;
+                /* Draw face at current width */
+                draw_mini_full_card_frame(ox, row_y, cur_w, card_h, 0, 0, &revealed[i],
+                                          (revealed[i].kind == CARD_CREATURE), bg_col,
+                                          card_neon_color(revealed[i].kind, gold), gold, gold);
+            }
+        }
+        /* Final solid face */
+        fill_rect(tx - 1, row_y - 1, card_w + 2, card_h + 2, bg_col);
+        draw_mini_full_card_frame(tx, row_y, card_w, card_h, 0, 0, &revealed[i],
                                   (revealed[i].kind == CARD_CREATURE), bg_col,
                                   card_neon_color(revealed[i].kind, gold), gold, gold);
-        wait_frames(3);
+        /* Extra shimmer frames for foil cards */
+        if (revealed[i].foil) {
+            for (int sf = 0; sf < 8; sf++) {
+                vsync();
+                draw_mini_full_card_frame(tx, row_y, card_w, card_h, 0, 0, &revealed[i],
+                                          (revealed[i].kind == CARD_CREATURE), bg_col,
+                                          card_neon_color(revealed[i].kind, gold), gold, gold);
+            }
+        } else {
+            wait_frames(2);
+        }
     }
-    /* Hold centered reveal until A or START */
+
+    /* Footer: rarity labels under each card + continue prompt */
+    for (int i = 0; i < PACK_SIZE; i++) {
+        int tx = start_x + i * (card_w + gap);
+        const char *rn = revealed[i].foil ? "PRISM" : "CARD";
+        /* Approximate rarity label from foil / cost for display */
+        if (revealed[i].foil) rn = "PRISM";
+        else if (revealed[i].cost >= 8) rn = "EPIC";
+        else if (revealed[i].cost >= 5) rn = "RARE";
+        else if (revealed[i].cost >= 2) rn = "UNCM";
+        else rn = "COMN";
+        int rlen = 0; while (rn[rlen]) rlen++;
+        draw_text_5x7(tx + (card_w - rlen * 6) / 2, row_y + card_h + 4, rn, 1,
+                      revealed[i].foil ? RGB15(31, 20, 31) : RGB15(16, 20, 26));
+    }
     fill_rect(12, 140, SCREEN_W - 24, 14, bg_col);
     draw_text_5x7((SCREEN_W - 17 * 6) / 2, 142, "A / START CONTINUE", 1, RGB15(18, 22, 31));
     {
         uint16_t prev = REG_KEYINPUT;
         for (;;) {
             vsync();
+            /* Keep foil shimmer alive while waiting */
+            for (int i = 0; i < PACK_SIZE; i++) {
+                if (!revealed[i].foil) continue;
+                int tx = start_x + i * (card_w + gap);
+                draw_mini_full_card_frame(tx, row_y, card_w, card_h, 0, 0, &revealed[i],
+                                          (revealed[i].kind == CARD_CREATURE), bg_col,
+                                          card_neon_color(revealed[i].kind, gold), gold, gold);
+            }
             uint16_t keys = REG_KEYINPUT;
             uint16_t pressed = (uint16_t)((~keys) & prev);
             prev = keys;
@@ -3402,7 +3578,6 @@ static void animate_shop_pack_open(int mult) {
     }
     (void)mult;
 }
-
 
 static void draw_options_menu_overlay(int opt_sel) {
     uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
@@ -3696,7 +3871,7 @@ static void draw_blackjack_screen(void) {
         last_bj_bet = -1;
         casino_game_force_redraw = 0;
     }
-    if (casino_game_force_redraw || last_bj_phase < 0) {
+    if (last_bj_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(bg_col);
@@ -3704,18 +3879,20 @@ static void draw_blackjack_screen(void) {
         draw_text_5x7(16, 10, "BLACKJACK", 1, RGB15(31, 27, 10));
         draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
         last_bj_bet = -1;
-        casino_game_force_redraw = 0;
     } else if (bj_phase != last_bj_phase) {
-        /* Soft interior wipe only — no full-screen black flash when cards appear */
-        fill_rect(12, 24, SCREEN_W - 24, 118, bg_col);
+        /* Soft interior wipe BELOW header/wallet so wallet never gets cropped */
+        fill_rect(12, 30, SCREEN_W - 24, 112, bg_col);
         draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
         draw_text_5x7(16, 10, "BLACKJACK", 1, RGB15(31, 27, 10));
         draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
         last_bj_bet = -1;
     }
     last_bj_phase = bj_phase;
+    /* Keep wallet crisp every frame */
+    draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
     if (bj_phase == 0) {
         if (last_bj_bet < 0) {
+            fill_rect(12, 30, SCREEN_W - 24, 112, bg_col);
             draw_text_5x7((SCREEN_W - 9 * 6) / 2, 46, "PICK WAGER", 1, RGB15(24, 26, 30));
             draw_bj_card(78, 92, 0, 1);
             draw_bj_card(122, 92, 12, 0);
@@ -3735,13 +3912,13 @@ static void draw_blackjack_screen(void) {
     } else {
         int hide_hole = (bj_phase == 1);
         /* Full dealer band wipe so hole reveal / multi-card never layers */
-        fill_rect(12, 22, SCREEN_W - 24, 58, RGB15(0, 0, 0));
-        draw_text_5x7(16, 26, "DLR", 1, RGB15(26, 20, 20));
-        if (!hide_hole) draw_two_digits(16, 36, bj_hand_value(bj_dlr, bj_dlr_n), 1, RGB15(31, 26, 6));
+        fill_rect(12, 30, SCREEN_W - 24, 50, RGB15(0, 0, 0));
+        draw_text_5x7(16, 32, "DLR", 1, RGB15(26, 20, 20));
+        if (!hide_hole) draw_two_digits(16, 42, bj_hand_value(bj_dlr, bj_dlr_n), 1, RGB15(31, 26, 6));
         {
             int d_gap = (bj_dlr_n > 4) ? 22 : 36;
             for (int i = 0; i < bj_dlr_n; i++) {
-                draw_bj_card(56 + i * d_gap, 24, bj_dlr[i], (hide_hole && i == 1));
+                draw_bj_card(56 + i * d_gap, 30, bj_dlr[i], (hide_hole && i == 1));
             }
         }
         /* Full player band wipe each frame so hits/stand never layer numbers or card edges */
@@ -3879,7 +4056,7 @@ static void draw_holdem_screen(void) {
         last_he_bet = -1;
         casino_game_force_redraw = 0;
     }
-    if (casino_game_force_redraw || last_he_phase < 0) {
+    if (last_he_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(bg_col);
@@ -3887,18 +4064,20 @@ static void draw_holdem_screen(void) {
         draw_text_5x7(14, 8, "HOLD EM", 1, gold);
         draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
         last_he_bet = -1;
-        casino_game_force_redraw = 0;
     } else if (he_phase != last_he_phase) {
-        /* Soft interior only — no black flash on board/river advances */
-        fill_rect(10, 22, SCREEN_W - 20, 120, bg_col);
+        /* Soft interior BELOW header/wallet so wallet bottom is never cropped */
+        fill_rect(10, 30, SCREEN_W - 20, 112, bg_col);
         draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
         draw_text_5x7(14, 8, "HOLD EM", 1, gold);
         draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
         last_he_bet = -1;
     }
     last_he_phase = he_phase;
+    /* Always redraw wallet so soft wipes / pot labels never crop it */
+    draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
     if (he_phase == 0) {
         if (last_he_bet < 0) {
+            fill_rect(10, 30, SCREEN_W - 20, 112, bg_col);
             draw_text_5x7((SCREEN_W - 9 * 6) / 2, 46, "PICK ANTE", 1, RGB15(24, 26, 30));
             draw_holdem_mini_card(88, 86, 0, 1);
             draw_holdem_mini_card(124, 86, 12, 0);
@@ -3917,19 +4096,20 @@ static void draw_holdem_screen(void) {
         }
     } else {
         /* Pot display — erase first so multi-digit changes never stack */
+        fill_rect(86, 6, 50, 14, RGB15(0, 0, 0));
         draw_text_5x7(86, 8, "POT", 1, RGB15(18, 28, 31));
-        fill_rect(108, 6, 28, 12, RGB15(0, 0, 0));
         draw_two_digits(110, 8, he_pot, 1, gold);
-        /* CPU hole cards */
-        draw_text_5x7(14, 26, "CPU", 1, RGB15(28, 16, 16));
-        draw_holdem_mini_card(40, 18, he_cpu[0], he_phase < 5);
-        draw_holdem_mini_card(72, 18, he_cpu[1], he_phase < 5);
-        if (he_phase == 5) draw_text_5x7(104, 26, he_rank_name(he_cpu_rank), 1, RGB15(28, 16, 16));
+        /* CPU hole cards — keep clear of wallet */
+        fill_rect(10, 30, SCREEN_W - 20, 28, bg_col);
+        draw_text_5x7(14, 32, "CPU", 1, RGB15(28, 16, 16));
+        draw_holdem_mini_card(40, 28, he_cpu[0], he_phase < 5);
+        draw_holdem_mini_card(72, 28, he_cpu[1], he_phase < 5);
+        if (he_phase == 5) draw_text_5x7(104, 36, he_rank_name(he_cpu_rank), 1, RGB15(28, 16, 16));
         /* Board cards — spacing matches 24x34 mini cards */
         for (int i = 0; i < 5; i++) {
             int bx = 40 + i * 30;
-            if (i < he_board_n) draw_holdem_mini_card(bx, 58, he_board[i], 0);
-            else draw_rect_outline(bx, 58, 24, 34, RGB15(4, 14, 18));
+            if (i < he_board_n) draw_holdem_mini_card(bx, 64, he_board[i], 0);
+            else draw_rect_outline(bx, 64, 24, 34, RGB15(4, 14, 18));
         }
         /* Player hole cards */
         draw_text_5x7(14, 110, "YOU", 1, RGB15(16, 31, 20));
@@ -4948,7 +5128,7 @@ reset_duel:
                     vsync(); draw_blackjack_screen();
                 } else vsync();
             } else {
-                if (pressed & KEY_A) { bj_phase = 0; casino_game_force_redraw = 0; vsync(); draw_blackjack_screen(); }
+                if (pressed & KEY_A) { bj_phase = 0; bj_plr_n = 0; bj_dlr_n = 0; bj_outcome = 0; casino_game_force_redraw = 1; vsync(); draw_blackjack_screen(); }
                 else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else vsync();
             }
@@ -5081,7 +5261,7 @@ reset_duel:
                     vsync(); draw_holdem_screen();
                 } else vsync();
             } else {
-                if (pressed & (KEY_A | KEY_START)) { he_phase = 0; he_pot = 0; he_board_n = 0; casino_game_force_redraw = 0; vsync(); draw_holdem_screen(); }
+                if (pressed & (KEY_A | KEY_START)) { he_phase = 0; he_pot = 0; he_board_n = 0; he_outcome = 0; casino_game_force_redraw = 1; vsync(); draw_holdem_screen(); }
                 else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else vsync();
             }
