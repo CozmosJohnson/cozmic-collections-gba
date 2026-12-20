@@ -320,7 +320,8 @@ static const uint8_t *glyph_5x7(char ch) {
         g_plus[7]={0,4,4,31,4,4,0},g_dot[7]={0,0,0,0,0,12,12},
         g_slash[7]={1,2,2,4,8,8,16},g_eq[7]={0,0,31,0,31,0,0},
         g_pct[7]={24,25,2,4,8,19,3},g_x[7]={17,17,10,4,10,17,17},
-        g_lt[7]={2,4,8,16,8,4,2};
+        g_lt[7]={2,4,8,16,8,4,2},
+        g_gt[7]={8,4,2,1,2,4,8};
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
         case 'C':return g_c;case 'D':return g_d;case 'E':return g_e;case 'F':return g_f;
@@ -333,7 +334,7 @@ static const uint8_t *glyph_5x7(char ch) {
         case '7':return g_7;case '8':return g_8;case '9':return g_9;
         case '+':return g_plus;case '.':return g_dot;case '/':return g_slash;
         case '=':return g_eq;case '%':return g_pct;case 'X':return g_x;
-        case '<':return g_lt;default:return g_space;
+        case '<':return g_lt;case '>':return g_gt;default:return g_space;
     }
 }
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
@@ -1811,14 +1812,14 @@ static void load_bar_present(enum DuelPhase phase, int frame_idx, int total_fram
 }
 
 static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col, uint16_t center_bg) {
-    /* ~15% larger than original (r 29->33) */
-    const int r = 33, r_inner = 15;
-    const int vx[6] = { cx, cx + 28, cx + 28, cx, cx - 28, cx - 28 };
-    const int vy[6] = { cy - r, cy - 15, cy + 15, cy + r, cy + 15, cy - 15 };
+    /* 20% larger than previous (r 33->40) */
+    const int r = 40, r_inner = 18;
+    const int vx[6] = { cx, cx + 34, cx + 34, cx, cx - 34, cx - 34 };
+    const int vy[6] = { cy - r, cy - 18, cy + 18, cy + r, cy + 18, cy - 18 };
     for (int dy = -r; dy <= r; dy++) {
         int py = cy + dy; if (py < 0 || py >= SCREEN_H) continue;
-        int ady = (dy < 0) ? -dy : dy, span = (ady <= 15) ? 28 : (28 - ((ady - 15) * 28) / 18);
-        fill_rect(cx - span, py, span * 2 + 1, 1, (dy < -9) ? face_col : dim_rgb15(face_col, 1));
+        int ady = (dy < 0) ? -dy : dy, span = (ady <= 18) ? 34 : (34 - ((ady - 18) * 34) / 22);
+        fill_rect(cx - span, py, span * 2 + 1, 1, (dy < -11) ? face_col : dim_rgb15(face_col, 1));
     }
     for (int i = 0; i < 6; i++) { int ni = (i + 1 == 6) ? 0 : (i + 1); draw_line_15(vx[i], vy[i], vx[ni], vy[ni], rim_col); }
     int rot = (spin_phase / 2) % 6;
@@ -5889,11 +5890,8 @@ static void fireplace_init(void) {
 }
 static void fireplace_tick(void) {
     if (!fireplace_active) return;
-    for (int s = 0; s < 3; s++) {
-        fireplace_frame++;
-        fireplace_sim_step();
-        fireplace_sim_step();
-    }
+    fireplace_frame++;
+    fireplace_sim_step();
     fireplace_draw_dynamic();
 }
 
@@ -6463,12 +6461,9 @@ static void snow_tick(void) {
     if (!snow_active) return;
     snow_frame++;
     static uint32_t seed = 0x510FB22u;
-    for (int i = 0; i < SNOW_COUNT; i++) {
-        int px = snow_prev_sx[i], py = snow_prev_sy[i], sz = snow_prev_sz[i];
-        if (px >= 0 && py >= 0) fill_rect(px, py, sz, sz, RGB15(0, 0, 0));
-    }
     int cx = SCREEN_W / 2, cy = SCREEN_H / 2;
     for (int i = 0; i < SNOW_COUNT; i++) {
+        int px = snow_prev_sx[i], py = snow_prev_sy[i], psz = snow_prev_sz[i];
         struct SnowFlake *sf = &snowflakes[i];
         sf->y += sf->speed;
         /* Gentle horizontal drift */
@@ -6477,6 +6472,7 @@ static void snow_tick(void) {
         int sx = cx + (sf->x * 110) / z;
         int sy = cy + (sf->y * 110) / z;
         if (sy >= SCREEN_H) {
+            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
             snow_respawn(sf, &seed, 1);
             snow_prev_sx[i] = -1;
             snow_prev_sy[i] = -1;
@@ -6488,20 +6484,22 @@ static void snow_tick(void) {
             sf->x = (int16_t)(sf->x + ((sx < 0) ? (240 * z) / 110 : -(240 * z) / 110));
             sx = cx + (sf->x * 110) / z;
             if (sx < 0 || sx >= SCREEN_W) {
+                if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
                 snow_prev_sx[i] = -1;
                 snow_prev_sy[i] = -1;
                 continue;
             }
         }
         int sz = (z < 90) ? 2 : 1;
-        /* Do not draw a partially clipped flake at the top edge: fill_rect()
-           clips y=-1 but the old position cannot be erased on the next tick. */
         if (sy < 0 || sy + sz > SCREEN_H) {
+            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
             snow_prev_sx[i] = -1;
             snow_prev_sy[i] = -1;
             snow_prev_sz[i] = (uint8_t)sz;
             continue;
         }
+        if (px == sx && py == sy && psz == sz) continue;
+        if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
         uint16_t col = (z < 90) ? RGB15(31, 31, 31) : ((z < 170) ? RGB15(21, 22, 26) : RGB15(12, 13, 18));
         fill_rect(sx, sy, sz, sz, col);
         snow_prev_sx[i] = (int16_t)sx;
