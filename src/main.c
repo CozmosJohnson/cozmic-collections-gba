@@ -672,6 +672,11 @@ static void dvd_tick(void) {
 }
 
 static int d20_skip_shell_redraw = 0;
+/* Keep the D20 body/facets stable during the roll. Only the number region is
+ * refreshed each frame, avoiding repeated full-die writes that can shimmer. */
+#define D20_NUM_W 30
+#define D20_NUM_H 28
+EWRAM_BSS static uint16_t d20_number_underlay[2][D20_NUM_W * D20_NUM_H];
 /* Joke dial-up stall: ~3% chance bar freezes mid-progress, backs up a bit, then finishes */
 static int load_stall_active = 0;
 static int load_stall_target_pct = 0;
@@ -1820,7 +1825,41 @@ static void load_bar_present(enum DuelPhase phase, int frame_idx, int total_fram
     else bgs_draw_current();
 }
 
-static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col, uint16_t center_bg) {
+static void d20_capture_number_underlay(int cx, int cy, int die_slot) {
+    int x0 = cx - 15, y0 = cy - 11;
+    for (int y = 0; y < D20_NUM_H; y++) {
+        int py = y0 + y;
+        for (int x = 0; x < D20_NUM_W; x++) {
+            int px = x0 + x;
+            d20_number_underlay[die_slot][y * D20_NUM_W + x] =
+                (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    ? VRAM[py * SCREEN_W + px] : RGB15(0, 0, 1);
+        }
+    }
+}
+
+static void d20_draw_number(int cx, int cy, int val, uint16_t num_col) {
+    int nx = cx - 12, ny = cy - 8;
+    draw_two_digits(nx + 1, ny + 1, val, 2, dim_rgb15(num_col, 2));
+    draw_two_digits(nx, ny, val, 2, num_col);
+    draw_two_digits(nx, ny - 1, val, 2, scale_rgb15_pct(num_col, 110u));
+}
+
+static void d20_redraw_number_only(int cx, int cy, int die_slot, int val, uint16_t num_col) {
+    int x0 = cx - 15, y0 = cy - 11;
+    for (int y = 0; y < D20_NUM_H; y++) {
+        int py = y0 + y;
+        if (py < 0 || py >= SCREEN_H) continue;
+        for (int x = 0; x < D20_NUM_W; x++) {
+            int px = x0 + x;
+            if (px >= 0 && px < SCREEN_W)
+                VRAM[py * SCREEN_W + px] = d20_number_underlay[die_slot][y * D20_NUM_W + x];
+        }
+    }
+    d20_draw_number(cx, cy, val, num_col);
+}
+
+static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint16_t face_col, int val, uint16_t num_col, uint16_t center_bg, int die_slot) {
     /* 20% larger than previous (r 33->40) */
     const int r = 40, r_inner = 18;
     const int vx[6] = { cx, cx + 34, cx + 34, cx, cx - 34, cx - 34 };
@@ -1838,11 +1877,10 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
     draw_line_15(cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, rim_col);
     (void)center_bg;
+    /* Cache the clean face/facet pixels underneath the changing number. */
+    d20_capture_number_underlay(cx, cy, die_slot);
     /* Crisper number: soft shadow + bold double-draw at scale 2 */
-    int nx = cx - 12, ny = cy - 8;
-    draw_two_digits(nx + 1, ny + 1, val, 2, dim_rgb15(num_col, 2));
-    draw_two_digits(nx, ny, val, 2, num_col);
-    draw_two_digits(nx, ny - 1, val, 2, scale_rgb15_pct(num_col, 110u));
+    d20_draw_number(cx, cy, val, num_col);
 }
 
 static void draw_d20_static_shell(enum DuelPhase next_phase) {
@@ -1863,14 +1901,24 @@ static void draw_d20_dynamic_only(int plr_roll, int ai_roll, int cy, int spin, i
     uint16_t r_rim = ai_lost ? loser_rim : neon_red, r_die_face = ai_lost ? loser_face : RGB15(10, 1, 3), r_die_val = ai_lost ? loser_txt : neon_gold;
     (void)apply_outcome_style;
     /* overwrite die directly to eliminate flicker */
-    draw_d20_die(left_cx, cy, spin, l_rim, l_die_face, plr_roll, l_die_val, loser_bg);
-    draw_d20_die(right_cx, cy, spin + 3, r_rim, r_die_face, ai_roll, r_die_val, loser_bg);
+    draw_d20_die(left_cx, cy, spin, l_rim, l_die_face, plr_roll, l_die_val, loser_bg, 0);
+    draw_d20_die(right_cx, cy, spin + 3, r_rim, r_die_face, ai_roll, r_die_val, loser_bg, 1);
     if (settled) {
         const char *turn_msg = (next_phase == PHASE_PLR_TURN) ? "YOU FIRST" : "AI FIRST";
         int tm_w = (next_phase == PHASE_PLR_TURN ? 9 : 8) * 6 - 1;
         fill_rect((SCREEN_W - tm_w) / 2 - 4, 118, tm_w + 8, 12, bg_black);
         draw_text_5x7((SCREEN_W - tm_w) / 2, 120, turn_msg, 1, (next_phase == PHASE_PLR_TURN) ? neon_mint : neon_red);
     }
+    bgs_draw_current();
+}
+
+static void draw_d20_numbers_only(int plr_roll, int ai_roll, int cy, int settled, enum DuelPhase next_phase) {
+    uint16_t neon_gold = RGB15(31,26,6);
+    uint16_t loser_txt = RGB15(12,12,14);
+    int plr_lost = settled && (next_phase == PHASE_AI_TURN);
+    int ai_lost = settled && (next_phase != PHASE_AI_TURN);
+    d20_redraw_number_only(64, cy, 0, plr_roll, plr_lost ? loser_txt : neon_gold);
+    d20_redraw_number_only(176, cy, 1, ai_roll, ai_lost ? loser_txt : neon_gold);
     bgs_draw_current();
 }
 
@@ -1883,7 +1931,11 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
         int p_show = plr_final, a_show = ai_final;
         if (f < 28) { p_show = (int)umod_u32(lcg_next(seed), 20u) + 1; a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
         else if (f < 33) { a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
-        vsync(); draw_d20_dynamic_only(p_show, a_show, die_cy, f, (f >= 34), (f == 0 || f == 34), next_phase);
+        vsync();
+        if (f == 0 || f == 34)
+            draw_d20_dynamic_only(p_show, a_show, die_cy, f, (f >= 34), (f == 0 || f == 34), next_phase);
+        else
+            draw_d20_numbers_only(p_show, a_show, die_cy, (f >= 34), next_phase);
     }
    
 }
@@ -3015,8 +3067,9 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
         for (int s = 0; s < 7; s++) {
             vsync();
             restore_rect_from_snapshot(hx - 22, hy - 14, 52, 34);
-            int max_r = 2 + s * 2;
-            if (max_r > 13) max_r = 13;
+            /* 20% tighter blast radius keeps the burst clear of nearby HUD pixels. */
+            int max_r = ((2 + s * 2) * 4 + 2) / 5;
+            if (max_r > 10) max_r = 10;
             /* layered circular blast */
             for (int dy = -max_r; dy <= max_r; dy++) for (int dx = -max_r; dx <= max_r; dx++) {
                 int d2 = dx * dx + dy * dy;
@@ -3031,7 +3084,7 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
             }
             /* radiating embers */
             for (int p = 0; p < 8; p++) {
-                int dist = 2 + s;
+                int dist = ((2 + s) * 4 + 2) / 5;
                 int ox = ((p == 0 || p == 1 || p == 7) ? dist : ((p == 3 || p == 4 || p == 5) ? -dist : 0));
                 int oy = ((p == 1 || p == 2 || p == 3) ? dist : ((p == 5 || p == 6 || p == 7) ? -dist : 0));
                 int sx = ix + ox, sy = iy + oy;
