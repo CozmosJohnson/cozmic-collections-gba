@@ -1666,6 +1666,34 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
 
 /* Text-only 10,000-slot card index. Only the first 100 catalog entries
  * are defined today; remaining positions are intentionally reserved. */
+/* Card inventory currency system: store up to 9999x of each card */
+#define CARD_INV_MAX 9999
+EWRAM_BSS static uint16_t card_inventory[CARD_CATALOG_SIZE];
+static int card_inventory_inited = 0;
+static void card_inv_init(void) {
+    if (card_inventory_inited) return;
+    for (int i = 0; i < CARD_CATALOG_SIZE; i++) card_inventory[i] = 9999;
+    card_inventory_inited = 1;
+}
+static uint16_t card_inv_count(int idx) {
+    card_inv_init();
+    if (idx < 0 || idx >= CARD_CATALOG_SIZE) return 0;
+    return card_inventory[idx];
+}
+static void card_inv_add(int idx, int amount) {
+    card_inv_init();
+    if (idx < 0 || idx >= CARD_CATALOG_SIZE || amount <= 0) return;
+    int nv = (int)card_inventory[idx] + amount;
+    card_inventory[idx] = (uint16_t)(nv > CARD_INV_MAX ? CARD_INV_MAX : nv);
+}
+static int card_inv_spend(int idx, int amount) {
+    card_inv_init();
+    if (idx < 0 || idx >= CARD_CATALOG_SIZE || amount <= 0) return 0;
+    if ((int)card_inventory[idx] < amount) return 0;
+    card_inventory[idx] = (uint16_t)((int)card_inventory[idx] - amount);
+    return 1;
+}
+
 static int card_list_cursor = 0;
 static int card_list_sort = 0; /* 0:ABC, 1:MON ATK, 2:HP, 3:SPELLS, 4:HEALS, 5:SECRETS */
 EWRAM_BSS static int card_list_order[CARD_CATALOG_SIZE];
@@ -1736,25 +1764,10 @@ static int card_list_compare(int a, int b, int mode) {
     return card_name_less(a, b);
 }
 static void card_list_build_order(void) {
-    if (card_list_order_ready && card_list_last_sort == card_list_sort) return;
+    if (card_list_order_ready) return;
     for (int i = 0; i < CARD_CATALOG_SIZE; i++) card_list_order[i] = i;
-    /* Shell sort (Ciura-ish gaps) — dramatically faster than insertion sort
-     * on 2000 cards on the 16.78 MHz GBA CPU so opening CARDS never freezes. */
-    static const int gaps[8] = { 701, 301, 132, 57, 23, 10, 4, 1 };
-    for (int g = 0; g < 8; g++) {
-        int gap = gaps[g];
-        if (gap >= CARD_CATALOG_SIZE) continue;
-        for (int i = gap; i < CARD_CATALOG_SIZE; i++) {
-            int v = card_list_order[i];
-            int j = i;
-            while (j >= gap && card_list_compare(v, card_list_order[j - gap], card_list_sort)) {
-                card_list_order[j] = card_list_order[j - gap];
-                j -= gap;
-            }
-            card_list_order[j] = v;
-        }
-    }
-    card_list_last_sort = card_list_sort; card_list_order_ready = 1;
+    card_list_last_sort = 0;
+    card_list_order_ready = 1;
 }
 static void draw_card_list_screen(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
@@ -1764,7 +1777,7 @@ static void draw_card_list_screen(void) {
         draw_rect_outline(4, 4, 232, 152, cyan);
         draw_text_5x7(10, 8, "CARD INDEX", 1, gold);
         draw_text_5x7(204, 20, "/10000", 1, RGB15(15,18,22));
-        draw_text_5x7(10, 140, "R:ART L:DESC SEL:SORT", 1, RGB15(15,19,24));
+        draw_text_5x7(10, 140, "R:ART L:DESC", 1, RGB15(15,19,24));
         draw_text_5x7(10, 148, "B BACK", 1, cyan);
         card_list_shell_drawn = 1;
     }
@@ -1789,10 +1802,15 @@ static void draw_card_list_screen(void) {
         else { line[0]='?';line[1]='?';line[2]='?';line[3]='?';line[4]='?';line[5]='?';line[6]='?';line[7]=0; }
         draw_text_5x7(12, y, line, 1, selected ? gold : RGB15(20,23,27));
         if (pos < CARD_CATALOG_SIZE) {
-            struct Card c; get_catalog_card(card_list_order[pos], &c);
-            draw_two_digits_3x5(150, y + 1, c.atk, selected ? cyan : RGB15(12,18,22));
-            draw_two_digits_3x5(174, y + 1, c.hp, selected ? cyan : RGB15(12,18,22));
-            draw_two_digits_3x5(198, y + 1, c.cost, selected ? cyan : RGB15(12,18,22));
+            uint16_t cnt = card_inv_count(card_list_order[pos]);
+            char qbuf[8]; int qp = 0;
+            qbuf[qp++] = 'X';
+            int qv = (int)cnt, qrev[5], qn = 0;
+            if (qv == 0) qrev[qn++] = 0;
+            while (qv > 0 && qn < 5) { qrev[qn++] = qv % 10; qv /= 10; }
+            while (qn > 0) qbuf[qp++] = (char)('0' + qrev[--qn]);
+            qbuf[qp] = 0;
+            draw_text_5x7(190, y, qbuf, 1, selected ? cyan : RGB15(14,20,24));
         }
     }
 }
@@ -2768,8 +2786,20 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         uint16_t fill;
         if (card->kind == CARD_TRAP)       fill = RGB15(8, 2, 14);
         else if (card->kind == CARD_GEAR)  fill = RGB15(12, 8, 1);
-        else if (card->kind == CARD_SPELL) fill = RGB15(1, 4, 12);
-        else                               fill = RGB15(6, 3, 1);
+        else if (card->kind == CARD_SPELL) {
+            if (card->spell_effect == SPELL_HEAL) {
+                fill = RGB15(1, 9, 3);
+                frame_col = RGB15(6, 31, 12);
+            } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT || card->spell_effect == SPELL_BLACKHOLE) {
+                fill = RGB15(10, 1, 2);
+                frame_col = RGB15(31, 6, 6);
+            } else {
+                fill = RGB15(1, 4, 12);
+                frame_col = RGB15(4, 16, 31);
+            }
+        } else {
+            fill = RGB15(6, 3, 1);
+        }
         fill_rect(x, y, w, h, fill);
         draw_rect_outline(x, y, w, h, frame_col);
 
@@ -2955,7 +2985,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 
 /* Turn a broken bubble shield into drifting cyan/white dust particles */
 /* Green mist power-up with lots of particles that rise and fade off */
-static __attribute__((unused)) void animate_regen_green_mist(int cx, int cy) {
+static void animate_regen_green_mist(int cx, int cy) {
     static const int8_t px_off[16] = { -10,-7,-4,-1,2,5,8,10,-8,-3,1,6,-6,0,4,9 };
     static const int8_t py_off[16] = { 10,8,12,6,11,7,9,13,2,4,1,5,-3,0,-2,3 };
     for (int f = 0; f < 16; f++) {
