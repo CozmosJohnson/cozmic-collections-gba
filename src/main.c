@@ -77,9 +77,10 @@ const uint8_t gba_header[0xC0] = {
 #define CARD_H               28
 #define HAND_BASE_Y          116
 #define ELEVATE_PX           4
-#define LOAD_MIN_FRAMES      7
-#define LOAD_MAX_FRAMES      60
-#define UNLOAD_FRAMES        12
+#define LOAD_MIN_FRAMES      48    /* ~0.8s quick connect */
+#define LOAD_MAX_FRAMES      420   /* ~7s full dial-up slog */
+#define UNLOAD_FRAMES_MIN    36
+#define UNLOAD_FRAMES_MAX    180
 #define MAX_MANA             10
 
 #define MENU_BTN_COUNT       6
@@ -451,10 +452,100 @@ static int roll_d20_1_to_20(uint32_t seed) {
     return (int)r0_19 + 1;
 }
 static int roll_load_frames(uint32_t *seed) {
-    uint32_t r1 = lcg_next(seed) ^ ((uint32_t)REG_VCOUNT * 2654435761u), r2 = lcg_next(seed);
-    uint32_t bucket = ((r1 >> 16) * (r2 >> 16)) >> 16;
-    int frames = LOAD_MIN_FRAMES + (int)((bucket * (uint32_t)(LOAD_MAX_FRAMES - LOAD_MIN_FRAMES)) >> 16);
-    return (frames > LOAD_MAX_FRAMES) ? LOAD_MAX_FRAMES : frames;
+    /* Weighted dial-up feel: often medium, sometimes instant-ish, sometimes full 7s slog */
+    uint32_t r = lcg_next(seed) ^ ((uint32_t)REG_VCOUNT * 2654435761u);
+    uint32_t pick = (r >> 16) & 255u;
+    int lo, hi;
+    if (pick < 40u) {          /* ~16% quick */
+        lo = LOAD_MIN_FRAMES; hi = 90;
+    } else if (pick < 180u) {  /* ~55% medium 1.5–3.5s */
+        lo = 90; hi = 210;
+    } else if (pick < 230u) {  /* ~20% slow 3.5–5.5s */
+        lo = 210; hi = 330;
+    } else {                   /* ~9% full slog almost 7s */
+        lo = 330; hi = LOAD_MAX_FRAMES;
+    }
+    uint32_t span = (uint32_t)(hi - lo);
+    uint32_t bucket = ((lcg_next(seed) >> 16) * span) >> 16;
+    int frames = lo + (int)bucket;
+    if (frames < LOAD_MIN_FRAMES) frames = LOAD_MIN_FRAMES;
+    if (frames > LOAD_MAX_FRAMES) frames = LOAD_MAX_FRAMES;
+    return frames;
+}
+static int roll_unload_frames(uint32_t *seed) {
+    uint32_t r = lcg_next(seed) ^ ((uint32_t)REG_VCOUNT * 1103515245u);
+    uint32_t span = (uint32_t)(UNLOAD_FRAMES_MAX - UNLOAD_FRAMES_MIN);
+    int frames = UNLOAD_FRAMES_MIN + (int)(((r >> 16) * span) >> 16);
+    if (frames < UNLOAD_FRAMES_MIN) frames = UNLOAD_FRAMES_MIN;
+    if (frames > UNLOAD_FRAMES_MAX) frames = UNLOAD_FRAMES_MAX;
+    return frames;
+}
+
+/* --- Tiny GBA square-wave dial-up tones (channel 1). Set sfx_enabled=0 to mute. --- */
+#define REG_SOUNDCNT_L (*(volatile uint16_t *)0x04000080)
+#define REG_SOUNDCNT_H (*(volatile uint16_t *)0x04000082)
+#define REG_SOUNDCNT_X (*(volatile uint16_t *)0x04000084)
+#define REG_SOUND1CNT_L (*(volatile uint16_t *)0x04000060)
+#define REG_SOUND1CNT_H (*(volatile uint16_t *)0x04000062)
+#define REG_SOUND1CNT_X (*(volatile uint16_t *)0x04000064)
+static int sfx_enabled = 1;
+static void sfx_init(void) {
+    if (!sfx_enabled) return;
+    REG_SOUNDCNT_X = 0x0080;
+    REG_SOUNDCNT_L = 0x1177;
+    REG_SOUNDCNT_H = 0x0002;
+}
+static void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) {
+    if (!sfx_enabled) return;
+    if (rate > 2047) rate = 2047;
+    REG_SOUND1CNT_L = 0x0071;
+    REG_SOUND1CNT_H = (uint16_t)(((duty & 3) << 6) | 0xF000 | (len_ticks & 63));
+    REG_SOUND1CNT_X = (uint16_t)(0x8000 | rate);
+}
+static void sfx_stop(void) {
+    if (!sfx_enabled) return;
+    REG_SOUND1CNT_X = 0;
+}
+static void sfx_dialup_tick(int frame, int total, int reversing) {
+    if (!sfx_enabled || total < 1) return;
+    int pct = (frame * 100) / total;
+    if (reversing) pct = 100 - pct;
+    if (frame == 1) sfx_tone(0x600, 40, 2);
+    else if (frame == 8) sfx_tone(0x700, 20, 1);
+    else if (frame == 16) sfx_tone(0x500, 30, 2);
+    else if (frame == 28) sfx_tone(0x780, 18, 1);
+    else if (pct == 20 || pct == 21) sfx_tone(0x400, 12, 3);
+    else if (pct == 35) sfx_tone(0x6A0, 25, 2);
+    else if (pct == 48) sfx_tone(0x720, 40, 1);
+    else if (pct == 55) sfx_tone(0x580, 50, 2);
+    else if (pct == 70) sfx_tone(0x7C0, 18, 0);
+    else if (pct == 82) sfx_tone(0x650, 35, 2);
+    else if (pct == 95) sfx_tone(0x7E0, 22, 1);
+    else if (frame == total) sfx_stop();
+    else if ((frame & 31) == 0 && pct > 15 && pct < 90) {
+        uint16_t rr = (uint16_t)(0x480 + ((frame * 17) & 0x1FF));
+        sfx_tone(rr, 8, (uint8_t)((frame >> 3) & 3));
+    }
+}
+
+/* Non-linear dial-up progress: stalls, jumps, crawls */
+static int dialup_progress_pct(int frame, int total) {
+    if (total < 1) return 100;
+    if (frame <= 0) return 0;
+    if (frame >= total) return 100;
+    int t = (frame * 100) / total;
+    int p;
+    if (t < 12) p = t / 2;
+    else if (t < 25) p = 6 + (t - 12);
+    else if (t < 40) p = 19;
+    else if (t < 55) p = 19 + (t - 40) * 2;
+    else if (t < 70) p = 49 + (t - 55);
+    else if (t < 78) p = 64;
+    else if (t < 92) p = 64 + (t - 78) * 2;
+    else p = 92 + (t - 92);
+    if (p < 0) p = 0;
+    if (p > 100) p = 100;
+    return p;
 }
 static struct LoadBarPalette roll_load_palette(uint32_t *seed) {
     static const struct LoadBarPalette palettes[6] = {
@@ -1448,7 +1539,30 @@ static void wait_vblank_only(void) {
 }
 static void load_bar_present(enum DuelPhase phase, int frame_idx, int total_frames, int reversing, const struct LoadBarPalette *pal, int *prev_fill_w) {
     wait_vblank_only();
-    draw_loading_bar_step_ex(phase, frame_idx, total_frames, reversing, pal, prev_fill_w);
+    int mapped = dialup_progress_pct(frame_idx, total_frames);
+    int mapped_frame = (total_frames * mapped) / 100;
+    draw_loading_bar_step_ex(phase, mapped_frame, total_frames, reversing, pal, prev_fill_w);
+    sfx_dialup_tick(frame_idx, total_frames, reversing);
+    {
+        const char *st;
+        int pct = mapped;
+        if (pct < 8) st = "DIALING...";
+        else if (pct < 20) st = "RINGING...";
+        else if (pct < 40) st = "HANDSHAKE..";
+        else if (pct < 55) st = "NEGOTIATING";
+        else if (pct < 70) st = "TRAINING...";
+        else if (pct < 90) st = "CONNECTING.";
+        else st = "LINK UP OK ";
+        if (reversing) {
+            if (pct > 80) st = "DROP LINK..";
+            else if (pct > 40) st = "HANGING UP.";
+            else st = "OFFLINE    ";
+        }
+        int tx = LOAD_BAR_X + 8;
+        int ty = LOAD_BAR_Y + LOAD_BAR_H + 4;
+        fill_rect(tx, ty, 12 * 6, 8, pal->bg);
+        draw_text_5x7(tx, ty, st, 1, pal->gas_glow);
+    }
     if (star_clock_due()) bgs_tick();
     else bgs_draw_current();
 }
@@ -2769,19 +2883,29 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
         c.active = 1;
         animate_card_float(opp_start_x, opp_start_y, tx, ty, CARD_W, CARD_H, &c, 0, bg_color, RGB15(4,16,31), glow_outer, glow_inner, 28);
         {
-            /* Snapshot restore — no solid black boxes between board slots */
+            /* Compact fireball burst (no trailing shimmer lines) */
             int scx = tx + CARD_W / 2, scy = ty + CARD_H / 2;
-            int ex = tx - 4, ey = ty - 4, ew = CARD_W + 8, eh = CARD_H + 12;
-            for (int ff = 0; ff < 14; ff++) {
+            int ex = tx - 6, ey = ty - 6, ew = CARD_W + 12, eh = CARD_H + 14;
+            static const int8_t ox[8] = {0, 3, 5, 3, 0, -3, -5, -3};
+            static const int8_t oy[8] = {-5, -3, 0, 3, 5, 3, 0, -3};
+            for (int ff = 0; ff < 12; ff++) {
                 vsync();
                 restore_rect_from_snapshot(ex, ey, ew, eh);
-                for (int s = 0; s < 5; s++) {
-                    int sx = scx - 10 + s * 5 + ((ff + s) & 3) - 1;
-                    int sy = scy + ff + s * 2;
-                    if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-                        VRAM[sy * SCREEN_W + sx] = (s & 1) ? RGB15(31, 18, 4) : RGB15(31, 8, 2);
-                    if (sy + 1 < SCREEN_H && sx >= 0 && sx < SCREEN_W)
-                        VRAM[(sy + 1) * SCREEN_W + sx] = RGB15(31, 26, 6);
+                int rad = 2 + ff;
+                for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+                    if (dx*dx + dy*dy > 5) continue;
+                    int px = scx + dx, py = scy + dy - ff / 3;
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px] = RGB15(31, 28, 12);
+                }
+                for (int k = 0; k < 8; k++) {
+                    int px = scx + (ox[k] * rad) / 5;
+                    int py = scy + (oy[k] * rad) / 5 - ff / 3;
+                    uint16_t col = (k & 1) ? RGB15(31, 14, 2) : RGB15(31, 22, 4);
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px] = col;
+                    if (px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + (px + 1)] = RGB15(31, 8, 0);
                 }
             }
             restore_rect_from_snapshot(ex, ey, ew, eh);
@@ -3610,26 +3734,29 @@ static void draw_blackjack_screen(void) {
         }
     } else {
         int hide_hole = (bj_phase == 1);
-        /* Clear label/value columns so they never stack over previous frame text */
-        fill_rect(12, 24, 44, 16, RGB15(0, 0, 0));
-        fill_rect(12, 84, 44, 16, RGB15(0, 0, 0));
+        /* Full dealer band wipe so hole reveal / multi-card never layers */
+        fill_rect(12, 22, SCREEN_W - 24, 58, RGB15(0, 0, 0));
         draw_text_5x7(16, 26, "DLR", 1, RGB15(26, 20, 20));
         if (!hide_hole) draw_two_digits(16, 36, bj_hand_value(bj_dlr, bj_dlr_n), 1, RGB15(31, 26, 6));
-        /* Space cards a little more so they never butt against each other */
-        int d_gap = (bj_dlr_n > 4) ? 22 : 36;
-        for (int i = 0; i < bj_dlr_n; i++) {
-            draw_bj_card(56 + i * d_gap, 24, bj_dlr[i], (hide_hole && i == 1));
+        {
+            int d_gap = (bj_dlr_n > 4) ? 22 : 36;
+            for (int i = 0; i < bj_dlr_n; i++) {
+                draw_bj_card(56 + i * d_gap, 24, bj_dlr[i], (hide_hole && i == 1));
+            }
         }
+        /* Full player band wipe each frame so hits/stand never layer numbers or card edges */
+        fill_rect(12, 84, SCREEN_W - 24, 52, RGB15(0, 0, 0));
         draw_text_5x7(16, 86, "YOU", 1, RGB15(18, 31, 22));
-        /* Player hand value: crisp double-pass (dark under + bright top), slightly larger feel */
         {
             int pv = bj_hand_value(bj_plr, bj_plr_n);
             draw_two_digits(15, 95, pv, 1, RGB15(4, 4, 2));
             draw_two_digits(16, 96, pv, 1, RGB15(31, 30, 18));
         }
-        int p_gap = (bj_plr_n > 4) ? 22 : 36;
-        for (int i = 0; i < bj_plr_n; i++) {
-            draw_bj_card(56 + i * p_gap, 86, bj_plr[i], 0);
+        {
+            int p_gap = (bj_plr_n > 4) ? 22 : 36;
+            for (int i = 0; i < bj_plr_n; i++) {
+                draw_bj_card(56 + i * p_gap, 86, bj_plr[i], 0);
+            }
         }
         if (bj_phase == 1) {
             fill_rect(12, 138, SCREEN_W - 24, 14, RGB15(0, 0, 0));
@@ -3789,8 +3916,9 @@ static void draw_holdem_screen(void) {
             last_he_bet = he_bet_idx;
         }
     } else {
-        /* Pot display */
+        /* Pot display — erase first so multi-digit changes never stack */
         draw_text_5x7(86, 8, "POT", 1, RGB15(18, 28, 31));
+        fill_rect(108, 6, 28, 12, RGB15(0, 0, 0));
         draw_two_digits(110, 8, he_pot, 1, gold);
         /* CPU hole cards */
         draw_text_5x7(14, 26, "CPU", 1, RGB15(28, 16, 16));
@@ -4323,6 +4451,7 @@ int main(void) {
     star_clock_init();
     bgs_init_tables();
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
+    sfx_init();
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
     uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
     uint16_t card_fill = RGB15(1,2,4), card_border = RGB15(4,30,31), glow_outer = RGB15(4,30,31), glow_inner = RGB15(4,30,31);
@@ -4493,7 +4622,7 @@ reset_duel:
             else if (pressed & KEY_UP) menu_sel = (menu_sel - 1 < 0) ? (MENU_BTN_COUNT - 1) : menu_sel - 1;
             else if (pressed & KEY_B) {
                 duel_phase = PHASE_UNLOADING; load_pal = roll_load_palette(&rng_seed);
-                active_load_frames = UNLOAD_FRAMES; load_frame = active_load_frames; load_prev_fill_w = -1;
+                active_load_frames = roll_unload_frames(&rng_seed); load_frame = active_load_frames; load_prev_fill_w = -1;
                 vsync(); draw_loading_bar_init(1, &load_pal);
                 draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
                 bgs_draw_current(); prev_keys = keys; continue;
@@ -4679,7 +4808,7 @@ reset_duel:
                 unload_to_menu = 1;
                 duel_phase = PHASE_UNLOADING;
                 load_pal = roll_load_palette(&rng_seed);
-                active_load_frames = UNLOAD_FRAMES;
+                active_load_frames = roll_unload_frames(&rng_seed);
                 load_frame = active_load_frames;
                 load_prev_fill_w = -1;
                 vsync(); draw_loading_bar_init(1, &load_pal);
@@ -5265,27 +5394,35 @@ reset_duel:
                          * that left temporary black boxes between minion slots. */
                         if (played.kind == CARD_SPELL) {
                             int scx = anim_tx + anim_w / 2, scy = anim_ty + anim_h / 2;
-                            /* Restore from pre-float snapshot (no solid black boxes between slots) */
-                            int erase_x = anim_tx - 4;
-                            int erase_y = anim_ty - 4;
-                            int erase_w = anim_w + 8;
-                            int erase_h = anim_h + 12;
+                            int erase_x = anim_tx - 6;
+                            int erase_y = anim_ty - 6;
+                            int erase_w = anim_w + 12;
+                            int erase_h = anim_h + 14;
                             if (erase_x < BOARD_X0) erase_x = BOARD_X0;
                             if (erase_y < 8) erase_y = 8;
                             if (erase_x + erase_w > BOARD_X1) erase_w = BOARD_X1 - erase_x;
-                            for (int ff = 0; ff < 14; ff++) {
+                            static const int8_t ox[8] = {0, 3, 5, 3, 0, -3, -5, -3};
+                            static const int8_t oy[8] = {-5, -3, 0, 3, 5, 3, 0, -3};
+                            for (int ff = 0; ff < 12; ff++) {
                                 vsync();
                                 restore_rect_from_snapshot(erase_x, erase_y, erase_w, erase_h);
-                                for (int s = 0; s < 5; s++) {
-                                    int sx = scx - 10 + s * 5 + ((ff + s) & 3) - 1;
-                                    int sy = scy + ff + s * 2;
-                                    if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-                                        VRAM[sy * SCREEN_W + sx] = (s & 1) ? RGB15(31, 18, 4) : RGB15(31, 8, 2);
-                                    if (sy + 1 < SCREEN_H && sx >= 0 && sx < SCREEN_W)
-                                        VRAM[(sy + 1) * SCREEN_W + sx] = RGB15(31, 26, 6);
+                                int rad = 2 + ff;
+                                for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+                                    if (dx*dx + dy*dy > 5) continue;
+                                    int px = scx + dx, py = scy + dy - ff / 3;
+                                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                        VRAM[py * SCREEN_W + px] = RGB15(31, 28, 12);
+                                }
+                                for (int k = 0; k < 8; k++) {
+                                    int px = scx + (ox[k] * rad) / 5;
+                                    int py = scy + (oy[k] * rad) / 5 - ff / 3;
+                                    uint16_t col = (k & 1) ? RGB15(31, 14, 2) : RGB15(31, 22, 4);
+                                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                        VRAM[py * SCREEN_W + px] = col;
+                                    if (px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                        VRAM[py * SCREEN_W + (px + 1)] = RGB15(31, 8, 0);
                                 }
                             }
-                            /* Final snapshot restore + slot redraw — preserves inter-slot board art */
                             restore_rect_from_snapshot(erase_x, erase_y, erase_w, erase_h);
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
                             redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
