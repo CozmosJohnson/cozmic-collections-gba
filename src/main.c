@@ -5039,11 +5039,17 @@ static uint32_t fireplace_frame = 0;
 #define FP_X0     40
 #define FP_Y0     32
 #define FP_SPARKS 40
-EWRAM_BSS static uint8_t fire_heat[FP_GRID_W * FP_GRID_H];
+/* Heat grid in IWRAM (not EWRAM): the sim touches every cell several
+ * times a frame, and EWRAM byte accesses were a big part of the fire
+ * running slow / dropping frames. Prev-buckets stay in EWRAM. */
+static uint8_t fire_heat[FP_GRID_W * FP_GRID_H];
 EWRAM_BSS static uint8_t fp_prev[FP_GRID_W * FP_GRID_H];
 #define FP_MASK_Y0 96
 #define FP_MASK_H 18 /* y96..113: logs, ember bed and grate over the fire */
 EWRAM_BSS static uint8_t fp_occl[(FP_GRID_W * 2 * FP_MASK_H) / 8];
+static uint8_t fp_occl_cell[9 * FP_GRID_W]; /* per-cell 2x2 occlusion bits, rows y32..40 */
+EWRAM_BSS static uint16_t fp_low_pal[FP_GRID_H][36]; /* pre-blended low-heat colours */
+static uint32_t fp_sim_frame = 0; /* sim clock: runs a touch faster than frame clock */
 static uint8_t fp_base_row[FP_GRID_W];
 static uint16_t fp_pal[256];
 static uint16_t fp_tip_pal[32];
@@ -5064,6 +5070,11 @@ static int fp_glow_prev_bl = -1;
 static uint16_t fp_ember_prev[23];
 static uint16_t fp_front_ember_prev[13];
 static uint8_t fp_crack_prev[28];
+static uint8_t fp_ember_cy[23], fp_ember_dark[23], fp_front_ember_y[13];
+static uint8_t fp_crack_x[28], fp_crack_y[28], fp_crack_ok[28];
+static int fp_candle_sway_prev[2];
+static uint16_t fp_candle_bg[2][49];
+static int fp_candle_bg_ready[2];
 
 static uint32_t fp_hash32(int x, int y) {
     uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
@@ -5168,6 +5179,16 @@ static void fireplace_build_occl(void) {
                 int idx = y * (FP_GRID_W * 2) + x;
                 fp_occl[idx >> 3] |= (uint8_t)(1u << (idx & 7));
             }
+    for (int cy = 0; cy < 9; cy++)
+        for (int cx = 0; cx < FP_GRID_W; cx++) {
+            int mask = 0;
+            for (int dy = 0; dy < 2; dy++)
+                for (int dx = 0; dx < 2; dx++)
+                    if (fp_pixel_occluded(FP_X0 + cx * 2 + dx,
+                                          FP_Y0 + (32 + cy) * 2 + dy))
+                        mask |= 1 << (dy * 2 + dx);
+            fp_occl_cell[cy * FP_GRID_W + cx] = (uint8_t)mask;
+        }
 }
 static int fp_occluded_px(int px, int py) {
     int mx = px - FP_X0, my = py - FP_MASK_Y0;
@@ -5209,6 +5230,9 @@ static void fireplace_build_tables(void) {
     }
     for (int y = 0; y < FP_GRID_H; y++)
         fp_back[y] = RGB15(2 + y * 11 / 40, 2 + y * 2 / 40, 7 - y * 4 / 40);
+    for (int y = 0; y < FP_GRID_H; y++)
+        for (int h = 0; h < 36; h++)
+            fp_low_pal[y][h] = fp_mix(fp_back[y], fp_pal[h], h * 7);
     fireplace_build_occl();
 }
 
@@ -5443,17 +5467,24 @@ static void fp_fill_ember_rect(int x, int y, int w, int h, uint16_t col,
 }
 /* Log bodies are static: draw them once instead of repainting them every
  * frame, which spilled past VBlank and tore against scanout (the remaining
- * log flicker). After that only embers/cracks whose colour actually
- * changed are touched, and they skip the log/grate pixels they sit behind. */
+ * log flicker). Ember/crack positions are cached on the first pass (they
+ * used to be re-hashed, with software divisions, every single frame), and
+ * updates are staggered: each ember is checked once per 8 frames and each
+ * crack once per 16, which is exactly how often their pulse levels can
+ * change, so the same colours land without a periodic work spike. */
 static void fireplace_draw_logs(void) {
     int first = !fp_logs_drawn;
     if (first) fp_draw_log_diag(56, 108, 184, 106, 11); /* back log */
     int bi = 0;
     for (int x = 54; x < 188; x += 6, bi++) {      /* pulsing ember bed */
-        int cy = 112 + (int)(fp_hash(x, 7) & 3u);
-        uint16_t c = ((fp_hash(x, 21) & 3u) == 0) ? RGB15(8, 3, 2) : fp_ember_color(x);
+        if (first) {
+            fp_ember_cy[bi] = (uint8_t)(112 + (int)(fp_hash(x, 7) & 3u));
+            fp_ember_dark[bi] = (uint8_t)((fp_hash(x, 21) & 3u) == 0);
+        }
+        if (!first && ((fireplace_frame + (uint32_t)bi) & 7u) != 0) continue;
+        uint16_t c = fp_ember_dark[bi] ? RGB15(8, 3, 2) : fp_ember_color(x);
         if (first || fp_ember_prev[bi] != c) {
-            fp_fill_ember_rect(x, cy, 5, 2, c, 1);
+            fp_fill_ember_rect(x, fp_ember_cy[bi], 5, 2, c, 1);
             fp_ember_prev[bi] = c;
         }
     }
@@ -5462,11 +5493,18 @@ static void fireplace_draw_logs(void) {
         fp_draw_log_diag(114, 104, 190, 114, 83);
     }
     for (int k = 0; k < 28; k++) {            /* glowing cracks */
-        uint32_t h = fp_hash32(k, 19);
-        int x = 58 + (int)(h % 124u), y = 106 + (int)((h >> 8) % 9u);
-        if (!fp_log_covers(x, y, 56, 108, 184, 106) &&
-            !fp_log_covers(x, y, 50, 114, 126, 104) &&
-            !fp_log_covers(x, y, 114, 104, 190, 114)) continue;
+        if (first) {
+            uint32_t h = fp_hash32(k, 19);
+            int x = 58 + (int)(h % 124u), y = 106 + (int)((h >> 8) % 9u);
+            fp_crack_x[k] = (uint8_t)x;
+            fp_crack_y[k] = (uint8_t)y;
+            fp_crack_ok[k] = (uint8_t)(fp_log_covers(x, y, 56, 108, 184, 106) ||
+                                       fp_log_covers(x, y, 50, 114, 126, 104) ||
+                                       fp_log_covers(x, y, 114, 104, 190, 114));
+        }
+        if (!fp_crack_ok[k]) continue;
+        if (!first && ((fireplace_frame + (uint32_t)k) & 15u) != 0) continue;
+        int x = fp_crack_x[k], y = fp_crack_y[k];
         int lvl = (fp_sin[((fireplace_frame >> 4) + (uint32_t)k * 9u) & 63u] + 127) >> 6;
         if (!first && fp_crack_prev[k] == (uint8_t)lvl) continue;
         fp_crack_prev[k] = (uint8_t)lvl;
@@ -5477,9 +5515,12 @@ static void fireplace_draw_logs(void) {
     }
     int fi = 0;
     for (int x = 64; x < 178; x += 9, fi++) {        /* front embers */
+        if (first)
+            fp_front_ember_y[fi] = (uint8_t)(116 + (int)(fp_hash(x, 13) & 1u));
+        if (!first && ((fireplace_frame + (uint32_t)fi) & 7u) != 0) continue;
         uint16_t c = fp_ember_color(x + 40);
         if (first || fp_front_ember_prev[fi] != c) {
-            fp_fill_ember_rect(x, 116 + (int)(fp_hash(x, 13) & 1u), 6, 2, c, 0);
+            fp_fill_ember_rect(x, fp_front_ember_y[fi], 6, 2, c, 0);
             fp_front_ember_prev[fi] = c;
         }
     }
@@ -5505,11 +5546,15 @@ static void fireplace_draw_grate(void) {
 static void fireplace_sim_step(void) {
     static const int8_t centers[7] = {9, 20, 31, 40, 49, 60, 71};
     static const int8_t drop[7] = {36, 15, 5, 0, 5, 15, 36};
+    uint32_t sf = fp_sim_frame++;
     int cx[7], strength[7];
+    int sf_div3 = (int)((sf / 3u) & 63u);
+    int sf_sh2 = (int)((sf >> 2) & 63u);
     for (int k = 0; k < 7; k++) {
-        cx[k] = centers[k] + (fp_sin[((fireplace_frame / 3u) + (uint32_t)k * 11u) & 63u] >> 6);
-        strength[k] = 238 + (fp_sin[((fireplace_frame >> 2) + (uint32_t)k * 17u) & 63u] >> 3) - drop[k];
+        cx[k] = centers[k] + (fp_sin[(sf_div3 + k * 11) & 63] >> 6);
+        strength[k] = 238 + (fp_sin[(sf_sh2 + k * 17) & 63] >> 3) - drop[k];
     }
+    int base_noise = (int)((sf * 13u) & 255u);
     for (int x = 0; x < FP_GRID_W; x++) {
         int best = 24;
         for (int k = 0; k < 7; k++) {
@@ -5518,7 +5563,8 @@ static void fireplace_sim_step(void) {
             int v = strength[k] - d * 11;
             if (v > best) best = v;
         }
-        best += (fp_noise[(x * 37 + (int)(fireplace_frame * 13u)) & 255] >> 4) - 8;
+        best += (fp_noise[base_noise] >> 4) - 8;
+        base_noise = (base_noise + 37) & 255;
         int edge = (x < FP_GRID_W - 1 - x) ? x : FP_GRID_W - 1 - x;
         if (edge < 7) best -= (7 - edge) * 11;
         fp_base_row[x] = (uint8_t)(best < 0 ? 0 : (best > 255 ? 255 : best));
@@ -5529,17 +5575,20 @@ static void fireplace_sim_step(void) {
         int r = fp_base_row[x < FP_GRID_W - 1 ? x + 1 : FP_GRID_W - 1];
         base[x] = (uint8_t)((l + fp_base_row[x] * 2 + r) >> 2);
     }
+    int adv_noise0 = (int)((sf * 7u) & 255u);
+    int wind2_sv = fp_sin[((sf >> 4) + 18u) & 63u];
     for (int y = FP_GRID_H - 2; y >= 0; y--) {
         int height = (FP_GRID_H - 1) - y;
-        int sv = fp_sin[((fireplace_frame >> 2) + (uint32_t)y * 3u) & 63u];
+        int sv = fp_sin[(sf_sh2 + y * 3) & 63];
         int wind = (sv > 92) ? 1 : ((sv < -92) ? -1 : 0);
         if (y < 14) {
-            int sv2 = fp_sin[((fireplace_frame >> 4) + 18u) & 63u];
-            if (sv2 > 100) wind++;
-            else if (sv2 < -100) wind--;
+            if (wind2_sv > 100) wind++;
+            else if (wind2_sv < -100) wind--;
         }
         uint8_t *src = &fire_heat[(y + 1) * FP_GRID_W];
         uint8_t *dst = &fire_heat[y * FP_GRID_W];
+        int noise_idx = (y * 29 + adv_noise0) & 255;
+        int cool_base = 3 + (height >> 5) + (y < 10 ? 1 : 0);
         for (int x = 0; x < FP_GRID_W; x++) {
             int sx = x + wind;
             if (sx < 0) sx = 0;
@@ -5550,10 +5599,9 @@ static void fireplace_sim_step(void) {
             /* Low heat diffuses less, so tendrils stay thin and wispy. */
             int avg = (c < 115) ? ((src[xl] + c * 6 + src[xr]) >> 3)
                                 : ((src[xl] + c * 2 + src[xr]) >> 2);
-            uint8_t n = fp_noise[((uint32_t)(x * 17 + y * 29) + fireplace_frame * 7u) & 255u];
-            int cool = 3 + (height >> 5) + (n >> 6);
-            if (y < 10) cool++;
-            avg -= cool;
+            uint8_t n = fp_noise[noise_idx];
+            noise_idx = (noise_idx + 17) & 255;
+            avg -= cool_base + (n >> 6);
             /* Pinch-off: tips break into detached wisps. */
             if (avg > 26 && avg < 92 && y < 25) {
                 if (n < 12) avg -= 16;
@@ -5564,16 +5612,24 @@ static void fireplace_sim_step(void) {
     }
 }
 static void fireplace_render(void) {
+    int tip_hue_off = (int)(fireplace_frame >> 4);
     for (int y = 0; y < FP_GRID_H; y++) {
         int inset = (y == 0) ? 4 : ((y == 1) ? 2 : 0); /* arch curve */
         int py = FP_Y0 + y * 2;
+        uint8_t *heat_row = &fire_heat[y * FP_GRID_W];
+        uint8_t *prev_row = &fp_prev[y * FP_GRID_W];
+        volatile uint32_t *vrow = &VRAM32[(py * SCREEN_W + FP_X0) >> 1];
         for (int x = inset; x < FP_GRID_W - inset; x++) {
-            int idx = y * FP_GRID_W + x;
-            int h = fire_heat[idx], bucket = h >> 2;
+            int h = heat_row[x], bucket = h >> 2;
             int tip = (h >= 22 && h < 128 && y < 28);
-            if (fp_prev[idx] == bucket && !(tip && ((fireplace_frame & 15u) == 0))) continue;
-            fp_prev[idx] = (uint8_t)bucket;
-            uint16_t col = (h < 36) ? fp_mix(fp_back[y], fp_pal[h], h * 7) : fp_pal[h];
+            /* Tip hue repaint is staggered one cell in sixteen per frame
+             * instead of every tip on the same frame: same prismatic
+             * cycling, no periodic spike that could drop a frame. */
+            if (prev_row[x] == bucket &&
+                !(tip && (((x + y * 3 + (int)fireplace_frame) & 15) == 0)))
+                continue;
+            prev_row[x] = (uint8_t)bucket;
+            uint16_t col = (h < 36) ? fp_low_pal[y][h] : fp_pal[h];
             if (tip) {
                 /* Prismatic only where the flame is cooling into a tip;
                  * the cap fades the blend out at the bottom of the zone
@@ -5588,7 +5644,7 @@ static void fireplace_render(void) {
                 int edge = (x < FP_GRID_W - 1 - x) ? x : FP_GRID_W - 1 - x;
                 if (edge < 6) blend = blend * edge / 6;
                 uint16_t tc = fp_tip_pal[((x >> 2) + (y >> 3) +
-                                          (int)(fireplace_frame >> 4) + (n >> 7)) & 31];
+                                          tip_hue_off + (n >> 7)) & 31];
                 int bright = 120 + h;
                 tc = RGB15(((tc & 31) * bright) >> 8,
                            (((tc >> 5) & 31) * bright) >> 8,
@@ -5597,21 +5653,36 @@ static void fireplace_render(void) {
             } else if (h > 205 &&
                        fp_noise[((uint32_t)(x * 31 + y * 17) + fireplace_frame * 3u) & 255u] > 248) {
                 col = RGB15(31, 31, 28); /* white-hot fleck in the core */
-                fp_prev[idx] = 0xFF;     /* force repaint next frame */
+                prev_row[x] = 0xFF;     /* force repaint next frame */
             }
-            int px = FP_X0 + x * 2;
             if (py + 1 >= FP_MASK_Y0) {
-                for (int dy = 0; dy < 2; dy++)
-                    for (int dx = 0; dx < 2; dx++)
-                        if (!fp_occluded_px(px + dx, py + dy))
-                            VRAM[(py + dy) * SCREEN_W + px + dx] = col;
+                int mask = fp_occl_cell[(y - 32) * FP_GRID_W + x];
+                if (mask == 0) {
+                    uint32_t pair = ((uint32_t)col << 16) | (uint32_t)col;
+                    vrow[x] = pair;
+                    vrow[x + SCREEN_W / 2] = pair;
+                } else if (mask != 15) {
+                    int px = FP_X0 + x * 2;
+                    for (int dy = 0; dy < 2; dy++)
+                        for (int dx = 0; dx < 2; dx++)
+                            if (!(mask & (1 << (dy * 2 + dx))))
+                                VRAM[(py + dy) * SCREEN_W + px + dx] = col;
+                }
             } else {
                 uint32_t pair = ((uint32_t)col << 16) | (uint32_t)col;
-                VRAM32[(py * SCREEN_W + px) >> 1] = pair;
-                VRAM32[((py + 1) * SCREEN_W + px) >> 1] = pair;
+                vrow[x] = pair;
+                vrow[x + SCREEN_W / 2] = pair;
             }
         }
     }
+}
+/* Same answer as fp_pixel_occluded for spark pixels, from the prebuilt
+ * mask: the geometry version ran three software divisions per log, per
+ * spark, per frame, which was a large slice of the slowdown. */
+static int fp_spark_occluded(int x, int y) {
+    if (y < FP_MASK_Y0) return 0;
+    if (y < FP_MASK_Y0 + FP_MASK_H) return fp_occluded_px(x, y);
+    return fp_pixel_occluded(x, y);
 }
 static void fireplace_draw_sparks(void) {
     for (int i = 0; i < FP_SPARKS; i++) {
@@ -5640,6 +5711,13 @@ static void fireplace_draw_sparks(void) {
             s->life = (uint8_t)(34 + ((h >> 24) & 31u));
             s->hue = (uint8_t)(h & 31u);
         }
+        /* Never in front of the logs/ember bed/grate: a spark there read
+         * as a stray coloured orb floating in the foreground. It stays
+         * hidden behind them and emerges into the open fire. */
+        int show = !fp_spark_occluded(s->x, s->y);
+        int show_tail = (s->life > 40 && s->y > 40 &&
+                         !fp_spark_occluded(s->x, s->y + 1));
+        if (!show && !show_tail) continue;
         uint16_t tc = fp_tip_pal[(s->hue + (fireplace_frame >> 4)) & 31u];
         int bright = 110 + s->life * 2;
         if (bright > 255) bright = 255;
@@ -5647,21 +5725,31 @@ static void fireplace_draw_sparks(void) {
                    (((tc >> 5) & 31) * bright) >> 8,
                    (((tc >> 10) & 31) * bright) >> 8);
         if (s->life > 44) tc = fp_mix(tc, RGB15(31, 31, 26), 120);
-        /* Never in front of the logs/ember bed/grate: a spark there read
-         * as a stray coloured orb floating in the foreground. It stays
-         * hidden behind them and emerges into the open fire. */
-        if (!fp_pixel_occluded(s->x, s->y))
+        if (show)
             VRAM[s->y * SCREEN_W + s->x] = tc;
-        if (s->life > 40 && s->y > 40 && !fp_pixel_occluded(s->x, s->y + 1))
+        if (show_tail)
             VRAM[(s->y + 1) * SCREEN_W + s->x] = fp_mix(tc, RGB15(0, 0, 0), 140);
     }
 }
 static void fp_candle_flame(int cx, int base_y, int phase) {
-    for (int y = base_y - 7; y < base_y; y++)
-        for (int x = cx - 3; x <= cx + 3; x++)
-            VRAM[y * SCREEN_W + x] = fp_breast_color_at(x, y);
     int sway = fp_sin[((fireplace_frame >> 2) + (uint32_t)phase) & 63u] >> 6;
     if (sway > 1) sway = 1;
+    int slot = phase ? 1 : 0;
+    if (sway == fp_candle_sway_prev[slot]) return; /* flame unchanged */
+    fp_candle_sway_prev[slot] = sway;
+    if (!fp_candle_bg_ready[slot]) {
+        fp_candle_bg_ready[slot] = 1;
+        int n = 0;
+        for (int y = base_y - 7; y < base_y; y++)
+            for (int x = cx - 3; x <= cx + 3; x++)
+                fp_candle_bg[slot][n++] = fp_breast_color_at(x, y);
+    }
+    {
+        int n = 0;
+        for (int y = base_y - 7; y < base_y; y++)
+            for (int x = cx - 3; x <= cx + 3; x++)
+                VRAM[y * SCREEN_W + x] = fp_candle_bg[slot][n++];
+    }
     static const int8_t wdt[5] = {1, 1, 1, 0, 0};
     for (int r = 0; r < 5; r++) {
         int y = base_y - 1 - r, w = wdt[r];
@@ -5742,6 +5830,9 @@ static void fireplace_draw_dynamic(void) {
 static void fireplace_init(void) {
     fireplace_active = 1;
     fireplace_frame = 0;
+    fp_sim_frame = 0;
+    fp_candle_sway_prev[0] = 99;
+    fp_candle_sway_prev[1] = 99;
     fireplace_build_tables();
     for (int i = 0; i < FP_GRID_W * FP_GRID_H; i++) {
         fire_heat[i] = 0;
@@ -5778,6 +5869,9 @@ static void fireplace_tick(void) {
     if (!fireplace_active) return;
     fireplace_frame++;
     fireplace_sim_step();
+    /* One extra sim step every fourth frame: flames rise about a quarter
+     * faster, same profile and cooling per step, render still once. */
+    if ((fireplace_frame & 3u) == 0) fireplace_sim_step();
     fireplace_draw_dynamic();
 }
 
@@ -7582,9 +7676,12 @@ reset_duel:
                         bgs_draw_current();
                     }
                 } else if (focus_row == FOCUS_PLR_CREATURE && plr_cre[plr_cre_sel].active && !plr_cre[plr_cre_sel].exhausted) {
-                    /* A on a ready monster: DIRECT / PICK TARGET prompt. */
+                    /* A on a ready monster: DIRECT / PICK TARGET prompt, unless
+                     * no enemy monster is on the field: then skip the prompt
+                     * entirely and direct-attack with every ready monster. */
                     int atk_idx = plr_cre_sel;
-                    int choice = attack_prompt_choose(count_active_creatures(opp_cre) > 0);
+                    int choice = (count_active_creatures(opp_cre) == 0)
+                               ? 0 : attack_prompt_choose(1);
                     if (choice == 0) {
                         armed_cre_idx = -1;
                         player_direct_attack_all(plr_cre, opp_cre, plr_trap, opp_trap, plr_hp, &ai_hp, &plr_gy, &ai_gy, duel_phase,
