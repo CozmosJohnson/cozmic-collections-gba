@@ -906,7 +906,7 @@ static int menu_fill_width_px(int fill_val) {
     return (int)udiv_u32((uint32_t)(f * inner_w), (uint32_t)MENU_FILL_MAX);
 }
 
-static void erase_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
+__attribute__((unused)) static void erase_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3],
                                  struct SandGrain sand[MENU_BTN_COUNT][MENU_SAND_GRAINS]) {
     const uint16_t bg_col = RGB15(0, 0, 1);
     for (int i = 0; i < MENU_BTN_COUNT; i++) {
@@ -945,11 +945,9 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     draw_text_5x7(bx + (bw - len * 6) / 2, by + 5, lbl, 1, is_sel ? RGB15(31,31,24) : RGB15(20,24,28));
 }
 
-static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int new_w, int fill_val) {
+__attribute__((unused)) static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int new_w, int fill_val) {
     /* Disabled old sludge/tube fill overlay so old main menu geometry never shows through */
     (void)i; (void)selected_idx; (void)old_w; (void)new_w; (void)fill_val;
-    int len = 0; while (labels[i][len] != '\0') len++;
-    draw_text_5x7(bx + (bw - len * 6) / 2, by + 4, labels[i], 1, is_sel ? RGB15(31,31,26) : RGB15(24,26,30));
 }
 
 static void draw_menu_particles(struct MenuSparkPt sparks[MENU_BTN_COUNT][3], struct SandGrain sand[MENU_BTN_COUNT][MENU_SAND_GRAINS]) {
@@ -1504,7 +1502,7 @@ __attribute__((unused)) static void play_prismatic_portal_load(uint32_t *seed) {
 }
 
 /* Tiny prismatic portal (card-back swirl vibe) then The Coin floats out */
-static void draw_prismatic_portal(int cx, int cy, int radius, int frame) {
+__attribute__((unused)) static void draw_prismatic_portal(int cx, int cy, int radius, int frame) {
     static const uint16_t cols[8] = {
         RGB15(31,26,4), RGB15(31,8,12), RGB15(4,28,31), RGB15(8,31,18),
         RGB15(31,14,28), RGB15(20,10,31), RGB15(31,31,12), RGB15(4,18,31)
@@ -2039,7 +2037,7 @@ static void redraw_hand_row_smooth(int new_count, int hand_sel, int focus_row, i
         prev_lift[i] = lift[i];
     }
 }
-static void draw_prismatic_heart_big(int x, int y, uint32_t phase) {
+__attribute__((unused)) static void draw_prismatic_heart_big(int x, int y, uint32_t phase) {
     static const char *const spr[7] = {
         ".##.##.",
         "#o#####",
@@ -2082,7 +2080,7 @@ static void animate_hud_hearts_tick(uint16_t bg_color) {
     /* no animated prismatic hearts — static redraw only when needed */
     (void)bg_color;
 }
-static void draw_mana_crystals(int x, int y, int cur, int mx) {
+__attribute__((unused)) static void draw_mana_crystals(int x, int y, int cur, int mx) {
     if (mx < 0) mx = 0;
     if (mx > MAX_MANA) mx = MAX_MANA;
     if (cur < 0) cur = 0;
@@ -2106,8 +2104,10 @@ static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
     /* Slim mana — far left bottom, never under name or hand */
     fill_rect(2, 150, 38, 9, bg_color);
     int cur = plr_mana, mx = plr_max_mana;
-    if (mx < 0) mx = 0; if (mx > MAX_MANA) mx = MAX_MANA;
-    if (cur < 0) cur = 0; if (cur > mx) cur = mx;
+    if (mx < 0) mx = 0;
+    if (mx > MAX_MANA) mx = MAX_MANA;
+    if (cur < 0) cur = 0;
+    if (cur > mx) cur = mx;
     /* Always compact digits: 3/10 style */
     draw_two_digits_3x5(4, 151, cur, RGB15(10, 24, 31));
     draw_text_5x7(14, 151, "/", 1, RGB15(8, 12, 16));
@@ -2306,7 +2306,7 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
 }
 
 /* Prismatic slash particles + dramatic HP counter roll when life points are hit */
-static void draw_prismatic_slash(int cx, int cy, int frame, int max_frames) {
+__attribute__((unused)) static void draw_prismatic_slash(int cx, int cy, int frame, int max_frames) {
     static const uint16_t slash_cols[8] = {
         RGB15(31,31,24), RGB15(4,30,31), RGB15(31,8,28), RGB15(31,26,4),
         RGB15(8,31,18), RGB15(20,10,31), RGB15(31,14,10), RGB15(18,31,31)
@@ -3659,6 +3659,7 @@ reset_duel:
     rng_seed ^= (uint32_t)REG_VCOUNT * 2654435761u + 1u;
     int plr_hp = MAX_HP, ai_hp = MAX_HP, plr_gy = 0, ai_gy = 0, creatures_summoned_this_turn = 0;
     int plr_mana = 0, plr_max_mana = 0, ai_mana = 0, ai_max_mana = 0;
+    (void)ai_mana; (void)ai_max_mana;
     int plr_temp_mana = 0; /* The Coin / Innervate style temporary mana */
     int plr_d20 = roll_d20_1_to_20(rng_seed), ai_d20 = roll_d20_1_to_20(rng_seed ^ 0x9E3779B9u);
     enum DuelPhase duel_phase = skip_title ? PHASE_D20_ROLL : PHASE_TITLE;
