@@ -81,7 +81,7 @@ const uint8_t gba_header[0xC0] = {
 #define UNLOAD_FRAMES        48
 #define MAX_MANA             10
 
-#define MENU_BTN_COUNT       5
+#define MENU_BTN_COUNT       6
 #define MENU_FILL_MAX        120
 #define MENU_FILL_ACC_ADD    9
 #define MENU_FILL_ACC_MOD    4
@@ -141,7 +141,7 @@ enum DuelPhase {
     PHASE_TITLE = 0, PHASE_LOADING = 1, PHASE_MAIN_MENU = 2, PHASE_SUB_MENU = 3,
     PHASE_D20_ROLL = 4, PHASE_PLR_TURN = 5, PHASE_AI_TURN = 6,
     PHASE_GAME_OVER = 7, PHASE_UNLOADING = 8,
-    PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14
+    PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -931,7 +931,7 @@ __attribute__((unused)) static void erase_menu_particles(struct MenuSparkPt spar
 
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining; (void)fill_val;
-    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "OPTIONS" };
+    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "SHOP", "OPTIONS" };
     int bw = 140, bh = 16, gap = 5, bx = (SCREEN_W - bw) / 2, start_y = 40;
     int by = start_y + i * (bh + gap);
     int is_sel = (i == selected_idx);
@@ -2353,7 +2353,7 @@ __attribute__((unused)) static void draw_prismatic_slash(int cx, int cy, int fra
 static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
                                     int old_hp, int new_hp, uint16_t bg_color) {
     /* Match HUD heart positions exactly — never draw a second heart style */
-    int hx = 208, hy = is_ai_hp_target ? 3 : 150;
+    int hx = 201, hy = is_ai_hp_target ? 5 : 152;
     int frames = 34;
     int saved_bgs = bgs_on;
     bgs_on = 0;
@@ -3058,7 +3058,7 @@ static void draw_options_menu_overlay(int opt_sel) {
 static int casino_menu_shell_drawn = 0;
 static int casino_menu_prev_sel = -1;
 static void draw_casino_row(int i, int cas_sel) {
-    static const char *opts[4] = { "50/50", "BLACKJACK", "SLOTS", "BACK" };
+    static const char *opts[5] = { "50/50", "BLACKJACK", "SLOTS", "HOLD EM", "BACK" };
     int bw = 140, bh = 18, gap = 6, bx = (SCREEN_W - bw) / 2, start_y = 52;
     int by = start_y + i * (bh + gap);
     int is_sel = (i == cas_sel);
@@ -3079,14 +3079,14 @@ static void draw_casino_menu(int cas_sel) {
         draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, frame_col);
         draw_text_5x7((SCREEN_W - 6 * 6 * 2) / 2, 20, "CASINO", 2, gold);
         draw_prismatic_mana_wallet(20, 12);
-        for (int i = 0; i < 4; i++) draw_casino_row(i, cas_sel);
+        for (int i = 0; i < 5; i++) draw_casino_row(i, cas_sel);
         casino_menu_shell_drawn = 1;
         casino_menu_prev_sel = cas_sel;
         bgs_draw_current();
         return;
     }
     if (casino_menu_prev_sel != cas_sel) {
-        if (casino_menu_prev_sel >= 0 && casino_menu_prev_sel < 4) draw_casino_row(casino_menu_prev_sel, cas_sel);
+        if (casino_menu_prev_sel >= 0 && casino_menu_prev_sel < 5) draw_casino_row(casino_menu_prev_sel, cas_sel);
         draw_casino_row(cas_sel, cas_sel);
         casino_menu_prev_sel = cas_sel;
     }
@@ -3158,7 +3158,7 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
         draw_text_5x7(40, 132, "A FLIP  B BACK", 1, RGB15(18,22,31));
     } else if (phase == 1) {
         /* Erase only the coin + status band so the frame / title stay solid */
-        fill_rect(SCREEN_W / 2 - 20, 50, 40, 50, bg_col);
+        fill_rect(SCREEN_W / 2 - 15, 58, 30, 36, bg_col);
         fill_rect(40, 116, SCREEN_W - 80, 14, bg_col);
         int spin_side = (flip_frame / 3) & 1;
         int bob = ((flip_frame % 10) < 5) ? (flip_frame % 5) : (5 - (flip_frame % 5));
@@ -3246,9 +3246,9 @@ static void draw_bj_card(int x, int y, uint8_t card, int face_down) {
     int suit = card / 13; /* 0=Spade, 1=Heart, 2=Diamond, 3=Club */
     uint16_t suit_col = (suit == 1 || suit == 2) ? RGB15(28, 3, 4) : RGB15(2, 2, 4);
     const char *rk = bj_rank_str(card);
-    fill_rect(x, y, w, h, RGB15(31, 31, 30));
-    draw_rect_outline(x, y, w, h, RGB15(10, 10, 12));
-    draw_rect_outline(x + 1, y + 1, w - 2, h - 2, RGB15(25, 25, 26));
+    fill_rect(x, y, w, h, RGB15(26, 22, 16));
+    draw_rect_outline(x, y, w, h, RGB15(6, 4, 2));
+    draw_rect_outline(x + 1, y + 1, w - 2, h - 2, RGB15(20, 16, 11));
     draw_text_5x7(x + 3, y + 3, rk, 1, suit_col);
     draw_suit_symbol(x + w - 7, y + 6, suit, 1, suit_col);
     draw_suit_symbol(x + w / 2, y + h / 2, suit, 2, suit_col);
@@ -3490,8 +3490,10 @@ static void draw_slots_screen(void) {
         draw_prismatic_mana_wallet(SCREEN_W - 60, 10);
     }
     /* Slot machine cabinet */
-    fill_rect(34, 42, 172, 54, RGB15(2, 2, 5));
-    draw_rect_outline(34, 42, 172, 54, gold);
+    if (slot_phase != 1) {
+        fill_rect(34, 42, 172, 54, RGB15(2, 2, 5));
+        draw_rect_outline(34, 42, 172, 54, gold);
+    }
     for (int i = 0; i < 3; i++) {
         int rx = 44 + i * 54, ry = 50;
         draw_rect_outline(rx - 2, ry - 2, 36, 36, RGB15(4, 30, 31));
@@ -3805,7 +3807,7 @@ reset_duel:
     int duel_paused = 0, pause_sel = 0, ui_hidden_ss = 0;
     int opt_sel = 0, cas_sel = 0, coin_bet = 0, coin_side = 0, coin_phase = 0, coin_result = 0, coin_won = 0, coin_flip_timer = 0;
     int menu_fill[MENU_BTN_COUNT] = { 0 };
-    int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1 };
+    int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1, -1 };
     int menu_fill_acc[MENU_BTN_COUNT] = { 0 }, menu_drain_acc[MENU_BTN_COUNT] = { 0 }, menu_draining[MENU_BTN_COUNT] = { 0 }, menu_spark[MENU_BTN_COUNT] = { 0 };
     struct MenuSparkPt menu_sparks[MENU_BTN_COUNT][3];
     struct SandGrain menu_sand[MENU_BTN_COUNT][MENU_SAND_GRAINS];
@@ -3821,7 +3823,7 @@ reset_duel:
     if (duel_phase == PHASE_TITLE) {
         title_screensaver_mode = 0; title_mask_ready = 0; title_star_prev_valid = 0;
         /* 1.5-second (90-frame) hardware fade-in from black on game start */
-        const int title_fade_frames = 90;
+        const int title_fade_frames = 60;
         REG_BLDCNT = 0x00E4u;
         REG_BLDY = 16u;
         draw_title_frame(&rng_seed);
@@ -3951,6 +3953,9 @@ reset_duel:
                     vsync(); draw_loading_bar_init(0, &load_pal);
                     bgs_draw_current();
                 } else if (menu_sel == 4) {
+                    sub_menu_kind = SUB_OPT;
+                    duel_phase = PHASE_SUB_MENU; vsync(); draw_sub_menu_stub(sub_menu_kind);
+                } else if (menu_sel == 5) {
                     duel_phase = PHASE_OPTIONS; opt_sel = 0;
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
@@ -4139,9 +4144,9 @@ reset_duel:
         }
         if (duel_phase == PHASE_CASINO) {
            
-            if (pressed & KEY_DOWN) { cas_sel = (cas_sel + 1 > 3) ? 0 : cas_sel + 1; vsync(); draw_casino_menu(cas_sel); }
-            else if (pressed & KEY_UP) { cas_sel = (cas_sel - 1 < 0) ? 3 : cas_sel - 1; vsync(); draw_casino_menu(cas_sel); }
-            else if (pressed & KEY_B || (pressed & (KEY_A | KEY_START) && cas_sel == 3)) {
+            if (pressed & KEY_DOWN) { cas_sel = (cas_sel + 1 > 4) ? 0 : cas_sel + 1; vsync(); draw_casino_menu(cas_sel); }
+            else if (pressed & KEY_UP) { cas_sel = (cas_sel - 1 < 0) ? 4 : cas_sel - 1; vsync(); draw_casino_menu(cas_sel); }
+            else if (pressed & KEY_B || (pressed & (KEY_A | KEY_START) && cas_sel == 4)) {
                 /* Unload transition back to main menu instead of hard cut */
                 unload_to_menu = 1;
                 duel_phase = PHASE_UNLOADING;
@@ -4497,6 +4502,9 @@ reset_duel:
                                        plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                        bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
+                if (duel_player_second) {
+                    animate_mana_coin_boost(SCREEN_W / 2, 58, hud_plr_mana, hud_plr_mana + 1, plr_max_mana, bg_color);
+                }
                 animate_coin_to_second_player(duel_player_second, bg_color);
                 vsync();
                 draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
