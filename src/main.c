@@ -9244,7 +9244,7 @@ reset_duel:
                         if (deck_counts[deck_view_slot] == DECK_SIZE) active_deck_slot = deck_view_slot;
                         redraw = 1;
                     } else if (deck_focus_pane == 1) {
-                        /* Pool pane: U/D +-1, L/R dpad -+10, A adds (max 2 copies). */
+                        /* Pool pane: U/D +-1, dpad L/R -+10, A adds (max 2 copies). */
                         int delta = 0;
                         if (pressed & KEY_UP) delta = -1;
                         else if (pressed & KEY_DOWN) delta = 1;
