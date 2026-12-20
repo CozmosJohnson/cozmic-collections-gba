@@ -509,6 +509,18 @@ static void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) {
 static void sfx_stop(void) {
     REG_SOUND1CNT_X = 0;
 }
+static void sfx_coin(void) {
+    if (!sfx_enabled) return;
+    sfx_init();
+    /* Crisp two-note coin chime (B5 -> E6) */
+    REG_SOUND1CNT_L = 0x0000;
+    REG_SOUND1CNT_H = (uint16_t)((2 << 6) | 0xF000 | 8);
+    REG_SOUND1CNT_X = (uint16_t)(0x8000 | 0x076E);
+    wait_frames(4);
+    REG_SOUND1CNT_L = 0x0000;
+    REG_SOUND1CNT_H = (uint16_t)((2 << 6) | 0xF300 | 18);
+    REG_SOUND1CNT_X = (uint16_t)(0x8000 | 0x07B8);
+}
 static void sfx_dialup_tick(int frame, int total, int reversing) {
     if (!sfx_enabled || total < 1) return;
     int pct = (frame * 100) / total;
@@ -659,7 +671,7 @@ static void dvd_stop_logo(void) {
 }
 static void dvd_erase_prev(void) {
     if (dvd_prev_x < 0) return;
-    fill_rect(dvd_prev_x - 2, dvd_prev_y - 2, DVD_LOGO_W + 4, DVD_LOGO_H + 4, RGB15(0, 0, 0));
+    fill_rect(dvd_prev_x - 1, dvd_prev_y - 1, DVD_LOGO_W + 3, DVD_LOGO_H + 3, RGB15(0, 0, 0));
 }
 static void dvd_draw_logo(void) {
     if (!dvd_active) return;
@@ -690,8 +702,8 @@ static void dvd_draw_logo(void) {
             }
         }
     }
-    /* Bold DVD label above center hole so hole and letters never clash */
-    draw_text_5x7(cx - 8, cy - 11, "DVD", 1, RGB15(0, 0, 0));
+    /* Bold DVD label centered above center hole inside the disc rim */
+    draw_text_5x7(cx - 8, cy - 10, "DVD", 1, RGB15(0, 0, 0));
     dvd_prev_x = dvd_x; dvd_prev_y = dvd_y;
 }
 static void dvd_tick(void) {
@@ -700,10 +712,10 @@ static void dvd_tick(void) {
     dvd_x += dvd_vx;
     dvd_y += dvd_vy;
     int hit = 0;
-    if (dvd_x <= 0) { dvd_x = 0; dvd_vx = 1; hit = 1; }
-    if (dvd_x + DVD_LOGO_W >= SCREEN_W) { dvd_x = SCREEN_W - DVD_LOGO_W; dvd_vx = -1; hit = 1; }
-    if (dvd_y <= 0) { dvd_y = 0; dvd_vy = 1; hit = 1; }
-    if (dvd_y + DVD_LOGO_H >= SCREEN_H) { dvd_y = SCREEN_H - DVD_LOGO_H; dvd_vy = -1; hit = 1; }
+    if (dvd_x <= 1) { dvd_x = 1; dvd_vx = 1; hit = 1; }
+    if (dvd_x + DVD_LOGO_W + 1 >= SCREEN_W) { dvd_x = SCREEN_W - DVD_LOGO_W - 2; dvd_vx = -1; hit = 1; }
+    if (dvd_y <= 1) { dvd_y = 1; dvd_vy = 1; hit = 1; }
+    if (dvd_y + DVD_LOGO_H + 1 >= SCREEN_H) { dvd_y = SCREEN_H - DVD_LOGO_H - 2; dvd_vy = -1; hit = 1; }
     if (hit) dvd_color_idx = (dvd_color_idx + 1) & 7;
     dvd_draw_logo();
 }
@@ -5211,6 +5223,7 @@ reset_duel:
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else if (opt_sel == 2) {
                     if (prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                    sfx_coin();
                     vsync(); draw_options_menu_overlay(opt_sel);
                     draw_prismatic_mana_wallet(20, 12);
                 } else if (opt_sel == 3) {
