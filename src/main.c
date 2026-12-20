@@ -4376,24 +4376,18 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
     }
     draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
     if (n_atk > 0 && *ai_hp > 0) {
-        int old_hp = *ai_hp;
-        *ai_hp -= total_dmg;
-        if (*ai_hp < 0) *ai_hp = 0;
-        animate_simultaneous_direct_volley(xs, powers, n_atk, 212, 6);
+        (void)total_dmg;
+        for (int k = 0; k < n_atk && *ai_hp > 0; k++) {
+            int old_hp = *ai_hp;
+            *ai_hp -= powers[k];
+            if (*ai_hp < 0) *ai_hp = 0;
+            animate_direct_hp_attack(xs[k], PLR_CREATURE_Y + C_H / 2, 1, old_hp, *ai_hp, powers[k], bg_color);
+            vsync();
+            draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
+        }
         for (int z = 0; z < ZONE_COUNT; z++) {
             draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, 0, 0, &plr_cre[z],
                                   bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
-        }
-        /* Roll enemy HP down cleanly */
-        int rolls = old_hp - *ai_hp;
-        if (rolls > 30) rolls = 30;
-        for (int r = 1; r <= rolls; r++) {
-            int show = old_hp - r;
-            if (show < *ai_hp) show = *ai_hp;
-            vsync();
-            fill_rect(196, 1, 42, 12, bg_color);
-            draw_simple_heart(198, 2);
-            draw_two_digits(208, 3, show, 1, RGB15(31, 26, 6));
         }
         vsync();
         draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
@@ -4407,8 +4401,8 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     /* Fatigue: an empty AI deck no longer reshuffles itself forever. */
     static int ai_fatigue = 0;
     if (*ai_deck_pos == 0) ai_fatigue = 0;
-    /* Play up to 4 cards while mana lasts (the AI has no hand, it plays
-     * straight off the deck, so one card a turn starved it late game). */
+    /* Limit AI to at most 1 creature, 1 spell, 1 gear, and 1 secret per turn. */
+    int ai_played_cre = 0, ai_played_spell = 0, ai_played_gear = 0, ai_played_trap = 0;
     for (int ai_plays = 0; ai_plays < 4; ai_plays++) {
     if (*ai_deck_pos >= DECK_SIZE) {
         ai_fatigue++;
@@ -4428,11 +4422,11 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             copy_card(&trial, &ai_deck[*ai_deck_pos + look]);
             if ((int)trial.cost > available_mana(g_ai_mana, g_ai_temp_mana)) continue;
             if ((int)trial.cost <= best_cost) continue;
-            if (trial.kind == CARD_CREATURE && pick_center_outward_creature_slot(opp_cre) < 0) continue;
-            if (trial.kind == CARD_GEAR && (pick_aligned_ungeared_creature(opp_cre, SCREEN_W / 2, -1) < 0 ||
+            if (trial.kind == CARD_CREATURE && (ai_played_cre || pick_center_outward_creature_slot(opp_cre) < 0)) continue;
+            if (trial.kind == CARD_GEAR && (ai_played_gear || pick_aligned_ungeared_creature(opp_cre, SCREEN_W / 2, -1) < 0 ||
                                             pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0)) continue;
-            if (trial.kind == CARD_TRAP && pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0) continue;
-            if (trial.kind == CARD_SPELL && !can_play_spell(&trial, opp_cre, plr_cre)) continue;
+            if (trial.kind == CARD_TRAP && (ai_played_trap || pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0)) continue;
+            if (trial.kind == CARD_SPELL && (ai_played_spell || !can_play_spell(&trial, opp_cre, plr_cre))) continue;
             best_cost = (int)trial.cost; found = look;
         }
         if (found >= 0) {
@@ -4450,8 +4444,12 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     }
     int opp_start_x = (SCREEN_W - CARD_W) / 2, opp_start_y = -CARD_H - 2;
     if (!played_card) break;
-    /* spend mana for the chosen card */
+    /* spend mana for the chosen card and mark its type played this turn */
     try_spend_mana(&g_ai_mana, &g_ai_temp_mana, (int)c.cost);
+    if (c.kind == CARD_CREATURE) ai_played_cre = 1;
+    else if (c.kind == CARD_SPELL) ai_played_spell = 1;
+    else if (c.kind == CARD_GEAR) ai_played_gear = 1;
+    else if (c.kind == CARD_TRAP) ai_played_trap = 1;
 
     /* Human-like think: 1..3 seconds with animated ... before every action */
     {
@@ -5128,12 +5126,10 @@ static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, ui
     (void)mode; (void)bar_color; (void)glow_outer; /* tab bar removed */
 }
 static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
-    uint16_t panel_bg = RGB15(1,2,4);
-    bgs_set4(bg_color, panel_bg, RGB15(2,4,8), RGB15(0,0,0));
+    bgs_off();
     clear_vram_fast(bg_color); draw_inspection_tabs_only(mode, bar_color, glow_outer);
     if (mode == VIEW_FULL_ART) { int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y; draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, glow_outer); draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, glow_inner); }
     draw_inspection_card_body(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner);
-    bgs_draw_current();
 }
 static int step_active_row_wrap(int focus_row, int hand_count, int dir, int *hand_sel, int *mem_hand_sel, int *plr_trap_sel, int *mem_plr_trap_sel,
                                int *plr_cre_sel, int *mem_plr_cre_sel, int *opp_cre_sel, int *mem_opp_cre_sel, int *opp_trap_sel, int *mem_opp_trap_sel,
@@ -6218,7 +6214,10 @@ static void draw_slots_screen(void) {
     if (need_full || (slot_phase != 1 && last_slot_phase < 0)) {
         title_star_prev_valid = 0;
         bgs_off();
-        draw_casino_chrome("SLOTS");
+        clear_vram_fast(RGB15(0, 0, 0));
+        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, RGB15(4, 30, 31));
+        draw_text_5x7(14, 8, "SLOTS", 1, RGB15(31, 26, 6));
+        casino_wallet_prev_width = 0;
         fill_rect(34, 42, 172, 54, RGB15(0, 0, 0));
         draw_rect_outline(34, 42, 172, 54, gold);
         last_slot_bet = -1;
