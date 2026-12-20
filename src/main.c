@@ -146,7 +146,7 @@ enum DuelPhase {
     PHASE_D20_ROLL = 4, PHASE_PLR_TURN = 5, PHASE_AI_TURN = 6,
     PHASE_GAME_OVER = 7, PHASE_UNLOADING = 8,
     PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15, PHASE_SHOP = 16, PHASE_SHOP_PACK = 17,
-    PHASE_WIDGET_MENU = 18, PHASE_WIDGET_CALC = 19, PHASE_WIDGET_STOPWATCH = 20, PHASE_WIDGET_TIMER = 21, PHASE_WIDGET_NOTEPAD = 22, PHASE_WIDGET_SLIDESHOW = 23, PHASE_WIDGET_MAGIC8 = 24
+    PHASE_WIDGET_MENU = 18, PHASE_WIDGET_CALC = 19, PHASE_WIDGET_STOPWATCH = 20, PHASE_WIDGET_TIMER = 21, PHASE_WIDGET_NOTEPAD = 22, PHASE_WIDGET_SLIDESHOW = 23, PHASE_WIDGET_MAGIC8 = 24, PHASE_WIDGET_BTNTEST = 25
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -181,6 +181,7 @@ static void restore_rect_from_snapshot(int x, int y, int w, int h);
 static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone, uint16_t bg_color,
                                uint16_t neon, uint16_t glow_outer, uint16_t glow_inner, int frames);
+static void draw_simple_heart(int x, int y);
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
@@ -5713,7 +5714,7 @@ static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
     if (widget_menu_page == 1) return 7;
-    if (widget_menu_page == 2) return 2;
+    if (widget_menu_page == 2) return 3;
     return 2;
 }
 /* What the widget menu last painted, so navigation can repaint only
@@ -5805,6 +5806,25 @@ static const char *const k_m8_responses[] = {
 
 static int m8_idx = -1;
 static int m8_shake_frames = 0;
+static int m8_anim_tick = 0;
+static uint16_t btn_test_prev_keys = 0xFFFF;
+
+static int m8_response_yes_no(const char *txt) {
+    /* Returns 1 if txt contains word YES, -1 if word NO, 0 otherwise */
+    if (!txt) return 0;
+    for (int i = 0; txt[i] != '\0'; i++) {
+        int at_start = (i == 0 || txt[i - 1] == ' ' || txt[i - 1] == '.');
+        if (at_start && txt[i] == 'Y' && txt[i + 1] == 'E' && txt[i + 2] == 'S') {
+            char next = txt[i + 3];
+            if (next == '\0' || next == ' ' || next == '!' || next == '.' || next == '?') return 1;
+        }
+        if (at_start && txt[i] == 'N' && txt[i + 1] == 'O') {
+            char next = txt[i + 2];
+            if (next == '\0' || next == ' ' || next == '!' || next == '.' || next == '?') return -1;
+        }
+    }
+    return 0;
+}
 
 static void draw_magic8_ball(int shake_ox, int shake_oy, int show_resp) {
     uint16_t bg = RGB15(0, 0, 1);
@@ -5813,16 +5833,28 @@ static void draw_magic8_ball(int shake_ox, int shake_oy, int show_resp) {
     uint16_t ball_dark = RGB15(2, 2, 4);
     uint16_t ball_rim = RGB15(8, 8, 12);
     uint16_t ball_hi = RGB15(16, 16, 22);
-    uint16_t tri_bg = RGB15(2, 4, 18);
-    uint16_t tri_rim = RGB15(8, 16, 31);
+    uint16_t tri_bg = RGB15(1, 3, 14);
+    uint16_t tri_rim = RGB15(4, 24, 31);
+    uint16_t tri_fill = RGB15(2, 14, 22);
+    uint16_t tri_edge = RGB15(6, 31, 31);
 
     int cx = (SCREEN_W / 2) + shake_ox;
-    int cy = 76 + shake_oy;
-    int r = 46;
+    int cy = 88 + shake_oy;
+    int r = 44;
 
     clear_vram_fast(bg);
     draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, cyan);
-    draw_text_5x7((SCREEN_W - 12 * 6) / 2, 10, "MAGIC 8 BALL", 1, gold);
+    draw_text_5x7((SCREEN_W - 12 * 6) / 2, 9, "MAGIC 8 BALL", 1, gold);
+
+    /* Response text box ABOVE the 8-ball */
+    if (show_resp && m8_idx >= 0 && m8_idx < M8_RESP_COUNT) {
+        const char *txt = k_m8_responses[m8_idx];
+        int tlen = str_len_simple(txt);
+        int tx = (SCREEN_W - tlen * 6) / 2;
+        fill_rect(tx - 4, 22, tlen * 6 + 8, 12, RGB15(1, 3, 8));
+        draw_rect_outline(tx - 4, 22, tlen * 6 + 8, 12, tri_rim);
+        draw_text_5x7(tx, 24, txt, 1, RGB15(24, 31, 31));
+    }
 
     /* Outer glossy 8-ball sphere */
     for (int dy = -r; dy <= r; dy++) {
@@ -5856,7 +5888,7 @@ static void draw_magic8_ball(int shake_ox, int shake_oy, int show_resp) {
         }
         draw_text_5x7(cx - 5, cy - 7, "8", 2, RGB15(1, 1, 2));
     } else {
-        /* Blue fluid window */
+        /* Blue/dark fluid window */
         int ir = 26;
         for (int dy = -ir; dy <= ir; dy++) {
             int py = cy + dy;
@@ -5870,23 +5902,149 @@ static void draw_magic8_ball(int shake_ox, int shake_oy, int show_resp) {
                 }
             }
         }
+
+        /* Subtle animated bobbing offset for the floating cyan triangle */
+        static const int8_t bob_y[8] = { 0, -1, -2, -1, 0, 1, 2, 1 };
+        static const int8_t bob_x[8] = { 0, 1, 0, -1, 0, -1, 0, 1 };
+        int tcx = cx + bob_x[(m8_anim_tick >> 2) & 7];
+        int tcy = cy + bob_y[(m8_anim_tick >> 2) & 7];
+
+        /* Downward-pointing cyan triangle floating inside the liquid */
+        int top_y = tcy - 10;
+        int tri_h = 24;
+        for (int row = 0; row <= tri_h; row++) {
+            int half_w = 17 - (row * 17) / tri_h;
+            int py = top_y + row;
+            if (py < 0 || py >= SCREEN_H) continue;
+            for (int dx = -half_w; dx <= half_w; dx++) {
+                int px = tcx + dx;
+                if (px < 0 || px >= SCREEN_W) continue;
+                int is_edge = (row <= 1 || row >= tri_h - 1 || dx <= -half_w + 1 || dx >= half_w - 1);
+                VRAM[py * SCREEN_W + px] = is_edge ? tri_edge : tri_fill;
+            }
+        }
+
+        /* Show YES or NO inside the cyan triangle if the message says yes/no */
         if (m8_idx >= 0 && m8_idx < M8_RESP_COUNT) {
-            const char *txt = k_m8_responses[m8_idx];
-            int tlen = str_len_simple(txt);
-            int tx = (SCREEN_W - tlen * 6) / 2;
-            fill_rect(tx - 4, 128, tlen * 6 + 8, 12, RGB15(1, 3, 8));
-            draw_rect_outline(tx - 4, 128, tlen * 6 + 8, 12, tri_rim);
-            draw_text_5x7(tx, 130, txt, 1, RGB15(24, 31, 31));
+            int yn = m8_response_yes_no(k_m8_responses[m8_idx]);
+            if (yn == 1) {
+                draw_text_5x7(tcx - 8, tcy - 6, "YES", 1, RGB15(31, 31, 31));
+            } else if (yn == -1) {
+                draw_text_5x7(tcx - 5, tcy - 6, "NO", 1, RGB15(31, 31, 31));
+            }
         }
     }
 
     draw_text_5x7((SCREEN_W - 15 * 6) / 2, 144, "A SHAKE  B BACK", 1, RGB15(18, 22, 31));
 }
 
+/* === WIDGET: BUTTON TESTER (Purple GBA) === */
+static void draw_button_tester_screen(uint16_t keys) {
+    uint16_t bg        = RGB15(0, 0, 1);
+    uint16_t gba_body  = RGB15(12, 5, 22);
+    uint16_t gba_hi    = RGB15(18, 9, 28);
+    uint16_t gba_lo    = RGB15(7, 2, 14);
+    uint16_t gba_edge  = RGB15(21, 12, 31);
+    uint16_t bezel     = RGB15(2, 2, 4);
+    uint16_t lcd_bg    = RGB15(0, 0, 2);
+    uint16_t btn_off   = RGB15(11, 11, 14);
+    uint16_t btn_rim   = RGB15(6, 6, 8);
+    uint16_t btn_on    = RGB15(31, 30, 14);
+    uint16_t btn_on_hi = RGB15(6, 31, 31);
+
+    int gx = 16, gy = 26, gw = 208, gh = 104;
+
+    clear_vram_fast(bg);
+    draw_rect_outline(6, 4, SCREEN_W - 12, SCREEN_H - 8, RGB15(16, 8, 28));
+    draw_text_5x7((SCREEN_W - 13 * 6) / 2, 10, "BUTTON TESTER", 1, RGB15(24, 16, 31));
+
+    /* L and R shoulder buttons (move down when pressed) */
+    int l_on = (keys & KEY_L) != 0;
+    int r_on = (keys & KEY_R) != 0;
+    int ly = gy - 7 + (l_on ? 2 : 0);
+    int ry = gy - 7 + (r_on ? 2 : 0);
+    fill_rect(gx + 10, ly, 36, 9, l_on ? btn_on_hi : btn_off);
+    draw_rect_outline(gx + 10, ly, 36, 9, l_on ? RGB15(31, 31, 31) : btn_rim);
+    draw_text_5x7(gx + 25, ly + 1, "L", 1, l_on ? RGB15(0, 0, 0) : RGB15(24, 24, 28));
+
+    fill_rect(gx + gw - 46, ry, 36, 9, r_on ? btn_on_hi : btn_off);
+    draw_rect_outline(gx + gw - 46, ry, 36, 9, r_on ? RGB15(31, 31, 31) : btn_rim);
+    draw_text_5x7(gx + gw - 31, ry + 1, "R", 1, r_on ? RGB15(0, 0, 0) : RGB15(24, 24, 28));
+
+    /* Purple GBA shell */
+    fill_rect(gx + 6, gy, gw - 12, gh, gba_body);
+    fill_rect(gx, gy + 6, gw, gh - 12, gba_body);
+    fill_rect(gx + 2, gy + 2, gw - 4, gh - 4, gba_body);
+    /* Top bevel & bottom shadow */
+    fill_rect(gx + 8, gy + 1, gw - 16, 3, gba_hi);
+    fill_rect(gx + 8, gy + gh - 4, gw - 16, 3, gba_lo);
+    draw_rect_outline(gx + 6, gy, gw - 12, gh, gba_edge);
+    draw_rect_outline(gx, gy + 6, gw, gh - 12, gba_lo);
+
+    /* Center black bezel + LCD screen */
+    int sx = gx + 54, sy = gy + 12, sw = 100, sh = 74;
+    fill_rect(sx - 4, sy - 4, sw + 8, sh + 8, bezel);
+    draw_rect_outline(sx - 4, sy - 4, sw + 8, sh + 8, RGB15(8, 8, 12));
+    fill_rect(sx, sy, sw, sh, lcd_bg);
+
+    /* Still image of the main title name inside the GBA screen */
+    draw_text_5x7(sx + (sw - 6 * 12) / 2, sy + 20, "COZMIC", 2, RGB15(4, 31, 31));
+    draw_text_5x7(sx + (sw - 11 * 6) / 2, sy + 44, "COLLECTIONS", 1, RGB15(31, 10, 31));
+
+    /* D-Pad (Left side) */
+    int dx = gx + 26, dy = gy + 44;
+    int u_on = (keys & KEY_UP) != 0;
+    int d_on = (keys & KEY_DOWN) != 0;
+    int lt_on = (keys & KEY_LEFT) != 0;
+    int rt_on = (keys & KEY_RIGHT) != 0;
+
+    /* D-pad center well */
+    fill_rect(dx - 5, dy - 5, 10, 10, btn_off);
+    /* UP */
+    fill_rect(dx - 5, dy - 16 + (u_on ? 1 : 0), 10, 12, u_on ? btn_on : btn_off);
+    draw_rect_outline(dx - 5, dy - 16 + (u_on ? 1 : 0), 10, 12, u_on ? RGB15(31, 31, 31) : btn_rim);
+    /* DOWN */
+    fill_rect(dx - 5, dy + 4 + (d_on ? 1 : 0), 10, 12, d_on ? btn_on : btn_off);
+    draw_rect_outline(dx - 5, dy + 4 + (d_on ? 1 : 0), 10, 12, d_on ? RGB15(31, 31, 31) : btn_rim);
+    /* LEFT */
+    fill_rect(dx - 16 + (lt_on ? 1 : 0), dy - 5, 12, 10, lt_on ? btn_on : btn_off);
+    draw_rect_outline(dx - 16 + (lt_on ? 1 : 0), dy - 5, 12, 10, lt_on ? RGB15(31, 31, 31) : btn_rim);
+    /* RIGHT */
+    fill_rect(dx + 4 + (rt_on ? 1 : 0), dy - 5, 12, 10, rt_on ? btn_on : btn_off);
+    draw_rect_outline(dx + 4 + (rt_on ? 1 : 0), dy - 5, 12, 10, rt_on ? RGB15(31, 31, 31) : btn_rim);
+
+    /* START and SELECT small buttons (bottom left) */
+    int st_on = (keys & KEY_START) != 0;
+    int sl_on = (keys & KEY_SELECT) != 0;
+    fill_rect(gx + 16, gy + 74 + (st_on ? 1 : 0), 18, 6, st_on ? btn_on : btn_off);
+    draw_rect_outline(gx + 16, gy + 74 + (st_on ? 1 : 0), 18, 6, st_on ? RGB15(31, 31, 31) : btn_rim);
+    draw_text_5x7(gx + 10, gy + 83, "ST", 1, st_on ? btn_on : RGB15(20, 16, 26));
+
+    fill_rect(gx + 16, gy + 92 + (sl_on ? 1 : 0), 18, 6, sl_on ? btn_on : btn_off);
+    draw_rect_outline(gx + 16, gy + 92 + (sl_on ? 1 : 0), 18, 6, sl_on ? RGB15(31, 31, 31) : btn_rim);
+    draw_text_5x7(gx + 36, gy + 91, "SL", 1, sl_on ? btn_on : RGB15(20, 16, 26));
+
+    /* A and B face buttons (right side) */
+    int a_on = (keys & KEY_A) != 0;
+    int b_on = (keys & KEY_B) != 0;
+    int bx = gx + gw - 36, by = gy + 50 + (b_on ? 2 : 0);
+    int ax = gx + gw - 18, ay = gy + 42 + (a_on ? 2 : 0);
+    fill_rect(bx - 7, by - 7, 14, 14, b_on ? RGB15(31, 10, 14) : btn_off);
+    draw_rect_outline(bx - 7, by - 7, 14, 14, b_on ? RGB15(31, 31, 31) : btn_rim);
+    draw_text_5x7(bx - 2, by - 3, "B", 1, b_on ? RGB15(31, 31, 31) : RGB15(24, 24, 28));
+
+    fill_rect(ax - 7, ay - 7, 14, 14, a_on ? RGB15(8, 31, 18) : btn_off);
+    draw_rect_outline(ax - 7, ay - 7, 14, 14, a_on ? RGB15(31, 31, 31) : btn_rim);
+    draw_text_5x7(ax - 2, ay - 3, "A", 1, a_on ? RGB15(0, 0, 0) : RGB15(24, 24, 28));
+
+    /* Exit instruction */
+    draw_text_5x7((SCREEN_W - 22 * 6) / 2, 142, "START / SELECT TO EXIT", 1, RGB15(18, 22, 31));
+}
+
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
     static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
-    static const char *const w_labels[2] = { "CALCULATOR", "MAGIC 8 BALL" };
+    static const char *const w_labels[3] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
@@ -8881,11 +9039,17 @@ reset_duel:
                         duel_phase = PHASE_WIDGET_CALC;
                         calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
                         vsync(); draw_calc_overlay();
-                    } else {
+                    } else if (widget_menu_sel == 1) {
                         duel_phase = PHASE_WIDGET_MAGIC8;
                         m8_idx = -1;
                         m8_shake_frames = 0;
+                        m8_anim_tick = 0;
                         vsync(); draw_magic8_ball(0, 0, 0);
+                    } else {
+                        duel_phase = PHASE_WIDGET_BTNTEST;
+                        btn_test_prev_keys = 0xFFFF;
+                        prev_keys = ~REG_KEYINPUT;
+                        vsync(); draw_button_tester_screen(0);
                     }
                 } else {
                     widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -8946,6 +9110,7 @@ reset_duel:
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & (KEY_A | KEY_START)) {
                 m8_shake_frames = 18;
+                m8_anim_tick = 0;
                 rng_seed ^= ((uint32_t)REG_VCOUNT * 2654435761u) ^ ((uint32_t)REG_TM0CNT_L << 8);
                 m8_idx = (int)umod_u32(lcg_next(&rng_seed), (uint32_t)M8_RESP_COUNT);
             } else if (m8_shake_frames > 0) {
@@ -8955,8 +9120,27 @@ reset_duel:
                 vsync();
                 if (m8_shake_frames == 0) draw_magic8_ball(0, 0, 1);
                 else draw_magic8_ball(ox, oy, 0);
+            } else if (m8_idx >= 0) {
+                m8_anim_tick++;
+                vsync();
+                if ((m8_anim_tick & 3) == 0) draw_magic8_ball(0, 0, 1);
             } else {
                 vsync();
+            }
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_WIDGET_BTNTEST) {
+            if (pressed & (KEY_START | KEY_SELECT)) {
+                duel_phase = PHASE_WIDGET_MENU;
+                widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                prev_keys = ~REG_KEYINPUT;
+                vsync(); draw_widget_menu(widget_menu_sel);
+            } else {
+                vsync();
+                if (keys != btn_test_prev_keys) {
+                    draw_button_tester_screen(keys);
+                    btn_test_prev_keys = keys;
+                }
             }
             prev_keys = keys; continue;
         }
