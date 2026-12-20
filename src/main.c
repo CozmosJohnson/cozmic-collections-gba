@@ -264,7 +264,8 @@ static void copy_card(struct Card *dst, const struct Card *src) {
 }
 static void bgs_tick(void);
 static void bgs_off(void);
-static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} bgs_tick(); }
+static uint32_t g_coin_anim_frame = 0;
+static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} g_coin_anim_frame++; bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 static void clear_vram_fast(uint16_t color) {
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
@@ -340,7 +341,7 @@ static const uint8_t *glyph_5x7(char ch) {
         g_pct[7]={24,25,2,4,8,19,3},g_x[7]={17,17,10,4,10,17,17},
         g_lt[7]={2,4,8,16,8,4,2},
         g_gt[7]={8,4,2,1,2,4,8},
-        g_apos[7]={4,4,8,0,0,0,0};
+        g_apos[7]={4,4,8,0,0,0,0},g_comma[7]={0,0,0,0,6,2,4};
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
         case 'C':return g_c;case 'D':return g_d;case 'E':return g_e;case 'F':return g_f;
@@ -353,7 +354,7 @@ static const uint8_t *glyph_5x7(char ch) {
         case '7':return g_7;case '8':return g_8;case '9':return g_9;
         case '+':return g_plus;case '.':return g_dot;case '/':return g_slash;
         case '=':return g_eq;case '%':return g_pct;case 'X':return g_x;
-        case '<':return g_lt;case '>':return g_gt;case '\'':return g_apos;default:return g_space;
+        case '<':return g_lt;case '>':return g_gt;case '\'':return g_apos;case ',':return g_comma;default:return g_space;
     }
 }
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
@@ -2615,6 +2616,11 @@ static int str_len_simple(const char *s) {
 }
 static void card_short_desc(const struct Card *card, const char **line1, const char **line2) {
     if (!card || !card->active) { *line1 = "EMPTY SLOT"; *line2 = "NO CARD HERE"; return; }
+    if (card->card_id == 1) {
+        *line1 = "A COIN OVERFLOWING WITH MANA,";
+        *line2 = "WILL COME IN HANDY LATER!";
+        return;
+    }
     if (card->kind == CARD_CREATURE) {
         if (card->flags & FLAG_RUSH) { *line1 = "RUSH UNIT"; *line2 = "HITS FIRST TURN"; }
         else if (card->flags & FLAG_REGEN) { *line1 = "REGEN UNIT"; *line2 = "HEALS EACH TURN"; }
@@ -2834,7 +2840,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             }
             /* Diagonal shimmer band sweeping across the card */
             int diag_span = w + h + 8;
-            int diag_pos = (int)(((uint32_t)REG_VCOUNT + (uint32_t)x) % (uint32_t)diag_span) - 4;
+            int diag_pos = (int)(((g_coin_anim_frame >> 1) + (uint32_t)x) % (uint32_t)diag_span) - 4;
             for (int py = y + 1; py < y + h - 1; py++) {
                 int ry = py - y;
                 for (int px = x + 1; px < x + w - 1; px++) {
@@ -4794,12 +4800,82 @@ static void draw_prismatic_card_back(int art_x, int art_y, int art_w, int art_h)
         }
     }
 }
+static void draw_mana_coin_full_art(int art_x, int art_y, int art_w, int art_h, const char *nm) {
+    uint16_t coin_cyan = RGB15(4, 28, 30);
+    uint16_t coin_cyan_hi = RGB15(18, 31, 31);
+    uint16_t coin_purple = RGB15(20, 6, 31);
+    uint16_t coin_dark = RGB15(2, 20, 24);
+    uint16_t coin_rim = RGB15(12, 30, 31);
+    uint16_t coin_shim_alt = RGB15(24, 22, 31);
+
+    /* Cyan body filling the full art card */
+    fill_rect(art_x + 1, art_y + 1, art_w - 2, art_h - 2, coin_cyan);
+    /* Name banner */
+    fill_rect(art_x + 4, art_y + 4, art_w - 8, 12, coin_dark);
+    draw_rect_outline(art_x + 4, art_y + 4, art_w - 8, 12, coin_rim);
+    int nlen = str_len_simple(nm);
+    int tx = art_x + (art_w - nlen * 6) / 2;
+    if (tx < art_x + 6) tx = art_x + 6;
+    draw_text_5x7(tx, art_y + 7, nm, 1, coin_cyan_hi);
+
+    /* Inner art window */
+    int ax = art_x + 6, ay = art_y + 19, aw = art_w - 12, ah = art_h - 45;
+    fill_rect(ax, ay, aw, ah, coin_dark);
+    draw_rect_outline(ax, ay, aw, ah, coin_rim);
+
+    /* Large stylized Mana Coin emblem centered in art window */
+    int cx = ax + aw / 2, cy = ay + ah / 2;
+    int r_outer = 28, r_inner = 22;
+    for (int dy = -r_outer; dy <= r_outer; dy++) {
+        for (int dx = -r_outer; dx <= r_outer; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= r_outer * r_outer) {
+                int px = cx + dx, py = cy + dy;
+                if (px > ax && px < ax + aw - 1 && py > ay && py < ay + ah - 1) {
+                    if (d2 >= r_inner * r_inner)
+                        VRAM[py * SCREEN_W + px] = (dx + dy < 0) ? coin_cyan_hi : coin_purple;
+                    else
+                        VRAM[py * SCREEN_W + px] = (dx + dy < -6) ? RGB15(6, 26, 30) : RGB15(2, 16, 22);
+                }
+            }
+        }
+    }
+    /* '+1' inside the coin */
+    draw_text_5x7(cx - 11, cy - 7, "+1", 2, coin_cyan_hi);
+
+    /* Bottom label bar */
+    fill_rect(art_x + 4, art_y + art_h - 23, art_w - 8, 19, coin_dark);
+    draw_rect_outline(art_x + 4, art_y + art_h - 23, art_w - 8, 19, coin_rim);
+    draw_text_5x7(art_x + (art_w - 7 * 6) / 2, art_y + art_h - 17, "+1 MANA", 1, coin_cyan_hi);
+
+    /* Animated diagonal shimmer sweeping across the full card */
+    int diag_span = art_w + art_h + 24;
+    int diag_pos = (int)(((g_coin_anim_frame * 2u) + (uint32_t)art_x) % (uint32_t)diag_span) - 12;
+    for (int py = art_y + 1; py < art_y + art_h - 1; py++) {
+        int ry = py - art_y;
+        for (int px = art_x + 1; px < art_x + art_w - 1; px++) {
+            int rx = px - art_x;
+            int d = (rx + ry) - diag_pos;
+            if (d >= 0 && d <= 4) {
+                VRAM[py * SCREEN_W + px] = coin_cyan_hi;
+            } else if (d == -1 || d == -2 || d == 5 || d == 6) {
+                VRAM[py * SCREEN_W + px] = coin_shim_alt;
+            }
+        }
+    }
+    /* Thin purple outer border matching the duel sprite look */
+    draw_rect_outline(art_x, art_y, art_w, art_h, coin_purple);
+}
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer) {
     uint16_t art_bg = RGB15(2,4,8), panel_bg = RGB15(1,2,4);
     uint16_t gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
     const char *nm = card_name(card);
     if (mode == VIEW_FULL_ART && art_side == ART_FRONT) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
+        if (card && card->active && card->card_id == 1) {
+            draw_mana_coin_full_art(art_x, art_y, art_w, art_h, nm);
+            return;
+        }
         /* Name banner */
         fill_rect(art_x + 3, art_y + 3, art_w - 6, 12, RGB15(1,2,4));
         int nlen = str_len_simple(nm);
@@ -4831,8 +4907,22 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         int nlen = str_len_simple(nm);
         draw_text_5x7(px + (pw - nlen * 6) / 2, py + 11, nm, 1, 0x7FFF);
         fill_rect(px + 14, py + 28, pw - 28, 48, panel_bg);
-        draw_text_5x7(px + 18, py + 34, d1, 1, gold_txt);
-        draw_text_5x7(px + 18, py + 50, d2, 1, soft_txt);
+        if (card && card->active && card->card_id == 1) {
+            draw_text_5x7(px + 18, py + 34, "A COIN OVERFLOWING WITH", 1, gold_txt);
+            draw_text_5x7(px + 18, py + 46, "MANA, WILL COME IN HANDY", 1, gold_txt);
+            draw_text_5x7(px + 18, py + 58, "LATER!", 1, gold_txt);
+            draw_text_5x7(px + 18, py + 76, "+1 MANA THIS TURN ONLY.", 1, RGB15(8, 28, 31));
+        } else {
+            if (card && card->active && card->card_id == 1) {
+                draw_text_5x7(px + 18, py + 34, "A COIN OVERFLOWING WITH", 1, gold_txt);
+                draw_text_5x7(px + 18, py + 46, "MANA, WILL COME IN HANDY", 1, gold_txt);
+                draw_text_5x7(px + 18, py + 58, "LATER!", 1, gold_txt);
+                draw_text_5x7(px + 18, py + 76, "+1 MANA THIS TURN ONLY.", 1, RGB15(8, 28, 31));
+            } else {
+                draw_text_5x7(px + 18, py + 34, d1, 1, gold_txt);
+                draw_text_5x7(px + 18, py + 50, d2, 1, soft_txt);
+            }
+        }
         if (card && card->flags) draw_flag_icon(px + pw - 30, py + 36, card->flags, 2);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_STATS) {
         int px = 8, py = 6, pw = SCREEN_W - 16, max_bw = pw - 88;
@@ -9469,6 +9559,11 @@ reset_duel:
                         vsync(); draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, DETAIL_DESC, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
                     } else {
                         vsync();
+                        if (card_list_view_mode == 1 && card_list_cursor < CARD_CATALOG_SIZE) {
+                            struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
+                            if (cc.card_id == 1)
+                                update_inspection_slot_only(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(4,30,31));
+                        }
                     }
                 } else if (pressed & KEY_B) {
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
@@ -10452,6 +10547,11 @@ reset_duel:
         } else if (view_mode != VIEW_BOARD) {
             int dir = (pressed & KEY_RIGHT) ? +1 : ((pressed & KEY_LEFT) ? -1 : 0);
             if (dir != 0) { step_active_row_wrap(focus_row, hand_count, dir, &hand_sel, &mem_hand_sel, &plr_trap_sel, &mem_plr_trap_sel, &plr_cre_sel, &mem_plr_cre_sel, &opp_cre_sel, &mem_opp_cre_sel, &opp_trap_sel, &mem_opp_trap_sel, plr_cre, plr_trap, opp_cre, opp_trap); need_slot_only = 1; }
+            else if (view_mode == VIEW_FULL_ART && art_side == ART_FRONT) {
+                const struct Card *fc = resolve_focused_card(focus_row, hand_count, hand, hand_sel, plr_trap, plr_trap_sel, plr_cre, plr_cre_sel, opp_cre, opp_cre_sel, opp_trap, opp_trap_sel);
+                if (fc && fc->active && fc->card_id == 1)
+                    update_inspection_slot_only(VIEW_FULL_ART, ART_FRONT, detail_side, focus_row, 0, fc, glow_outer);
+            }
         } else {
             int cur_x = current_focus_center_x(focus_row, hand_count, hand_sel, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel);
             if ((pressed & KEY_B) && pending_target != 0) {
