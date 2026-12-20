@@ -66,7 +66,8 @@ const uint8_t gba_header[0xC0] = {
 
 #define MAX_HP               30
 #define OPENING_HAND         5
-#define MAX_HAND             10
+#define MAX_HAND             8
+#define MAX_NORMAL_HAND      7
 #define DECK_SIZE            30
 #define MAX_COPIES_PER_CARD  2
 #define POOL_SIZE            100
@@ -1184,10 +1185,43 @@ static void deck_clear(int slot) {
 }
 
 static void catalog_short_name(int idx, char *buf, int buflen) {
-    /* "STAR IMP" style into buf (max ~9 chars usable) */
     if (buflen < 10) { if (buflen > 0) buf[0] = 0; return; }
-    const char *pre = cat_prefixes[(idx / 10) % 25];
-    const char *suf = cat_suffixes[idx % 10];
+    if (idx == 0) {
+        const char *c = "MANA COIN";
+        int i = 0; while (c[i] && i < buflen - 1) { buf[i] = c[i]; i++; }
+        buf[i] = 0; return;
+    }
+    int tier = idx % 10;
+    int cost = idx / 10;
+    if (cost > 10) cost = 10;
+    const char *pre = "";
+    const char *suf = "";
+    if (tier == 9) {
+        static const char *const sec_pre[5] = { "VOID", "STAR", "IRON", "NEON", "NOVA" };
+        static const char *const sec_suf[2] = { "TRAP", "WARD" };
+        pre = sec_pre[cost % 5];
+        suf = sec_suf[idx & 1];
+    } else if (tier == 7 || tier == 8) {
+        static const char *const wpn_pre[5] = { "IRON", "BOLT", "PYRO", "VOID", "APEX" };
+        static const char *const wpn_suf[2] = { "BLDE", "AXE" };
+        pre = wpn_pre[cost % 5];
+        suf = wpn_suf[tier & 1];
+    } else if (tier == 5 || tier == 6) {
+        int se = 1 + (idx % 4);
+        if (se == SPELL_FIREBOLT) { pre = "FIRE"; suf = "BOLT"; }
+        else if (se == SPELL_HEAL) { pre = "HEAL"; suf = "WAVE"; }
+        else if (se == SPELL_BLACKHOLE) { pre = "VOID"; suf = "HOLE"; }
+        else { pre = "NOVA"; suf = "BLST"; }
+    } else {
+        static const uint8_t fl_cycle[7] = { 0, FLAG_TAUNT, 0, FLAG_RUSH, FLAG_SHIELD, 0, FLAG_REGEN };
+        uint8_t fl = fl_cycle[idx % 7];
+        if (fl & FLAG_RUSH)        pre = "RUSH";
+        else if (fl & FLAG_TAUNT)  pre = "GRD";
+        else if (fl & FLAG_SHIELD) pre = "SHLD";
+        else if (fl & FLAG_REGEN)  pre = "REGN";
+        else                       pre = cat_prefixes[(idx / 10) % 25];
+        suf = cat_suffixes[idx % 10];
+    }
     int p = 0;
     for (int i = 0; pre[i] && p < 4; i++) buf[p++] = pre[i];
     buf[p++] = ' ';
@@ -1899,9 +1933,14 @@ static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
     shuffle_deck_30(plr_deck, seed);
     shuffle_deck_30(ai_deck_pool, seed);
 }
+static int hand_has_coin(const struct Card hand[MAX_HAND], int hand_count) {
+    for (int i = 0; i < hand_count; i++) if (hand[i].active && hand[i].card_id == 1) return 1;
+    return 0;
+}
 static int draw_one_from_deck(struct Card deck[DECK_SIZE], int *deck_pos, struct Card hand[MAX_HAND], int *hand_count, int *gy_count) {
     if (*deck_pos >= DECK_SIZE) return 0;
-    if (*hand_count >= MAX_HAND) { (*deck_pos)++; (*gy_count)++; return 0; }
+    int max_allowed = hand_has_coin(hand, *hand_count) ? MAX_HAND : MAX_NORMAL_HAND;
+    if (*hand_count >= max_allowed) { (*deck_pos)++; (*gy_count)++; return 0; }
     copy_card(&hand[*hand_count], &deck[*deck_pos]);
     hand[*hand_count].origin_hand = -1; hand[*hand_count].exhausted = 0; hand[*hand_count].gear_slot = -1;
     (*deck_pos)++; (*hand_count)++; return 1;
@@ -2101,30 +2140,27 @@ __attribute__((unused)) static void draw_mana_crystals(int x, int y, int cur, in
 }
 
 static void draw_enemy_mana_hud(int ai_mana, int ai_max_mana, uint16_t bg_color) {
-    /* Slim enemy mana — far left top, matching player mana style */
-    fill_rect(2, 2, 38, 9, bg_color);
+    fill_rect(2, 0, 74, 16, bg_color);
     int cur = ai_mana, mx = ai_max_mana;
     if (mx < 0) mx = 0;
     if (mx > MAX_MANA) mx = MAX_MANA;
     if (cur < 0) cur = 0;
     if (cur > 20) cur = 20;
-    draw_two_digits_3x5(4, 3, cur, RGB15(10, 24, 31));
-    draw_text_5x7(14, 3, "/", 1, RGB15(8, 12, 16));
-    draw_two_digits_3x5(20, 3, mx, RGB15(8, 14, 20));
+    draw_two_digits(2, 1, cur, 2, RGB15(10, 26, 31));
+    draw_text_5x7(26, 1, "/", 2, RGB15(12, 18, 22));
+    draw_two_digits(38, 1, mx, 2, RGB15(10, 20, 26));
 }
 
 static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
-    /* Slim mana — far left bottom, never under name or hand */
-    fill_rect(2, 150, 38, 9, bg_color);
+    fill_rect(2, 144, 74, 16, bg_color);
     int cur = plr_mana, mx = plr_max_mana;
     if (mx < 0) mx = 0;
     if (mx > MAX_MANA) mx = MAX_MANA;
     if (cur < 0) cur = 0;
     if (cur > 20) cur = 20;
-    /* Always compact digits: 3/10 style */
-    draw_two_digits_3x5(4, 151, cur, RGB15(10, 24, 31));
-    draw_text_5x7(14, 151, "/", 1, RGB15(8, 12, 16));
-    draw_two_digits_3x5(20, 151, mx, RGB15(8, 14, 20));
+    draw_two_digits(2, 145, cur, 2, RGB15(10, 26, 31));
+    draw_text_5x7(26, 145, "/", 2, RGB15(12, 18, 22));
+    draw_two_digits(38, 145, mx, 2, RGB15(10, 20, 26));
 }
 
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
@@ -2154,7 +2190,7 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static uint8_t last_active = 255;
     static uint8_t last_id = 255;
     /* Wide name bar centered; leaves mana (0-40) and HP (196+) alone; y=148 under hand */
-    const int bx = 44, by = 148, bw = 148, bh = 11;
+    const int bx = 78, by = 148, bw = 116, bh = 11;
     uint8_t act = (card && card->active) ? 1 : 0;
     uint8_t cid = act ? card->card_id : 0;
     if (card == last_card && act == last_active && cid == last_id) return;
@@ -3265,13 +3301,19 @@ static void draw_bj_card(int x, int y, uint8_t card, int face_down) {
 }
 static void draw_blackjack_screen(void) {
     static const int bets[4] = { 1, 3, 5, 10 };
+    static int last_bj_phase = -1;
     uint16_t bg_col = RGB15(0, 0, 1), gold = RGB15(4, 30, 31);
-    title_star_prev_valid = 0;
-    bgs_set(bg_col);
-    clear_vram_fast(bg_col);
-    draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
-    draw_text_5x7(16, 10, "BLACKJACK", 1, RGB15(31, 27, 10));
-    draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
+    if (bj_phase != last_bj_phase || bj_phase != 0) {
+        title_star_prev_valid = 0;
+        bgs_set(bg_col);
+        clear_vram_fast(bg_col);
+        draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
+        draw_text_5x7(16, 10, "BLACKJACK", 1, RGB15(31, 27, 10));
+        draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
+    } else {
+        fill_rect(28, 62, SCREEN_W - 56, 20, bg_col);
+    }
+    last_bj_phase = bj_phase;
     if (bj_phase == 0) {
         draw_text_5x7((SCREEN_W - 9 * 6) / 2, 46, "PICK WAGER", 1, RGB15(24, 26, 30));
         for (int i = 0; i < 4; i++) {
@@ -3405,13 +3447,19 @@ static void draw_holdem_mini_card(int x, int y, uint8_t card, int face_down) {
 }
 static void draw_holdem_screen(void) {
     static const int bets[4] = { 1, 3, 5, 10 };
+    static int last_he_phase = -1;
     uint16_t bg_col = RGB15(0, 0, 1), gold = RGB15(31, 26, 6);
-    title_star_prev_valid = 0;
-    bgs_set(bg_col);
-    clear_vram_fast(bg_col);
-    draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
-    draw_text_5x7(14, 8, "HOLD EM", 1, gold);
-    draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
+    if (he_phase != last_he_phase || he_phase != 0) {
+        title_star_prev_valid = 0;
+        bgs_set(bg_col);
+        clear_vram_fast(bg_col);
+        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
+        draw_text_5x7(14, 8, "HOLD EM", 1, gold);
+        draw_prismatic_mana_wallet(SCREEN_W - 60, 6);
+    } else {
+        fill_rect(28, 62, SCREEN_W - 56, 20, bg_col);
+    }
+    last_he_phase = he_phase;
     if (he_phase == 0) {
         draw_text_5x7((SCREEN_W - 9 * 6) / 2, 46, "PICK ANTE", 1, RGB15(24, 26, 30));
         for (int i = 0; i < 4; i++) {
@@ -3634,7 +3682,7 @@ static void draw_slots_screen(void) {
     static const int bets[4] = { 1, 3, 5, 10 };
     static int last_slot_phase = -1;
     uint16_t bg_col = RGB15(0, 0, 1), gold = RGB15(31, 26, 6);
-    if (slot_phase != 1) {
+    if (slot_phase != 1 && slot_phase != last_slot_phase) {
         title_star_prev_valid = 0;
         bgs_set(bg_col);
         clear_vram_fast(bg_col);
@@ -4697,19 +4745,13 @@ reset_duel:
                     ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
                 }
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
-                vsync();
-                draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
-                                       plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
-                                       bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
-
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
                     vsync();
                     draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                            plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                            bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
-                    REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
                     ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy,
                                  bg_color, creature_color, trap_color, glow_outer, glow_inner);
                     if (plr_hp <= 0 || ai_hp <= 0) {
