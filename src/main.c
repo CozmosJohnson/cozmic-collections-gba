@@ -3203,11 +3203,10 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
         { RGB15(31,28,31), RGB15(24,12,31), RGB15(16,4,26),  RGB15(8,2,14)  }   /* purple */
     };
     int dist = abs_i(to_x - from_x) + abs_i(to_y - from_y);
-    /* Shorter flight plus a two-frame launch gap keeps large volleys
-     * readable while limiting the number of balls being restored/redrawn
-     * in one GBA frame. */
+    /* A wider launch interval gives each projectile a visible place in
+     * the stream and keeps fewer balls active on the same GBA frame. */
     int flight = 10 + (dist * 3) / 180; if (flight > 14) flight = 14;
-    int gap = (power >= 8) ? 2 : 1;
+    int gap = (power >= 8) ? 3 : 2;
     int total = (power - 1) * gap + flight + 2;
     int rad_base = (power >= 14) ? 3 : 4;
     /* Arc height per unit of arc, precomputed in 8.8 for every age. */
@@ -3258,16 +3257,18 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
             struct FbShot *sh = &shots[k % FB_VOLLEY_SLOTS];
             if (sh->drawn) { restore_rect_fast(sh->bx, sh->by, sh->bw, sh->bh); sh->drawn = 0; }
             uint32_t r1 = lcg_next(&seed), r2 = lcg_next(&seed);
-            int sx = from_x + (int)(r1 % 9u) - 4;
-            int sy = from_y + (int)(r2 % 9u) - 4;
-            int tx = to_x + (int)((r1 >> 8) % 13u) - 6;
-            int ty = to_y + (int)((r2 >> 8) % 13u) - 6;
+            /* Keep the firing line tight so later fireballs visibly follow
+             * the leader instead of scattering like a wide burst. */
+            int sx = from_x + (int)(r1 % 5u) - 2;
+            int sy = from_y + (int)(r2 % 5u) - 2;
+            int tx = to_x + (int)((r1 >> 8) % 7u) - 3;
+            int ty = to_y + (int)((r2 >> 8) % 7u) - 3;
             sh->pal = fb_palettes[(r1 >> 16) % 5u];
             last_pal = sh->pal;
             sh->fx = sx << 8; sh->fy = sy << 8;
             sh->vx = (int)idiv_s32((tx - sx) << 8, flight);
             sh->vy = (int)idiv_s32((ty - sy) << 8, flight);
-            sh->arc = 2 + (int)((r2 >> 16) % 7u);
+            sh->arc = 1 + (int)((r2 >> 16) % 4u);
             sh->rad = rad_base + (int)((r1 >> 24) & 1u);
             sh->launch = f;
         }
@@ -4554,10 +4555,50 @@ static void draw_casino_wallet_right(void) {
 static void draw_casino_chrome(const char *title) {
     uint16_t cyan = RGB15(4, 30, 31);
     clear_vram_fast(RGB15(0, 0, 0));
-    draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, cyan);
+    draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, cyan);
     draw_text_5x7(14, 8, title, 1, RGB15(31, 26, 6));
     casino_wallet_prev_width = 0;
     draw_casino_wallet_right();
+}
+
+/* Slots wallet: retain the same size, alignment and bright readout, but use
+ * a dark face so the top-right wallet does not become a solid cyan block. */
+static void draw_slots_wallet_right(void) {
+    uint32_t v = prismatic_mana;
+    if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
+    char buf[12];
+    int pos = 0;
+    if (v == 0) buf[pos++] = '0';
+    else {
+        char tmp[12]; int t = 0;
+        while (v > 0 && t < 10) { tmp[t++] = (char)('0' + (v % 10u)); v /= 10u; }
+        while (t > 0) buf[pos++] = tmp[--t];
+    }
+    buf[pos] = '\0';
+    int digits = pos > 0 ? pos : 1;
+    int text_w = digits * 12 - 2;
+    int width = text_w + 16;
+    if (width < 36) width = 36;
+    int clear_width = casino_wallet_prev_width > width ? casino_wallet_prev_width : width;
+    int clear_left = SCREEN_W - 12 - clear_width;
+    if (clear_left < 104) clear_left = 104;
+    fill_rect(clear_left, 5, SCREEN_W - 12 - clear_left, 25, RGB15(0, 0, 0));
+
+    int x = SCREEN_W - 12 - width;
+    if (x < 104) x = 104;
+    uint16_t rim = RGB15(4, 30, 31);
+    uint16_t rim_inner = RGB15(2, 15, 19);
+    uint16_t body = RGB15(1, 4, 7);
+    fill_rect(x + 2, 6, width - 4, 22, body);
+    fill_rect(x, 8, width, 18, body);
+    draw_rect_outline(x, 6, width, 22, rim);
+    draw_rect_outline(x + 1, 7, width - 2, 20, rim_inner);
+    fill_rect(x + 4, 9, width - 8, 16, RGB15(0, 2, 4));
+    int tx = x + (width - text_w) / 2;
+    draw_text_5x7(tx + 1, 10, buf, 2, RGB15(2, 10, 14));
+    draw_text_5x7(tx, 10, buf, 2, RGB15(28, 31, 31));
+    draw_text_5x7(tx, 11, buf, 2, RGB15(12, 28, 31));
+    casino_wallet_prev_width = width;
 }
 static void draw_casino_row(int i, int cas_sel) {
     static const char *opts[4] = { "50/50", "BLACKJACK", "SLOTS", "HOLD EM" };
@@ -4810,7 +4851,7 @@ static void draw_blackjack_screen(void) {
     } else if (phase_changed) {
         /* Soft interior wipe BELOW header/wallet — avoid full-screen black flash */
         fill_rect(12, 30, SCREEN_W - 24, 112, bg_col);
-        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
+        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, RGB15(4, 30, 31));
         draw_text_5x7(14, 8, "BLACKJACK", 1, RGB15(31, 26, 6));
         draw_casino_wallet_right();
         last_bj_bet = -1;
@@ -4827,7 +4868,7 @@ static void draw_blackjack_screen(void) {
             draw_text_5x7((SCREEN_W - 9 * 6) / 2, 46, "PICK WAGER", 1, RGB15(24, 26, 30));
             draw_bj_card(78, 92, 0, 1);
             draw_bj_card(122, 92, 12, 0);
-            fill_rect(12, 136, SCREEN_W - 24, 20, bg_col);
+            fill_rect(12, 136, SCREEN_W - 24, 15, bg_col);
             draw_text_5x7((SCREEN_W - 15 * 6) / 2, 142, "A DEAL   B BACK", 1, RGB15(18, 22, 31));
         }
         if (bj_bet_idx != last_bj_bet) {
@@ -4875,7 +4916,7 @@ static void draw_blackjack_screen(void) {
             last_bj_outcome = bj_outcome;
         }
         if (bj_phase == 1) {
-            fill_rect(12, 136, SCREEN_W - 24, 20, RGB15(0, 0, 0));
+            fill_rect(12, 136, SCREEN_W - 24, 15, RGB15(0, 0, 0));
             draw_text_5x7((SCREEN_W - 15 * 6) / 2, 142, "A HIT   B STAND", 1, RGB15(18, 22, 31));
         } else {
             const char *msg = "YOU LOSE";
@@ -4883,10 +4924,10 @@ static void draw_blackjack_screen(void) {
             if (bj_outcome == 1) { msg = "YOU WIN!"; mcol = RGB15(8, 31, 18); }
             else if (bj_outcome == 2) { msg = "PUSH"; mcol = RGB15(31, 28, 12); }
             else if (bj_outcome == 3) { msg = "BLACKJACK!"; mcol = RGB15(31, 31, 18); }
-            fill_rect(12, 134, SCREEN_W - 24, 22, RGB15(0, 0, 0));
+            fill_rect(12, 134, SCREEN_W - 24, 17, RGB15(0, 0, 0));
             int mlen = 0; while (msg[mlen]) mlen++;
             draw_text_5x7((SCREEN_W - mlen * 6) / 2, 137, msg, 1, mcol);
-            draw_text_5x7((SCREEN_W - 15 * 6) / 2, 148, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
+            draw_text_5x7((SCREEN_W - 15 * 6) / 2, 144, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
         }
     }
 }
@@ -5009,7 +5050,7 @@ static void draw_holdem_screen(void) {
     } else if (phase_changed) {
         /* Soft interior BELOW header/wallet so wallet bottom is never cropped */
         fill_rect(10, 30, SCREEN_W - 20, 112, bg_col);
-        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(4, 30, 31));
+        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, RGB15(4, 30, 31));
         draw_text_5x7(14, 8, "HOLD EM", 1, RGB15(31, 26, 6));
         draw_casino_wallet_right();
         last_he_bet = -1;
@@ -5026,7 +5067,7 @@ static void draw_holdem_screen(void) {
             draw_text_5x7((SCREEN_W - 9 * 6) / 2, 46, "PICK ANTE", 1, RGB15(24, 26, 30));
             draw_holdem_mini_card(88, 86, 0, 1);
             draw_holdem_mini_card(124, 86, 12, 0);
-            fill_rect(10, 136, SCREEN_W - 20, 20, bg_col);
+            fill_rect(10, 136, SCREEN_W - 20, 15, bg_col);
             draw_text_5x7((SCREEN_W - 15 * 6) / 2, 142, "A DEAL   B BACK", 1, RGB15(18, 22, 31));
         }
         if (he_bet_idx != last_he_bet) {
@@ -5071,17 +5112,17 @@ static void draw_holdem_screen(void) {
             last_he_pot = he_pot;
         }
         if (he_phase < 5) {
-            fill_rect(12, 140, SCREEN_W - 24, 14, RGB15(0, 0, 0));
+            fill_rect(12, 140, SCREEN_W - 24, 11, RGB15(0, 0, 0));
             draw_text_5x7((SCREEN_W - 18 * 6) / 2, 142, "A CALL/NEXT  B FOLD", 1, RGB15(18, 22, 31));
         } else {
             const char *msg = "CPU WINS";
             uint16_t mcol = RGB15(31, 10, 12);
             if (he_outcome == 1) { msg = "YOU WIN!"; mcol = RGB15(8, 31, 18); }
             else if (he_outcome == 2) { msg = "SPLIT POT"; mcol = RGB15(31, 28, 12); }
-            fill_rect(10, 134, SCREEN_W - 20, 24, RGB15(0, 0, 0));
+            fill_rect(10, 134, SCREEN_W - 20, 17, RGB15(0, 0, 0));
             int mlen = 0; while (msg[mlen]) mlen++;
             draw_text_5x7((SCREEN_W - mlen * 6) / 2, 138, msg, 1, mcol);
-            draw_text_5x7((SCREEN_W - 15 * 6) / 2, 148, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
+            draw_text_5x7((SCREEN_W - 15 * 6) / 2, 144, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
         }
     }
 }
@@ -5289,7 +5330,7 @@ static void draw_slots_screen(void) {
         draw_slot_sprite_2x(rx, ry, slot_reels[i]);
     }
     /* Always keep the right-aligned wallet current after wager/payout. */
-    draw_casino_wallet_right();
+    draw_slots_wallet_right();
     if (slot_phase == 0) {
         if (last_slot_bet < 0 || last_slot_phase != 0) {
             fill_rect(20, 104, SCREEN_W - 40, 44, bg_col);
@@ -7072,7 +7113,7 @@ static void portal_init(void) {
     bgs_off(); title_star_prev_valid = 0;
     pr_build_tables();
     pr_stars_init();
-    pr_rng = 0xA5C3E1u; pr_off = 0; pr_spin_acc = 0; pr_tph_acc = 0;
+    pr_rng = 0xA5C3E1u; pr_off = 0; pr_spin_acc = 0; pr_tph = 0; pr_tph_acc = 0;
     pr_star_acc[0] = pr_star_acc[1] = pr_star_acc[2] = 0;
     pr_view(256, 0, 0);
     pr_reset_sequence();
@@ -8471,6 +8512,7 @@ reset_duel:
                 } else {
                     widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
                     prev_keys = ~REG_KEYINPUT;
+                    fp_b_latched = 0;
                     fireplace_active = 0;
                     portal_stop();
                     snow_active = 0;
@@ -8519,7 +8561,8 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
-            if ((pressed & KEY_B) || fireplace_take_b_latch()) {
+            int fireplace_b_latched = fireplace_take_b_latch();
+            if ((pressed & KEY_B) || fireplace_b_latched) {
                 fireplace_active = 0;
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u; /* never leave a fade on the menu */
                 portal_stop();
