@@ -3130,7 +3130,10 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
     };
     int dist = abs_i(to_x - from_x) + abs_i(to_y - from_y);
     int flight = 13 + (dist * 5) / 144; if (flight > 18) flight = 18;
-    int gap = 1;
+    /* Larger volleys are staggered slightly farther apart.  This keeps
+     * the number of simultaneously animated balls bounded on real GBA
+     * hardware instead of making every frame redraw a dense pile-up. */
+    int gap = (power >= 8) ? 2 : 1;
     int total = (power - 1) * gap + flight + 2;
     int rad_base = (power >= 14) ? 3 : 4;
     /* Arc height per unit of arc, precomputed in 8.8 for every age. */
@@ -3204,8 +3207,8 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
             int cy = (sh->fy >> 8) - ((sh->arc * arc_unit[age]) >> 8);
             int rad = sh->rad;
             /* Trail points behind the ball along its velocity. */
-            int trx[3], try_[3];
-            for (int t = 0; t < 3; t++) {
+            int trx[2], try_[2];
+            for (int t = 0; t < 2; t++) {
                 trx[t] = (sh->fx - sh->vx * (t + 1) * 2) >> 8;
                 try_[t] = ((sh->fy - sh->vy * (t + 1) * 2) >> 8)
                         - ((age > (t + 1) * 2) ? ((sh->arc * arc_unit[age - (t + 1) * 2]) >> 8) : 0);
@@ -3225,7 +3228,7 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
             sh->bx = bx0; sh->by = by0;
             sh->bw = bx1 - bx0 + 1; sh->bh = by1 - by0 + 1;
             sh->drawn = 1;
-            for (int t = 2; t >= 0; t--) {
+            for (int t = 1; t >= 0; t--) {
                 int px = trx[t], py = try_[t];
                 if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
                     VRAM[py * SCREEN_W + px] = sh->pal[3];
@@ -5410,6 +5413,7 @@ static int widget_menu_on_screen = 0;
 static int widget_menu_drawn_page = -1;
 static int widget_menu_drawn_sel = -1;
 static int widget_menu_scroll = 0;
+static int widget_menu_drawn_scroll = -1;
 static void draw_widget_menu_row(int i, int sel, const char *label,
                                  int row_step, int start_y, int box_h) {
     uint16_t cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
@@ -5436,7 +5440,8 @@ static void draw_widget_menu(int sel) {
     int box_h = 16;
     title_star_prev_valid = 0;
     bgs_off();
-    if (widget_menu_on_screen && widget_menu_drawn_page == widget_menu_page) {
+    if (widget_menu_on_screen && widget_menu_drawn_page == widget_menu_page &&
+        widget_menu_drawn_scroll == widget_menu_scroll) {
         /* Moving between buttons: repaint just the two rows involved. */
         if (widget_menu_drawn_sel >= 0 && widget_menu_drawn_sel < count &&
             widget_menu_drawn_sel != sel)
@@ -5463,6 +5468,7 @@ static void draw_widget_menu(int sel) {
     widget_menu_on_screen = 1;
     widget_menu_drawn_page = widget_menu_page;
     widget_menu_drawn_sel = sel;
+    widget_menu_drawn_scroll = widget_menu_scroll;
 }
 static __attribute__((unused)) void draw_widget_stub(const char *title) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31);
@@ -7308,7 +7314,7 @@ static int best_card_yaw = 0;    /* -32..32 */
 static int best_card_pitch = 0;  /* -24..24 */
 static int best_card_prev_keys = 0;
 static int best_card_zoom = 100;
-static int best_card_spin_speed = 1;
+static int best_card_spin_speed = 2;
 static int best_card_px = -1, best_card_py = -1, best_card_pw = 0, best_card_ph = 0;
 /* Catalog indices: best creature, runner-up, best taunt, best regen,
  * best gear, best firebolt, best blast, best heal, cheapest
@@ -7344,12 +7350,7 @@ static void best_card_draw(void) {
     draw_rect_outline(x, y, w, h, neon);
     draw_rect_outline(x + 2, y + 2, w - 4, h - 4, gold);
     if (show_back) {
-        fill_rect(x + 5, y + 5, w - 10, h - 10, RGB15(2, 5, 18));
-        draw_rect_outline(x + 7, y + 7, w - 14, h - 14, RGB15(20, 12, 3));
-        for (int yy = y + 13; yy < y + h - 13; yy += 8)
-            draw_rect_outline(x + 12, yy, w - 24, 5, RGB15(8, 18, 31));
-        draw_filled_circle(x + w / 2, y + h / 2, (w < h ? w : h) / 5, RGB15(15, 8, 25));
-        draw_rect_outline(x + w / 2 - 10, y + h / 2 - 10, 20, 20, gold);
+        draw_prismatic_card_back(x + 3, y + 3, w - 6, h - 6);
     }
     /* Name banner (only when the card is wide enough to hold it). */
     const char *nm = card_name(&c);
@@ -7411,7 +7412,7 @@ static void best_card_init(void) {
     best_card_active = 1;
     best_card_frame = 0;
     best_card_sel = 0;
-    best_card_yaw = 0; best_card_pitch = 0; best_card_zoom = 100; best_card_spin_speed = 1;
+    best_card_yaw = 0; best_card_pitch = 0; best_card_zoom = 100; best_card_spin_speed = 2;
     best_card_prev_keys = ~REG_KEYINPUT;
     best_card_px = -1;
     bgs_set(BEST_CARD_BG);
@@ -7430,10 +7431,12 @@ static void best_card_tick(void) {
     best_card_prev_keys = keys;
     if (pressed & KEY_R) best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
     else if (pressed & KEY_L) best_card_sel = (best_card_sel + BEST_CARD_COUNT - 1) % BEST_CARD_COUNT;
-    if (keys & KEY_RIGHT) best_card_spin_speed = (best_card_spin_speed < 4) ? best_card_spin_speed + 1 : 4;
+    if (keys & KEY_RIGHT) best_card_spin_speed = (best_card_spin_speed < 8) ? best_card_spin_speed + 1 : 8;
     if (keys & KEY_LEFT) best_card_spin_speed = (best_card_spin_speed > 1) ? best_card_spin_speed - 1 : 1;
-    if (pressed & KEY_UP) best_card_zoom = (best_card_zoom < 140) ? best_card_zoom + 5 : 140;
-    if (pressed & KEY_DOWN) best_card_zoom = (best_card_zoom > 70) ? best_card_zoom - 5 : 70;
+    /* Held zoom controls are deliberately fine-grained, so the card can
+     * be framed like a little desk display rather than jumping in steps. */
+    if (keys & KEY_UP) { if (best_card_zoom < 150) best_card_zoom++; }
+    if (keys & KEY_DOWN) { if (best_card_zoom > 65) best_card_zoom--; }
     /* Auto-advance the showcase every ~6 seconds. */
     if ((best_card_frame % 360u) == 0u) best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
     int held = (keys & KEY_DPAD_MASK) != 0;
