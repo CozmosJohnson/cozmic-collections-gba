@@ -509,18 +509,6 @@ static void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) {
 static void sfx_stop(void) {
     REG_SOUND1CNT_X = 0;
 }
-static void sfx_coin(void) {
-    if (!sfx_enabled) return;
-    sfx_init();
-    /* Crisp two-note coin chime (B5 -> E6) */
-    REG_SOUND1CNT_L = 0x0000;
-    REG_SOUND1CNT_H = (uint16_t)((2 << 6) | 0xF000 | 8);
-    REG_SOUND1CNT_X = (uint16_t)(0x8000 | 0x076E);
-    wait_frames(4);
-    REG_SOUND1CNT_L = 0x0000;
-    REG_SOUND1CNT_H = (uint16_t)((2 << 6) | 0xF300 | 18);
-    REG_SOUND1CNT_X = (uint16_t)(0x8000 | 0x07B8);
-}
 static void sfx_dialup_tick(int frame, int total, int reversing) {
     if (!sfx_enabled || total < 1) return;
     int pct = (frame * 100) / total;
@@ -670,8 +658,8 @@ static void dvd_stop_logo(void) {
     dvd_prev_x = -1; dvd_prev_y = -1;
 }
 static void dvd_erase_prev(void) {
-    if (dvd_prev_x < 0) return;
-    fill_rect(dvd_prev_x - 1, dvd_prev_y - 1, DVD_LOGO_W + 3, DVD_LOGO_H + 3, RGB15(0, 0, 0));
+    if (dvd_prev_x < 0 || dvd_prev_y < 0) return;
+    fill_rect(dvd_prev_x - 2, dvd_prev_y - 2, DVD_LOGO_W + 5, DVD_LOGO_H + 5, RGB15(0, 0, 0));
 }
 static void dvd_draw_logo(void) {
     if (!dvd_active) return;
@@ -1017,13 +1005,14 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
     }
 }
 static void draw_title_frame(uint32_t *seed) {
-    /* BONUS screensaver mode: pure black background, no starfield, no trails */
+    /* BONUS screensaver mode: pure black background, isolated from starfield/masks */
     if (title_screensaver_mode && dvd_active) {
+        bgs_off();
         if (!title_star_prev_valid) {
-            bgs_off();
             clear_vram_fast(RGB15(0, 0, 0));
             title_star_prev_valid = 1;
             dvd_prev_x = -1;
+            dvd_prev_y = -1;
         }
         dvd_tick();
         return;
@@ -3806,26 +3795,22 @@ static void draw_options_menu_overlay(int opt_sel) {
         draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 34, "A OR B OK", 1, RGB15(20, 24, 28));
         return;
     }
-    static char mute_lbl[16];
-    if (sfx_enabled) { mute_lbl[0]='M';mute_lbl[1]='U';mute_lbl[2]='T';mute_lbl[3]='E';mute_lbl[4]=':';mute_lbl[5]='O';mute_lbl[6]='F';mute_lbl[7]='F';mute_lbl[8]=0; }
-    else { mute_lbl[0]='M';mute_lbl[1]='U';mute_lbl[2]='T';mute_lbl[3]='E';mute_lbl[4]=':';mute_lbl[5]='O';mute_lbl[6]='N';mute_lbl[7]=' ';mute_lbl[8]=0; }
-    static const char *opts[6];
-    opts[0] = "CONTROLS"; opts[1] = "CREDITS"; opts[2] = "+1 MANA"; opts[3] = mute_lbl; opts[4] = "RESET SAVE"; opts[5] = "BACK";
-    int bw = 136, bh = 116, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+    static const char *opts[5] = { "CONTROLS", "CREDITS", "+1 MANA", "RESET SAVE", "BACK" };
+    int bw = 136, bh = 102, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     if (full) {
         fill_rect(bx, by, bw, bh, box_bg);
         draw_rect_outline(bx, by, bw, bh, rim_outer);
         draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
         draw_text_5x7(bx + (bw - 7 * 6) / 2, by + 8, "OPTIONS", 1, rim_inner);
     }
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 5; i++) {
         if (!full && i != opt_sel && i != opt_prev_sel) continue;
         int oy = by + 24 + i * 14;
         int is_sel = (i == opt_sel);
-        uint16_t bg = is_sel ? (i == 4 ? RGB15(20,6,8) : (i == 2 ? RGB15(4,16,12) : (i == 3 ? RGB15(12,8,20) : RGB15(4,12,20)))) : box_bg;
-        uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 4 ? RGB15(31,14,14) : (i == 2 ? RGB15(8,31,18) : RGB15(20,24,28)));
+        uint16_t bg = is_sel ? (i == 3 ? RGB15(20,6,8) : (i == 2 ? RGB15(4,16,12) : RGB15(4,12,20))) : box_bg;
+        uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 3 ? RGB15(31,14,14) : (i == 2 ? RGB15(8,31,18) : RGB15(20,24,28)));
         fill_rect(bx + 10, oy - 2, bw - 20, 11, bg);
-        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 4 ? RGB15(31,10,12) : rim_outer);
+        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 3 ? RGB15(31,10,12) : rim_outer);
         const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
         draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
     }
@@ -4775,15 +4760,15 @@ static void draw_calc_lcd(void) {
 
 static int widget_menu_sel = 0;
 static void draw_widget_menu(int sel) {
-    static const char *labels[3] = { "CALCULATOR", "BONUS", "SLIDESHOW" };
+    static const char *labels[4] = { "CALCULATOR", "BONUS", "SLIDESHOW", "STARGATE" };
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     bgs_set(bg);
     clear_vram_fast(bg);
     draw_rect_outline(24, 16, SCREEN_W - 48, SCREEN_H - 32, cyan);
     draw_text_5x7((SCREEN_W - 11 * 6) / 2, 24, "WIDGET MENU", 1, gold);
-    for (int i = 0; i < 3; i++) {
-        int y = 44 + i * 20;
+    for (int i = 0; i < 4; i++) {
+        int y = 42 + i * 20;
         int is_sel = (i == sel);
         if (is_sel) fill_rect(36, y - 2, SCREEN_W - 72, 14, RGB15(1, 6, 10));
         draw_text_5x7(48, y, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(18,22,28));
@@ -5212,9 +5197,9 @@ reset_duel:
                 prev_keys = keys; continue;
             }
             if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 5 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
-            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 5) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & (KEY_B | KEY_A | KEY_START)) {
-                if (opt_sel == 5 || (pressed & KEY_B)) {
+                if (opt_sel == 4 || (pressed & KEY_B)) {
                     opt_reset_step = 0; opt_reset_yes = 0;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
@@ -5223,16 +5208,9 @@ reset_duel:
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else if (opt_sel == 2) {
                     if (prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
-                    sfx_coin();
                     vsync(); draw_options_menu_overlay(opt_sel);
                     draw_prismatic_mana_wallet(20, 12);
                 } else if (opt_sel == 3) {
-                    /* Toggle mute: MUTE:OFF = sound on (default); MUTE:ON = muted */
-                    sfx_enabled = sfx_enabled ? 0 : 1;
-                    if (!sfx_enabled) sfx_stop();
-                    else sfx_init(); /* re-enable hardware when unmuting */
-                    vsync(); draw_options_menu_overlay(opt_sel);
-                } else if (opt_sel == 4) {
                     opt_reset_step = 1; opt_reset_yes = 0; /* default to NO */
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
@@ -5541,10 +5519,10 @@ reset_duel:
 
         if (duel_phase == PHASE_WIDGET_MENU) {
             if (pressed & KEY_UP) {
-                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 2 : widget_menu_sel - 1;
+                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 3 : widget_menu_sel - 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_DOWN) {
-                widget_menu_sel = (widget_menu_sel + 1 > 2) ? 0 : widget_menu_sel + 1;
+                widget_menu_sel = (widget_menu_sel + 1 > 3) ? 0 : widget_menu_sel + 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_B) {
                 duel_phase = PHASE_TITLE;
@@ -5558,16 +5536,19 @@ reset_duel:
                     calc_open = 1; calc_full_redraw = 1; calc_dirty = 1;
                     vsync(); draw_calc_overlay();
                 } else if (widget_menu_sel == 1) {
-                    /* BONUS: starfield + classic bouncing DVD logo */
+                    /* BONUS: pure black + classic bouncing DVD logo */
                     duel_phase = PHASE_TITLE;
                     title_screensaver_mode = 1;
                     title_star_prev_valid = 0;
                     bgs_off();
                     dvd_init_logo();
                     vsync(); draw_title_frame(&rng_seed);
-                } else {
+                } else if (widget_menu_sel == 2) {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
                     vsync(); draw_widget_stub("SLIDESHOW");
+                } else {
+                    duel_phase = PHASE_WIDGET_SLIDESHOW;
+                    vsync(); draw_widget_stub("STARGATE");
                 }
             } else vsync();
             prev_keys = keys; continue;
