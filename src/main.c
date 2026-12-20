@@ -65,7 +65,7 @@ const uint8_t gba_header[0xC0] = {
 #define SCREEN_H    160
 
 #define MAX_HP               30
-#define OPENING_HAND         3
+#define OPENING_HAND         5
 #define MAX_HAND             10
 #define DECK_SIZE            30
 #define MAX_COPIES_PER_CARD  2
@@ -1036,7 +1036,7 @@ static int deck_pool_cursor = 0;   /* index into DECK_POOL_SIZE catalog */
 
 /* Default legal 30-card starter as catalog indices into pool 0..59 */
 static const uint8_t k_starter_indices[DECK_SIZE] = {
-    0, 1, 2, 3, 4, 5, 11, 12, 13, 14,
+    1, 2, 3, 4, 5, 6, 11, 12, 13, 14,
     15, 16, 21, 22, 23, 24, 25, 31, 32, 33,
     34, 35, 41, 42, 43, 51, 52, 61, 71, 81
 };
@@ -1153,7 +1153,7 @@ static int deck_count_copies(int slot, uint8_t cat_idx) {
 static int deck_try_add(int slot, uint8_t cat_idx) {
     if (slot < 0 || slot >= DECK_SLOT_COUNT) return 0;
     if (deck_counts[slot] >= DECK_SIZE) return 0;
-    if (cat_idx >= DECK_POOL_SIZE) return 0;
+    if (cat_idx == 0 || cat_idx >= DECK_POOL_SIZE) return 0; /* no Mana Coin in decks */
     if (deck_count_copies(slot, cat_idx) >= MAX_COPIES_PER_CARD) return 0;
     deck_slots[slot][deck_counts[slot]] = cat_idx;
     deck_counts[slot]++;
@@ -2107,7 +2107,7 @@ static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
     if (mx < 0) mx = 0;
     if (mx > MAX_MANA) mx = MAX_MANA;
     if (cur < 0) cur = 0;
-    if (cur > mx) cur = mx;
+    if (cur > 20) cur = 20;
     /* Always compact digits: 3/10 style */
     draw_two_digits_3x5(4, 151, cur, RGB15(10, 24, 31));
     draw_text_5x7(14, 151, "/", 1, RGB15(8, 12, 16));
@@ -4427,36 +4427,24 @@ reset_duel:
                     }
                     bgs_clip_load_bar = 0;
                 }
-                /* HS: start-of-turn mana for whoever goes first */
-                /* HS: dice loser (goes second) receives The Coin */
+                /* Hearthstone start-of-duel rules:
+                 * - Starting hand is 5 cards no matter who goes first (OPENING_HAND == 5).
+                 * - Dice loser (goes second) receives the animated prismatic Coin.
+                 * - When player goes second: 5 opening + 1 turn draw = 6, Coin = 7th card.
+                 */
                 {
                     int player_second = (first_turn_phase == PHASE_AI_TURN);
                     uint16_t coin_bg = RGB15(0, 0, 1);
                     animate_coin_to_second_player(player_second, coin_bg);
-                    if (player_second) {
-                        /* Second player: up to 5 cards from deck, Coin is the 6th */
-                        while (hand_count < 5 && hand_count < MAX_HAND)
-                            draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
-                        if (hand_count < MAX_HAND) {
-                            get_catalog_card(0, &hand[hand_count]);
-                            hand[hand_count].origin_hand = -1;
-                            hand_count++; /* Coin = 6th card */
-                        }
-                    }
-                    /* AI coin is virtual: +1 temp mana on AI first turn via g_ai_temp_mana */
-                    if (!player_second) {
-                        /* player goes first; AI will get +1 temp on their first turn */
-                        g_ai_has_coin = 1;
-                    }
+                    g_ai_has_coin = player_second ? 0 : 1;
                 }
                 if (first_turn_phase == PHASE_PLR_TURN) {
                     start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
-                    hud_plr_mana = plr_mana; hud_plr_max_mana = plr_max_mana;
+                    hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
+                    /* Player goes first: draw 1 card for turn 1 (6th card) */
+                    draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
                 } else {
                     start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
-                    /* second player AI already has coin as temp from above only if player first —
-                       if AI is second, give temp coin mana now */
-                    if (first_turn_phase == PHASE_AI_TURN) g_ai_temp_mana += 1;
                     ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
                 }
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
@@ -4478,7 +4466,15 @@ reset_duel:
                         prev_keys = keys; continue;
                     }
                     duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
-                    if (!plr_first_turn_skip_draw) draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
+                    start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
+                    hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
+                    /* Player goes second: draw 1 card for turn 1 (6th card), then add Coin as 7th card */
+                    draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
+                    if (hand_count < MAX_HAND) {
+                        get_catalog_card(0, &hand[hand_count]);
+                        hand[hand_count].origin_hand = -1;
+                        hand_count++; /* Coin = 7th card */
+                    }
                 }
                 plr_first_turn_skip_draw = 0;
                 if (hand_count > 0) { focus_row = FOCUS_HAND; hand_sel = 0; mem_hand_sel = 0; }
