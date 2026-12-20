@@ -488,6 +488,44 @@ static void draw_flag_icon(int x, int y, uint8_t flags, int scale) {
         }
     }
 }
+/* Gold plus for gear buffs: gear grants +ATK / +HP, so its full-art
+ * stat bar shows gold pluses instead of the monster sword / heart.
+ * half 4 = 9x9 (full art), half 6 = 13x13 (best-cards screensaver). */
+static void draw_gold_plus_icon(int x, int y, int half) {
+    int arm = (half >= 6) ? 2 : 1;
+    for (int dy = -half; dy <= half; dy++) {
+        for (int dx = -half; dx <= half; dx++) {
+            int adx = (dx < 0) ? -dx : dx;
+            int ady = (dy < 0) ? -dy : dy;
+            uint16_t col;
+            if (adx <= arm || ady <= arm)
+                col = (dx == -arm || dy == -arm) ? RGB15(31, 29, 14) : RGB15(31, 22, 4);
+            else if (adx <= arm + 1 || ady <= arm + 1)
+                col = RGB15(12, 7, 1);
+            else
+                continue;
+            int px = x + half + dx, py = y + half + dy;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = col;
+        }
+    }
+}
+/* 9x9 gold gear cog for the top-left corner of gear full art. */
+static void draw_gear_icon(int x, int y) {
+    static const char *const spr[9] = {
+        "#..###..#", "##.###.##", ".#######.",
+        "###...###", "###.#.###", "###...###",
+        ".#######.", "##.###.##", "#..###..#"
+    };
+    for (int r = 0; r < 9; r++) {
+        for (int c = 0; c < 9; c++) {
+            if (spr[r][c] != '#') continue;
+            int px = x + c, py = y + r;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = (r < 3 && c < 3) ? RGB15(31, 28, 12) : RGB15(31, 22, 4);
+        }
+    }
+}
 static const char *flag_label(uint8_t flags) {
     if (flags & FLAG_RUSH) return "RUSH";
     if (flags & FLAG_REGEN) return "REGEN";
@@ -3621,7 +3659,19 @@ static void restore_rect_fast(int x, int y, int w, int h) {
         int row = (y + ry) * SCREEN_W + x;
         volatile uint16_t *dst = VRAM + row;
         const uint16_t *src = float_bg_snapshot + row;
-        for (int rx = 0; rx < w; rx++) dst[rx] = src[rx];
+        int n = w;
+        if ((x & 1) && n > 0) { *dst++ = *src++; n--; }
+        /* Pair writes: VRAM stores are the slow part, so one 32-bit
+         * store per two pixels keeps restores inside VBlank. The
+         * pair is composed from two 16-bit snapshot loads, so no
+         * alignment is assumed for the snapshot. */
+        volatile uint32_t *dst32 = (volatile uint32_t *)dst;
+        while (n >= 2) {
+            *dst32++ = ((uint32_t)src[1] << 16) | (uint32_t)src[0];
+            src += 2;
+            n -= 2;
+        }
+        if (n > 0) *(volatile uint16_t *)dst32 = *src;
     }
 }
 /* Spinning fireballs that spread out, then seek the target. Positions
@@ -3755,9 +3805,10 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             int perp_x = -sh->dy_n, perp_y = sh->dx_n;
             /* Head plus trail samples along the same seeking curve. */
             int px_arr[5], py_arr[5], p_ok[5];
+            int smx_arr[5], smy_arr[5]; /* spiral smoke puff per trail step */
             for (int t = 0; t < 5; t++) {
                 int a = age - t;
-                if (a < 0) { p_ok[t] = 0; px_arr[t] = 0; py_arr[t] = 0; continue; }
+                if (a < 0) { p_ok[t] = 0; px_arr[t] = 0; py_arr[t] = 0; smx_arr[t] = 0; smy_arr[t] = 0; continue; }
                 p_ok[t] = 1;
                 int ease = ease_lut[a];
                 int curve = curve_lut[a];
@@ -3767,6 +3818,15 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                 py_arr[t] = sh->sy + (((sh->ty - sh->sy) * ease) >> 8)
                           + ((perp_y * lateral) >> 8)
                           - ((sh->arc * curve) >> 8);
+                /* Spiral smoke: each trail step's puff orbits the path,
+                 * the orbit widening the further back it sits, so the
+                 * greyish smoke corkscrews behind the ball. */
+                {
+                    int ai = (sh->phase + sh->spin * (age - t * 2)) & 7;
+                    int sr = t + 2;
+                    smx_arr[t] = px_arr[t] + (spin_x[ai] * sr) / 4;
+                    smy_arr[t] = py_arr[t] + (spin_y[ai] * sr) / 4;
+                }
             }
             int cx = px_arr[0], cy = py_arr[0];
             int bx0 = cx - rad - 5, bx1 = cx + rad + 5;
@@ -3777,6 +3837,10 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                 if (px_arr[t] + 3 > bx1) bx1 = px_arr[t] + 3;
                 if (py_arr[t] - 3 < by0) by0 = py_arr[t] - 3;
                 if (py_arr[t] + 3 > by1) by1 = py_arr[t] + 3;
+                if (smx_arr[t] - 2 < bx0) bx0 = smx_arr[t] - 2;
+                if (smx_arr[t] + 2 > bx1) bx1 = smx_arr[t] + 2;
+                if (smy_arr[t] - 2 < by0) by0 = smy_arr[t] - 2;
+                if (smy_arr[t] + 2 > by1) by1 = smy_arr[t] + 2;
             }
             if (bx0 < 0) bx0 = 0;
             if (by0 < 0) by0 = 0;
@@ -3798,6 +3862,19 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                 if (cx >= 0 && cx < SCREEN_W && cy >= 0 && cy < SCREEN_H)
                     VRAM[cy * SCREEN_W + cx] = pal[0];
                 continue;
+            }
+            /* Spiral greyish smoke puffs, darkest and widest at the
+             * back of the trail, drawn under the embers. */
+            {
+                static const uint16_t smoke_cols[5] = {
+                    0, RGB15(19, 19, 20), RGB15(15, 15, 16), RGB15(11, 11, 12), RGB15(8, 8, 9)
+                };
+                for (int t = 4; t >= 1; t--) {
+                    if (!p_ok[t]) continue;
+                    int sz = (t >= 3) ? 2 : 1;
+                    fill_rect(smx_arr[t], smy_arr[t], sz, sz, smoke_cols[t]);
+                    if (t == 4) fill_rect(smx_arr[t] - 1, smy_arr[t] + 1, 1, 1, smoke_cols[t]);
+                }
             }
             /* Ember trail in the ball's colour family. */
             for (int t = 4; t >= 1; t--) {
@@ -3947,7 +4024,8 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
 }
 
 static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int new_mana, int max_mana, uint16_t bg_color) {
-    /* Shoot a blue attack matching animate_direct_hp_attack, aimed at the player's mana pool */
+    /* The coin spins in place and fades away, then sends a mana
+     * missile from that spot to the player's mana pool. */
     int hx = 18, hy = 152;
     int frames = 34;
     int saved_bgs = bgs_on;
@@ -3961,6 +4039,44 @@ static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int ne
         RGB15(24,31,31), RGB15(10,26,31), RGB15(4,20,31), RGB15(2,14,31),
         RGB15(6,24,31), RGB15(14,28,31), RGB15(4,30,31), RGB15(18,31,31)
     };
+    /* Phase 1: the coin itself, spinning in place on its vertical
+     * axis (width follows the cosine, back face is the purple
+     * shimmer side) and fading out over the last frames. */
+    {
+        static const int8_t coin_cos[16] = {
+            16, 15, 11, 6, 0, -6, -11, -15, -16, -15, -11, -6, 0, 6, 11, 15
+        };
+        for (int f = 0; f < 22; f++) {
+            vsync();
+            restore_rect_from_snapshot(from_x - 14, from_y - 14, 28, 28);
+            int fade = (f < 13) ? 100 : 100 - ((f - 12) * 85) / 9;
+            if (fade < 15) fade = 15;
+            int rad = 11 - ((f >= 13) ? (f - 12) / 3 : 0);
+            int cw = coin_cos[f & 15];
+            int half_w = ((cw < 0 ? -cw : cw) * rad) / 16;
+            if (half_w < 1) half_w = 1;
+            uint16_t rim = scale_rgb15_pct(RGB15(16, 5, 24), (uint32_t)fade);
+            uint16_t face = scale_rgb15_pct((cw < 0) ? RGB15(16, 14, 24) : RGB15(3, 18, 22), (uint32_t)fade);
+            uint16_t face_hi = scale_rgb15_pct(RGB15(14, 27, 29), (uint32_t)fade);
+            uint16_t emblem = scale_rgb15_pct(RGB15(18, 31, 31), (uint32_t)fade);
+            for (int dy = -rad; dy <= rad; dy++) {
+                for (int dx = -half_w; dx <= half_w; dx++) {
+                    if (dx * dx * rad * rad + dy * dy * half_w * half_w > rad * rad * half_w * half_w) continue;
+                    int px = from_x + dx, py = from_y + dy;
+                    if (px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) continue;
+                    uint16_t col = face;
+                    if (dx == -half_w || dx == half_w || dy == -rad || dy == rad) col = rim;
+                    else if (dx + dy < -rad / 2) col = face_hi;
+                    if (half_w > 4 && ((dx == 0 && dy >= -3 && dy <= 3) || (dy == 0 && dx >= -2 && dx <= 2)))
+                        col = emblem;
+                    VRAM[py * SCREEN_W + px] = col;
+                }
+            }
+        }
+        vsync();
+        restore_rect_from_snapshot(from_x - 14, from_y - 14, 28, 28);
+    }
+    /* Phase 2: mana missile from the faded coin to the mana pool. */
     for (int f = 1; f <= frames; f++) {
         int inv = frames - f;
         int num = frames * frames - inv * inv;
@@ -3986,6 +4102,8 @@ static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int ne
                     VRAM[qy * SCREEN_W + qx] = orb_blue[(f + dx + dy + 4) & 7];
             }
         }
+        if (cx >= 0 && cx < SCREEN_W && cy >= 0 && cy < SCREEN_H)
+            VRAM[cy * SCREEN_W + cx] = RGB15(28, 31, 31);
         for (int t = 1; t <= 3; t++) {
             int tx = cx - (cx - from_x) * t / 14;
             int ty = cy - (cy - from_y) * t / 14;
@@ -4286,11 +4404,14 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
     int last_pal = -1;
     int next_slot = 0;
 
-    /* One clamped dirty rect around the defender for every frame. */
-    int rx = to_x - 34, ry = to_y - 34;
+    /* One clamped dirty rect around the defender for every frame.
+     * Sized to the furthest a cut can reach (half_w 18 + shift 7 +
+     * thickness 2 across, half_h 20 + shift 7 + thickness 2 down),
+     * no larger: every extra restored pixel is VBlank time. */
+    int rx = to_x - 28, ry = to_y - 30;
     if (rx < 0) rx = 0;
     if (ry < 0) ry = 0;
-    int rw = 69, rh = 69;
+    int rw = 57, rh = 61;
     if (rx + rw > SCREEN_W) rw = SCREEN_W - rx;
     if (ry + rh > SCREEN_H) rh = SCREEN_H - ry;
 
@@ -4345,6 +4466,14 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
                 }
             }
         }
+        /* If restore + cuts overran VBlank into scanout, hold this
+         * frame for one extra VBlank before erasing it, so it gets
+         * one full scanout. Without this the enemy row (near the
+         * top of the screen) was scanned before its slashes were
+         * drawn and erased before the next scanout reached them,
+         * so slashes showed on player monsters but never enemies.
+         * Same guard the fireball volley already uses. */
+        if (REG_VCOUNT < 160) vsync();
     }
     vsync();
     restore_rect_fast(rx, ry, rw, rh);
@@ -5234,8 +5363,8 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                 }
             }
         }
-        if (!is_field_wipe)
-            draw_text_5x7(art_x + (art_w - 12 * 2) / 2, art_y + 18 + (art_h - 46 - 14) / 2 + ((card && card->kind == CARD_SPELL) ? 10 : 0), badge, 2, badge_col);
+        /* Type badge no longer sits center-art: it moves to the
+         * top-left corner pill below, shrunk to scale 1. */
         /* Bottom stats bar */
         fill_rect(art_x + 4, art_y + art_h - 24, art_w - 8, 20, RGB15(1,2,4));
         draw_rect_outline(art_x + 4, art_y + art_h - 24, art_w - 8, 20,
@@ -5289,14 +5418,31 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             } else {
                 draw_two_digits(scx - 12, by, atk, 2, soft_txt);
             }
+        } else if (card && card->active && card->kind == CARD_GEAR) {
+            /* Gear buffs: gold pluses, not sword / heart. */
+            draw_gold_plus_icon(art_x + 15, by + 3, 4);
+            draw_two_digits(art_x + 26, by, atk, 2, gold_txt);
+            draw_gold_plus_icon(art_x + 61, by + 3, 4);
+            draw_two_digits(art_x + 72, by, hp, 2, gold_txt);
         } else {
             draw_stat_icon(art_x + 16, by + 4, 0, 1);
             draw_two_digits(art_x + 26, by, atk, 2, soft_txt);
             draw_stat_icon(art_x + 62, by + 4, 2, 1);
             draw_two_digits(art_x + 72, by, hp, 2, soft_txt);
         }
-        /* Keyword mark top-left of full art (lightning / plus / shield / diamond) — no text labels */
-        if (card && card->flags && !is_field_wipe) draw_flag_icon(art_x + 10, art_y + 20, card->flags, 2);
+        /* Type pill top-left of the full art frame, shrunk to fit:
+         * gear gets its gold cog icon beside WP, every other type
+         * just its two letters. Field wipes keep only their swirl. */
+        if (!is_field_wipe && card && card->active) {
+            int is_gear = (card->kind == CARD_GEAR);
+            int pill_w = is_gear ? 25 : 15;
+            fill_rect(art_x + 9, art_y + 19, pill_w, 11, RGB15(1, 2, 4));
+            draw_rect_outline(art_x + 9, art_y + 19, pill_w, 11, dim_rgb15(badge_col, 1));
+            if (is_gear) draw_gear_icon(art_x + 10, art_y + 20);
+            draw_text_5x7(art_x + (is_gear ? 21 : 11), art_y + 21, badge, 1, badge_col);
+        }
+        /* Keyword mark under the type pill (lightning / plus / shield / diamond) */
+        if (card && card->flags && !is_field_wipe) draw_flag_icon(art_x + 10, art_y + 32, card->flags, 2);
         /* Refined mana bubble, nudged up, top-right on all full arts */
         if (card && card->active)
             draw_mana_cost_bubble(art_x + art_w - 13, art_y + 18, (int)card->cost);
@@ -9431,16 +9577,29 @@ static void best_card_render_source(const struct Card *c, int show_back) {
         if (is_field_wipe) {
             /* Only mark: purple swirl, center-bottom. */
             draw_field_wipe_swirl(x + w / 2, y + h - 10, 5);
-        } else if (c->flags) {
-            draw_flag_icon(x + (w - 21) / 2, art_y + (art_h - 21) / 2, c->flags, 3);
         } else {
-            const char *badge = card_type_badge(c);
-            draw_text_5x7(x + (w - 12 * 3) / 2, art_y + (art_h - 21) / 2, badge, 3, neon);
+            if (c->flags)
+                draw_flag_icon(x + (w - 21) / 2, art_y + (art_h - 21) / 2, c->flags, 3);
+            /* Same top-left type pill as full art, gear cog included. */
+            {
+                int is_gear = (c->kind == CARD_GEAR);
+                int pill_w = is_gear ? 25 : 15;
+                fill_rect(x + 6, art_y + 1, pill_w, 11, RGB15(1, 2, 4));
+                draw_rect_outline(x + 6, art_y + 1, pill_w, 11, dim_rgb15(neon, 1));
+                if (is_gear) draw_gear_icon(x + 7, art_y + 2);
+                draw_text_5x7(x + (is_gear ? 18 : 8), art_y + 3, card_type_badge(c), 1, neon);
+            }
         }
         draw_mana_cost_bubble(x + w - 11, y + 20, (int)c->cost);
         {
             int by = y + h - 17;
-            if (c->kind == CARD_CREATURE || c->kind == CARD_GEAR) {
+            if (c->kind == CARD_GEAR) {
+                /* Gear buffs: gold pluses, not sword / heart. */
+                draw_gold_plus_icon(x + 6, by, 6);
+                draw_two_digits(x + 22, by, (int)c->atk, 2, RGB15(31, 24, 6));
+                draw_gold_plus_icon(x + w - 44, by, 6);
+                draw_two_digits(x + w - 28, by, (int)c->hp, 2, RGB15(31, 24, 6));
+            } else if (c->kind == CARD_CREATURE) {
                 draw_stat_icon(x + 6, by, 0, 2);
                 draw_two_digits(x + 22, by, (int)c->atk, 2, RGB15(31, 24, 6));
                 draw_stat_icon(x + w - 44, by, 2, 2);
@@ -11106,7 +11265,12 @@ reset_duel:
                         /* Spells: brief fire-fall then fade away (never stay on board).
                          * Do NOT paint large solid bg rects over inter-slot board space —
                          * that left temporary black boxes between minion slots. */
-                        if (played.kind == CARD_SPELL) {
+                        /* Mana Coin skips the fire-fall fade: it spins
+                         * in place and fades in animate_mana_coin_boost. */
+                        if (played.kind == CARD_SPELL &&
+                            !(played.spell_effect == SPELL_DIRECT &&
+                              (played.card_id == 0 || played.card_id == 1 ||
+                               (played.cost == 0 && played.atk == 0)))) {
                             int scx = anim_tx + anim_w / 2, scy = anim_ty + anim_h / 2;
                             int erase_x = anim_tx - 6;
                             int erase_y = anim_ty - 6;
