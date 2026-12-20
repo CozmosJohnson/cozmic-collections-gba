@@ -1596,35 +1596,70 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
         "CHEST MIMIC", "PLANET MIMIC", "PUMPKIN MIMIC", "ROOMBA MIMIC",
         "PITBULL MIMIC", "DRONE MIMIC"
     };
+    static char tmp[16];
     const char *src_name = 0;
     if (idx >= 0 && idx <= 10) {
         src_name = named_mimics[idx];
     } else {
         int slot_mod = idx % 20;
+        int group = idx / 20;
         if (slot_mod == 17 || slot_mod == 18) {
             static const char *const sec_names[5] = {
-                "HP ZAP TRAP", "FIRE TRAP", "VOID WIPE", "HEAL TRAP", "LIFE TRAP"
+                "HP ZAP", "FIRE TRP", "VOID WP", "HEAL TRP", "LIFE TRP"
             };
-            src_name = sec_names[(idx / 20) % 5];
+            int n = ((group / 5) * 2) + (slot_mod - 17) + 1;
+            const char *base = sec_names[group % 5];
+            int p = 0;
+            for (int i = 0; base[i] && p < 11; i++) tmp[p++] = base[i];
+            tmp[p++] = ' ';
+            if (n >= 10) tmp[p++] = (char)('0' + (n / 10));
+            tmp[p++] = (char)('0' + (n % 10));
+            tmp[p] = 0;
+            src_name = tmp;
         } else if (slot_mod == 15 || slot_mod == 16) {
             static const char *const sp_names[5] = {
-                "DIRECT ZAP", "FIREBOLT", "BLACKHOLE", "PARTY HEAL", "SINGLE HEAL"
+                "DIR ZAP", "FIREBLT", "BLKHLE", "PRTY HL", "SGL HL"
             };
-            src_name = sp_names[(idx / 15) % 5];
+            int n = ((group / 5) * 2) + (slot_mod - 15) + 1;
+            const char *base = sp_names[group % 5];
+            int p = 0;
+            for (int i = 0; base[i] && p < 11; i++) tmp[p++] = base[i];
+            tmp[p++] = ' ';
+            if (n >= 10) tmp[p++] = (char)('0' + (n / 10));
+            tmp[p++] = (char)('0' + (n % 10));
+            tmp[p] = 0;
+            src_name = tmp;
         } else if (slot_mod == 19) {
             static const char *const gear_names[4] = {
-                "HULL ARMOR", "ION CLAW", "WARP COIL", "SHIELD RIG"
+                "HULL ARM", "ION CLAW", "WARP CL", "SHLD RIG"
             };
-            src_name = gear_names[(idx / 20) % 4];
-        } else {
-            static const char *const mimic_pre[16] = {
-                "COSMIC", "CRATER", "ORBIT", "COMET", "QUASAR", "LOCKER", "CARGO", "BEACON",
-                "METEOR", "SOLAR", "NEBULA", "DRIFT", "ROVER", "POD", "TURRET", "VOID"
-            };
-            static char tmp[16];
-            const char *pre = mimic_pre[(idx / 20) % 16];
+            int n = (group / 4) + 1;
+            const char *base = gear_names[group % 4];
             int p = 0;
-            for (int i = 0; pre[i] && p < 7; i++) tmp[p++] = pre[i];
+            for (int i = 0; base[i] && p < 11; i++) tmp[p++] = base[i];
+            tmp[p++] = ' ';
+            if (n >= 10) tmp[p++] = (char)('0' + (n / 10));
+            tmp[p++] = (char)('0' + (n % 10));
+            tmp[p] = 0;
+            src_name = tmp;
+        } else {
+            static const char *const mimic_pre[32] = {
+                "COSMIC", "CRATER", "ORBIT", "COMET", "QUASAR", "LOCKER", "CARGO", "BEACON",
+                "METEOR", "SOLAR", "NEBULA", "DRIFT", "ROVER", "POD", "TURRET", "VOID",
+                "ASTRO", "LUNAR", "NOVA", "DUSK", "VOLT", "PYRO", "CRYO", "FLUX",
+                "IRON", "JADE", "ONYX", "RUBY", "TITAN", "ECHO", "MAGMA", "GALE"
+            };
+            int pre_idx = idx % 32;
+            int n = (idx / 32) + 1;
+            const char *pre = mimic_pre[pre_idx];
+            int p = 0;
+            for (int i = 0; pre[i] && p < 6; i++) tmp[p++] = pre[i];
+            if (n >= 10) {
+                tmp[p++] = (char)('0' + (n / 10));
+                tmp[p++] = (char)('0' + (n % 10));
+            } else {
+                tmp[p++] = (char)('0' + n);
+            }
             tmp[p++] = ' ';
             const char *suf = "MIMIC";
             for (int i = 0; suf[i] && p < 15; i++) tmp[p++] = suf[i];
