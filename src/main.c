@@ -700,7 +700,7 @@ static void fill_rect_masked_erase(int x, int y, int w, int h, uint16_t color) {
 static void draw_glyph_flat_solid(int x0, int y0, char ch, int scale, uint16_t rim_col, uint16_t top_col, uint16_t mid_col, uint16_t bot_col) {
     const uint8_t *rows = glyph_5x7(ch);
     uint16_t glow = dim_rgb15(rim_col, 1);
-    uint16_t core = RGB15(0, 0, 1); /* near-black hollow so stars show through a bit */
+    uint16_t core = RGB15(0, 0, 0); /* pure black hollow interior */
     (void)top_col; (void)mid_col; (void)bot_col;
     /* Soft outer glow */
     for (int r = 0; r < 7; r++) {
@@ -720,12 +720,13 @@ static void draw_glyph_flat_solid(int x0, int y0, char ch, int scale, uint16_t r
             fill_rect(px, py - 1, scale, scale + 2, rim_col);
         }
     }
-    /* Hollow core: punch the interior dark so it reads as tube / neon sign */
+    /* Larger hollow core — true black so letters read as neon tubes */
     for (int r = 0; r < 7; r++) {
         uint8_t bits = rows[r];
         for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
             int px = x0 + c * scale, py = y0 + r * scale;
-            if (scale >= 2) fill_rect(px + 1, py + 1, scale - 2, scale - 2, core);
+            if (scale >= 3) fill_rect(px + 1, py + 1, scale - 2, scale - 2, core);
+            else if (scale >= 2) fill_rect(px + 1, py + 1, scale - 2, scale - 2, core);
             else fill_rect(px, py, scale, scale, core);
         }
     }
@@ -907,9 +908,13 @@ static void draw_main_menu_shell(void) {
     bgs_set2(bg_col, RGB15(1,2,4));
     clear_vram_fast(bg_col);
     draw_rect_outline(16, 10, SCREEN_W - 32, SCREEN_H - 20, frame_col);
-    /* Centered mana wallet only (no MAIN MENU title) */
+    /* Casino-style mana wallet — top-right chip stack, not center */
     int ww = prismatic_mana_wallet_width();
-    draw_prismatic_mana_wallet((SCREEN_W - ww) / 2, 12);
+    int wx = SCREEN_W - 20 - ww;
+    if (wx < 20) wx = 20;
+    draw_prismatic_mana_wallet(wx, 14);
+    /* small "BANK" label */
+    draw_text_5x7(wx, 6, "BANK", 1, RGB15(31, 26, 8));
 }
 
 static int menu_fill_width_px(int fill_val) {
@@ -1488,7 +1493,7 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
     draw_line_15(cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, rim_col);
-    fill_rect(cx - 16, cy - 9, 33, 19, center_bg);
+    (void)center_bg; /* no solid box behind digits — face shows through */
     draw_two_digits(cx - 12, cy - 7, val, 2, num_col);
 }
 
@@ -1548,26 +1553,56 @@ __attribute__((unused)) static void play_prismatic_portal_load(uint32_t *seed) {
     title_screensaver_mode = saved_ss; title_star_prev_valid = 0;
 }
 
-/* Float The Coin to the second player (dice loser) after the roll */
+/* Tiny prismatic portal (card-back swirl vibe) then The Coin floats out */
+static void draw_prismatic_portal(int cx, int cy, int radius, int frame) {
+    static const uint16_t cols[8] = {
+        RGB15(31,26,4), RGB15(31,8,12), RGB15(4,28,31), RGB15(8,31,18),
+        RGB15(31,14,28), RGB15(20,10,31), RGB15(31,31,12), RGB15(4,18,31)
+    };
+    for (int a = 0; a < 16; a++) {
+        int ang = a * 22 + frame * 12;
+        int q = (ang / 90) & 3;
+        int d = radius - (a & 3);
+        int ox = (q == 0 || q == 3) ? d : -d;
+        int oy = (q == 0 || q == 1) ? (d * 2) / 3 : -(d * 2) / 3;
+        int px = cx + ox, py = cy + oy;
+        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+            VRAM[py * SCREEN_W + px] = cols[(a + frame) & 7];
+        if (px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H)
+            VRAM[py * SCREEN_W + px + 1] = cols[(a + frame + 2) & 7];
+    }
+    /* core glow */
+    for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+        if (dx * dx + dy * dy <= 4) {
+            int px = cx + dx, py = cy + dy;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = cols[(frame + dx + dy + 4) & 7];
+        }
+    }
+}
+
 static void animate_coin_to_second_player(int player_is_second, uint16_t bg_color) {
     struct Card coin;
-    get_catalog_card(0, &coin); /* The Coin */
+    get_catalog_card(0, &coin);
     int from_x = (SCREEN_W - CARD_W) / 2;
-    int from_y = 60;
-    int to_x, to_y;
-    if (player_is_second) {
-        to_x = (SCREEN_W - CARD_W) / 2;
-        to_y = HAND_BASE_Y;
-    } else {
-        to_x = (SCREEN_W - CARD_W) / 2;
-        to_y = 8; /* float up toward AI */
+    int from_y = 58;
+    int to_x = (SCREEN_W - CARD_W) / 2;
+    int to_y = player_is_second ? HAND_BASE_Y : 8;
+    int pcx = from_x + CARD_W / 2, pcy = from_y + CARD_H / 2;
+
+    /* Open prismatic portal */
+    for (int f = 0; f < 24; f++) {
+        vsync();
+        fill_rect(pcx - 18, pcy - 18, 36, 36, bg_color);
+        draw_prismatic_portal(pcx, pcy, 4 + f / 2, f);
     }
+    /* Coin emerges from portal and floats to winner */
     animate_card_float(from_x, from_y, to_x, to_y, CARD_W, CARD_H, &coin, 0, bg_color,
                        RGB15(31, 26, 6), RGB15(31, 26, 6), RGB15(31, 28, 10), 36);
-    /* brief label */
+    fill_rect(pcx - 18, pcy - 18, 36, 36, bg_color);
     const char *msg = player_is_second ? "YOU GET THE COIN" : "AI GETS THE COIN";
     int mw = 0; for (int i = 0; msg[i]; i++) mw += 6;
-    fill_rect((SCREEN_W - mw) / 2 - 4, 72, mw + 8, 12, RGB15(0, 0, 1));
+    fill_rect((SCREEN_W - mw) / 2 - 4, 72, mw + 8, 12, RGB15(0, 0, 0));
     draw_text_5x7((SCREEN_W - mw) / 2, 74, msg, 1, RGB15(31, 28, 10));
     wait_frames(28);
 }
@@ -1978,6 +2013,26 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (h >= 16 && w >= 18)
             draw_digit_3x5(x + w - 5, y + 1, (int)card->cost, RGB15(18, 26, 31));
 
+        /* The Coin: animated prismatic shimmer (important card) */
+        if (card->card_id == 1 && w >= 12 && h >= 12) {
+            static const uint16_t shim[8] = {
+                RGB15(31,31,12), RGB15(31,26,4), RGB15(31,18,6), RGB15(31,10,14),
+                RGB15(20,12,31), RGB15(4,28,31), RGB15(8,31,20), RGB15(31,28,18)
+            };
+            uint32_t phase = (uint32_t)REG_VCOUNT + (uint32_t)(x + y);
+            int ax = x + 2, ay = y + 2, aw = w - 4, ah = h - 10;
+            if (ah < 4) ah = h - 4;
+            for (int i = 0; i < 6; i++) {
+                int sx = ax + (int)((phase * 3 + (uint32_t)i * 5) % (uint32_t)(aw > 1 ? aw : 1));
+                int sy = ay + (int)((phase + (uint32_t)i * 7) % (uint32_t)(ah > 1 ? ah : 1));
+                if (sx >= x && sx < x + w && sy >= y && sy < y + h)
+                    VRAM[sy * SCREEN_W + sx] = shim[(phase + (uint32_t)i) & 7u];
+            }
+            /* gold rim pulse */
+            uint16_t gold = shim[phase & 7u];
+            draw_rect_outline(x, y, w, h, gold);
+        }
+
         if (card->kind == CARD_CREATURE || is_creature_zone) {
             draw_two_digits_3x5(x + 1, y + h - 6, card->atk,
                                 card->exhausted ? tapped_rim : RGB15(31, 24, 6));
@@ -2343,7 +2398,7 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
     int px = -999, py = -999;
-    const int pad = 6, pw = 12, ph = 12;
+    const int pad = 10, pw = 16, ph = 16; /* fireball needs bigger erase */
     for (int f = 1; f <= frames; f++) {
         int inv = frames - f;
         int num = frames * frames - inv * inv;
@@ -2354,54 +2409,76 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
         cy -= arc;
         vsync();
         if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
-        /* prismatic orb projectile */
-        static const uint16_t orb[6] = {
-            RGB15(31,31,24), RGB15(4,30,31), RGB15(31,8,28),
-            RGB15(31,26,4), RGB15(8,31,18), RGB15(20,10,31)
+        /* Prismatic fireball — larger, trailing sparks */
+        static const uint16_t orb[8] = {
+            RGB15(31,31,20), RGB15(31,22,4), RGB15(31,10,4), RGB15(31,6,12),
+            RGB15(31,14,28), RGB15(12,20,31), RGB15(4,30,31), RGB15(31,28,8)
         };
-        for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
-            if (dx * dx + dy * dy <= 5) {
+        int rad = 3 + (f & 1);
+        for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= rad * rad + 1) {
                 int qx = cx + dx, qy = cy + dy;
                 if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H)
-                    VRAM[qy * SCREEN_W + qx] = orb[(f + dx + dy + 3) % 6];
+                    VRAM[qy * SCREEN_W + qx] = orb[(f + dx + dy + 4) & 7];
             }
+        }
+        /* short trail */
+        for (int t = 1; t <= 3; t++) {
+            int tx = cx - (cx - from_x) * t / 14;
+            int ty = cy - (cy - from_y) * t / 14;
+            if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H)
+                VRAM[ty * SCREEN_W + tx] = orb[(f + t) & 7];
         }
         px = cx; py = cy;
     }
     vsync();
     if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
 
-    /* Firework / spark impact — no solid white/black squares on the HUD */
+    /* Prismatic fireball puff / explode ON the heart */
     {
         static const uint16_t spark_cols[8] = {
             RGB15(31,31,24), RGB15(31,26,4), RGB15(31,8,12), RGB15(4,30,31),
             RGB15(31,14,28), RGB15(8,31,18), RGB15(31,20,6), RGB15(20,10,31)
         };
-        int ix = hx + 6, iy = hy + 4;
-        for (int s = 0; s < 14; s++) {
+        int ix = hx - 4, iy = hy + 2; /* centered on heart */
+        for (int s = 0; s < 16; s++) {
             vsync();
-            restore_rect_from_snapshot(hx - 24, hy - 12, 56, 32);
-            draw_prismatic_slash(ix, iy, s, 14);
-            /* radial firework sparks */
-            for (int p = 0; p < 10; p++) {
-                int ang = p * 36 + s * 8;
-                int dist = 2 + s + (p & 3);
-                /* cheap sin/cos via quadrant table */
-                int qx = ((ang / 90) & 1) ? -1 : 1;
-                int qy = ((ang / 90) == 1 || (ang / 90) == 2) ? -1 : 1;
-                int ax = (ang % 90);
-                int dx = (dist * (90 - ax)) / 90;
-                int dy = (dist * ax) / 90;
-                int sx = ix + qx * dx;
-                int sy = iy + qy * dy;
+            restore_rect_from_snapshot(hx - 28, hy - 14, 64, 36);
+            int rad = 2 + s;
+            /* expanding prismatic ring */
+            for (int a = 0; a < 20; a++) {
+                int q = a % 4;
+                int ox = (q == 0 || q == 3) ? rad : -rad;
+                int oy = (q == 0 || q == 1) ? (rad * 2) / 3 : -(rad * 2) / 3;
+                int jitter = (a * 3 + s) % 5 - 2;
+                int sx = ix + ox + jitter;
+                int sy = iy + oy + ((a & 1) ? 1 : -1);
                 if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-                    VRAM[sy * SCREEN_W + sx] = spark_cols[(p + s) & 7];
-                if (sx + 1 < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-                    VRAM[sy * SCREEN_W + (sx + 1)] = spark_cols[(p + s + 3) & 7];
+                    VRAM[sy * SCREEN_W + sx] = spark_cols[(a + s) & 7];
             }
-            /* Keep HP label/digits visible from snapshot — never paint opaque white box */
+            /* dense core flash first half */
+            if (s < 8) {
+                int cr = 3 + (s / 2);
+                for (int dy = -cr; dy <= cr; dy++) for (int dx = -cr; dx <= cr; dx++) {
+                    if (dx * dx + dy * dy <= cr * cr) {
+                        int sx = ix + dx, sy = iy + dy;
+                        if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
+                            VRAM[sy * SCREEN_W + sx] = spark_cols[(s + dx + dy + 4) & 7];
+                    }
+                }
+            }
+            /* outer sparks */
+            for (int p = 0; p < 12; p++) {
+                int dist = 3 + s + (p & 3);
+                int q = p % 4;
+                int sx = ix + ((q == 0 || q == 3) ? dist : -dist);
+                int sy = iy + ((q == 0 || q == 1) ? dist / 2 : -dist / 2);
+                if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
+                    VRAM[sy * SCREEN_W + sx] = spark_cols[(p + s + 2) & 7];
+            }
         }
-        restore_rect_from_snapshot(hx - 24, hy - 12, 56, 32);
+        restore_rect_from_snapshot(hx - 28, hy - 14, 64, 36);
     }
 
     /* Dramatic counter roll from old_hp down to new_hp */
@@ -4281,10 +4358,13 @@ reset_duel:
                     uint16_t coin_bg = RGB15(0, 0, 1);
                     animate_coin_to_second_player(player_second, coin_bg);
                     if (player_second) {
+                        /* Second player: up to 5 cards from deck, Coin is the 6th */
+                        while (hand_count < 5 && hand_count < MAX_HAND)
+                            draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
                         if (hand_count < MAX_HAND) {
                             get_catalog_card(0, &hand[hand_count]);
                             hand[hand_count].origin_hand = -1;
-                            hand_count++;
+                            hand_count++; /* Coin = 6th card */
                         }
                     }
                     /* AI coin is virtual: +1 temp mana on AI first turn via g_ai_temp_mana */
@@ -4426,8 +4506,11 @@ reset_duel:
                         else if (played.spell_effect == SPELL_DIRECT) { next_row = FOCUS_PLR_CREATURE; /* damage applied after float anim */ }
                         else if (played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } next_row = FOCUS_PLR_CREATURE; }
                         /* The Coin: grant +1 temporary mana instead of a normal effect */
-                        if (played.card_id == 1) {
+                        if (played.card_id == 1 || (played.cost == 0 && played.atk == 0 && played.spell_effect == SPELL_DIRECT)) {
+                            /* The Coin: +1 mana this turn only */
                             plr_temp_mana += 1;
+                            hud_plr_mana = plr_mana + plr_temp_mana;
+                            hud_plr_max_mana = plr_max_mana;
                         } else {
                             try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost);
                         }
