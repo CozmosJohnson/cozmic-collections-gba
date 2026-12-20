@@ -4722,15 +4722,15 @@ static void draw_calc_lcd(void) {
 
 static int widget_menu_sel = 0;
 static void draw_widget_menu(int sel) {
-    static const char *labels[5] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "PORTAL", "SNOW" };
+    static const char *labels[6] = { "CALCULATOR", "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "RAINSTORM" };
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     bgs_set(bg);
     clear_vram_fast(bg);
     draw_rect_outline(24, 14, SCREEN_W - 48, SCREEN_H - 28, cyan);
     draw_text_5x7((SCREEN_W - 11 * 6) / 2, 22, "WIDGET MENU", 1, gold);
-    for (int i = 0; i < 5; i++) {
-        int y = 39 + i * 18;
+    for (int i = 0; i < 6; i++) {
+        int y = 34 + i * 17;
         int is_sel = (i == sel);
         if (is_sel) fill_rect(36, y - 2, SCREEN_W - 72, 13, RGB15(1, 6, 10));
         draw_text_5x7(48, y, labels[i], 1, is_sel ? RGB15(31,31,24) : RGB15(18,22,28));
@@ -4753,11 +4753,68 @@ static void draw_widget_stub(const char *title) {
 }
 static int fireplace_active = 0;
 static uint32_t fireplace_frame = 0;
-#define FP_GRID_W 55
-#define FP_GRID_H 31
-#define FP_X0     10
-#define FP_Y0     8
+#define FP_GRID_W 45
+#define FP_GRID_H 22
+#define FP_X0     30
+#define FP_Y0     24
 static uint8_t fire_heat[FP_GRID_W * FP_GRID_H];
+
+static void fireplace_draw_static(void) {
+    /* Deep stone wall and a broad, inset firebox. */
+    clear_vram_fast(RGB15(2, 2, 5));
+    fill_rect(0, 0, SCREEN_W, 160, RGB15(3, 3, 7));
+    for (int y = 0; y < 132; y += 14) {
+        fill_rect(0, y, 16, 1, RGB15(7, 7, 12));
+        fill_rect(SCREEN_W - 16, y, 16, 1, RGB15(7, 7, 12));
+    }
+    /* Stone mantel and side pillars. */
+    fill_rect(10, 8, 220, 9, RGB15(10, 10, 16));
+    fill_rect(7, 15, 226, 4, RGB15(18, 14, 14));
+    fill_rect(14, 19, 12, 109, RGB15(11, 9, 12));
+    fill_rect(214, 19, 12, 109, RGB15(11, 9, 12));
+    draw_rect_outline(15, 18, 210, 112, RGB15(24, 19, 17));
+    draw_rect_outline(18, 21, 204, 106, RGB15(7, 7, 10));
+    /* Shadowed firebox with warm reflected light low on the back wall. */
+    fill_rect(25, 25, 190, 88, RGB15(1, 2, 5));
+    for (int y = 25; y < 113; y++) {
+        int d = y - 25;
+        uint16_t c = (d < 34) ? RGB15(2, 3, 7) : ((d < 65) ? RGB15(4, 3, 6) : RGB15(9, 3, 3));
+        fill_rect(26, y, 188, 1, c);
+    }
+    fill_rect(18, 115, 204, 8, RGB15(13, 10, 10));
+    fill_rect(14, 123, 212, 7, RGB15(21, 16, 13));
+    fill_rect(10, 130, 220, 4, RGB15(7, 6, 8));
+    draw_rect_outline(10, 123, 220, 11, RGB15(29, 22, 17));
+    /* Subtle prismatic inlay on the hearth, not in the flame. */
+    static const uint16_t inlay[6] = {
+        RGB15(4, 22, 25), RGB15(13, 7, 24), RGB15(26, 9, 20),
+        RGB15(25, 17, 5), RGB15(7, 22, 12), RGB15(5, 14, 26)
+    };
+    for (int x = 20, k = 0; x < 220; x += 20, k++)
+        fill_rect(x, 127, 10, 1, inlay[k % 6]);
+    /* Coal bed under the logs. */
+    fill_rect(52, 113, 136, 6, RGB15(18, 5, 2));
+    for (int x = 57; x < 186; x += 9) {
+        if (((x / 9) & 1) == 0) fill_rect(x, 114, 3, 2, RGB15(31, 11, 2));
+    }
+}
+
+static void fireplace_draw_logs(void) {
+    /* Repainted after each flame frame so the logs stay in the foreground. */
+    fill_rect(45, 107, 150, 7, RGB15(9, 4, 3));
+    fill_rect(52, 104, 136, 5, RGB15(16, 8, 4));
+    draw_line_15(50, 109, 187, 107, RGB15(26, 14, 7));
+    draw_line_15(55, 112, 190, 110, RGB15(4, 3, 4));
+    draw_line_15(68, 104, 176, 103, RGB15(22, 11, 5));
+    /* Small glowing cracks between the logs. */
+    for (int x = 68; x < 182; x += 17) {
+        uint32_t r = fireplace_frame * 1664525u + (uint32_t)x * 1013904223u;
+        if ((r & 7u) < 3u) {
+            VRAM[115 * SCREEN_W + x] = RGB15(31, 18, 3);
+            VRAM[116 * SCREEN_W + x + 1] = RGB15(25, 7, 1);
+        }
+    }
+}
 
 static void fireplace_init(void) {
     fireplace_active = 1;
@@ -4765,68 +4822,46 @@ static void fireplace_init(void) {
     for (int i = 0; i < FP_GRID_W * FP_GRID_H; i++) fire_heat[i] = 0;
     bgs_off();
     title_star_prev_valid = 0;
-    clear_vram_fast(RGB15(0, 0, 1));
-    /* Slim brick hearth border so fireplace fills most of the screen */
-    fill_rect(0, 0, SCREEN_W, FP_Y0, RGB15(5, 2, 3));
-    fill_rect(0, 0, FP_X0, 132, RGB15(5, 2, 3));
-    fill_rect(SCREEN_W - FP_X0, 0, FP_X0, 132, RGB15(5, 2, 3));
-    for (int by = 0; by < 132; by += 12) {
-        fill_rect(0, by, FP_X0, 1, RGB15(2, 1, 2));
-        fill_rect(SCREEN_W - FP_X0, by, FP_X0, 1, RGB15(2, 1, 2));
-    }
-    draw_rect_outline(FP_X0 - 1, FP_Y0 - 1, SCREEN_W - 2 * FP_X0 + 2, 125, RGB15(20, 10, 31));
-    /* Cozy carpet strip in front of the hearth (y=132..159) */
-    fill_rect(0, 132, SCREEN_W, 28, RGB15(10, 2, 3));
-    fill_rect(0, 132, SCREEN_W, 2, RGB15(18, 12, 4));
-    fill_rect(0, 136, SCREEN_W, 2, RGB15(22, 16, 4));
-    fill_rect(0, 154, SCREEN_W, 2, RGB15(22, 16, 4));
-    for (int cx = 12; cx < SCREEN_W - 8; cx += 24) {
-        fill_rect(cx - 2, 144, 5, 3, RGB15(20, 14, 4));
-        fill_rect(cx - 1, 142, 3, 7, RGB15(16, 3, 5));
-        VRAM[145 * SCREEN_W + cx] = RGB15(31, 24, 8);
-    }
-    for (int fx = 2; fx < SCREEN_W; fx += 4) {
-        fill_rect(fx, 157, 2, 3, RGB15(20, 16, 10));
-    }
-    /* Burning logs at base of fireplace */
-    fill_rect(34, 122, 172, 10, RGB15(7, 3, 2));
-    fill_rect(48, 117, 144, 7, RGB15(11, 5, 2));
+    fireplace_draw_static();
 }
-static uint16_t prismatic_fire_color(int heat, uint32_t phase) {
-    if (heat <= 10) return RGB15(0, 0, 1);
-    /* Wisping black outline band just outside the flame edge */
-    if (heat <= 26) return RGB15(0, 0, 0);
-    /* Color-changing prismatic tips of the flames */
-    if (heat <= 74) {
-        static const uint16_t tip_prism[6] = {
-            RGB15(31, 10, 26), /* magenta-pink */
-            RGB15(20, 4, 31),  /* 90s purple */
-            RGB15(4, 14, 31),  /* electric blue */
-            RGB15(4, 30, 31),  /* cyan */
-            RGB15(6, 31, 14),  /* electric green */
-            RGB15(31, 18, 2)   /* fiery orange */
-        };
-        int tip_i = (int)((phase + (uint32_t)(heat >> 3)) % 6u);
-        return tip_prism[tip_i];
-    }
-    /* Mainly orange and yellow flames for the body and core */
-    if (heat <= 112) return RGB15(30, 10, 1);  /* deep orange */
-    if (heat <= 148) return RGB15(31, 16, 1);  /* bright orange */
-    if (heat <= 182) return RGB15(31, 22, 2);  /* amber yellow-orange */
-    if (heat <= 216) return RGB15(31, 28, 6);  /* golden yellow */
-    return RGB15(31, 31, 20);                  /* hot yellow-white core */
+
+static uint16_t fireplace_heat_color(int heat) {
+    /* Natural ember-to-flame ramp: no rainbow cycling or harsh black speckles. */
+    if (heat < 12)  return RGB15(1, 2, 4);
+    if (heat < 34)  return RGB15(5, 2, 3);
+    if (heat < 62)  return RGB15(15, 3, 1);
+    if (heat < 94)  return RGB15(25, 5, 1);
+    if (heat < 128) return RGB15(31, 10, 1);
+    if (heat < 164) return RGB15(31, 17, 2);
+    if (heat < 198) return RGB15(31, 24, 5);
+    if (heat < 229) return RGB15(31, 29, 13);
+    return RGB15(31, 31, 23);
 }
+
 static void fireplace_tick(void) {
     if (!fireplace_active) return;
     fireplace_frame++;
-    /* Seed bottom row with flickering heat */
+
+    /* Three overlapping flame tongues feed the base. Clamp before storing in
+       uint8_t; the old 218 + random value could wrap to zero and flash black. */
     for (int x = 0; x < FP_GRID_W; x++) {
-        uint32_t r = (fireplace_frame * 1664525u + (uint32_t)x * 1013904223u + (uint32_t)REG_VCOUNT * 2654435761u);
-        int base = (x > 4 && x < FP_GRID_W - 5) ? 218 : 88;
-        fire_heat[(FP_GRID_H - 1) * FP_GRID_W + x] = (uint8_t)(base + (r & 38u));
+        int d1 = x - 10; if (d1 < 0) d1 = -d1;
+        int d2 = x - 23; if (d2 < 0) d2 = -d2;
+        int d3 = x - 35; if (d3 < 0) d3 = -d3;
+        int nearest = d1 < d2 ? d1 : d2;
+        if (d3 < nearest) nearest = d3;
+        uint32_t r = fireplace_frame * 1664525u + (uint32_t)x * 1013904223u;
+        int base = 232 - nearest * 7;
+        if (base < 35) base = 35;
+        int variation = (int)((r >> 27) & 15u) - 5;
+        base += variation;
+        if (base > 255) base = 255;
+        if (base < 0) base = 0;
+        fire_heat[(FP_GRID_H - 1) * FP_GRID_W + x] = (uint8_t)base;
     }
-    /* Propagate heat upward with slight lateral wisp drift */
-    for (int y = 0; y < FP_GRID_H - 1; y++) {
+
+    /* Smooth upward advection and cooling make tall, connected flame tongues. */
+    for (int y = FP_GRID_H - 2; y >= 0; y--) {
         for (int x = 0; x < FP_GRID_W; x++) {
             int xl = (x > 0) ? x - 1 : 0;
             int xr = (x < FP_GRID_W - 1) ? x + 1 : FP_GRID_W - 1;
@@ -4834,35 +4869,31 @@ static void fireplace_tick(void) {
                     + fire_heat[(y + 1) * FP_GRID_W + x] * 2
                     + fire_heat[(y + 1) * FP_GRID_W + xr];
             int avg = sum >> 2;
-            uint32_t r = (fireplace_frame * 1103515245u + (uint32_t)(x + y * FP_GRID_W) * 12345u);
-            int cool = 3 + (int)((r >> 8) & 13u);
+            uint32_t r = fireplace_frame * 1103515245u + (uint32_t)(x + y * FP_GRID_W) * 12345u;
+            int cool = 7 + (int)((r >> 9) & 7u);
+            /* A slow lateral shimmer prevents the flames looking like a static wall. */
+            if (((r >> 18) & 7u) == 0u && x > 0) avg = (avg + fire_heat[(y + 1) * FP_GRID_W + xl]) >> 1;
             avg -= cool;
             if (avg < 0) avg = 0;
+            if (avg > 255) avg = 255;
             fire_heat[y * FP_GRID_W + x] = (uint8_t)avg;
         }
     }
-    /* Render flame field filling most of screen (4x4 blocks -> 220x124) */
-    uint32_t phase = (fireplace_frame >> 4);
+
+    /* Each heat cell is a crisp 4x4 pixel cluster, constrained to the firebox. */
     for (int y = 0; y < FP_GRID_H; y++) {
         int py = FP_Y0 + y * 4;
         for (int x = 0; x < FP_GRID_W; x++) {
             int px = FP_X0 + x * 4;
             int h = fire_heat[y * FP_GRID_W + x];
-            uint16_t col = prismatic_fire_color(h, phase + (uint32_t)(x >> 2));
+            uint16_t col = fireplace_heat_color(h);
             fill_rect(px, py, 4, 4, col);
-            /* Add crisp wisping black outline where flame meets dark space */
-            if (h > 26 && h <= 148) {
-                if (x > 0 && fire_heat[y * FP_GRID_W + x - 1] <= 18) fill_rect(px, py, 1, 4, RGB15(0, 0, 0));
-                if (x < FP_GRID_W - 1 && fire_heat[y * FP_GRID_W + x + 1] <= 18) fill_rect(px + 3, py, 1, 4, RGB15(0, 0, 0));
-                if (y > 0 && fire_heat[(y - 1) * FP_GRID_W + x] <= 18) fill_rect(px, py, 4, 1, RGB15(0, 0, 0));
-            }
+            /* Fine amber highlight on the hotter side of each flame tongue. */
+            if (h > 164 && ((x + (int)(fireplace_frame >> 2)) & 3) == 0)
+                VRAM[(py + 1) * SCREEN_W + px + 1] = RGB15(31, 31, 20);
         }
     }
-    /* Keep glowing embers along log tops */
-    for (int lx = 48; lx < 192; lx += 8) {
-        uint32_t er = (fireplace_frame * 2654435761u + (uint32_t)lx * 17u);
-        if ((er & 7u) == 0u) VRAM[118 * SCREEN_W + lx] = RGB15(31, 22, 4);
-    }
+    fireplace_draw_logs();
 }
 
 /* === PORTAL RING SCREENSAVER (original ring-gate dial + surge + vortex) ===
@@ -4931,9 +4962,12 @@ static int pr_cos(int a) { return pr_sin[pr_wrap(a + 63)]; }
 static int pr_sinv(int a) { return pr_sin[pr_wrap(a)]; }
 
 static void pr_view(int zoom, int sx, int sy) {
-    REG_BG2PA = (int16_t)zoom; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = (int16_t)zoom;
-    REG_BG2X = (int32_t)((PR_CX << 8) - zoom * PR_CX + (sx << 8));
-    REG_BG2Y = (int32_t)((PR_CY << 8) - zoom * PR_CY + (sy << 8));
+    /* Keep mode-3 bitmap sampling at 1:1. Affine zoom/shake can sample beyond
+       the 240x160 framebuffer and reveal stale VRAM as a ghost/reflection. The
+       Stargate surge itself supplies the motion, so a stable viewport is cleaner. */
+    (void)zoom; (void)sx; (void)sy;
+    REG_BG2PA = 0x0100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x0100;
+    REG_BG2X = 0; REG_BG2Y = 0;
 }
 static void portal_stop(void) {
     portal_active = 0;
@@ -5330,14 +5364,8 @@ static void portal_tick(void) {
         }
     }
 
-    /* camera: rumble/shake and punch-in via affine registers (free, tear-free) */
-    int sx = 0, sy = 0;
-    if (pr_amp > 0) {
-        uint32_t r = pr_rand();
-        sx = (((int)(r & 15u) * (2 * pr_amp + 1)) >> 4) - pr_amp;
-        sy = (((int)((r >> 8) & 15u) * (2 * pr_amp + 1)) >> 4) - pr_amp;
-    }
-    pr_view(pr_zoom, sx, sy);
+    /* Keep the mode-3 bitmap viewport stable; the radial surge supplies impact. */
+    pr_view(pr_zoom, 0, 0);
 
     if (!freeze_stars && st != PR_S_CLOSE) pr_stars_step(t, 1);
     if (st == PR_S_IN) pr_force_overlay(rf);
@@ -5412,6 +5440,190 @@ static void snow_tick(void) {
         snow_prev_sy[i] = (int16_t)sy;
         snow_prev_sz[i] = (uint8_t)sz;
     }
+}
+
+
+/* === RAINSTORM SCREENSAVER === */
+#define RAIN_COUNT 128
+struct RainDrop { int16_t x, y; uint8_t speed, len, shade, slant; };
+static int rainstorm_active = 0;
+static uint32_t rain_frame = 0;
+static uint32_t rain_rng = 0x71A1BEEFu;
+EWRAM_BSS static struct RainDrop rain_drops[RAIN_COUNT];
+static int16_t rain_prev_x[RAIN_COUNT];
+static int16_t rain_prev_y[RAIN_COUNT];
+static uint8_t rain_prev_len[RAIN_COUNT];
+static uint32_t rain_next_flash = 0;
+static int rain_flash_timer = 0;
+static int rain_flash_prev = 0;
+static uint32_t rain_bolt_seed = 0;
+static int rain_bolt_x = 174;
+
+static uint32_t rain_rand(void) {
+    rain_rng = rain_rng * 1664525u + 1013904223u;
+    return rain_rng;
+}
+
+static void rain_draw_cloud(int cx, int cy, int r, uint16_t col) {
+    draw_filled_circle(cx, cy, r, col);
+    draw_filled_circle(cx - r / 2, cy + r / 4, r * 3 / 4, col);
+    draw_filled_circle(cx + r / 2, cy + r / 5, r * 3 / 4, col);
+    fill_rect(cx - r, cy, r * 2, r / 2 + 2, col);
+}
+
+static void rainstorm_draw_background(void) {
+    /* Cool, layered storm sky with a low, uneven bank of heavy clouds. */
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t col;
+        if (y < 52) col = RGB15(2, 3, 8);
+        else if (y < 92) col = RGB15(3, 5, 11);
+        else if (y < 126) col = RGB15(4, 7, 13);
+        else col = RGB15(3, 5, 10);
+        fill_rect(0, y, SCREEN_W, 1, col);
+    }
+    /* Distant upper cloud layer. */
+    rain_draw_cloud(-3, 22, 22, RGB15(6, 8, 15));
+    rain_draw_cloud(34, 17, 20, RGB15(7, 9, 17));
+    rain_draw_cloud(76, 27, 24, RGB15(5, 7, 14));
+    rain_draw_cloud(120, 18, 22, RGB15(7, 9, 17));
+    rain_draw_cloud(164, 25, 24, RGB15(5, 7, 14));
+    rain_draw_cloud(208, 17, 22, RGB15(7, 9, 17));
+    rain_draw_cloud(245, 26, 22, RGB15(5, 7, 14));
+    /* Main charcoal cloud bank, scalloped along its lower edge. */
+    rain_draw_cloud(-10, 54, 25, RGB15(4, 6, 12));
+    rain_draw_cloud(26, 51, 23, RGB15(5, 7, 13));
+    rain_draw_cloud(66, 57, 27, RGB15(3, 5, 11));
+    rain_draw_cloud(108, 51, 24, RGB15(5, 7, 14));
+    rain_draw_cloud(151, 58, 27, RGB15(3, 5, 11));
+    rain_draw_cloud(196, 51, 25, RGB15(5, 7, 14));
+    rain_draw_cloud(237, 58, 25, RGB15(3, 5, 11));
+    fill_rect(0, 66, SCREEN_W, 21, RGB15(3, 5, 10));
+    /* Gentle silver-blue cloud rims catch the distant lightning. */
+    draw_line_15(8, 39, 35, 35, RGB15(9, 12, 19));
+    draw_line_15(86, 42, 111, 39, RGB15(8, 11, 18));
+    draw_line_15(157, 43, 181, 39, RGB15(8, 11, 18));
+    draw_line_15(206, 40, 228, 43, RGB15(8, 11, 18));
+    /* Rain haze toward the bottom gives the scene depth without a hard horizon. */
+    for (int y = 88; y < 160; y += 12) {
+        int level = (y < 124) ? 1 : 2;
+        fill_rect(0, y, SCREEN_W, 1, level == 1 ? RGB15(5, 8, 14) : RGB15(4, 6, 11));
+    }
+}
+
+static void rainstorm_spawn(int i, int from_top) {
+    struct RainDrop *d = &rain_drops[i];
+    d->x = (int16_t)(rain_rand() % SCREEN_W);
+    d->y = from_top ? (int16_t)(-(int)(rain_rand() % 72u)) : (int16_t)(rain_rand() % SCREEN_H);
+    d->speed = (uint8_t)(4u + (rain_rand() & 3u));
+    d->len = (uint8_t)(5u + (rain_rand() & 3u));
+    d->shade = (uint8_t)(rain_rand() & 3u);
+    d->slant = (uint8_t)(1u + (rain_rand() & 1u));
+    rain_prev_x[i] = -1;
+    rain_prev_y[i] = -1;
+    rain_prev_len[i] = 0;
+}
+
+static void rainstorm_erase_drop(int i) {
+    int x0 = rain_prev_x[i], y0 = rain_prev_y[i];
+    int len = rain_prev_len[i];
+    if (x0 < 0 || y0 < -12 || len == 0) return;
+    for (int k = 0; k < len; k++) {
+        int x = x0 + (k >> 2), y = y0 + k;
+        if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
+            VRAM[y * SCREEN_W + x] = float_bg_snapshot[y * SCREEN_W + x];
+    }
+}
+
+static void rainstorm_draw_drop(int i) {
+    struct RainDrop *d = &rain_drops[i];
+    static const uint16_t rain_col[4] = {
+        RGB15(8, 12, 19), RGB15(11, 16, 24), RGB15(15, 21, 29), RGB15(20, 25, 31)
+    };
+    uint16_t col = rain_col[d->shade & 3u];
+    for (int k = 0; k < d->len; k++) {
+        int x = d->x + (k >> 2), y = d->y + k;
+        if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H) {
+            uint16_t pxcol = (k < 2) ? scale_rgb15_pct(col, 125u) : col;
+            VRAM[y * SCREEN_W + x] = pxcol;
+        }
+    }
+    rain_prev_x[i] = d->x;
+    rain_prev_y[i] = d->y;
+    rain_prev_len[i] = d->len;
+}
+
+static void rainstorm_draw_lightning(void) {
+    uint32_t r = rain_bolt_seed;
+    int x = rain_bolt_x;
+    int y = 8;
+    int px = x, py = y;
+    for (int n = 0; n < 8; n++) {
+        r = r * 1664525u + 1013904223u;
+        x += (int)((r >> 29) & 7u) - 3;
+        y += 6 + (int)((r >> 25) & 3u);
+        if (x < 8) x = 8;
+        if (x > SCREEN_W - 8) x = SCREEN_W - 8;
+        draw_line_15(px + 1, py, x + 1, y, RGB15(8, 17, 27));
+        draw_line_15(px, py, x, y, RGB15(25, 29, 31));
+        if (n == 3) {
+            int bx = x, by = y;
+            int ex = x - 10 - (int)((r >> 16) & 7u), ey = y + 12;
+            draw_line_15(bx, by, ex, ey, RGB15(12, 20, 29));
+            draw_line_15(bx - 1, by, ex - 1, ey, RGB15(22, 28, 31));
+        }
+        px = x; py = y;
+    }
+}
+
+static void rainstorm_init(void) {
+    rainstorm_active = 1;
+    rain_frame = 0;
+    rain_rng = 0x71A1BEEFu ^ (uint32_t)REG_VCOUNT;
+    rain_flash_timer = 0;
+    rain_flash_prev = 0;
+    rain_next_flash = 230u + (rain_rand() % 220u);
+    bgs_off();
+    title_star_prev_valid = 0;
+    rainstorm_draw_background();
+    /* Reuse the existing full-screen work buffer as a clean erase map. */
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    for (int i = 0; i < RAIN_COUNT; i++) rainstorm_spawn(i, 0);
+}
+
+static void rainstorm_tick(void) {
+    if (!rainstorm_active) return;
+    rain_frame++;
+    if (rain_next_flash > 0) rain_next_flash--;
+    if (rain_next_flash == 0 && rain_flash_timer == 0) {
+        rain_flash_timer = 3;
+        rain_next_flash = 300u + (rain_rand() % 360u);
+        rain_bolt_seed = rain_rand();
+        rain_bolt_x = 145 + (int)(rain_rand() % 75u);
+    }
+    int flash = rain_flash_timer;
+    if (rain_flash_timer > 0) rain_flash_timer--;
+
+    /* Full redraw only during the brief lightning flash and its release frame. */
+    int full_redraw = (flash > 0 || rain_flash_prev > 0);
+    if (full_redraw) {
+        uint32_t boost = (flash >= 3) ? 165u : ((flash == 2) ? 140u : ((flash == 1) ? 118u : 100u));
+        for (int i = 0; i < SCREEN_W * SCREEN_H; i++)
+            VRAM[i] = scale_rgb15_pct(float_bg_snapshot[i], boost);
+    } else {
+        for (int i = 0; i < RAIN_COUNT; i++) rainstorm_erase_drop(i);
+    }
+
+    for (int i = 0; i < RAIN_COUNT; i++) {
+        struct RainDrop *d = &rain_drops[i];
+        d->y += d->speed;
+        d->x += d->slant;
+        if (d->y > SCREEN_H + 4 || d->x > SCREEN_W + 2) {
+            rainstorm_spawn(i, 1);
+        }
+        rainstorm_draw_drop(i);
+    }
+    if (flash > 0) rainstorm_draw_lightning();
+    rain_flash_prev = flash;
 }
 
 static void draw_calc_overlay(void) {
@@ -6145,10 +6357,10 @@ reset_duel:
 
         if (duel_phase == PHASE_WIDGET_MENU) {
             if (pressed & KEY_UP) {
-                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 4 : widget_menu_sel - 1;
+                widget_menu_sel = (widget_menu_sel - 1 < 0) ? 5 : widget_menu_sel - 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_DOWN) {
-                widget_menu_sel = (widget_menu_sel + 1 > 4) ? 0 : widget_menu_sel + 1;
+                widget_menu_sel = (widget_menu_sel + 1 > 5) ? 0 : widget_menu_sel + 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_B) {
                 duel_phase = PHASE_TITLE;
@@ -6160,6 +6372,7 @@ reset_duel:
                 fireplace_active = 0;
                 portal_stop();
                 snow_active = 0;
+                rainstorm_active = 0;
                 dvd_stop_logo();
                 if (widget_menu_sel == 0) {
                     duel_phase = PHASE_WIDGET_CALC;
@@ -6175,9 +6388,12 @@ reset_duel:
                 } else if (widget_menu_sel == 3) {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
                     vsync(); portal_init();
-                } else {
+                } else if (widget_menu_sel == 4) {
                     duel_phase = PHASE_WIDGET_SLIDESHOW;
                     vsync(); snow_init();
+                } else {
+                    duel_phase = PHASE_WIDGET_SLIDESHOW;
+                    vsync(); rainstorm_init();
                 }
             } else vsync();
             prev_keys = keys; continue;
@@ -6201,6 +6417,7 @@ reset_duel:
                 fireplace_active = 0;
                 portal_stop();
                 snow_active = 0;
+                rainstorm_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync(); draw_widget_menu(widget_menu_sel);
@@ -6210,6 +6427,7 @@ reset_duel:
                 else if (fireplace_active) fireplace_tick();
                 else if (portal_active) portal_tick();
                 else if (snow_active) snow_tick();
+                else if (rainstorm_active) rainstorm_tick();
             }
             prev_keys = keys; continue;
         }
