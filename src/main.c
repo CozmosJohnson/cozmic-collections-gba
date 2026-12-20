@@ -1356,15 +1356,15 @@ struct CardDef {
 
 /* Procedural name table (ROM) — zero IWRAM/EWRAM cost */
 static const char *const cat_prefixes[25] = {
-    "STAR", "NEON", "VOID", "NOVA", "ASTRO",
-    "BOLT", "MOON", "SOLAR", "GALA", "DUST",
-    "ION", "PYRO", "CRYO", "ARC", "FLUX",
-    "IRON", "JADE", "ONYX", "RUBY", "ZINC",
-    "ECHO", "PULSE", "STORM", "APEX", "ZERO"
+    "EMBER", "FROST", "VOID", "SOLAR", "ASTRO",
+    "STORM", "LUNAR", "NOVA", "DUSK", "NEBULA",
+    "VOLT", "PYRO", "CRYO", "AETHER", "FLUX",
+    "IRON", "JADE", "ONYX", "RUBY", "TITAN",
+    "ECHO", "MAGMA", "GALE", "APEX", "OMEN"
 };
 static const char *const cat_suffixes[10] = {
-    "IMP", "FOX", "OX", "LION", "REX",
-    "HAWK", "OWL", "CAT", "BEAR", "BUG"
+    "IMP", "DRAKE", "GOLEM", "LION", "HYDRA",
+    "HAWK", "WOLF", "LYNX", "BEAR", "WYRM"
 };
 
 /* 10 save slots: each holds up to 30 catalog indices (0..DECK_POOL_SIZE-1) */
@@ -1537,38 +1537,53 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
     int tier = idx % 10;
     int cost = idx / 10;
     if (cost > 10) cost = 10;
+    const char *full = 0;
     const char *pre = "";
     const char *suf = "";
     if (tier == 9) {
-        static const char *const sec_pre[5] = { "VOID", "STAR", "IRON", "NEON", "NOVA" };
-        static const char *const sec_suf[2] = { "TRAP", "WARD" };
-        pre = sec_pre[cost % 5];
-        suf = sec_suf[idx & 1];
+        static const char *const sec_names[6] = {
+            "VOID TRAP", "HEX WARD", "STAR SNARE", "RUNE SEAL", "MIRROR NET", "WARD VEIL"
+        };
+        full = sec_names[(idx / 10 + cost) % 6];
     } else if (tier == 7 || tier == 8) {
-        static const char *const wpn_pre[5] = { "IRON", "BOLT", "PYRO", "VOID", "APEX" };
-        static const char *const wpn_suf[2] = { "BLDE", "AXE" };
-        pre = wpn_pre[cost % 5];
-        suf = wpn_suf[tier & 1];
+        static const char *const wpn_names[6] = {
+            "IRON BLADE", "VOLT AXE", "PYRO SCYTHE", "VOID SPEAR", "APEX HAMMER", "STAR SABER"
+        };
+        full = wpn_names[(cost + (tier & 1)) % 6];
     } else if (tier == 5 || tier == 6) {
         int se = 1 + (idx % 4);
-        if (se == SPELL_FIREBOLT) { pre = "FIRE"; suf = "BOLT"; }
-        else if (se == SPELL_HEAL) { pre = "HEAL"; suf = "WAVE"; }
-        else if (se == SPELL_BLACKHOLE) { pre = "BLACK"; suf = "HOLE"; }
-        else { pre = "NOVA"; suf = "BLST"; }
+        if (se == SPELL_FIREBOLT) {
+            static const char *const fb_names[4] = { "FIREBOLT", "SOLAR RAY", "COMET SHOT", "VOID LANCE" };
+            full = fb_names[cost & 3];
+        } else if (se == SPELL_HEAL) {
+            static const char *const hl_names[4] = { "MEND WAVE", "STAR BALM", "LIFE PULSE", "AURA MEND" };
+            full = hl_names[cost & 3];
+        } else if (se == SPELL_BLACKHOLE) {
+            static const char *const sw_names[4] = { "BLACKHOLE", "HURRICANE", "EARTHQUAKE", "SUPERNOVA" };
+            full = sw_names[cost & 3];
+        } else {
+            static const char *const dr_names[4] = { "NOVA BLAST", "STAR BURST", "METEOR HIT", "ION STRIKE" };
+            full = dr_names[cost & 3];
+        }
     } else {
         static const uint8_t fl_cycle[7] = { 0, FLAG_TAUNT, 0, FLAG_RUSH, FLAG_SHIELD, 0, FLAG_REGEN };
         uint8_t fl = fl_cycle[idx % 7];
-        if (fl & FLAG_RUSH)        pre = "RUSH";
-        else if (fl & FLAG_TAUNT)  pre = "GRD";
-        else if (fl & FLAG_SHIELD) pre = "SHLD";
-        else if (fl & FLAG_REGEN)  pre = "REGN";
+        if (fl & FLAG_RUSH)        { static const char *const rp[4] = { "SWIFT", "BLITZ", "DASH", "FLASH" }; pre = rp[cost & 3]; }
+        else if (fl & FLAG_TAUNT)  { static const char *const tp[4] = { "IRON", "STONE", "GUARD", "AEGIS" }; pre = tp[cost & 3]; }
+        else if (fl & FLAG_SHIELD) { static const char *const sp[4] = { "PRISM", "WARD", "SHELL", "BUBBLE" }; pre = sp[cost & 3]; }
+        else if (fl & FLAG_REGEN)  { static const char *const gp[4] = { "BLOOM", "MOSS", "VITAL", "LIFE" }; pre = gp[cost & 3]; }
         else                       pre = cat_prefixes[(idx / 10) % 25];
         suf = cat_suffixes[idx % 10];
     }
     int p = 0;
-    for (int i = 0; pre[i] && p < 5; i++) buf[p++] = pre[i];
-    if (p > 0 && p < 10) buf[p++] = ' ';
-    for (int i = 0; suf[i] && p < 11; i++) buf[p++] = suf[i];
+    if (full) {
+        while (full[p] && p < buflen - 1) { buf[p] = full[p]; p++; }
+        buf[p] = 0;
+        return;
+    }
+    for (int i = 0; pre[i] && p < buflen - 2 && i < 6; i++) buf[p++] = pre[i];
+    if (p > 0 && p < buflen - 2) buf[p++] = ' ';
+    for (int i = 0; suf[i] && p < buflen - 1; i++) buf[p++] = suf[i];
     buf[p] = 0;
 }
 
@@ -1604,40 +1619,82 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
 /* Text-only 10,000-slot card index. Only the first 100 catalog entries
  * are defined today; remaining positions are intentionally reserved. */
 static int card_list_cursor = 0;
-static int card_list_sort = 0; /* 0 alphabetic, then ATK/HP/COST/DMG/HEAL/WIPE */
+static int card_list_sort = 0; /* 0:ABC, 1:MON ATK, 2:HP, 3:SPELLS, 4:HEALS, 5:SECRETS */
 static int card_list_order[CARD_CATALOG_SIZE];
 static int card_list_order_ready = 0;
 static int card_list_hold_frames = 0;
 static int card_list_hold_dir = 0;
 static int card_list_last_sort = -1;
-static const char *const card_list_sort_names[7] = { "NAME", "ATK", "HP", "MANA", "SP DMG", "SP HEAL", "WIPE" };
-static int card_list_metric(int id, int mode) {
-    struct Card c; get_catalog_card(id, &c);
-    if (mode == 1) return c.atk;
-    if (mode == 2) return c.hp;
-    if (mode == 3) return c.cost;
-    if (mode == 4) return (c.kind == CARD_SPELL && c.spell_effect != SPELL_HEAL && c.spell_effect != SPELL_BLACKHOLE) ? c.atk : 0;
-    if (mode == 5) return (c.kind == CARD_SPELL && c.spell_effect == SPELL_HEAL) ? c.hp : 0;
-    if (mode == 6) return (c.kind == CARD_SPELL && c.spell_effect == SPELL_BLACKHOLE) ? 1 : 0;
-    return 0;
+static int card_list_shell_drawn = 0;
+static int card_list_view_mode = 0; /* 0=list, 1=full art (R), 2=description (L) */
+
+/* Extensible card type tracker for sorting up to 10,000+ cards */
+enum CardSortType {
+    CTYPE_UNKNOWN = 0,
+    CTYPE_MONSTER = 1,
+    CTYPE_SPELL   = 2,
+    CTYPE_HEAL    = 3,
+    CTYPE_SECRET  = 4,
+    CTYPE_WEAPON  = 5
+};
+static int card_sort_type(const struct Card *c) {
+    if (!c || !c->active) return CTYPE_UNKNOWN;
+    if (c->kind == CARD_CREATURE) return CTYPE_MONSTER;
+    if (c->kind == CARD_TRAP)     return CTYPE_SECRET;
+    if (c->kind == CARD_GEAR)     return CTYPE_WEAPON;
+    if (c->kind == CARD_SPELL) {
+        if (c->spell_effect == SPELL_HEAL) return CTYPE_HEAL;
+        return CTYPE_SPELL;
+    }
+    return CTYPE_UNKNOWN;
 }
 static int card_name_less(int a, int b) {
     char x[16], y[16]; catalog_short_name(a, x, 16); catalog_short_name(b, y, 16);
     int i = 0; while (x[i] && y[i] && x[i] == y[i]) i++;
     return (unsigned char)x[i] < (unsigned char)y[i];
 }
+static int card_list_compare(int a, int b, int mode) {
+    if (mode == 0) return card_name_less(a, b);
+    struct Card ca, cb;
+    get_catalog_card(a, &ca);
+    get_catalog_card(b, &cb);
+    int ta = card_sort_type(&ca), tb = card_sort_type(&cb);
+    if (mode == 1) { /* Monster ATK: monsters first, highest ATK first */
+        int ma = (ta == CTYPE_MONSTER), mb = (tb == CTYPE_MONSTER);
+        if (ma != mb) return ma > mb;
+        if (ma && ca.atk != cb.atk) return ca.atk > cb.atk;
+        return card_name_less(a, b);
+    }
+    if (mode == 2) { /* HP: highest HP first */
+        if (ca.hp != cb.hp) return ca.hp > cb.hp;
+        return card_name_less(a, b);
+    }
+    if (mode == 3) { /* Spells (non-heal) first */
+        int sa = (ta == CTYPE_SPELL), sb = (tb == CTYPE_SPELL);
+        if (sa != sb) return sa > sb;
+        return card_name_less(a, b);
+    }
+    if (mode == 4) { /* Heals first */
+        int ha = (ta == CTYPE_HEAL), hb = (tb == CTYPE_HEAL);
+        if (ha != hb) return ha > hb;
+        if (ha && ca.hp != cb.hp) return ca.hp > cb.hp;
+        return card_name_less(a, b);
+    }
+    if (mode == 5) { /* Secrets first */
+        int xa = (ta == CTYPE_SECRET), xb = (tb == CTYPE_SECRET);
+        if (xa != xb) return xa > xb;
+        return card_name_less(a, b);
+    }
+    return card_name_less(a, b);
+}
 static void card_list_build_order(void) {
     if (card_list_order_ready && card_list_last_sort == card_list_sort) return;
     for (int i = 0; i < CARD_CATALOG_SIZE; i++) card_list_order[i] = i;
     for (int i = 1; i < CARD_CATALOG_SIZE; i++) {
         int v = card_list_order[i], j = i - 1;
-        while (j >= 0) {
-            int a = card_list_order[j], move;
-            if (card_list_sort == 0) move = card_name_less(v, a);
-            else { int av = card_list_metric(a, card_list_sort), vv = card_list_metric(v, card_list_sort);
-                   move = (vv < av) || (vv == av && card_name_less(v, a)); }
-            if (!move) break;
-            card_list_order[j + 1] = a; j--;
+        while (j >= 0 && card_list_compare(v, card_list_order[j], card_list_sort)) {
+            card_list_order[j + 1] = card_list_order[j];
+            j--;
         }
         card_list_order[j + 1] = v;
     }
@@ -1645,34 +1702,40 @@ static void card_list_build_order(void) {
 }
 static void draw_card_list_screen(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
-    card_list_build_order(); clear_vram_fast(bg);
-    draw_rect_outline(4, 4, 232, 152, cyan);
-    draw_text_5x7(10, 8, "CARD INDEX", 1, gold);
-    draw_text_5x7(102, 8, "R:SORT", 1, cyan);
-    draw_text_5x7(10, 20, card_list_sort_names[card_list_sort], 1, RGB15(22,26,30));
+    card_list_build_order();
+    if (!card_list_shell_drawn) {
+        clear_vram_fast(bg);
+        draw_rect_outline(4, 4, 232, 152, cyan);
+        draw_text_5x7(10, 8, "CARD INDEX", 1, gold);
+        draw_text_5x7(204, 20, "/10000", 1, RGB15(15,18,22));
+        draw_text_5x7(10, 140, "R:ART L:DESC SEL:SORT", 1, RGB15(15,19,24));
+        draw_text_5x7(10, 148, "B BACK", 1, cyan);
+        card_list_shell_drawn = 1;
+    }
+    /* Update cursor counter only */
+    fill_rect(164, 19, 39, 9, bg);
     int v = card_list_cursor + 1, rev[6], n = 0;
     do { rev[n++] = v % 10; v /= 10; } while (v && n < 6);
-    { char b[8]; int q=0; while(n) b[q++] = (char)('0'+rev[--n]); b[q]=0; draw_text_5x7(174,20,b,1,gold); }
-    draw_text_5x7(204,20,"/10000",1,RGB15(15,18,22));
-    for (int row=0; row<8; row++) {
+    { char b[8]; int q=0; while(n) b[q++] = (char)('0'+rev[--n]); b[q]=0; draw_text_5x7(170,20,b,1,gold); }
+    /* Update 8 visible rows in-place (no full clear -> no flicker) */
+    for (int row = 0; row < 8; row++) {
         int pos = card_list_cursor - 3 + row;
-        int y = 34 + row*13;
+        int y = 34 + row * 13;
+        fill_rect(8, y - 1, 224, 12, bg);
         if (pos < 0 || pos >= 10000) continue;
         int selected = (pos == card_list_cursor);
-        if (selected) fill_rect(8,y-1,224,12,RGB15(2,10,16));
+        if (selected) fill_rect(8, y - 1, 224, 12, RGB15(2,10,16));
         char line[16];
-        if (pos < CARD_CATALOG_SIZE) catalog_short_name(card_list_order[pos],line,16);
+        if (pos < CARD_CATALOG_SIZE) catalog_short_name(card_list_order[pos], line, 16);
         else { line[0]='?';line[1]='?';line[2]='?';line[3]='?';line[4]='?';line[5]='?';line[6]='?';line[7]=0; }
-        draw_text_5x7(12,y,line,1,selected?gold:RGB15(20,23,27));
+        draw_text_5x7(12, y, line, 1, selected ? gold : RGB15(20,23,27));
         if (pos < CARD_CATALOG_SIZE) {
-            struct Card c; get_catalog_card(card_list_order[pos],&c);
-            draw_two_digits_3x5(150,y+1,card_list_metric(card_list_order[pos],1),selected?cyan:RGB15(12,18,22));
-            draw_two_digits_3x5(174,y+1,c.hp,selected?cyan:RGB15(12,18,22));
-            draw_two_digits_3x5(198,y+1,c.cost,selected?cyan:RGB15(12,18,22));
+            struct Card c; get_catalog_card(card_list_order[pos], &c);
+            draw_two_digits_3x5(150, y + 1, c.atk, selected ? cyan : RGB15(12,18,22));
+            draw_two_digits_3x5(174, y + 1, c.hp, selected ? cyan : RGB15(12,18,22));
+            draw_two_digits_3x5(198, y + 1, c.cost, selected ? cyan : RGB15(12,18,22));
         }
     }
-    draw_text_5x7(10,140,"HOLD U/D: FAST SCROLL",1,RGB15(15,19,24));
-    draw_text_5x7(10,150,"B BACK",1,cyan);
 }
 
 /* Dark Duel Stories style two-pane deck builder */
@@ -2750,7 +2813,39 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (h >= 14)
             draw_text_5x7(x + (w > 14 ? (w - 11) / 2 : 1), y + (h - 7) / 2, "--", 1, RGB15(6, 8, 12));
     }
+        /* Shimmering bubble shield around creatures with FLAG_SHIELD */
+        if (occupied && card->kind == CARD_CREATURE && (card->flags & FLAG_SHIELD) && w >= 16 && h >= 16) {
+            int cx = x + w / 2, cy = y + h / 2;
+            int rx = w / 2 + 1, ry = h / 2 + 1;
+            uint16_t b_col = RGB15(12, 28, 31);
+            uint16_t b_hi  = RGB15(28, 31, 31);
+            draw_rect_outline(x - 1, y - 1, w + 2, h + 2, b_col);
+            if (cx - rx + 2 >= 0 && cy - ry + 2 >= 0) {
+                VRAM[(y) * SCREEN_W + (x + 2)] = b_hi;
+                VRAM[(y + 1) * SCREEN_W + (x + 1)] = b_hi;
+                VRAM[(y) * SCREEN_W + (x + w - 3)] = b_col;
+            }
+            (void)cx; (void)cy; (void)rx; (void)ry;
+        }
     (void)glow_inner;
+}
+
+/* Turn a broken bubble shield into drifting cyan/white dust particles */
+static void animate_shield_shatter_dust(int cx, int cy) {
+    static const int8_t dx_lut[10] = { -6, -3, 0, 3, 6, -5, -1, 2, 5, 0 };
+    static const int8_t dy_lut[10] = { -8, -10, -7, -9, -6, 2, 4, 3, 1, -2 };
+    for (int f = 0; f < 10; f++) {
+        vsync();
+        for (int i = 0; i < 10; i++) {
+            int px = cx + dx_lut[i] + ((dx_lut[i] >= 0) ? f / 2 : -f / 2);
+            int py = cy + dy_lut[i] - f / 2;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+                uint16_t col = (f < 5) ? RGB15(18, 31, 31) : RGB15(6, 16, 20);
+                VRAM[py * SCREEN_W + px] = col;
+            }
+        }
+    }
+    restore_rect_from_snapshot(cx - 14, cy - 16, 28, 32);
 }
 
 static void draw_creature_slot_at(int x, int y, int selected, int armed, const struct Card *card, uint16_t bg_color, uint16_t creature_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) { (void)occ_fill; draw_mini_full_card_frame(x, y, C_W, C_H, selected, armed, card, 1, bg_color, creature_col, glow_outer, glow_inner); }
@@ -3205,8 +3300,8 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
     int dist = abs_i(to_x - from_x) + abs_i(to_y - from_y);
     /* A wider launch interval gives each projectile a visible place in
      * the stream and keeps fewer balls active on the same GBA frame. */
-    int flight = 10 + (dist * 3) / 180; if (flight > 14) flight = 14;
-    int gap = (power >= 8) ? 3 : 2;
+    int flight = 14 + (dist * 4) / 180; if (flight > 18) flight = 18;
+    int gap = (power >= 12) ? 3 : 4;
     int total = (power - 1) * gap + flight + 2;
     int rad_base = (power >= 14) ? 3 : 4;
     /* Arc height per unit of arc, precomputed in 8.8 for every age. */
@@ -3276,8 +3371,11 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
             struct FbShot *sh = &shots[i];
             int age = f - sh->launch;
             if (!sh->pal || age < 0 || age > flight) continue;
-            int cx = sh->fx >> 8;
-            int cy = (sh->fy >> 8) - ((sh->arc * arc_unit[age]) >> 8);
+            int spin_phase = (age + i * 2) & 3;
+            int spin_ox = (power > 1) ? ((spin_phase == 0) ? 2 : ((spin_phase == 2) ? -2 : 0)) : 0;
+            int spin_oy = (power > 1) ? ((spin_phase == 1) ? 2 : ((spin_phase == 3) ? -2 : 0)) : 0;
+            int cx = (sh->fx >> 8) + spin_ox;
+            int cy = (sh->fy >> 8) - ((sh->arc * arc_unit[age]) >> 8) + spin_oy;
             int rad = sh->rad;
             /* Trail points behind the ball along its velocity. */
             int trx[2], try_[2];
@@ -3310,10 +3408,13 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
             sh->drawn = 1;
             for (int t = 1; t >= 0; t--) {
                 int px = trx[t], py = try_[t];
+                static const uint16_t pspark[4] = {
+                    RGB15(31, 31, 20), RGB15(4, 30, 31), RGB15(31, 10, 28), RGB15(10, 31, 18)
+                };
                 if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                    VRAM[py * SCREEN_W + px] = sh->pal[3];
-                if (t == 0 && px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H && px >= 0)
-                    VRAM[py * SCREEN_W + px + 1] = sh->pal[2];
+                    VRAM[py * SCREEN_W + px] = (t == 1) ? RGB15(12, 12, 14) : pspark[(age + i) & 3];
+                if (px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H && px >= 0)
+                    VRAM[py * SCREEN_W + px + 1] = (t == 1) ? RGB15(8, 8, 10) : sh->pal[2];
             }
             if (age == flight) {
                 /* Impact ring. */
@@ -3772,8 +3873,18 @@ static void player_creature_attack_target(int atk_idx, int target,
     /* Simultaneous trade: the defender volleys back with its own ATK. */
     animate_creature_attack_hit(creature_center_x(target), OPP_CREATURE_Y + C_H / 2,
                                 creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2, def_dmg);
-    opp_cre[target].hp = (int8_t)(opp_cre[target].hp - atk_dmg);
-    plr_cre[atk_idx].hp = (int8_t)(plr_cre[atk_idx].hp - def_dmg);
+    if (opp_cre[target].flags & FLAG_SHIELD) {
+        opp_cre[target].flags &= (uint8_t)~FLAG_SHIELD;
+        animate_shield_shatter_dust(creature_center_x(target), OPP_CREATURE_Y + C_H / 2);
+    } else {
+        opp_cre[target].hp = (int8_t)(opp_cre[target].hp - atk_dmg);
+    }
+    if (plr_cre[atk_idx].flags & FLAG_SHIELD) {
+        plr_cre[atk_idx].flags &= (uint8_t)~FLAG_SHIELD;
+        animate_shield_shatter_dust(creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2);
+    } else {
+        plr_cre[atk_idx].hp = (int8_t)(plr_cre[atk_idx].hp - def_dmg);
+    }
     if (opp_cre[target].hp <= 0) destroy_creature_and_gear(opp_cre, target, opp_trap, ai_gy);
     if (plr_cre[atk_idx].hp <= 0) destroy_creature_and_gear(plr_cre, atk_idx, plr_trap, plr_gy);
     vsync();
@@ -5045,6 +5156,7 @@ static void draw_holdem_screen(void) {
     if (last_he_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
+        clear_vram_fast(RGB15(0, 0, 0));
         draw_casino_chrome("HOLD EM");
         last_he_bet = -1;
     } else if (phase_changed) {
@@ -8009,7 +8121,7 @@ reset_duel:
                 } else {
                     sub_menu_kind = (enum SubMenuKind)menu_sel;
                     duel_phase = PHASE_SUB_MENU;
-                    if (sub_menu_kind == SUB_CARDS) { card_list_cursor = 0; card_list_sort = 0; card_list_order_ready = 0; card_list_hold_frames = 0; vsync(); draw_card_list_screen(); }
+                    if (sub_menu_kind == SUB_CARDS) { card_list_cursor = 0; card_list_sort = 0; card_list_order_ready = 0; card_list_hold_frames = 0; card_list_shell_drawn = 0; card_list_view_mode = 0; vsync(); draw_card_list_screen(); }
                     else { vsync(); draw_sub_menu_stub(sub_menu_kind); }
                 }
                 prev_keys = keys; continue;
@@ -8050,31 +8162,72 @@ reset_duel:
         }
         if (duel_phase == PHASE_SUB_MENU) {
             if (sub_menu_kind == SUB_CARDS) {
-                int dir = 0;
-                if (pressed & KEY_B) {
+                if (card_list_view_mode != 0) {
+                    if (pressed & KEY_B) {
+                        card_list_view_mode = 0;
+                        card_list_shell_drawn = 0;
+                        vsync(); draw_card_list_screen();
+                    } else if ((pressed & KEY_R) && card_list_cursor < CARD_CATALOG_SIZE) {
+                        struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
+                        card_list_view_mode = 1;
+                        vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                    } else if ((pressed & KEY_L) && card_list_cursor < CARD_CATALOG_SIZE) {
+                        struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
+                        card_list_view_mode = 2;
+                        vsync(); draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, DETAIL_DESC, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                    } else {
+                        vsync();
+                    }
+                } else if (pressed & KEY_B) {
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                     vsync(); draw_main_menu_shell();
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else {
-                    if (pressed & KEY_R) { card_list_sort = (card_list_sort + 1) % 7; card_list_order_ready = 0; card_list_hold_frames = 0; vsync(); draw_card_list_screen(); }
-                    if (pressed & KEY_UP) dir = -1;
-                    else if (pressed & KEY_DOWN) dir = 1;
-                    else if (keys & (KEY_UP | KEY_DOWN)) dir = (keys & KEY_DOWN) ? 1 : -1;
-                    if (dir) {
-                        if (dir != card_list_hold_dir || (pressed & (KEY_UP | KEY_DOWN))) card_list_hold_frames = 0;
-                        else if (card_list_hold_frames < 240) card_list_hold_frames++;
-                        card_list_hold_dir = dir;
-                        int step = 1;
-                        if (card_list_hold_frames > 18) step = 1 + (card_list_hold_frames - 18) / 5;
-                        if (step > 100) step = 100;
-                        if (card_list_hold_frames > 100 && (card_list_hold_frames % 3) == 0) step *= 2;
-                        card_list_cursor += dir * step;
-                        if (card_list_cursor < 0) card_list_cursor = 0;
-                        if (card_list_cursor > 9999) card_list_cursor = 9999;
+                    if (pressed & KEY_SELECT) {
+                        card_list_sort = (card_list_sort + 1) % 6;
+                        card_list_order_ready = 0;
+                        card_list_hold_frames = 0;
                         vsync(); draw_card_list_screen();
-                    } else { card_list_hold_frames = 0; card_list_hold_dir = 0; vsync(); }
+                    } else if ((pressed & KEY_R) && card_list_cursor < CARD_CATALOG_SIZE) {
+                        struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
+                        card_list_view_mode = 1;
+                        vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                    } else if ((pressed & KEY_L) && card_list_cursor < CARD_CATALOG_SIZE) {
+                        struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
+                        card_list_view_mode = 2;
+                        vsync(); draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, DETAIL_DESC, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                    } else {
+                        int step = 0;
+                        int dir = 0;
+                        if (pressed & KEY_UP) { dir = -1; step = 1; card_list_hold_frames = 0; card_list_hold_dir = -1; }
+                        else if (pressed & KEY_DOWN) { dir = 1; step = 1; card_list_hold_frames = 0; card_list_hold_dir = 1; }
+                        else if (keys & (KEY_UP | KEY_DOWN)) {
+                            dir = (keys & KEY_DOWN) ? 1 : -1;
+                            if (dir != card_list_hold_dir) { card_list_hold_frames = 0; card_list_hold_dir = dir; }
+                            else {
+                                card_list_hold_frames++;
+                                if (card_list_hold_frames >= 16) {
+                                    if ((card_list_hold_frames % 3) == 0) {
+                                        step = 1 + (card_list_hold_frames - 16) / 10;
+                                        if (step > 50) step = 50;
+                                    }
+                                }
+                            }
+                        } else {
+                            card_list_hold_frames = 0;
+                            card_list_hold_dir = 0;
+                        }
+                        if (step > 0) {
+                            card_list_cursor += dir * step;
+                            if (card_list_cursor < 0) card_list_cursor = 0;
+                            if (card_list_cursor > 9999) card_list_cursor = 9999;
+                            vsync(); draw_card_list_screen();
+                        } else {
+                            vsync();
+                        }
+                    }
                 }
             } else if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
