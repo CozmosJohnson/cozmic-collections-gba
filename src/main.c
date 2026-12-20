@@ -637,9 +637,9 @@ static int title_mask_ready = 0;
 static int title_star_prev_valid = 0;
 static int title_screensaver_mode = 0;
 
-/* Classic bouncing DVD-style logo for BONUS screensaver */
-#define DVD_LOGO_W 40
-#define DVD_LOGO_H 16
+/* Classic bouncing DVD-disc logo for BONUS screensaver */
+#define DVD_LOGO_W 44
+#define DVD_LOGO_H 24
 static int dvd_x = 40, dvd_y = 50, dvd_vx = 1, dvd_vy = 1, dvd_color_idx = 0, dvd_active = 0;
 static int dvd_prev_x = -1, dvd_prev_y = -1;
 static const uint16_t dvd_palette[8] = {
@@ -659,19 +659,39 @@ static void dvd_stop_logo(void) {
 }
 static void dvd_erase_prev(void) {
     if (dvd_prev_x < 0) return;
-    fill_rect(dvd_prev_x - 1, dvd_prev_y - 1, DVD_LOGO_W + 2, DVD_LOGO_H + 2, RGB15(0, 0, 0));
+    fill_rect(dvd_prev_x - 2, dvd_prev_y - 2, DVD_LOGO_W + 4, DVD_LOGO_H + 4, RGB15(0, 0, 0));
 }
 static void dvd_draw_logo(void) {
     if (!dvd_active) return;
     uint16_t col = dvd_palette[dvd_color_idx & 7];
     uint16_t dim = dim_rgb15(col, 1);
-    int x = dvd_x, y = dvd_y;
-    fill_rect(x + 2, y, DVD_LOGO_W - 4, DVD_LOGO_H, dim);
-    fill_rect(x, y + 2, DVD_LOGO_W, DVD_LOGO_H - 4, dim);
-    fill_rect(x + 1, y + 1, DVD_LOGO_W - 2, DVD_LOGO_H - 2, col);
-    fill_rect(x + 4, y + 3, DVD_LOGO_W - 8, DVD_LOGO_H - 6, RGB15(0, 0, 0));
-    draw_text_5x7(x + 8, y + 4, "DVD", 1, col);
-    dvd_prev_x = x; dvd_prev_y = y;
+    int cx = dvd_x + DVD_LOGO_W / 2;
+    int cy = dvd_y + DVD_LOGO_H / 2;
+    int rx = DVD_LOGO_W / 2;
+    int ry = DVD_LOGO_H / 2;
+    int rx2 = rx * rx, ry2 = ry * ry;
+    int inner_limit = (rx - 2) * (rx - 2) * ry2;
+    int hole_limit = 6 * 6 * ry2 + 4 * 4 * rx2;
+    for (int dy = -ry; dy <= ry; dy++) {
+        int py = cy + dy;
+        if (py < 0 || py >= SCREEN_H) continue;
+        for (int dx = -rx; dx <= rx; dx++) {
+            int px = cx + dx;
+            if (px < 0 || px >= SCREEN_W) continue;
+            int d2 = dx * dx * ry2 + dy * dy * rx2;
+            if (d2 <= rx2 * ry2) {
+                if (d2 >= inner_limit) {
+                    VRAM[py * SCREEN_W + px] = dim;
+                } else {
+                    VRAM[py * SCREEN_W + px] = col;
+                }
+            }
+        }
+    }
+    /* Disc bottom shadow/cutout and center spindle hole */
+    draw_text_5x7(cx - 8, cy - 3, "DVD", 1, RGB15(0, 0, 0));
+    (void)hole_limit;
+    dvd_prev_x = dvd_x; dvd_prev_y = dvd_y;
 }
 static void dvd_tick(void) {
     if (!dvd_active) return;
@@ -984,21 +1004,22 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
     }
 }
 static void draw_title_frame(uint32_t *seed) {
-    /* Fixed period (no adaptive calibration) so star speed stays consistent
-     * across title, duel, victory, and screensaver. Always clock-gated. */
-    int stars_stepped = 0;
-    if (star_clock_due()) {
-        star_clock_mark_step();
-        step_and_draw_starfield_3d_title(seed);
-        stars_stepped = 1;
-    }
-    /* DVD logo moves every frame (classic screensaver feel), independent of star clock */
+    /* BONUS screensaver mode: pure black background, no starfield, no trails */
     if (title_screensaver_mode && dvd_active) {
-        if (stars_stepped) {
-            /* star pass may have painted over logo; force redraw path */
+        if (!title_star_prev_valid) {
+            bgs_off();
+            clear_vram_fast(RGB15(0, 0, 0));
+            title_star_prev_valid = 1;
             dvd_prev_x = -1;
         }
         dvd_tick();
+        return;
+    }
+    /* Fixed period (no adaptive calibration) so star speed stays consistent
+     * across title, duel, and victory. Always clock-gated. */
+    if (star_clock_due()) {
+        star_clock_mark_step();
+        step_and_draw_starfield_3d_title(seed);
     }
 }
 
@@ -1956,7 +1977,7 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
     title_star_prev_valid = 0;
     REG_BLDCNT = 0x00E4u;
     for (int frame = 0; frame < menu_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)((frame * 16) / (menu_fade_frames - 1)); }
-    REG_BLDY = 16u; draw_d20_static_shell(next_phase); draw_d20_dynamic_only(plr_final, ai_final, 74, 0, 0, 1, next_phase);
+    REG_BLDY = 16u; draw_d20_static_shell(next_phase); draw_d20_dynamic_only(plr_final, ai_final, 76, 0, 0, 1, next_phase);
     REG_BLDCNT = 0x00E4u;
     for (int frame = 0; frame < dice_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)(16 - ((frame * 16) / (dice_fade_frames - 1))); }
     REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
