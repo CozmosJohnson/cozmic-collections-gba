@@ -198,6 +198,14 @@ void *memcpy(void *dst, const void *src, unsigned int n) {
     return dst;
 }
 
+/* Freestanding: -O2 may emit memset for struct/array zeroing; no libc. */
+void *memset(void *dst, int c, unsigned int n) {
+    unsigned char *d = (unsigned char *)dst;
+    unsigned char v = (unsigned char)c;
+    while (n--) *d++ = v;
+    return dst;
+}
+
 /* AAPCS: struct {quot,rem} returns in r0/r1 — matches __aeabi_uidivmod. */
 typedef struct { unsigned int q; unsigned int r; } aeabi_uldivmod_t;
 aeabi_uldivmod_t __aeabi_uidivmod(unsigned int num, unsigned int den) {
