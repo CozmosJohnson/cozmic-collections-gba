@@ -3092,118 +3092,177 @@ static const uint16_t *fireball_pick_palette(void) {
  * Returns the last ball's palette so the caller's big explosion can
  * match the final hit. power <= 0 fires nothing and returns NULL. */
 #define FB_VOLLEY_SLOTS 24
-static const uint16_t *animate_fireball_volley(int from_x, int from_y,
-                                               int to_x, int to_y, int power) {
-    if (power <= 0) return (const uint16_t *)0;
-    int saved_bgs = bgs_on;
-    bgs_on = 0;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    int adx = to_x - from_x; if (adx < 0) adx = -adx;
-    int ady = to_y - from_y; if (ady < 0) ady = -ady;
-    int dist = (adx > ady) ? adx : ady;
-    int flight = 10 + dist / 36; if (flight > 14) flight = 14;
+/* Restore a rect that is already clamped to the screen, row by row with
+ * pointer arithmetic. The old per-pixel bounds-checked version, plus a
+ * software division per ball per trail point, overran VBlank: balls were
+ * drawn after scanout had already passed their rows and erased at the
+ * next VBlank, so whole volleys could be invisible. */
+static void restore_rect_fast(int x, int y, int w, int h) {
+    for (int ry = 0; ry < h; ry++) {
+        int row = (y + ry) * SCREEN_W + x;
+        volatile uint16_t *dst = VRAM + row;
+        const uint16_t *src = float_bg_snapshot + row;
+        for (int rx = 0; rx < w; rx++) dst[rx] = src[rx];
+    }
+}
+/* Half-widths of a filled disc by radius (2..5) and |dy|. */
+static const int8_t fb_span[4][6] = {
+    { 2, 1, 0, 0, 0, 0 },   /* r=2 */
+    { 3, 2, 2, 0, 0, 0 },   /* r=3 */
+    { 4, 3, 3, 2, 0, 0 },   /* r=4 */
+    { 5, 4, 4, 4, 3, 0 }    /* r=5 */
+};
+/* Volley of fireballs: exactly `power` balls, launched in a stream.
+ * Positions are 8.8 fixed point stepped incrementally, so a frame costs
+ * no divisions at all. If a frame's drawing still overruns VBlank into
+ * scanout, it is held for one extra VBlank before being erased, which
+ * guarantees every frame gets one full scanout. Returns the palette of
+ * the last ball for the impact burst, or NULL if power <= 0. */
+static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power) {
+    if (power <= 0) return NULL;
+    static const uint16_t fb_palettes[5][4] = {
+        { RGB15(31,31,24), RGB15(31,24,6),  RGB15(31,12,2),  RGB15(24,4,0)  },  /* orange */
+        { RGB15(31,28,31), RGB15(31,10,24), RGB15(24,4,18),  RGB15(14,2,10) },  /* pink   */
+        { RGB15(28,31,31), RGB15(8,24,31),  RGB15(4,10,28),  RGB15(2,4,16)  },  /* blue   */
+        { RGB15(31,31,28), RGB15(20,31,10), RGB15(8,24,4),   RGB15(3,14,2)  },  /* green  */
+        { RGB15(31,28,31), RGB15(24,12,31), RGB15(16,4,26),  RGB15(8,2,14)  }   /* purple */
+    };
+    int dist = abs_i(to_x - from_x) + abs_i(to_y - from_y);
+    int flight = 16 + dist / 24; if (flight > 22) flight = 22;
     int gap = (power >= 7) ? 1 : 2;
-    int rad_base = (power >= 14) ? 2 : ((power >= 6) ? 3 : 4);
-    int arc_den = (flight * flight) / 4; if (arc_den < 1) arc_den = 1;
+    int total = (power - 1) * gap + flight + 2;
+    int rad_base = (power >= 14) ? 3 : 4;
+    /* Arc height per unit of arc, precomputed in 8.8 for every age. */
+    int arc_unit[24];
+    {
+        int den = (flight * flight) / 4; if (den < 1) den = 1;
+        for (int a = 0; a < 24; a++)
+            arc_unit[a] = (int)idiv_s32(a * (flight - a) * 256, den);
+    }
+    /* Snapshot only the region the volley (and the caller's impact
+     * burst / card restore) can touch, not the whole screen. */
+    {
+        int x0 = (from_x < to_x ? from_x : to_x) - 30;
+        int x1 = (from_x > to_x ? from_x : to_x) + 30;
+        int y0 = (from_y < to_y ? from_y : to_y) - 30;
+        int y1 = (from_y > to_y ? from_y : to_y) + 30;
+        if (x0 < 0) x0 = 0; if (x1 > SCREEN_W - 1) x1 = SCREEN_W - 1;
+        if (y0 < 0) y0 = 0; if (y1 > SCREEN_H - 1) y1 = SCREEN_H - 1;
+        for (int ry = y0; ry <= y1; ry++) {
+            int row = ry * SCREEN_W;
+            for (int rx = x0; rx <= x1; rx++)
+                float_bg_snapshot[row + rx] = VRAM[row + rx];
+        }
+    }
     struct FbShot {
         const uint16_t *pal;
-        int sx, sy, tx, ty, arc, launch;
-        int bx0, by0, bx1, by1, drawn;
-    } shots[FB_VOLLEY_SLOTS];
-    for (int i = 0; i < FB_VOLLEY_SLOTS; i++) { shots[i].launch = -999; shots[i].drawn = 0; shots[i].pal = (const uint16_t *)0; }
-    const uint16_t *last_pal = (const uint16_t *)0;
-    int total = (power - 1) * gap + flight;
-    for (int f = 0; f <= total; f++) {
+        int fx, fy;      /* 8.8 position */
+        int vx, vy;      /* 8.8 per frame */
+        int arc, launch, rad;
+        int bx, by, bw, bh, drawn;
+    };
+    struct FbShot shots[FB_VOLLEY_SLOTS];
+    for (int i = 0; i < FB_VOLLEY_SLOTS; i++) { shots[i].pal = NULL; shots[i].launch = -999; shots[i].drawn = 0; }
+    const uint16_t *last_pal = fb_palettes[0];
+    int saved_bgs = bgs_on;
+    bgs_on = 0;
+    uint32_t seed = 0xFB011u ^ (uint32_t)(from_x * 131 + to_y * 17 + power * 7919);
+    for (int f = 0; f < total; f++) {
         vsync();
-        /* Erase every ball/trail/impact from last frame first, so
-         * overlapping balls never erase each other. */
         for (int i = 0; i < FB_VOLLEY_SLOTS; i++) {
-            if (shots[i].drawn) {
-                restore_rect_from_snapshot(shots[i].bx0, shots[i].by0,
-                                           shots[i].bx1 - shots[i].bx0 + 1,
-                                           shots[i].by1 - shots[i].by0 + 1);
-                shots[i].drawn = 0;
-            }
+            if (!shots[i].drawn) continue;
+            restore_rect_fast(shots[i].bx, shots[i].by, shots[i].bw, shots[i].bh);
+            shots[i].drawn = 0;
         }
-        /* Launch the next ball in the volley, if one is due. */
-        if ((f % gap) == 0 && f / gap < power) {
-            struct FbShot *sh = &shots[(f / gap) % FB_VOLLEY_SLOTS];
-            uint32_t r1 = lcg_next(&fireball_rng_state) >> 16;
-            uint32_t r2 = lcg_next(&fireball_rng_state) >> 16;
-            sh->pal = fireball_pick_palette();
+        /* Launch any balls due this frame. */
+        for (int k = 0; k < power; k++) {
+            if (k * gap != f) continue;
+            struct FbShot *sh = &shots[k % FB_VOLLEY_SLOTS];
+            if (sh->drawn) { restore_rect_fast(sh->bx, sh->by, sh->bw, sh->bh); sh->drawn = 0; }
+            uint32_t r1 = lcg_next(&seed), r2 = lcg_next(&seed);
+            int sx = from_x + (int)(r1 % 9u) - 4;
+            int sy = from_y + (int)(r2 % 9u) - 4;
+            int tx = to_x + (int)((r1 >> 8) % 13u) - 6;
+            int ty = to_y + (int)((r2 >> 8) % 13u) - 6;
+            sh->pal = fb_palettes[(r1 >> 16) % 5u];
             last_pal = sh->pal;
-            sh->sx = from_x + (int)(r1 % 9u) - 4;
-            sh->sy = from_y + (int)((r1 >> 4) % 7u) - 3;
-            sh->tx = to_x + (int)(r2 % 9u) - 4;
-            sh->ty = to_y + (int)((r2 >> 4) % 7u) - 3;
-            sh->arc = 2 + (int)((r2 >> 8) % 7u);
+            sh->fx = sx << 8; sh->fy = sy << 8;
+            sh->vx = (int)idiv_s32((tx - sx) << 8, flight);
+            sh->vy = (int)idiv_s32((ty - sy) << 8, flight);
+            sh->arc = 2 + (int)((r2 >> 16) % 7u);
+            sh->rad = rad_base + (int)((r1 >> 24) & 1u);
             sh->launch = f;
-            sh->drawn = 0;
         }
         for (int i = 0; i < FB_VOLLEY_SLOTS; i++) {
             struct FbShot *sh = &shots[i];
             int age = f - sh->launch;
             if (!sh->pal || age < 0 || age > flight) continue;
-            int bx0 = SCREEN_W, by0 = SCREEN_H, bx1 = -1, by1 = -1;
-            if (age == flight) {
-                /* Impact pop in this ball's own colour. */
-                int rad = rad_base + 2;
-                for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
-                    int d2 = dx * dx + dy * dy;
-                    if (d2 > rad * rad) continue;
-                    if (d2 < (rad - 2) * (rad - 2) && rad > 3) continue; /* hollow ring */
-                    int qx = sh->tx + dx, qy = sh->ty + dy;
-                    if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
-                    VRAM[qy * SCREEN_W + qx] = sh->pal[(d2 <= 4) ? 0 : ((d2 <= 16) ? 2 : 3)];
-                }
-                bx0 = sh->tx - rad; by0 = sh->ty - rad;
-                bx1 = sh->tx + rad; by1 = sh->ty + rad;
-            } else {
-                int cx = sh->sx + (int)idiv_s32((int32_t)(sh->tx - sh->sx) * age, flight);
-                int cy = sh->sy + (int)idiv_s32((int32_t)(sh->ty - sh->sy) * age, flight)
-                         - (sh->arc * age * (flight - age)) / arc_den;
-                /* Ember trail: where this ball was 1/2/3 frames ago. */
-                for (int t = 1; t <= 3; t++) {
-                    int pa = age - t;
-                    if (pa < 0) break;
-                    int px = sh->sx + (int)idiv_s32((int32_t)(sh->tx - sh->sx) * pa, flight);
-                    int py = sh->sy + (int)idiv_s32((int32_t)(sh->ty - sh->sy) * pa, flight)
-                             - (sh->arc * pa * (flight - pa)) / arc_den;
-                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
-                        VRAM[py * SCREEN_W + px] = sh->pal[3 + t];
-                        if (t == 1 && px + 1 < SCREEN_W) VRAM[py * SCREEN_W + px + 1] = sh->pal[4];
-                    }
-                    if (px < bx0) bx0 = px; if (px + 1 > bx1) bx1 = px + 1;
-                    if (py < by0) by0 = py; if (py > by1) by1 = py;
-                }
-                int rad = rad_base + (((age + i) & 1) && rad_base < 4 ? 1 : 0);
-                for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
-                    int d2 = dx * dx + dy * dy;
-                    if (d2 > rad * rad) continue;
-                    int qx = cx + dx, qy = cy + dy;
-                    if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
-                    VRAM[qy * SCREEN_W + qx] =
-                        sh->pal[(d2 <= 2) ? 0 : ((d2 <= 6) ? 1 : ((d2 <= 12) ? 2 : 3))];
-                }
-                if (cx - rad < bx0) bx0 = cx - rad;
-                if (cy - rad < by0) by0 = cy - rad;
-                if (cx + rad > bx1) bx1 = cx + rad;
-                if (cy + rad > by1) by1 = cy + rad;
+            int cx = sh->fx >> 8;
+            int cy = (sh->fy >> 8) - ((sh->arc * arc_unit[age]) >> 8);
+            int rad = sh->rad;
+            /* Trail points behind the ball along its velocity. */
+            int trx[3], try_[3];
+            for (int t = 0; t < 3; t++) {
+                trx[t] = (sh->fx - sh->vx * (t + 1) * 2) >> 8;
+                try_[t] = ((sh->fy - sh->vy * (t + 1) * 2) >> 8)
+                        - ((age > (t + 1) * 2) ? ((sh->arc * arc_unit[age - (t + 1) * 2]) >> 8) : 0);
+            }
+            int bx0 = cx - rad - 1, bx1 = cx + rad + 1;
+            int by0 = cy - rad - 1, by1 = cy + rad + 1;
+            for (int t = 0; t < 3; t++) {
+                if (trx[t] - 1 < bx0) bx0 = trx[t] - 1;
+                if (trx[t] + 1 > bx1) bx1 = trx[t] + 1;
+                if (try_[t] - 1 < by0) by0 = try_[t] - 1;
+                if (try_[t] + 1 > by1) by1 = try_[t] + 1;
             }
             if (bx0 < 0) bx0 = 0; if (by0 < 0) by0 = 0;
-            if (bx1 >= SCREEN_W) bx1 = SCREEN_W - 1;
-            if (by1 >= SCREEN_H) by1 = SCREEN_H - 1;
-            sh->bx0 = bx0; sh->by0 = by0; sh->bx1 = bx1; sh->by1 = by1;
+            if (bx1 > SCREEN_W - 1) bx1 = SCREEN_W - 1;
+            if (by1 > SCREEN_H - 1) by1 = SCREEN_H - 1;
+            sh->bx = bx0; sh->by = by0;
+            sh->bw = bx1 - bx0 + 1; sh->bh = by1 - by0 + 1;
             sh->drawn = 1;
+            for (int t = 2; t >= 0; t--) {
+                int px = trx[t], py = try_[t];
+                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = sh->pal[3];
+                if (t == 0 && px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H && px >= 0)
+                    VRAM[py * SCREEN_W + px + 1] = sh->pal[2];
+            }
+            if (age == flight) {
+                /* Impact ring. */
+                int rr = rad + 2;
+                for (int dy = -rr; dy <= rr; dy++) for (int dx = -rr; dx <= rr; dx++) {
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 > rr * rr || d2 < (rr - 2) * (rr - 2)) continue;
+                    int px = cx + dx, py = cy + dy;
+                    if (px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) continue;
+                    VRAM[py * SCREEN_W + px] = (d2 <= 4) ? sh->pal[0] : sh->pal[1];
+                }
+            } else {
+                const int8_t *spans = fb_span[rad - 2];
+                for (int dy = -rad; dy <= rad; dy++) {
+                    int py = cy + dy;
+                    if (py < 0 || py >= SCREEN_H) continue;
+                    int hw = spans[dy < 0 ? -dy : dy];
+                    volatile uint16_t *row = VRAM + py * SCREEN_W;
+                    for (int dx = -hw; dx <= hw; dx++) {
+                        int px = cx + dx;
+                        if (px < 0 || px >= SCREEN_W) continue;
+                        int d2 = dx * dx + dy * dy;
+                        row[px] = (d2 <= 2) ? sh->pal[0] : ((d2 <= 8) ? sh->pal[1] : sh->pal[2]);
+                    }
+                }
+            }
+            sh->fx += sh->vx;
+            sh->fy += sh->vy;
         }
+        /* Drew past VBlank into scanout: hold this frame one extra
+         * VBlank so it is seen whole before the next erase. */
+        if (REG_VCOUNT < 160) vsync();
     }
     vsync();
-    for (int i = 0; i < FB_VOLLEY_SLOTS; i++) {
-        if (shots[i].drawn)
-            restore_rect_from_snapshot(shots[i].bx0, shots[i].by0,
-                                       shots[i].bx1 - shots[i].bx0 + 1,
-                                       shots[i].by1 - shots[i].by0 + 1);
-    }
+    for (int i = 0; i < FB_VOLLEY_SLOTS; i++)
+        if (shots[i].drawn) restore_rect_fast(shots[i].bx, shots[i].by, shots[i].bw, shots[i].bh);
     bgs_on = saved_bgs;
     return last_pal;
 }
@@ -5324,7 +5383,7 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 6;
+    if (widget_menu_page == 1) return 7;
     if (widget_menu_page == 2) return 1;
     return 2;
 }
@@ -5349,7 +5408,7 @@ static void draw_widget_menu_row(int i, int sel, const char *label,
 }
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[6] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST" };
+    static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
     static const char *const w_labels[1] = { "CALCULATOR" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
@@ -5374,11 +5433,13 @@ static void draw_widget_menu(int sel) {
         /* Page change over the existing menu: border and footer are
          * already correct, so swap title and rows in place, erasing
          * only leftover rows from a longer previous page. No clear. */
-        int old_count = (widget_menu_drawn_page == 1) ? 6 :
+        int old_count = (widget_menu_drawn_page == 1) ? 7 :
                         ((widget_menu_drawn_page == 2) ? 1 : 2);
-        int old_step = (old_count >= 5) ? 17 : 20;
+        int old_step = (old_count >= 7) ? 14 : ((old_count >= 5) ? 17 : 20);
+        int old_start = (old_count >= 7) ? 34 : 40;
+        int old_box = (old_count >= 7) ? 12 : 13;
         for (int i = count; i < old_count; i++)
-            fill_rect(34, 40 + i * old_step - 2, SCREEN_W - 68, 13, bg);
+            fill_rect(34, old_start + i * old_step - 2, SCREEN_W - 68, old_box, bg);
         fill_rect(60, 17, 120, 9, bg); /* old title strip */
         int tlen = 0; while (title[tlen]) tlen++;
         draw_text_5x7((SCREEN_W - tlen * 6) / 2, 18, title, 1, gold);
@@ -6541,6 +6602,7 @@ enum PrState {
 
 static int portal_active = 0;
 static uint32_t portal_frame = 0;
+static int pr_fade_frames = 60; /* 0..60: hardware fade-in from black */
 static int pr_state, pr_timer, pr_k, pr_rem, pr_dir, pr_vel;
 static int pr_off, pr_prev_off, pr_R, pr_amp, pr_zoom, pr_glow, pr_glow_drawn, pr_pal_set;
 static int pr_overlay_dirty;
@@ -6571,6 +6633,8 @@ static void pr_view(int zoom, int sx, int sy) {
 }
 static void portal_stop(void) {
     portal_active = 0;
+    pr_fade_frames = 60;
+    REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
     REG_BG2PA = 0x100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x100;
     REG_BG2X = 0; REG_BG2Y = 0;
 }
@@ -6638,13 +6702,13 @@ static void pr_build_tables(void) {
     /* surge colours by distance behind the front */
     for (int k = 0; k < 25; k++) {
         uint16_t c;
-        if (k < 2) c = RGB15(31, 31, 31);
-        else if (k < 4) c = RGB15(24, 31, 31);
-        else if (k < 7) c = RGB15(8, 29, 31);
-        else if (k < 10) c = RGB15(3, 22, 31);
-        else if (k < 14) c = RGB15(6, 12, 29);
-        else if (k < 19) c = RGB15(12, 5, 24);
-        else c = RGB15(7, 2, 15);
+        if (k < 2) c = RGB15(22, 27, 29);
+        else if (k < 4) c = RGB15(17, 26, 29);
+        else if (k < 7) c = RGB15(7, 24, 28);
+        else if (k < 10) c = RGB15(3, 19, 28);
+        else if (k < 14) c = RGB15(5, 11, 26);
+        else if (k < 19) c = RGB15(10, 5, 21);
+        else c = RGB15(6, 2, 13);
         pr_bcol[k] = c;
     }
 }
@@ -6668,13 +6732,13 @@ static uint16_t pr_star_col(int i, int t) {
     return RGB15((tc[0] * f) >> 4, (tc[1] * f) >> 4, (tc[2] * f) >> 4);
 }
 static void pr_stars_step(int t, int move) {
-    /* 15% slower drift: layer speeds 2/4/8 sixteenths per frame at
-     * 85%, fractional part carried per layer so it stays smooth. */
+    /* Layer speeds 2/4/8 sixteenths per frame at 68% (the old 85%,
+     * then another 20% slower), fractional part carried per layer. */
     int step[3] = { 0, 0, 0 };
     if (move) {
         static const uint8_t base_v[3] = { 2, 4, 8 };
         for (int l = 0; l < 3; l++) {
-            int tot = base_v[l] * 85 + pr_star_acc[l];
+            int tot = base_v[l] * 68 + pr_star_acc[l];
             step[l] = tot / 100; pr_star_acc[l] = tot % 100;
         }
     }
@@ -6842,7 +6906,7 @@ static void pr_draw_scene(void) {
         for (int dx = -hw; dx <= hw; dx++) row[dx] = lut[dx * dx + dy * dy];
     }
     for (int i = 0; i < PR_STARS; i++) { pr_dx_[i] = -1; pr_dy_[i] = -1; }
-    pr_stars_step(((int)portal_frame * 85) / 100, 0);
+    pr_stars_step(((int)portal_frame * 68) / 100, 0);
     pr_force_overlay(0);
 }
 
@@ -6864,6 +6928,10 @@ static void pr_start_spin(int k) {
 
 static void portal_init(void) {
     portal_active = 1; portal_frame = 0;
+    /* Fade in from black over 60 frames: go black before the scene is
+     * built so the menu never flashes the finished gate. */
+    pr_fade_frames = 0;
+    REG_BLDCNT = 0x00E4u; REG_BLDY = 16u;
     bgs_off(); title_star_prev_valid = 0;
     pr_build_tables();
     pr_stars_init();
@@ -6876,14 +6944,19 @@ static void portal_init(void) {
 static void portal_tick(void) {
     if (!portal_active) return;
     portal_frame++;
-    /* Whole gate at 85% speed (15% slower): vortex phase and the
-     * time handed to vortex/stars are scaled here, ring spin and
-     * star drift carry fractional steps, and every state duration
-     * below is stretched by 1/0.85 with its curve coefficients
-     * rescaled so each phase still lands on the same endpoint. */
-    pr_tph_acc += 340; pr_tph += pr_tph_acc / 100; pr_tph_acc %= 100;
+    if (pr_fade_frames < 60) {
+        pr_fade_frames++;
+        REG_BLDY = (uint16_t)(16 - (pr_fade_frames * 16) / 60);
+        if (pr_fade_frames >= 60) { REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u; }
+    }
+    /* Whole gate at 68% speed (the old 85%, then another 20% slower):
+     * vortex phase and the time handed to vortex/stars are scaled
+     * here, ring spin and star drift carry fractional steps, and
+     * every state duration below is stretched with its curve
+     * coefficients rescaled so each phase lands on the same endpoint. */
+    pr_tph_acc += 272; pr_tph += pr_tph_acc / 100; pr_tph_acc %= 100;
     if (pr_tph >= PR_UNITS) pr_tph -= PR_UNITS;
-    int t = ((int)portal_frame * 85) / 100;
+    int t = ((int)portal_frame * 68) / 100;
     int moved = 0, rf = 0, st = pr_state;
     pr_timer++;
     /* Reset BG2 affine viewport during VBlank before heavy bitmap writes. */
@@ -6891,44 +6964,44 @@ static void portal_tick(void) {
 
     switch (pr_state) {
     case PR_S_INTRO:
-        if (pr_timer >= 129) pr_start_spin(0);
+        if (pr_timer >= 161) pr_start_spin(0);
         break;
     case PR_S_SPIN: {
         int desired = (pr_rem >> 3) + 1; if (desired > 4) desired = 4;
-        if (pr_vel < desired) pr_vel++; else if (pr_vel > desired) pr_vel--;
-        pr_spin_acc += pr_vel * 85;
+        if (pr_timer & 1) { if (pr_vel < desired) pr_vel++; else if (pr_vel > desired) pr_vel--; }
+        pr_spin_acc += pr_vel * 68;
         int step = pr_spin_acc / 100; pr_spin_acc %= 100;
         if (step > pr_rem) { step = pr_rem; pr_spin_acc = 0; }
         if (step > 0) { pr_off = pr_wrap(pr_off + pr_dir * step); pr_rem -= step; moved = 1; }
-        if (pr_k == 6) { int a = pr_timer / 5; if (a > 2) a = 2; pr_amp = a; if (pr_timer > 9) pr_glow = pr_timer / 9; }
+        if (pr_k == 6) { int a = pr_timer / 6; if (a > 2) a = 2; pr_amp = a; if (pr_timer > 11) pr_glow = pr_timer / 11; }
         if (pr_rem <= 0) { pr_state = (pr_k == 6) ? PR_S_HOLD : PR_S_PAUSE; pr_timer = 0; pr_vel = 0; }
     } break;
     case PR_S_PAUSE:
-        if (pr_timer >= 9) { pr_state = PR_S_LOCK; pr_timer = 0; }
+        if (pr_timer >= 11) { pr_state = PR_S_LOCK; pr_timer = 0; }
         break;
     case PR_S_LOCK:
         if (pr_timer == 1) { pr_glyph_lit[pr_addr[pr_k]] = 1; pr_gem_lvl[pr_k] = 2; pr_latch[pr_k] = 1; pr_overlay_dirty = 1; moved = 1; pr_prev_off = pr_off; }
         /* Brief impact rumble as each chevron seats, then settle cleanly. */
-        if (pr_timer == 2) pr_amp = 3;
-        if (pr_timer == 4) pr_amp = 1;
-        if (pr_timer == 5) pr_amp = 3;
-        if (pr_timer == 6) { pr_amp = 1; pr_latch[pr_k] = 2; pr_gem_lvl[pr_k] = 3; }
-        if (pr_timer == 8) pr_amp = 0;
-        if (pr_timer == 11) pr_gem_lvl[pr_k] = 1;
-        if (pr_timer >= 21) { pr_k++; pr_start_spin(pr_k); }
+        if (pr_timer == 3) pr_amp = 3;
+        if (pr_timer == 5) pr_amp = 1;
+        if (pr_timer == 6) pr_amp = 3;
+        if (pr_timer == 8) { pr_amp = 1; pr_latch[pr_k] = 2; pr_gem_lvl[pr_k] = 3; }
+        if (pr_timer == 10) pr_amp = 0;
+        if (pr_timer == 14) pr_gem_lvl[pr_k] = 1;
+        if (pr_timer >= 26) { pr_k++; pr_start_spin(pr_k); }
         break;
     case PR_S_HOLD: {   /* final lock: everything rumbles and the opening swells with light */
-        int ramp = pr_timer < 59 ? (pr_timer * 85) / 100 : 50;
+        int ramp = pr_timer < 74 ? (pr_timer * 68) / 100 : 50;
         pr_amp = 2 + (ramp >> 4);
         pr_glow = 5 + (ramp >> 2) + ((pr_timer >> 1) & 1) * 2; if (pr_glow > 15) pr_glow = 15;
-        pr_gem_lvl[6] = ((pr_timer / 5) & 1) ? 3 : 0;
-        if (pr_timer >= 82) { pr_state = PR_S_SLAM; pr_timer = 0; }
+        pr_gem_lvl[6] = ((pr_timer / 6) & 1) ? 3 : 0;
+        if (pr_timer >= 103) { pr_state = PR_S_SLAM; pr_timer = 0; }
     } break;
     case PR_S_SLAM:
         if (pr_timer == 1) { pr_glyph_lit[pr_addr[6]] = 1; pr_gem_lvl[6] = 2; pr_latch[6] = 2; pr_prev_off = pr_off; moved = 1; }
-        pr_amp = 7 - ((pr_timer * 85) / 200); if (pr_amp < 3) pr_amp = 3;
-        if (pr_timer == 7) pr_gem_lvl[6] = 1;
-        if (pr_timer >= 16) {
+        pr_amp = 7 - ((pr_timer * 68) / 200); if (pr_amp < 3) pr_amp = 3;
+        if (pr_timer == 9) pr_gem_lvl[6] = 1;
+        if (pr_timer >= 20) {
             pr_state = PR_S_OUT; pr_timer = 0; pr_R = PR_VR + 1;
             /* Start the burst from a freshly composed gate, not the last
                impact frame; this prevents stale lower-screen afterimages. */
@@ -6937,14 +7010,15 @@ static void portal_tick(void) {
         }
         break;
     case PR_S_OUT: {
-        /* Burst-to-stable at 85% speed: OUT 15 -> 18 frames, curve
-         * coefficients rescaled so it still reaches the same
-         * radius/zoom/amp endpoints, just 15% slower. */
-        int N = 18, f = pr_timer;
-        int R = 36 + ((124 * f * (2 * N - f) * 201) >> 16); if (R > 160 || f >= N) R = 160;
-        pr_zoom = 256 - ((f * 34 * 228) >> 12); pr_amp = 4 + ((f * 36) >> 8);
+        /* Burst at 68% speed: OUT 18 -> 23 frames, curve coefficients
+         * rescaled so it reaches the same radius/zoom/amp endpoints.
+         * The trailing band is wider (34 vs 26) so the surge edge
+         * gradient is longer and does not flicker as it expands. */
+        int N = 23, f = pr_timer;
+        int R = 36 + ((124 * f * (2 * N - f) * 123) >> 16); if (R > 160 || f >= N) R = 160;
+        pr_zoom = 256 - ((f * 34 * 178) >> 12); pr_amp = 4 + ((f * 28) >> 8);
         {
-            int rin = pr_R - 26;
+            int rin = pr_R - 34;
             if (rin < PR_VR) rin = PR_VR;
             pr_band(rin * rin, R, R, 0);
         }
@@ -6953,40 +7027,41 @@ static void portal_tick(void) {
         if (f >= N) { pr_state = PR_S_FLASH; pr_timer = 0; }
     } break;
     case PR_S_FLASH: {
-        static const uint16_t fc[4] = { RGB15(31, 31, 31), RGB15(26, 31, 31), RGB15(10, 28, 31), RGB15(7, 2, 15) };
-        static const uint8_t fc_idx[4] = { 0, 1, 2, 3 }; /* 3 -> 4 frames at 85% speed */
+        /* Softer flash: no full-white frame, five gentler steps down
+         * so the screen edges do not strobe. */
+        static const uint16_t fc[5] = { RGB15(23, 27, 29), RGB15(17, 23, 29), RGB15(11, 18, 27), RGB15(6, 9, 20), RGB15(3, 3, 12) };
         pr_amp = 6;
-        clear_vram_fast(fc[fc_idx[pr_timer - 1]]);
-        if (pr_timer >= 4) { pr_state = PR_S_IN; pr_timer = 0; pr_pal_set = 3; }
+        clear_vram_fast(fc[pr_timer - 1 < 5 ? pr_timer - 1 : 4]);
+        if (pr_timer >= 5) { pr_state = PR_S_IN; pr_timer = 0; pr_pal_set = 3; }
     } break;
     case PR_S_IN: {
-        int N = 21, f = pr_timer; /* 18 -> 21 frames, coefficients rescaled */
-        int R = 160 - ((125 * f * f * 149) >> 16);
+        int N = 26, f = pr_timer; /* 21 -> 26 frames, coefficients rescaled */
+        int R = 160 - ((125 * f * f * 97) >> 16);
         if (R < PR_VR || f >= N) R = PR_VR;
         pr_band(R * R, pr_R, R, 1);
         {
-            int rin = R - 25;
+            int rin = R - 32;
             if (rin < PR_VR) rin = PR_VR;
             pr_band(rin * rin, R, R, 0);
         }
         pr_draw_vortex(t);
         pr_R = R; rf = R;
-        pr_zoom = 222 + ((f * 34 * 195) >> 12); if (pr_zoom > 256) pr_zoom = 256; pr_amp = 5 - ((f * 37) >> 8);
+        pr_zoom = 222 + ((f * 34 * 158) >> 12); if (pr_zoom > 256) pr_zoom = 256; pr_amp = 5 - ((f * 30) >> 8);
         if (f >= N) { pr_state = PR_S_FLARE; pr_timer = 0; pr_R = PR_VR; rf = 0; pr_overlay_dirty = 1; }
     } break;
     case PR_S_FLARE: {
-        pr_zoom = 256; pr_amp = (pr_timer < 18) ? 2 - (pr_timer / 7) : 0; if (pr_amp < 0) pr_amp = 0;
-        pr_pal_set = 3 - (pr_timer / 14); if (pr_pal_set < 0) pr_pal_set = 0;
+        pr_zoom = 256; pr_amp = (pr_timer < 23) ? 2 - (pr_timer / 9) : 0; if (pr_amp < 0) pr_amp = 0;
+        pr_pal_set = 3 - (pr_timer / 18); if (pr_pal_set < 0) pr_pal_set = 0;
         pr_draw_vortex(t);
-        if (pr_timer >= 56) { pr_state = PR_S_OPEN; pr_timer = 0; pr_pal_set = 0; }
+        if (pr_timer >= 70) { pr_state = PR_S_OPEN; pr_timer = 0; pr_pal_set = 0; }
     } break;
     case PR_S_OPEN:
         pr_draw_vortex(t);
-        if (pr_timer >= 2118) { pr_state = PR_S_CLOSE; pr_timer = 0; pr_R = PR_VR; }
+        if (pr_timer >= 2648) { pr_state = PR_S_CLOSE; pr_timer = 0; pr_R = PR_VR; }
         break;
     case PR_S_CLOSE: {
-        int N = 35, f = pr_timer; /* 30 -> 35 frames, coefficient rescaled */
-        int R = PR_VR - ((PR_VR * f * f * 54) >> 16); if (R < 0 || f >= N) R = 0;
+        int N = 44, f = pr_timer; /* 35 -> 44 frames, coefficient rescaled */
+        int R = PR_VR - ((PR_VR * f * f * 34) >> 16); if (R < 0 || f >= N) R = 0;
         pr_band(R * R, pr_R, R, 1);
         pr_band((R - 8 < 0) ? -1 : (R - 8) * (R - 8), R, R, 0);
         pr_R = R;
@@ -7005,7 +7080,7 @@ static void portal_tick(void) {
 
     /* Viewport already reset at start of VBlank to avoid tearing on lower half. */
 
-    if (st != PR_S_CLOSE) pr_stars_step(t, 1);
+    if (st != PR_S_CLOSE && st != PR_S_OUT && st != PR_S_FLASH && st != PR_S_IN) pr_stars_step(t, 1);
     if (st == PR_S_IN) pr_force_overlay(rf);
     else if (st != PR_S_OUT && st != PR_S_FLASH) {
         if (moved || pr_overlay_dirty) pr_overlay(0, moved);
@@ -7014,9 +7089,9 @@ static void portal_tick(void) {
     }
 
     /* Tiny viewport jolt on each chevron impact; identity is restored next tick. */
-    if (st == PR_S_LOCK && pr_timer >= 2 && pr_timer <= 6) {
-        int sx = ((pr_timer == 2 || pr_timer == 5) ? ((pr_k & 1) ? 1 : -1) : 0);
-        int sy = (pr_timer == 4 || pr_timer == 6) ? 1 : 0;
+    if (st == PR_S_LOCK && pr_timer >= 3 && pr_timer <= 8) {
+        int sx = ((pr_timer == 3 || pr_timer == 6) ? ((pr_k & 1) ? 1 : -1) : 0);
+        int sy = (pr_timer == 5 || pr_timer == 8) ? 1 : 0;
         REG_BG2X = sx * 256;
         REG_BG2Y = sy * 256;
     }
@@ -7203,6 +7278,154 @@ static void mana_rain_tick(void) {
     }
 }
 
+
+/* === BEST CARDS SCREENSAVER ===
+ * The strongest card of each kind, one at a time, tilting in 3D.
+ * Idle it sways on its own; hold the D-pad to tilt it by hand
+ * (it eases back to the sway when released), L/R steps through
+ * the showcase. B returns to the widget menu (handled in main). */
+static int best_card_active = 0;
+static uint32_t best_card_frame = 0;
+static int best_card_sel = 0;
+static int best_card_yaw = 0;    /* -32..32 */
+static int best_card_pitch = 0;  /* -24..24 */
+static int best_card_prev_keys = 0;
+static int best_card_px = -1, best_card_py = -1, best_card_pw = 0, best_card_ph = 0;
+/* Catalog indices: best creature, runner-up, best taunt, best regen,
+ * best gear, best firebolt, best blast, best heal, cheapest
+ * blackhole, and The Coin. */
+static const uint8_t best_card_ids[10] = { 91, 93, 92, 83, 97, 96, 86, 85, 15, 0 };
+#define BEST_CARD_COUNT 10
+#define BEST_CARD_BG RGB15(0, 0, 2)
+
+static void best_card_draw(void) {
+    struct Card c;
+    get_catalog_card(best_card_ids[best_card_sel], &c);
+    int ayaw = best_card_yaw < 0 ? -best_card_yaw : best_card_yaw;
+    int apitch = best_card_pitch < 0 ? -best_card_pitch : best_card_pitch;
+    int w = 84 - (ayaw * 56) / 32; if (w < 28) w = 28;
+    int h = 112 - (apitch * 40) / 24; if (h < 72) h = 72;
+    int x = (SCREEN_W - w) / 2 + best_card_yaw / 4;
+    int y = (SCREEN_H - h) / 2 + best_card_pitch / 2;
+    /* Erase the previous card plus its shadow/edge margin. */
+    if (best_card_px >= 0)
+        fill_rect(best_card_px - 6, best_card_py - 2, best_card_pw + 12, best_card_ph + 10, BEST_CARD_BG);
+    uint16_t neon = card_neon_color(c.kind, RGB15(4, 30, 31));
+    uint16_t gold = RGB15(31, 26, 6);
+    /* Shadow, offset against the tilt. */
+    fill_rect(x + 4 - best_card_yaw / 6, y + h + 3, w - 8, 4, RGB15(0, 0, 5));
+    /* Card edge thickness on the side turning away. */
+    if (best_card_yaw > 6) fill_rect(x + w, y + 2, 3, h - 4, RGB15(14, 11, 4));
+    else if (best_card_yaw < -6) fill_rect(x - 3, y + 2, 3, h - 4, RGB15(14, 11, 4));
+    uint16_t fill = (c.kind == CARD_TRAP) ? RGB15(8, 2, 14)
+                  : (c.kind == CARD_GEAR) ? RGB15(12, 8, 1)
+                  : (c.kind == CARD_SPELL) ? RGB15(1, 4, 12) : RGB15(6, 3, 1);
+    fill_rect(x, y, w, h, fill);
+    draw_rect_outline(x, y, w, h, neon);
+    draw_rect_outline(x + 2, y + 2, w - 4, h - 4, gold);
+    /* Name banner (only when the card is wide enough to hold it). */
+    const char *nm = card_name(&c);
+    int nlen = str_len_simple(nm);
+    if (w >= nlen * 6 + 10) {
+        fill_rect(x + 4, y + 4, w - 8, 11, RGB15(1, 2, 4));
+        draw_text_5x7(x + (w - nlen * 6) / 2, y + 6, nm, 1, gold);
+    }
+    /* Art window with a big type badge / keyword mark. */
+    int art_y = y + 18, art_h = h - 40;
+    if (art_h > 8) {
+        fill_rect(x + 5, art_y, w - 10, art_h, RGB15(2, 3, 6));
+        draw_rect_outline(x + 5, art_y, w - 10, art_h, dim_rgb15(neon, 1));
+        if (c.flags) {
+            int sc = (w >= 56) ? 4 : 2;
+            draw_flag_icon(x + (w - 7 * sc) / 2, art_y + (art_h - 7 * sc) / 2, c.flags, sc);
+        } else {
+            const char *badge = card_type_badge(&c);
+            int sc = (w >= 64) ? 3 : ((w >= 44) ? 2 : 1);
+            draw_text_5x7(x + (w - 12 * sc) / 2, art_y + (art_h - 7 * sc) / 2, badge, sc, neon);
+        }
+    }
+    /* Cost gem, top-right. */
+    if (w >= 40) {
+        draw_filled_circle(x + w - 11, y + 24, 7, RGB15(4, 16, 28));
+        draw_two_digits(x + w - 17, y + 18, (int)c.cost, 1, RGB15(18, 26, 31));
+    }
+    /* ATK / HP (or spell power) along the bottom. */
+    if (w >= 44) {
+        int by = y + h - 17;
+        if (c.kind == CARD_CREATURE || c.kind == CARD_GEAR) {
+            draw_stat_icon(x + 6, by, 0, 2);
+            draw_two_digits(x + 22, by, (int)c.atk, 2, RGB15(31, 24, 6));
+            draw_stat_icon(x + w - 44, by, 2, 2);
+            draw_two_digits(x + w - 28, by, (int)c.hp, 2, RGB15(8, 31, 18));
+        } else if (c.kind == CARD_SPELL && c.card_id != 1) {
+            int v = (c.spell_effect == SPELL_HEAL) ? (int)c.hp : (int)c.atk;
+            if (v > 0) draw_two_digits(x + (w - 24) / 2, by, v, 2,
+                                       (c.spell_effect == SPELL_HEAL) ? RGB15(6, 31, 12) : RGB15(31, 14, 4));
+        }
+    }
+    /* Shine band sweeping with the yaw: lighten a diagonal stripe. */
+    {
+        int band = x + w / 2 + best_card_yaw * 2;
+        for (int ry = 3; ry < h - 3; ry++) {
+            int bx = band - ry / 4;
+            for (int i = 0; i < 7; i++) {
+                int px = bx + i;
+                if (px <= x + 2 || px >= x + w - 3) continue;
+                uint16_t col = VRAM[(y + ry) * SCREEN_W + px];
+                VRAM[(y + ry) * SCREEN_W + px] = scale_rgb15_pct(col, 150u);
+            }
+        }
+    }
+    best_card_px = x; best_card_py = y; best_card_pw = w; best_card_ph = h;
+    bgs_draw_current();
+}
+
+static void best_card_init(void) {
+    best_card_active = 1;
+    best_card_frame = 0;
+    best_card_sel = 0;
+    best_card_yaw = 0; best_card_pitch = 0;
+    best_card_prev_keys = ~REG_KEYINPUT;
+    best_card_px = -1;
+    bgs_set(BEST_CARD_BG);
+    title_star_prev_valid = 0;
+    clear_vram_fast(BEST_CARD_BG);
+    draw_text_5x7((SCREEN_W - 10 * 6) / 2, 6, "BEST CARDS", 1, RGB15(31, 26, 6));
+    draw_text_5x7((SCREEN_W - 27 * 6) / 2, 148, "L/R CARD  D-PAD TILT  B BACK", 1, RGB15(18, 22, 31));
+    best_card_draw();
+}
+
+static void best_card_tick(void) {
+    if (!best_card_active) return;
+    best_card_frame++;
+    uint16_t keys = ~REG_KEYINPUT;
+    uint16_t pressed = keys & ~(uint16_t)best_card_prev_keys;
+    best_card_prev_keys = keys;
+    if (pressed & KEY_R) best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
+    else if (pressed & KEY_L) best_card_sel = (best_card_sel + BEST_CARD_COUNT - 1) % BEST_CARD_COUNT;
+    /* Auto-advance the showcase every ~6 seconds. */
+    if ((best_card_frame % 360u) == 0u) best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
+    int held = (keys & KEY_DPAD_MASK) != 0;
+    if (held) {
+        if (keys & KEY_LEFT)  best_card_yaw -= 2;
+        if (keys & KEY_RIGHT) best_card_yaw += 2;
+        if (keys & KEY_UP)    best_card_pitch -= 2;
+        if (keys & KEY_DOWN)  best_card_pitch += 2;
+        if (best_card_yaw > 32) best_card_yaw = 32;
+        if (best_card_yaw < -32) best_card_yaw = -32;
+        if (best_card_pitch > 24) best_card_pitch = 24;
+        if (best_card_pitch < -24) best_card_pitch = -24;
+    } else {
+        /* Ease back to the idle sway. */
+        int sway_yaw = (fp_sin[(best_card_frame >> 1) & 63u] * 20) >> 7;
+        int sway_pitch = (fp_sin[((best_card_frame >> 1) + 16u) & 63u] * 10) >> 7;
+        if (best_card_yaw < sway_yaw) best_card_yaw++;
+        else if (best_card_yaw > sway_yaw) best_card_yaw--;
+        if (best_card_pitch < sway_pitch) best_card_pitch++;
+        else if (best_card_pitch > sway_pitch) best_card_pitch--;
+    }
+    best_card_draw();
+}
 
 static void draw_calc_overlay(void) {
     if (!calc_full_redraw) {
@@ -7991,6 +8214,7 @@ reset_duel:
                     snow_active = 0;
                     mana_rain_active = 0;
                     fairy_dust_active = 0;
+                    best_card_active = 0;
                     dvd_stop_logo();
                     if (widget_menu_sel == 0) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -8010,6 +8234,9 @@ reset_duel:
                     } else if (widget_menu_sel == 5) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); fairy_dust_init();
+                    } else if (widget_menu_sel == 6) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); best_card_init();
                     }
                 }
             } else vsync();
@@ -8037,6 +8264,7 @@ reset_duel:
                 snow_active = 0;
                 mana_rain_active = 0;
                 fairy_dust_active = 0;
+                best_card_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 vsync(); draw_widget_menu(widget_menu_sel);
@@ -8048,6 +8276,7 @@ reset_duel:
                 else if (snow_active) snow_tick();
                 else if (mana_rain_active) mana_rain_tick();
                 else if (fairy_dust_active) fairy_dust_tick();
+                else if (best_card_active) best_card_tick();
             }
             prev_keys = keys; continue;
         }
