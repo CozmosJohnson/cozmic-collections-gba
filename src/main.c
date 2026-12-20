@@ -183,6 +183,7 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone, uint16_t bg_color,
                                uint16_t neon, uint16_t glow_outer, uint16_t glow_inner, int frames);
 static void draw_simple_heart(int x, int y);
+static void draw_filled_circle(int cx, int cy, int r, uint16_t col);
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
@@ -3520,32 +3521,30 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
     bgs_on = saved_bgs;
 }
 
-/* Prismatic slash particles + dramatic HP counter roll when life points are hit */
-__attribute__((unused)) static void draw_prismatic_slash(int cx, int cy, int frame, int max_frames) {
+/* Prismatic slash segment: white-hot core, rainbow edges, tapered ends.
+ * Used for monster-vs-monster attacks only. Magic missiles
+ * (animate_fireball_volley) are reserved for direct HP attacks and
+ * spell/trap damage. half_thick 0 = core only, 1 = claw streak,
+ * 2 = full slash cut. dim fades the whole segment for the after-cut. */
+static void draw_prismatic_slash(int x0, int y0, int x1, int y1,
+                                 int hue, int half_thick, int dim) {
     static const uint16_t slash_cols[8] = {
         RGB15(31,31,24), RGB15(4,30,31), RGB15(31,8,28), RGB15(31,26,4),
         RGB15(8,31,18), RGB15(20,10,31), RGB15(31,14,10), RGB15(18,31,31)
     };
-    int life = max_frames - frame;
-    if (life <= 0) return;
-    int len = 4 + (frame * 3);
-    if (len > 18) len = 18;
-    for (int i = -len; i <= len; i++) {
-        int px = cx + i;
-        int py = cy + (i * (frame & 1 ? 1 : -1)) / 3;
-        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
-            uint16_t col = slash_cols[(unsigned)(i + frame + 4) % 8];
-            VRAM[py * SCREEN_W + px] = col;
-            if (py + 1 < SCREEN_H) VRAM[(py + 1) * SCREEN_W + px] = dim_rgb15(col, 1);
-        }
-    }
-    /* spark tips */
-    for (int s = 0; s < 4; s++) {
-        int ox = ((s & 1) ? 1 : -1) * (6 + (frame % 5));
-        int oy = ((s & 2) ? 1 : -1) * (3 + (frame % 4));
-        int sx = cx + ox, sy = cy + oy;
-        if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
-            VRAM[sy * SCREEN_W + sx] = slash_cols[(s + frame) % 8];
+    int dx = x1 - x0, dy = y1 - y0;
+    int sdx = (dx > 0) ? 1 : ((dx < 0) ? -1 : 0);
+    int sdy = (dy > 0) ? 1 : ((dy < 0) ? -1 : 0);
+    /* Unit-ish perpendicular to the cut direction. */
+    int px = -sdy, py = sdx;
+    for (int o = -half_thick; o <= half_thick; o++) {
+        uint16_t col = (o == 0) ? RGB15(31,31,31)
+                                : slash_cols[(unsigned)(hue + o + 8) & 7u];
+        if (dim || (half_thick > 0 && (o == half_thick || o == -half_thick)))
+            col = dim_rgb15(col, 1);
+        int inset = ((o < 0) ? -o : o) * 2;
+        draw_line_15(x0 + px * o + sdx * inset, y0 + py * o + sdy * inset,
+                     x1 + px * o - sdx * inset, y1 + py * o - sdy * inset, col);
     }
 }
 
@@ -3782,7 +3781,8 @@ static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target
                                     int old_hp, int new_hp, int power, uint16_t bg_color) {
     /* Match HUD heart positions exactly — never draw a second heart style */
     int hx = 208, hy = is_ai_hp_target ? 3 : 150;
-    /* Volley size = ATK / spell power exactly, even on overkill
+    /* Direct attack: magic missiles, reserved for hitting HP.
+     * Volley size = ATK / spell power exactly, even on overkill
      * (power is passed in, not derived from old_hp - new_hp). */
     const uint16_t *fpal = animate_fireball_volley(from_x, from_y, hx + 4, hy + 3, power);
     int saved_bgs = bgs_on;
@@ -4143,27 +4143,107 @@ static int difficulty_prompt_choose(void) {
 }
 
 static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to_y, int power) {
-    /* Volley size = the attacking creature's ATK exactly. */
-    const uint16_t *fpal = animate_fireball_volley(from_x, from_y, to_x, to_y, power);
-    if (!fpal) return;
+    /* Monster attacking a monster on the field: prismatic slash, never
+     * magic missiles. Missiles stay reserved for direct HP attacks
+     * (animate_direct_hp_attack) and spell/trap damage. Bigger ATK cuts
+     * wider and adds crossing strokes: 1 slash, 2 from 4 ATK (an X),
+     * 3 from 9 ATK (X plus a horizontal finisher). The defender's
+     * counterattack calls this with from/to swapped, so its slash
+     * automatically cuts back along the mirrored diagonal. */
+    if (power <= 0) return;
+    static const uint16_t spark_cols[8] = {
+        RGB15(31,31,31), RGB15(4,30,31), RGB15(31,8,28), RGB15(31,26,4),
+        RGB15(8,31,18), RGB15(20,10,31), RGB15(31,14,10), RGB15(18,31,31)
+    };
     int saved_bgs = bgs_on;
     bgs_on = 0;
-    for (int s = 0; s < 8; s++) {
-        vsync();
-        restore_rect_from_snapshot(to_x - 16, to_y - 16, 33, 33);
-        int max_r = 2 + s;
-        if (max_r > 9) max_r = 9;
-        for (int dy = -max_r; dy <= max_r; dy++) for (int dx = -max_r; dx <= max_r; dx++) {
-            int d2 = dx * dx + dy * dy;
-            if (d2 > max_r * max_r) continue;
-            if (s > 3 && d2 < (s - 3) * (s - 3)) continue;
-            int qx = to_x + dx, qy = to_y + dy;
-            if (qx < 0 || qx >= SCREEN_W || qy < 0 || qy >= SCREEN_H) continue;
-            VRAM[qy * SCREEN_W + qx] = (d2 <= 4) ? fpal[0] : ((d2 <= 20) ? fpal[2] : fpal[3]);
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+
+    int dir_y = (to_y >= from_y) ? 1 : -1;
+    int strokes = (power >= 9) ? 3 : ((power >= 4) ? 2 : 1);
+    int grow = (power > 10) ? 5 : power / 2;
+    int half_w = 15 + grow, half_h = 17 + grow;
+    int prev_x = 0, prev_y = 0, prev_w = 0, prev_h = 0, have_prev = 0;
+
+    /* Slash stroke endpoints across the defender's card. */
+    int sx[3], sy[3], ex[3], ey[3];
+    for (int s = 0; s < 3; s++) {
+        if (s == 2) {
+            sx[s] = to_x - half_w - 3; ex[s] = to_x + half_w + 3;
+            sy[s] = to_y - 4 * dir_y;  ey[s] = to_y + 4 * dir_y;
+        } else {
+            int slope = dir_y * ((s & 1) ? -1 : 1);
+            sx[s] = to_x - half_w; ex[s] = to_x + half_w;
+            sy[s] = to_y - slope * half_h; ey[s] = to_y + slope * half_h;
         }
     }
+
+    /* Phase 1: three prismatic claw streaks race attacker -> defender. */
+    {
+        int dist = abs_i(to_x - from_x) + abs_i(to_y - from_y);
+        if (dist < 1) dist = 1;
+        int tail_dx = (int)idiv_s32((int32_t)(to_x - from_x) * 12, dist);
+        int tail_dy = (int)idiv_s32((int32_t)(to_y - from_y) * 12, dist);
+        for (int f = 1; f <= 8; f++) {
+            int num = f * f; /* ease-in: slow windup, fast strike */
+            int cx = from_x + (int)idiv_s32((int32_t)(to_x - from_x) * num, 64);
+            int cy = from_y + (int)idiv_s32((int32_t)(to_y - from_y) * num, 64);
+            vsync();
+            if (have_prev) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
+            prev_x = cx - 22; prev_y = cy - 22; prev_w = 45; prev_h = 45; have_prev = 1;
+            for (int claw = -1; claw <= 1; claw++) {
+                int hx = cx + claw * 6, hy = cy + claw * 2 * dir_y;
+                draw_prismatic_slash(hx - tail_dx, hy - tail_dy, hx, hy,
+                                     f + claw * 2, 1, 0);
+                if (hx >= 0 && hx < SCREEN_W && hy >= 0 && hy < SCREEN_H)
+                    VRAM[hy * SCREEN_W + hx] = spark_cols[(f + claw + 8) & 7];
+            }
+        }
+    }
+
+    /* Phase 2: slash stroke(s) cut across the defender, sparks flying. */
+    for (int s = 0; s < strokes; s++) {
+        for (int f = 1; f <= 7; f++) {
+            vsync();
+            if (have_prev) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
+            prev_x = to_x - 32; prev_y = to_y - 32; prev_w = 65; prev_h = 65; have_prev = 1;
+            /* Earlier strokes linger as thin fading cuts (the X builds up). */
+            for (int p = 0; p < s; p++)
+                draw_prismatic_slash(sx[p], sy[p], ex[p], ey[p], p * 3, 0, 1);
+            int back = f - 4; if (back < 0) back = 0;
+            int bx = sx[s] + (int)idiv_s32((int32_t)(ex[s] - sx[s]) * back, 7);
+            int by = sy[s] + (int)idiv_s32((int32_t)(ey[s] - sy[s]) * back, 7);
+            int tx = sx[s] + (int)idiv_s32((int32_t)(ex[s] - sx[s]) * f, 7);
+            int ty = sy[s] + (int)idiv_s32((int32_t)(ey[s] - sy[s]) * f, 7);
+            draw_prismatic_slash(bx, by, tx, ty, s * 3 + f, 2, 0);
+            for (int k = 0; k < 8; k++) {
+                int spread = ((k * 7 + f * 3 + s * 5) % 9) - 4;
+                int out = 2 + ((k + f) % 5);
+                int qx = tx + spread;
+                int qy = ty + ((k & 1) ? out : -out);
+                if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H)
+                    VRAM[qy * SCREEN_W + qx] = spark_cols[(k + f + s) & 7];
+            }
+            if (f == 4) { /* impact star as the blade crosses the center */
+                draw_line_15(to_x - 6, to_y, to_x + 6, to_y, spark_cols[(s * 3) & 7]);
+                draw_line_15(to_x, to_y - 6, to_x, to_y + 6, spark_cols[(s * 3 + 2) & 7]);
+                draw_line_15(to_x - 4, to_y - 4, to_x + 4, to_y + 4, RGB15(31,31,31));
+                draw_line_15(to_x - 4, to_y + 4, to_x + 4, to_y - 4, RGB15(31,31,31));
+            }
+        }
+    }
+
+    /* Phase 3: the cut(s) fade out, no afterimage left behind. */
+    for (int f = 1; f <= 3; f++) {
+        vsync();
+        if (have_prev) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
+        prev_x = to_x - 32; prev_y = to_y - 32; prev_w = 65; prev_h = 65; have_prev = 1;
+        for (int s = 0; s < strokes; s++)
+            draw_prismatic_slash(sx[s], sy[s], ex[s], ey[s],
+                                 s * 3 + f, (f == 1) ? 1 : 0, 1);
+    }
     vsync();
-    restore_rect_from_snapshot(to_x - 16, to_y - 16, 33, 33);
+    if (have_prev) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
     bgs_on = saved_bgs;
 }
 
@@ -4269,7 +4349,7 @@ static void player_creature_attack_target(int atk_idx, int target,
     draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, 1, 0, &opp_cre[target], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
     animate_creature_attack_hit(creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2,
                                 creature_center_x(target), OPP_CREATURE_Y + C_H / 2, atk_dmg);
-    /* Simultaneous trade: the defender volleys back with its own ATK. */
+    /* Simultaneous trade: the defender slashes back with its own ATK. */
     animate_creature_attack_hit(creature_center_x(target), OPP_CREATURE_Y + C_H / 2,
                                 creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2, def_dmg);
     if (damage_creature_shield(&opp_cre[target], atk_dmg))
@@ -4742,7 +4822,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
                 }
                 if (target >= 0 && plr_cre[target].active) {
                     int px = C_START_X + target * (C_W + C_GAP);
-                    /* ATK-sized volley in, defender's ATK volley back. */
+                    /* Prismatic slash in, defender's prismatic slash back. */
                     animate_creature_attack_hit(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
                                                 creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
                                                 opp_cre[i].atk);
