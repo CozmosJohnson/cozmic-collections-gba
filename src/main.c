@@ -5090,6 +5090,11 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
         if (card && card->active && card->card_id == 1) {
             draw_mana_coin_full_art(art_x, art_y, art_w, art_h, nm);
+            /* Refined blue mana dot with cost on Mana Coin full art */
+            int mx = art_x + art_w - 13, my = art_y + 22;
+            draw_filled_circle(mx, my, 9, RGB15(2, 8, 20));
+            draw_filled_circle(mx, my, 7, RGB15(4, 18, 31));
+            draw_two_digits(mx - 6, my - 3, (int)card->cost, 1, 0x7FFF);
             return;
         }
         /* Name banner */
@@ -5107,29 +5112,139 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             int icx = art_x + art_w / 2, icy = art_y + 18 + (art_h - 46) / 2;
             if (card->spell_effect == SPELL_HEAL) {
                 badge_col = RGB15(6, 31, 12);
-                draw_simple_heart(icx - 3, icy - 10);
+                if (card->atk > 0) {
+                    /* Green heart for direct heal */
+                    static const char *const hspr[7] = {
+                        ".##.##.", "#o#####", "#######", "#######", ".#####.", "..###..", "...#..."
+                    };
+                    for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
+                        if (hspr[r][c] == '.') continue;
+                        uint16_t col = (hspr[r][c] == 'o') ? RGB15(20, 31, 22) : RGB15(6, 31, 12);
+                        fill_rect(icx - 7 + c * 2, icy - 14 + r * 2, 2, 2, col);
+                    }
+                } else {
+                    /* Green hollow circle for AOE heal */
+                    int rad = 10;
+                    for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
+                        int d2 = dx * dx + dy * dy;
+                        if (d2 <= rad * rad && d2 >= (rad - 2) * (rad - 2)) {
+                            int px = icx + dx, py = icy - 7 + dy;
+                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                VRAM[py * SCREEN_W + px] = RGB15(6, 31, 12);
+                        }
+                    }
+                }
             } else if (card->spell_effect == SPELL_CONT) {
                 badge_col = RGB15(6, 22, 31);
                 draw_rect_outline(icx - 8, icy - 14, 16, 16, RGB15(6, 22, 31));
                 draw_rect_outline(icx - 5, icy - 11, 10, 10, RGB15(14, 28, 31));
-            } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT || card->spell_effect == SPELL_BLACKHOLE) {
-                badge_col = RGB15(31, 8, 8);
-                draw_flag_icon(icx - 7, icy - 14, FLAG_RUSH, 2);
+            } else if (card->spell_effect == SPELL_BLACKHOLE) {
+                /* Purple swirl for field wipe */
+                badge_col = RGB15(26, 8, 31);
+                static const int8_t sxo[8] = {0, 5, 8, 5, 0, -5, -8, -5};
+                static const int8_t syo[8] = {-8, -5, 0, 5, 8, 5, 0, -5};
+                for (int k = 0; k < 8; k++) {
+                    fill_rect(icx + sxo[k] - 1, icy - 7 + syo[k] - 1, 3, 3, (k & 1) ? RGB15(28, 8, 31) : RGB15(18, 4, 26));
+                }
+                for (int k = 0; k < 4; k++) {
+                    fill_rect(icx + sxo[k*2]/2 - 1, icy - 7 + syo[k*2]/2 - 1, 2, 2, RGB15(24, 12, 31));
+                }
+            } else if (card->spell_effect == SPELL_FIREBOLT) {
+                /* Red hollow circle for AOE damage */
+                badge_col = RGB15(31, 6, 6);
+                int rad = 10;
+                for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 <= rad * rad && d2 >= (rad - 2) * (rad - 2)) {
+                        int px = icx + dx, py = icy - 7 + dy;
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = RGB15(31, 6, 6);
+                    }
+                }
+            } else if (card->spell_effect == SPELL_DIRECT) {
+                /* Red bolt for direct damage */
+                badge_col = RGB15(31, 6, 6);
+                static const char *const bspr[7] = {
+                    "....##.", "...##..", "..####.", "...###.", "..##...", ".##....", "#......"
+                };
+                for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
+                    if (bspr[r][c] == '.') continue;
+                    fill_rect(icx - 7 + c * 2, icy - 14 + r * 2, 2, 2, RGB15(31, 6, 6));
+                }
             }
         }
         draw_text_5x7(art_x + (art_w - 12 * 2) / 2, art_y + 18 + (art_h - 46 - 14) / 2 + ((card && card->kind == CARD_SPELL) ? 10 : 0), badge, 2, badge_col);
-        /* Bottom stats bar: ATK + HP only (Hearthstone) */
+        /* Bottom stats bar */
         fill_rect(art_x + 4, art_y + art_h - 24, art_w - 8, 20, RGB15(1,2,4));
         draw_rect_outline(art_x + 4, art_y + art_h - 24, art_w - 8, 20, gold_txt);
         int atk = (card && card->active) ? card->atk : 0;
         int hp  = (card && card->active) ? card->hp  : 0;
         int by = art_y + art_h - 21;
-        draw_stat_icon(art_x + 16, by + 4, 0, 1);
-        draw_two_digits(art_x + 26, by, atk, 2, soft_txt);
-        draw_stat_icon(art_x + 62, by + 4, 2, 1);
-        draw_two_digits(art_x + 72, by, hp, 2, soft_txt);
+        if (card && card->active && card->kind == CARD_SPELL) {
+            int scx = art_x + art_w / 2;
+            if (card->spell_effect == SPELL_BLACKHOLE) {
+                /* Field wipe: purple swirl, no number needed */
+                static const int8_t sxo[8] = {0, 3, 5, 3, 0, -3, -5, -3};
+                static const int8_t syo[8] = {-5, -3, 0, 3, 5, 3, 0, -3};
+                for (int k = 0; k < 8; k++) {
+                    fill_rect(scx + sxo[k], by + 6 + syo[k], 2, 2, (k & 1) ? RGB15(28, 8, 31) : RGB15(18, 4, 26));
+                }
+            } else if (card->spell_effect == SPELL_HEAL) {
+                int hv = (hp > 0) ? hp : ((atk > 0) ? atk : 2);
+                if (atk > 0) {
+                    /* Green heart + green number */
+                    static const char *const hspr[7] = {
+                        ".##.##.", "#o#####", "#######", "#######", ".#####.", "..###..", "...#..."
+                    };
+                    for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
+                        if (hspr[r][c] == '.') continue;
+                        fill_rect(scx - 18 + c, by + 4 + r, 1, 1, (hspr[r][c] == 'o') ? RGB15(20, 31, 22) : RGB15(6, 31, 12));
+                    }
+                } else {
+                    /* Green hollow circle + green number */
+                    for (int dy = -5; dy <= 5; dy++) for (int dx = -5; dx <= 5; dx++) {
+                        int d2 = dx * dx + dy * dy;
+                        if (d2 <= 25 && d2 >= 16)
+                            VRAM[(by + 7 + dy) * SCREEN_W + (scx - 15 + dx)] = RGB15(6, 31, 12);
+                    }
+                }
+                draw_two_digits(scx - 4, by, hv, 2, RGB15(6, 31, 12));
+            } else if (card->spell_effect == SPELL_FIREBOLT) {
+                /* Red hollow circle + red number */
+                for (int dy = -5; dy <= 5; dy++) for (int dx = -5; dx <= 5; dx++) {
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 <= 25 && d2 >= 16)
+                        VRAM[(by + 7 + dy) * SCREEN_W + (scx - 15 + dx)] = RGB15(31, 6, 6);
+                }
+                draw_two_digits(scx - 4, by, atk, 2, RGB15(31, 6, 6));
+            } else if (card->spell_effect == SPELL_DIRECT) {
+                /* Red bolt + red number */
+                static const char *const bspr[7] = {
+                    "....##.", "...##..", "..####.", "...###.", "..##...", ".##....", "#......"
+                };
+                for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
+                    if (bspr[r][c] == '.') continue;
+                    fill_rect(scx - 18 + c, by + 4 + r, 1, 1, RGB15(31, 6, 6));
+                }
+                draw_two_digits(scx - 4, by, atk, 2, RGB15(31, 6, 6));
+            } else {
+                draw_two_digits(scx - 12, by, atk, 2, soft_txt);
+            }
+        } else {
+            draw_stat_icon(art_x + 16, by + 4, 0, 1);
+            draw_two_digits(art_x + 26, by, atk, 2, soft_txt);
+            draw_stat_icon(art_x + 62, by + 4, 2, 1);
+            draw_two_digits(art_x + 72, by, hp, 2, soft_txt);
+        }
         /* Keyword mark top-left of full art (lightning / plus / shield / diamond) — no text labels */
         if (card && card->flags) draw_flag_icon(art_x + 10, art_y + 20, card->flags, 2);
+        /* Refined blue mana dot with cost top-right on all fullarts */
+        if (card && card->active) {
+            int mx = art_x + art_w - 13, my = art_y + 22;
+            draw_filled_circle(mx, my, 9, RGB15(2, 8, 20));
+            draw_filled_circle(mx, my, 7, RGB15(4, 18, 31));
+            draw_two_digits(mx - 6, my - 3, (int)card->cost, 1, 0x7FFF);
+        }
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_DESC) {
         int px = 8, py = 6, pw = SCREEN_W - 16;
         const char *d1 = "", *d2 = "";
@@ -9247,8 +9362,9 @@ static void best_card_render_source(const struct Card *c, int show_back) {
             const char *badge = card_type_badge(c);
             draw_text_5x7(x + (w - 12 * 3) / 2, art_y + (art_h - 21) / 2, badge, 3, neon);
         }
-        draw_filled_circle(x + w - 11, y + 24, 7, RGB15(4, 16, 28));
-        draw_two_digits(x + w - 17, y + 18, (int)c->cost, 1, RGB15(18, 26, 31));
+        draw_filled_circle(x + w - 11, y + 24, 9, RGB15(2, 8, 20));
+        draw_filled_circle(x + w - 11, y + 24, 7, RGB15(4, 18, 31));
+        draw_two_digits(x + w - 17, y + 21, (int)c->cost, 1, 0x7FFF);
         {
             int by = y + h - 17;
             if (c->kind == CARD_CREATURE || c->kind == CARD_GEAR) {
