@@ -112,15 +112,15 @@ const uint8_t gba_header[0xC0] = {
 #define C_W            24
 #define C_H            32
 #define C_GAP          3
-#define C_START_X      ((SCREEN_W - (ZONE_COUNT * C_W + (ZONE_COUNT - 1) * C_GAP)) / 2)
+#define C_START_X      10
 #define OPP_CREATURE_Y 22
 #define PLR_CREATURE_Y 58
 
-/* Secrets: same 3:4 ratio as minions, scaled down, centered with more breathing room */
+/* Secrets: evenly spaced and centered to the monster slots, shifted left clear of HP icon */
 #define T_W            18
 #define T_H            12
-#define T_GAP          8
-#define T_START_X      ((SCREEN_W - (TRAP_COUNT * T_W + (TRAP_COUNT - 1) * T_GAP)) / 2)
+#define T_GAP          16
+#define T_START_X      (C_START_X + (((ZONE_COUNT * C_W + (ZONE_COUNT - 1) * C_GAP) - (TRAP_COUNT * T_W + (TRAP_COUNT - 1) * T_GAP)) / 2))
 #define OPP_TRAP_Y     8
 #define PLR_TRAP_Y     93
 
@@ -3247,6 +3247,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 
 /* Green mist power-up with lots of particles that rise and fade off */
 static void animate_regen_green_mist(int cx, int cy) {
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     static const int8_t px_off[16] = { -10,-7,-4,-1,2,5,8,10,-8,-3,1,6,-6,0,4,9 };
     static const int8_t py_off[16] = { 10,8,12,6,11,7,9,13,2,4,1,5,-3,0,-2,3 };
     for (int f = 0; f < 16; f++) {
@@ -3267,6 +3268,7 @@ static void animate_regen_green_mist(int cx, int cy) {
 
 /* Puff of wind animation when a Rush card is summoned */
 static void animate_rush_wind_puff(int cx, int cy) {
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     for (int f = 0; f < 12; f++) {
         vsync();
         restore_rect_from_snapshot(cx - 18, cy - 14, 36, 28);
@@ -3283,6 +3285,7 @@ static void animate_rush_wind_puff(int cx, int cy) {
 
 /* Red angry emoji face with steaming ears, dispersing into particles */
 static void animate_taunt_angry_emoji(int cx, int cy) {
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     for (int f = 0; f < 18; f++) {
         vsync();
         restore_rect_from_snapshot(cx - 16, cy - 16, 32, 32);
@@ -4905,7 +4908,8 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             wait_frames(10);
         } else (*ai_gy)++;
     } else if (c.kind == CARD_GEAR) {
-        int ally = pick_aligned_ungeared_creature(opp_cre, SCREEN_W / 2, -1), tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
+        int ally = pick_aligned_ungeared_creature(opp_cre, SCREEN_W / 2, -1);
+        int tslot = (ally >= 0) ? pick_corresponding_open_trap_slot(opp_trap, creature_center_x(ally)) : -1;
         if (ally >= 0 && tslot >= 0) {
             c.active = 1; c.exhausted = 0; c.gear_slot = (int8_t)ally;
             int ax = C_START_X + ally * (C_W + C_GAP), tx = T_START_X + tslot * (T_W + T_GAP);
@@ -5415,20 +5419,23 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
     int diag_pos = (int)((g_coin_anim_frame * 2u) % (uint32_t)diag_span) - 12;
     if (diag_pos == mana_coin_prev_diag) return;
 
-    if (mana_coin_base_ready && mana_coin_prev_diag > -900) {
+    if (mana_coin_base_ready && art_w == FA_W && art_h == FA_H && mana_coin_prev_diag > -900) {
+        while (REG_VCOUNT < 160) {}
         int old_d = mana_coin_prev_diag;
         for (int ry = 1; ry < art_h - 1; ry++) {
             int py = art_y + ry;
+            if (py < 0 || py >= SCREEN_H) continue;
             int rx0 = old_d - ry;
             for (int d = -2; d <= 6; d++) {
                 int rx = rx0 + d;
-                if (rx < 1 || rx >= art_w - 1) continue;
+                if (rx < 1 || rx >= art_w - 1 || art_x + rx < 0 || art_x + rx >= SCREEN_W) continue;
                 VRAM[py * SCREEN_W + art_x + rx] = mana_coin_base[ry * FA_W + rx];
             }
         }
     }
     for (int ry = 1; ry < art_h - 1; ry++) {
         int py = art_y + ry;
+        if (py < 0 || py >= SCREEN_H) continue;
         int rx0 = diag_pos - ry;
         for (int d = -2; d <= 6; d++) {
             int rx = rx0 + d;
@@ -9808,7 +9815,7 @@ static void best_card_render_source(const struct Card *c, int show_back) {
             draw_field_wipe_swirl(x + w / 2, y + h - 10, 5);
         } else {
             if (c->kind == CARD_SPELL && c->spell_effect == SPELL_CONT)
-                draw_blue_infinity_icon(x + (w - 9) / 2, art_y + (art_h - 5) / 2, 1);
+                draw_blue_infinity_icon(x + (w - 18) / 2, y + h - 15, 2);
             /* Monsters: no MN / type icon, small skill icon in the
              * very top-left like the mini card. Others: type icon. */
             if (c->kind == CARD_CREATURE) {
@@ -9831,10 +9838,13 @@ static void best_card_render_source(const struct Card *c, int show_back) {
                 draw_gold_plus_icon(x + w - 42, by + 4, 3);
                 draw_two_digits(x + w - 28, by, (int)c->hp, 2, RGB15(31, 24, 6));
             } else if (c->kind == CARD_CREATURE) {
-                draw_stat_icon(x + 8, by + 4, 0, 1);
-                draw_two_digits(x + 22, by, (int)c->atk, 2, RGB15(31, 24, 6));
-                draw_stat_icon(x + w - 42, by + 4, 2, 1);
-                draw_two_digits(x + w - 28, by, (int)c->hp, 2, RGB15(8, 31, 18));
+                uint16_t stat_col = RGB15(31, 28, 12);
+                draw_stat_icon(x + 7, by + 4, 0, 1);
+                draw_two_digits(x + 19, by, (int)c->atk, 2, stat_col);
+                if (c->flags)
+                    draw_flag_icon(x + (w - 14) / 2, by, c->flags, 2);
+                draw_stat_icon(x + w - 41, by + 4, 2, 1);
+                draw_two_digits(x + w - 29, by, (int)c->hp, 2, stat_col);
             } else if (c->kind == CARD_SPELL && c->card_id != 1 && !is_field_wipe) {
                 int v = (c->spell_effect == SPELL_HEAL) ? (int)c->hp : (int)c->atk;
                 if (v > 0) draw_two_digits(x + (w - 24) / 2, by, v, 2,
@@ -11441,7 +11451,53 @@ reset_duel:
                             copy_card(&plr_cre[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); creatures_summoned_this_turn++; plr_cre_sel = mem_plr_cre_sel = slot; touched_plr = slot; placed = 1;
                         }
                     } else if (played.kind == CARD_GEAR && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
-                        int ally = pick_aligned_ungeared_creature(plr_cre, src_x, mem_plr_cre_sel), slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
+                        int ally = pick_aligned_ungeared_creature(plr_cre, src_x, mem_plr_cre_sel);
+                        int open_tslot = (ally >= 0) ? pick_corresponding_open_trap_slot(plr_trap, creature_center_x(ally)) : -1;
+                        if (ally >= 0 && open_tslot >= 0) {
+                            /* Let the player choose which ungeared monster the gear attaches to */
+                            int ungeared_cnt = 0;
+                            for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active && plr_cre[z].gear_slot < 0) ungeared_cnt++;
+                            if (ungeared_cnt > 1) {
+                                int pick = ally;
+                                uint16_t gp_prev = ~REG_KEYINPUT;
+                                for (int z = 0; z < ZONE_COUNT; z++) {
+                                    int zx = C_START_X + z * (C_W + C_GAP);
+                                    draw_creature_slot_at(zx, PLR_CREATURE_Y, (z == pick), (z == pick), &plr_cre[z], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
+                                }
+                                while (1) {
+                                    vsync();
+                                    uint16_t gk = ~REG_KEYINPUT;
+                                    uint16_t gpr = gk & ~gp_prev;
+                                    gp_prev = gk;
+                                    if (gpr & (KEY_LEFT | KEY_RIGHT)) {
+                                        int dir = (gpr & KEY_RIGHT) ? 1 : -1;
+                                        int next = pick;
+                                        for (int st = 0; st < ZONE_COUNT; st++) {
+                                            next = (next + dir + ZONE_COUNT) % ZONE_COUNT;
+                                            if (plr_cre[next].active && plr_cre[next].gear_slot < 0) break;
+                                        }
+                                        if (next != pick) {
+                                            int ox = C_START_X + pick * (C_W + C_GAP);
+                                            int nx = C_START_X + next * (C_W + C_GAP);
+                                            draw_creature_slot_at(ox, PLR_CREATURE_Y, 0, 0, &plr_cre[pick], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
+                                            pick = next;
+                                            draw_creature_slot_at(nx, PLR_CREATURE_Y, 1, 1, &plr_cre[pick], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
+                                        }
+                                    } else if (gpr & KEY_B) {
+                                        ally = -1;
+                                        break;
+                                    } else if (gpr & KEY_A) {
+                                        ally = pick;
+                                        break;
+                                    }
+                                }
+                                for (int z = 0; z < ZONE_COUNT; z++) {
+                                    int zx = C_START_X + z * (C_W + C_GAP);
+                                    draw_creature_slot_at(zx, PLR_CREATURE_Y, (z == plr_cre_sel && focus_row == FOCUS_PLR_CREATURE), 0, &plr_cre[z], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
+                                }
+                            }
+                        }
+                        int slot = (ally >= 0) ? pick_corresponding_open_trap_slot(plr_trap, creature_center_x(ally)) : -1;
                         if (ally >= 0 && slot >= 0) {
                             played.origin_hand = (int8_t)hand_sel; played.exhausted = 0; played.gear_slot = (int8_t)ally;
                             anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
