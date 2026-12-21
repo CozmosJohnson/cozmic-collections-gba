@@ -112,7 +112,7 @@ const uint8_t gba_header[0xC0] = {
 #define C_W            24
 #define C_H            32
 #define C_GAP          3
-#define C_START_X      10
+#define C_START_X      14
 #define OPP_CREATURE_Y 22
 #define PLR_CREATURE_Y 58
 
@@ -5434,16 +5434,32 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
             }
         }
     }
+    /* Upgraded holographic/foil rainbow sheen: blends smoothly with base art */
+    static const uint16_t holo_grad[9] = {
+        RGB15(10, 22, 31), RGB15(14, 28, 31), RGB15(26, 31, 30),
+        RGB15(31, 31, 24), RGB15(31, 24, 30), RGB15(26, 16, 31),
+        RGB15(18, 16, 31), RGB15(12, 20, 31), RGB15(10, 22, 31)
+    };
     for (int ry = 1; ry < art_h - 1; ry++) {
         int py = art_y + ry;
         if (py < 0 || py >= SCREEN_H) continue;
         int rx0 = diag_pos - ry;
         for (int d = -2; d <= 6; d++) {
             int rx = rx0 + d;
-            if (rx < 1 || rx >= art_w - 1) continue;
-            VRAM[py * SCREEN_W + art_x + rx] = (d >= 0 && d <= 4) ? coin_cyan_hi : coin_shim_alt;
+            if (rx < 1 || rx >= art_w - 1 || art_x + rx < 0 || art_x + rx >= SCREEN_W) continue;
+            uint16_t base = (mana_coin_base_ready && art_w == FA_W && art_h == FA_H)
+                            ? mana_coin_base[ry * FA_W + rx] : VRAM[py * SCREEN_W + art_x + rx];
+            uint16_t tint = holo_grad[(d + 2) % 9];
+            int br = base & 31, bg = (base >> 5) & 31, bb = (base >> 10) & 31;
+            int tr = tint & 31, tg = (tint >> 5) & 31, tb = (tint >> 10) & 31;
+            int nr = (br * 5 + tr * 3) >> 3; if (nr > 31) nr = 31;
+            int ng = (bg * 5 + tg * 3) >> 3; if (ng > 31) ng = 31;
+            int nb = (bb * 5 + tb * 3) >> 3; if (nb > 31) nb = 31;
+            if (d >= 1 && d <= 3) { nr = (nr + 3 > 31) ? 31 : nr + 3; ng = (ng + 3 > 31) ? 31 : ng + 3; nb = (nb + 3 > 31) ? 31 : nb + 3; }
+            VRAM[py * SCREEN_W + art_x + rx] = RGB15(nr, ng, nb);
         }
     }
+    (void)coin_cyan_hi; (void)coin_shim_alt;
     mana_coin_prev_diag = diag_pos;
 }
 static void draw_mana_coin_full_art(int art_x, int art_y, int art_w, int art_h, const char *nm) {
@@ -10383,6 +10399,8 @@ reset_duel:
                     if (pressed & KEY_B) {
                         card_list_view_mode = 0;
                         card_list_art_side = ART_FRONT;
+                        mana_coin_base_ready = 0;
+                        mana_coin_prev_diag = -999;
                         card_list_detail_side = DETAIL_DESC;
                         card_list_shell_drawn = 0;
                         vsync(); draw_card_list_screen();
@@ -10403,6 +10421,8 @@ reset_duel:
                         bgs_off();
                         if (card_list_view_mode == 1) {
                             card_list_art_side = (card_list_art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
+                            mana_coin_base_ready = 0;
+                            mana_coin_prev_diag = -999;
                             vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
                         } else {
                             card_list_detail_side = (card_list_detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
@@ -10415,6 +10435,8 @@ reset_duel:
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         bgs_off();
                         if (card_list_view_mode == 1) {
+                            mana_coin_base_ready = 0;
+                            mana_coin_prev_diag = -999;
                             vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
                         } else {
                             vsync(); draw_inspection_overlay_full(VIEW_DETAILS, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
