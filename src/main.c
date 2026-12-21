@@ -8311,7 +8311,7 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 7;
+    if (widget_menu_page == 1) return 8;
     if (widget_menu_page == 2) return 7;
     return 2;
 }
@@ -9405,7 +9405,7 @@ static void draw_open_book(void) {
 
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
+    static const char *const ss_labels[8] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "STARGATE SG1" };
     static const char *const w_labels[7] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
@@ -11297,6 +11297,690 @@ static void portal_tick(void) {
         int sy = (pr_timer == 5 || pr_timer == 8) ? 1 : 0;
         REG_BG2X = sx * 256;
         REG_BG2Y = sy * 256;
+    }
+}
+
+/* === STARGATE SG1 SCREENSAVER ===
+ * Modelled on the SGC gate room: stone ring in a dark chamber, ramp
+ * and lit railings in front, nine orange chevrons. Dialing spins the
+ * inner glyph ring one way and the outer track ring the other; each
+ * chevron in turn slides up/out, then slams back down and locks lit.
+ * After the seventh lock the event horizon kawooshes out toward the
+ * screen, falls back, and settles into the rippling blue surface.
+ * The static room is rendered once into the snapshot; per frame only
+ * the rings, chevrons, water and ripple dashes are touched. */
+#define SG_CX 120
+#define SG_CY 73
+#define SG_R_OUT 70
+#define SG_R_IN 50
+#define SG_GLYPHS 39
+#define SG_TICKS 36
+#define SG_DASHES 140
+enum SgState {
+    SG_S_INTRO = 0, SG_S_SPIN, SG_S_RAISE, SG_S_SLAM, SG_S_HOLD,
+    SG_S_OUT, SG_S_IN, SG_S_OPEN, SG_S_CLOSE
+};
+static int sg_active = 0;
+static int sg_state = SG_S_INTRO, sg_timer = 0, sg_frame = 0, sg_fade = 30;
+static int sg_lock = 0, sg_glyph_off = 0, sg_outer_off = 0;
+static int sg_spin_from = 0, sg_spin_delta = 0, sg_spin_target = 0;
+static int sg_water_r = 0, sg_prev_water_r = 0, sg_overlay_valid = 0;
+static uint8_t sg_chev_lit[9];
+static int16_t sg_prev_glyph[SG_GLYPHS][2];
+static int16_t sg_prev_tick[SG_TICKS][2];
+struct SgDash { uint8_t ang, rad, len, bright; };
+static struct SgDash sg_dashes[SG_DASHES];
+static uint8_t sg_plot_x[1024], sg_plot_y[1024];
+static int sg_plot_n = 0;
+static const uint8_t sg_chev_ang[9] = { 0, 28, 57, 85, 114, 142, 171, 199, 228 };
+static const uint8_t sg_lock_order[7] = { 1, 2, 3, 6, 7, 8, 0 };
+static const uint8_t sg_lock_glyph[7] = { 3, 17, 8, 29, 12, 34, 21 };
+static const uint8_t sg_glyph_ang[SG_GLYPHS] = { 0, 6, 13, 19, 26, 32, 39, 45, 52, 59, 65, 72, 78, 85, 91, 98, 105, 111, 118, 124, 131, 137, 144, 150, 157, 164, 170, 177, 183, 190, 196, 203, 210, 216, 223, 229, 236, 242, 249 };
+
+static uint32_t sg_hash(int x, int y) {
+    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
+    h ^= h >> 13;
+    h *= 1274126177u;
+    return h ^ (h >> 16);
+}
+static int sg_isqrt(int v) {
+    int r = 0, bit = 1 << 14;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return r;
+}
+static int sg_sin_u(int a) { return fp_sin[(a >> 2) & 63]; }
+static int sg_cos_u(int a) { return fp_sin[((a >> 2) + 16) & 63]; }
+static void sg_point(int ang, int r, int *x, int *y) {
+    *x = SG_CX + ((sg_sin_u(ang) * r) >> 7);
+    *y = SG_CY - ((sg_cos_u(ang) * r) >> 7);
+}
+/* --- drawing into the snapshot (static scene) or VRAM (dynamic) --- */
+static void sg_span(int x0, int x1, int y, uint16_t col, int to_snap) {
+    if (y < 0 || y >= SCREEN_H) return;
+    if (x0 < 0) x0 = 0;
+    if (x1 >= SCREEN_W) x1 = SCREEN_W - 1;
+    if (x1 < x0) return;
+    if (to_snap) {
+        uint16_t *row = float_bg_snapshot + y * SCREEN_W;
+        for (int x = x0; x <= x1; x++) row[x] = col;
+    } else {
+        volatile uint16_t *row = VRAM + y * SCREEN_W;
+        for (int x = x0; x <= x1; x++) row[x] = col;
+    }
+}
+static void sg_px(int x, int y, uint16_t col, int to_snap) { sg_span(x, x, y, col, to_snap); }
+static void sg_fill(int x, int y, int w, int h, uint16_t col, int to_snap) {
+    for (int yy = y; yy < y + h; yy++) sg_span(x, x + w - 1, yy, col, to_snap);
+}
+static void sg_line(int x0, int y0, int x1, int y1, uint16_t col, int to_snap) {
+    int dx = x1 - x0, dy = y1 - y0;
+    int sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    int err = dx - dy;
+    while (1) {
+        sg_px(x0, y0, col, to_snap);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = err * 2;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 < dx)  { err += dx; y0 += sy; }
+    }
+}
+static void sg_poly(const int *xs, const int *ys, int n, uint16_t col, int to_snap) {
+    int ymin = ys[0], ymax = ys[0];
+    for (int i = 1; i < n; i++) {
+        if (ys[i] < ymin) ymin = ys[i];
+        if (ys[i] > ymax) ymax = ys[i];
+    }
+    for (int y = ymin; y <= ymax; y++) {
+        int nodes[8], nn = 0;
+        for (int i = 0, j = n - 1; i < n; j = i++) {
+            if ((ys[i] <= y && ys[j] > y) || (ys[j] <= y && ys[i] > y)) {
+                int x = xs[i] + ((y - ys[i]) * (xs[j] - xs[i])) / (ys[j] - ys[i]);
+                if (nn < 8) nodes[nn++] = x;
+            }
+        }
+        for (int a = 0; a < nn; a++)
+            for (int b = a + 1; b < nn; b++)
+                if (nodes[b] < nodes[a]) { int t = nodes[a]; nodes[a] = nodes[b]; nodes[b] = t; }
+        for (int a = 0; a + 1 < nn; a += 2) sg_span(nodes[a], nodes[a + 1], y, col, to_snap);
+    }
+}
+static void sg_restore_span(int y, int x0, int x1) {
+    if (y < 0 || y >= SCREEN_H) return;
+    if (x0 < 0) x0 = 0;
+    if (x1 >= SCREEN_W) x1 = SCREEN_W - 1;
+    volatile uint16_t *dst = VRAM + y * SCREEN_W + x0;
+    const uint16_t *src = float_bg_snapshot + y * SCREEN_W + x0;
+    int n = x1 - x0 + 1;
+    if ((x0 & 1) && n > 0) { *dst++ = *src++; n--; }
+    volatile uint32_t *dst32 = (volatile uint32_t *)dst;
+    while (n >= 2) {
+        *dst32++ = ((uint32_t)src[1] << 16) | (uint32_t)src[0];
+        src += 2;
+        n -= 2;
+    }
+    if (n > 0) *(volatile uint16_t *)dst32 = *src;
+}
+/* Restore a box from the static scene, but never inside the horizon
+ * disc, so ring overlays can redraw over an open gate. */
+static void sg_restore_box_ring(int cx, int cy, int half) {
+    for (int y = cy - half; y <= cy + half; y++) {
+        if (y < 0 || y >= SCREEN_H) continue;
+        int dy = y - cy;
+        for (int x = cx - half; x <= cx + half; x++) {
+            if (x < 0 || x >= SCREEN_W) continue;
+            int gdx = x - SG_CX, gdy = y - SG_CY;
+            if (gdx * gdx + gdy * gdy < 51 * 51) continue;
+            VRAM[y * SCREEN_W + x] = float_bg_snapshot[y * SCREEN_W + x];
+        }
+    }
+}
+static void sg_blit_rows(int y0, int y1) {
+    for (int y = y0; y <= y1; y++) sg_restore_span(y, 0, SCREEN_W - 1);
+}
+
+/* --- static gate-room scene, rendered once into the snapshot --- */
+static void sg_render_room(void) {
+    for (int y = 0; y < SCREEN_H; y++) {
+        int v = 5 - (y >> 6);
+        sg_span(0, SCREEN_W - 1, y, RGB15(v, v - 1, v - 1), 1);
+    }
+    for (int x = 0; x < SCREEN_W; x += 24) sg_fill(x, 0, 1, SCREEN_H, RGB15(2,2,2), 1);
+    for (int y = 0; y < SCREEN_H; y += 28) sg_span(0, SCREEN_W - 1, y, RGB15(3,3,3), 1);
+    /* side machinery columns */
+    for (int side = 0; side < 2; side++) {
+        int sx = side ? 206 : 0;
+        sg_fill(sx, 0, 34, SCREEN_H, RGB15(5,4,3), 1);
+        for (int i = 0; i < 6; i++) {
+            int y = 8 + i * 26;
+            sg_fill(sx + 4, y, 26, 18, RGB15(7,6,5), 1);
+            sg_fill(sx + 4, y, 26, 1, RGB15(10,9,8), 1);
+            sg_fill(sx + 7, y + 3, 8, 3, RGB15(12,10,8), 1);
+            sg_fill(sx + 20, y + 12, 6, 3, RGB15(4,4,4), 1);
+        }
+        sg_fill(side ? 206 : 33, 0, 1, SCREEN_H, RGB15(14,12,10), 1);
+    }
+    /* top gantry + hanging cables */
+    sg_fill(34, 0, 172, 5, RGB15(7,7,8), 1);
+    sg_span(34, 205, 5, RGB15(13,13,14), 1);
+    for (int side = 0; side < 2; side++) {
+        int s = side ? 1 : -1;
+        for (int k = 0; k < 3; k++) {
+            int px = SG_CX + s * 52, py = 6 + k * 3;
+            for (int i = 1; i <= 20; i++) {
+                int x = SG_CX + s * (52 + (58 * i) / 20);
+                int y = 6 + (26 * i * i) / 400 + k * 3;
+                sg_line(px, py, x, y, k ? RGB15(9,9,11) : RGB15(15,13,11), 1);
+                px = x; py = y;
+            }
+        }
+        /* red clamp machinery at the upper sides of the ring */
+        int cx = SG_CX + s * 63;
+        for (int i = 0; i < 4; i++) {
+            int x = cx - 6 + s * i * 2, y = 32 + i * 5;
+            sg_fill(x, y, 13, 4, RGB15(15,3,3), 1);
+            sg_span(x, x + 12, y, RGB15(20,6,5), 1);
+        }
+        sg_px(SG_CX + s * 84, 96, RGB15(31,18,3), 1);
+        sg_px(SG_CX + s * 84, 97, RGB15(20,9,2), 1);
+    }
+    /* the ring itself: stone bands, top-lit, engraved glyph track */
+    for (int dy = -SG_R_OUT; dy <= SG_R_OUT; dy++) {
+        for (int dx = -SG_R_OUT; dx <= SG_R_OUT; dx++) {
+            int r2 = dx * dx + dy * dy;
+            if (r2 > SG_R_OUT * SG_R_OUT) continue;
+            int x = SG_CX + dx, y = SG_CY + dy;
+            if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) continue;
+            int r = sg_isqrt(r2);
+            uint16_t col;
+            if (r < SG_R_IN) {
+                col = (r < 20) ? RGB15(2,3,6) : ((r < 38) ? RGB15(1,2,5) : RGB15(1,1,4));
+                if ((x % 24) == 0) col = RGB15(1,1,3);
+            } else {
+                int light = (-dy - (dx >> 1)) >> 4;
+                if (light > 3) light = 3;
+                if (light < -3) light = -3;
+                int br, bg, bb;
+                if (r < 53)      { br = 13; bg = 17; bb = 20; }
+                else if (r < 62) { br = 10; bg = 12; bb = 14; }
+                else if (r < 68) { br = 13; bg = 15; bb = 17; }
+                else             { br = 8;  bg = 11; bb = 13; }
+                uint32_t h = sg_hash(x, y);
+                int n = ((h & 15u) == 0u) ? -2 : (((h & 15u) == 1u) ? 2 : 0);
+                br += light + n; bg += light + n; bb += light + n;
+                if (br < 0) br = 0; if (bg < 0) bg = 0; if (bb < 0) bb = 0;
+                if (br > 31) br = 31; if (bg > 31) bg = 31; if (bb > 31) bb = 31;
+                col = RGB15(br, bg, bb);
+                if (r >= 69 && dy < -30) col = RGB15(15,23,25);
+                if (r == 50) col = RGB15(19,25,28);
+            }
+            float_bg_snapshot[y * SCREEN_W + x] = col;
+        }
+    }
+    /* plate grooves + concentric seams */
+    for (int i = 0; i < 36; i++) {
+        int a = (i * 256) / 36, x0, y0, x1, y1;
+        sg_point(a, 53, &x0, &y0);
+        sg_point(a, 70, &x1, &y1);
+        sg_line(x0, y0, x1, y1, RGB15(4,5,6), 1);
+    }
+    {
+        static const int seams[3] = { 53, 62, 68 };
+        for (int s = 0; s < 3; s++)
+            for (int a = 0; a < 256; a += 2) {
+                int x, y;
+                sg_point(a, seams[s], &x, &y);
+                sg_px(x, y, RGB15(5,6,8), 1);
+            }
+    }
+    /* chevron housings */
+    for (int k = 0; k < 9; k++) {
+        int a = sg_chev_ang[k];
+        int sv = sg_sin_u(a), cv = sg_cos_u(a);
+        int xs[4], ys[4];
+        static const int hr[2] = { 52, 72 };
+        static const int hw[2] = { 5, 10 };
+        for (int e = 0; e < 2; e++) {
+            int cx = SG_CX + ((sv * hr[e]) >> 7);
+            int cy = SG_CY - ((cv * hr[e]) >> 7);
+            int tx = (cv * hw[e]) >> 7, ty = (sv * hw[e]) >> 7;
+            xs[e * 2] = cx - tx;     ys[e * 2] = cy - ty;
+            xs[e * 2 + 1] = cx + tx; ys[e * 2 + 1] = cy + ty;
+        }
+        int px[4] = { xs[0], xs[2], xs[3], xs[1] };
+        int py[4] = { ys[0], ys[2], ys[3], ys[1] };
+        sg_poly(px, py, 4, RGB15(5,6,8), 1);
+        sg_line(px[0], py[0], px[1], py[1], RGB15(17,19,21), 1);
+        sg_line(px[1], py[1], px[2], py[2], RGB15(17,19,21), 1);
+        sg_line(px[2], py[2], px[3], py[3], RGB15(10,11,13), 1);
+        sg_line(px[3], py[3], px[0], py[0], RGB15(10,11,13), 1);
+    }
+    /* ramp + lit railings in front of the gate foot */
+    {
+        int rx[4] = { 74, 166, 144, 96 };
+        int ry[4] = { 160, 160, 126, 126 };
+        sg_poly(rx, ry, 4, RGB15(7,8,10), 1);
+        for (int i = 0; i <= 8; i++) {
+            sg_line(96 + i * 6, 126, 74 + i * 11 + (i >> 1), 159, RGB15(4,5,7), 1);
+        }
+        for (int i = 0; i < 5; i++) {
+            int y = 130 + i * 7, hw = 24 + i * 5;
+            sg_span(SG_CX - hw, SG_CX + hw, y, RGB15(11,12,14), 1);
+        }
+        sg_line(96, 126, 74, 159, RGB15(17,19,21), 1);
+        sg_line(144, 126, 166, 159, RGB15(17,19,21), 1);
+    }
+    for (int side = 0; side < 2; side++) {
+        int s = side ? 1 : -1;
+        for (int w = 0; w < 4; w++)
+            sg_line(SG_CX + s * 30, 124 + w, SG_CX + s * 72, 146 + w,
+                    (w < 2) ? RGB15(27,29,29) : RGB15(15,16,17), 1);
+        sg_line(SG_CX + s * 30, 130, SG_CX + s * 72, 152, RGB15(10,11,12), 1);
+        for (int i = 0; i < 4; i++) {
+            int x = SG_CX + s * (34 + i * 11);
+            int y = 126 + i * 7;
+            sg_fill(x - 1, y, 2, 9, RGB15(14,15,16), 1);
+        }
+        sg_fill(SG_CX + s * 68 - 4, 140, 8, 6, RGB15(20,9,2), 1);
+        sg_fill(SG_CX + s * 68 - 2, 141, 4, 3, RGB15(31,18,3), 1);
+    }
+}
+
+/* --- dynamic overlay: counter-rotating rings + chevrons --- */
+static void sg_draw_chevron(int k, int lift, int flash) {
+    int a = sg_chev_ang[k];
+    int sv = sg_sin_u(a), cv = sg_cos_u(a);
+    int lit = sg_chev_lit[k] || flash || lift > 0;
+    int xs[3], ys[3];
+    sg_point(a, 54 + lift, &xs[0], &ys[0]);
+    {
+        int cx, cy;
+        sg_point(a, 68 + lift, &cx, &cy);
+        int tx = (cv * 7) >> 7, ty = (sv * 7) >> 7;
+        xs[1] = cx - tx; ys[1] = cy - ty;
+        xs[2] = cx + tx; ys[2] = cy + ty;
+    }
+    sg_poly(xs, ys, 3, lit ? RGB15(22,10,2) : RGB15(14,9,5), 0);
+    sg_line(xs[0], ys[0], xs[1], ys[1], RGB15(25,27,29), 0);
+    sg_line(xs[0], ys[0], xs[2], ys[2], RGB15(25,27,29), 0);
+    sg_line(xs[1], ys[1], xs[2], ys[2], RGB15(12,13,15), 0);
+    int ix[3], iy[3];
+    sg_point(a, 57 + lift, &ix[0], &iy[0]);
+    {
+        int cx, cy;
+        sg_point(a, 66 + lift, &cx, &cy);
+        int tx = (cv * 4) >> 7, ty = (sv * 4) >> 7;
+        ix[1] = cx - tx; iy[1] = cy - ty;
+        ix[2] = cx + tx; iy[2] = cy + ty;
+    }
+    uint16_t inner = flash ? RGB15(31,27,12)
+                   : (lit ? RGB15(31,18,3) : RGB15(11,6,3));
+    sg_poly(ix, iy, 3, inner, 0);
+    if (lit) {
+        int gx, gy;
+        sg_point(a, 62 + lift, &gx, &gy);
+        sg_px(gx, gy, RGB15(31,29,16), 0);
+    }
+}
+static void sg_draw_overlay(int lift_chev, int lift, int flash_chev) {
+    if (sg_overlay_valid) {
+        for (int j = 0; j < SG_GLYPHS; j++)
+            sg_restore_box_ring(sg_prev_glyph[j][0], sg_prev_glyph[j][1], 4);
+        for (int i = 0; i < SG_TICKS; i++)
+            sg_restore_box_ring(sg_prev_tick[i][0], sg_prev_tick[i][1], 4);
+        for (int k = 0; k < 9; k++) {
+            int x, y;
+            sg_point(sg_chev_ang[k], 62, &x, &y);
+            sg_restore_box_ring(x, y, 14);
+        }
+    }
+    /* outer track ring: ticks turning one way... */
+    for (int i = 0; i < SG_TICKS; i++) {
+        int a = ((i * 256) / SG_TICKS + sg_outer_off) & 255;
+        int x0, y0, x1, y1, cx, cy;
+        sg_point(a, 63, &x0, &y0);
+        sg_point(a, 69, &x1, &y1);
+        sg_point(a, 66, &cx, &cy);
+        sg_line(x0, y0, x1, y1, RGB15(4,5,6), 0);
+        sg_px(x1, y1, RGB15(21,25,27), 0);
+        sg_prev_tick[i][0] = (int16_t)cx;
+        sg_prev_tick[i][1] = (int16_t)cy;
+    }
+    /* ...inner glyph ring turning the other */
+    for (int j = 0; j < SG_GLYPHS; j++) {
+        int a = (sg_glyph_ang[j] + sg_glyph_off) & 255;
+        int sv = sg_sin_u(a), cv = sg_cos_u(a);
+        int gx, gy;
+        sg_point(a, 57, &gx, &gy);
+        int lit_glyph = 0;
+        for (int k = 0; k < sg_lock && k < 7; k++)
+            if (sg_lock_glyph[k] == j) lit_glyph = 1;
+        uint32_t bits = sg_hash(j * 7 + 1, 31) & 0x7FFFu;
+        for (int v = 0; v < 5; v++) {
+            for (int u = 0; u < 3; u++) {
+                if (!((bits >> (v * 3 + u)) & 1u)) continue;
+                int ro = v - 2, to = u - 1;
+                int px = gx + ((sv * ro + cv * to) >> 7);
+                int py = gy + ((-cv * ro + sv * to) >> 7);
+                if (!lit_glyph) sg_px(px + 1, py, RGB15(16,18,20), 0);
+                sg_px(px, py, lit_glyph ? RGB15(31,20,4) : RGB15(3,4,5), 0);
+            }
+        }
+        sg_prev_glyph[j][0] = (int16_t)gx;
+        sg_prev_glyph[j][1] = (int16_t)gy;
+    }
+    for (int k = 0; k < 9; k++)
+        sg_draw_chevron(k, (k == lift_chev) ? lift : 0, k == flash_chev);
+    sg_overlay_valid = 1;
+}
+
+/* --- event horizon water --- */
+static const uint16_t sg_water_pal[6] = {
+    RGB15(7,16,27), RGB15(4,11,25), RGB15(2,7,22),
+    RGB15(1,5,19), RGB15(1,3,15), RGB15(0,2,11)
+};
+static uint16_t sg_horizon_base(int x, int y) {
+    int dx = x - SG_CX, dy = y - SG_CY;
+    int r2 = dx * dx + dy * dy;
+    if (r2 < 36) return RGB15(20,27,31);
+    if (r2 < 100) return RGB15(14,22,30);
+    if (r2 < 81) return sg_water_pal[0];
+    if (r2 < 289) return sg_water_pal[1];
+    if (r2 < 625) return sg_water_pal[2];
+    if (r2 < 1156) return sg_water_pal[3];
+    if (r2 < 1764) return sg_water_pal[4];
+    return sg_water_pal[5];
+}
+static void sg_draw_water(int R, int prev_R, int restore_first) {
+    if (R < 0) R = 0;
+    int thr2[5];
+    for (int i = 0; i < 5; i++) {
+        int t = (R * (i + 1)) / 6;
+        thr2[i] = t * t;
+    }
+    int foam2 = (R > 4) ? (R - 4) * (R - 4) : 0;
+    int y0 = SG_CY - ((prev_R > R) ? prev_R : R);
+    int y1 = SG_CY + ((prev_R > R) ? prev_R : R);
+    if (y0 < 0) y0 = 0;
+    if (y1 >= SCREEN_H) y1 = SCREEN_H - 1;
+    for (int y = y0; y <= y1; y++) {
+        int dy = y - SG_CY;
+        int ady = (dy < 0) ? -dy : dy;
+        if (restore_first && ady <= prev_R) {
+            int ph = sg_isqrt(prev_R * prev_R - dy * dy);
+            sg_restore_span(y, SG_CX - ph, SG_CX + ph);
+        }
+        if (ady > R || R == 0) continue;
+        int half = sg_isqrt(R * R - dy * dy);
+        int x0 = SG_CX - half, x1 = SG_CX + half;
+        if (x0 < 0) x0 = 0;
+        if (x1 >= SCREEN_W) x1 = SCREEN_W - 1;
+        for (int x = x0; x <= x1; x += 4) {
+            int bx = x + 2;
+            if (bx > x1) bx = x1;
+            int dx = bx - SG_CX;
+            int r2 = dx * dx + dy * dy;
+            int idx = 5;
+            for (int i = 0; i < 5; i++) if (r2 < thr2[i]) { idx = i; break; }
+            uint16_t col = sg_water_pal[idx];
+            uint32_t h = sg_hash(x >> 2, y >> 2);
+            if (((h + (uint32_t)sg_frame * 37u) & 255u) > 250u) col = RGB15(13,20,27);
+            else if (((h >> 8) & 255u) > 246u) col = RGB15(6,13,24);
+            if (r2 > foam2 && ((h >> 4) & 7u) != 0u) col = RGB15(24,28,31);
+            if (r2 < 100) col = RGB15(14,22,30);
+            if (r2 < 36) col = RGB15(20,27,31);
+            int xe = x + 3;
+            if (xe > x1) xe = x1;
+            sg_span(x, xe, y, col, 0);
+        }
+    }
+}
+static void sg_dashes_init(void) {
+    uint32_t s = 0x5EED1234u;
+    for (int i = 0; i < SG_DASHES; i++) {
+        s = s * 1664525u + 1013904223u;
+        sg_dashes[i].ang = (uint8_t)(s >> 24);
+        s = s * 1664525u + 1013904223u;
+        int rr = (int)((s >> 24) & 63u);
+        sg_dashes[i].rad = (uint8_t)(4 + (rr * rr) / 92);
+        if (sg_dashes[i].rad > 47) sg_dashes[i].rad = 47;
+        s = s * 1664525u + 1013904223u;
+        sg_dashes[i].len = (uint8_t)(2 + ((s >> 24) % 5u));
+        sg_dashes[i].bright = (uint8_t)((s >> 16) & 3u);
+    }
+    sg_plot_n = 0;
+}
+/* White squiggle dashes on the water. record=1 while the horizon is
+ * settled, so they can be erased back to the base surface. */
+static void sg_draw_dashes(int R, int record) {
+    static const uint16_t cols[4] = {
+        RGB15(7,13,25), RGB15(12,20,30), RGB15(20,26,31), RGB15(26,30,31)
+    };
+    for (int i = 0; i < SG_DASHES; i++) {
+        int a = (sg_dashes[i].ang + (sg_frame >> 2) + (i & 3)) & 255;
+        int rad = (sg_dashes[i].rad * R) / SG_R_IN;
+        rad += (fp_sin[(sg_frame + i * 5) & 63] >> 6);
+        if (rad < 2) rad = 2;
+        if (rad > R - 2) continue;
+        int x, y;
+        sg_point(a, rad, &x, &y);
+        int len = sg_dashes[i].len;
+        if (R > SG_R_IN) len = len + (R - SG_R_IN) / 24;
+        uint16_t col = cols[sg_dashes[i].bright];
+        int px = x, py = y;
+        for (int s2 = 0; s2 < len; s2++) {
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+                VRAM[py * SCREEN_W + px] = col;
+                if (record && sg_plot_n < 1024) {
+                    sg_plot_x[sg_plot_n] = (uint8_t)px;
+                    sg_plot_y[sg_plot_n] = (uint8_t)py;
+                    sg_plot_n++;
+                }
+            }
+            px++;
+            py += (int)((sg_hash(i, s2 + (sg_frame >> 3)) >> 8) & 3u) - 1;
+            if (py < y - 2) py = y - 2;
+            if (py > y + 2) py = y + 2;
+        }
+    }
+}
+static void sg_erase_dashes(void) {
+    for (int i = 0; i < sg_plot_n; i++) {
+        int x = sg_plot_x[i], y = sg_plot_y[i];
+        VRAM[y * SCREEN_W + x] = sg_horizon_base(x, y);
+    }
+    sg_plot_n = 0;
+}
+
+static void sg_start_spin(void) {
+    int chev = sg_lock_order[sg_lock];
+    int glyph = sg_lock_glyph[sg_lock];
+    sg_spin_target = (sg_chev_ang[chev] - sg_glyph_ang[glyph]) & 255;
+    sg_spin_from = sg_glyph_off;
+    int delta = (sg_spin_target - sg_spin_from) & 255;
+    if (delta < 80) delta += 256;
+    sg_spin_delta = delta;
+    sg_state = SG_S_SPIN;
+    sg_timer = 0;
+}
+static void sg_reset_sequence(void) {
+    for (int k = 0; k < 9; k++) sg_chev_lit[k] = 0;
+    sg_lock = 0;
+    sg_water_r = 0;
+    sg_prev_water_r = 0;
+    sg_plot_n = 0;
+    sg_state = SG_S_INTRO;
+    sg_timer = 0;
+}
+static void sg1_stop(void) {
+    sg_active = 0;
+    REG_BLDCNT = 0x0000u;
+    REG_BLDY = 0x0000u;
+}
+static void sg1_init(void) {
+    sg_active = 1;
+    sg_frame = 0;
+    sg_fade = 0;
+    REG_BLDCNT = 0x00E4u;
+    REG_BLDY = 16u;
+    bgs_off();
+    title_star_prev_valid = 0;
+    sg_glyph_off = 0;
+    sg_outer_off = 0;
+    sg_overlay_valid = 0;
+    sg_dashes_init();
+    sg_render_room();
+    for (int band = 0; band < 4; band++) {
+        vsync();
+        sg_blit_rows(band * 40, band * 40 + 39);
+    }
+    sg_reset_sequence();
+    sg_draw_overlay(-1, 0, -1);
+}
+static void sg1_tick(void) {
+    if (!sg_active) return;
+    sg_frame++;
+    sg_timer++;
+    if (sg_fade < 30) {
+        sg_fade++;
+        REG_BLDY = (uint16_t)(16 - (sg_fade * 16) / 30);
+        if (sg_fade >= 30) { REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u; }
+    }
+    int chev = (sg_lock < 7) ? sg_lock_order[sg_lock] : 0;
+    switch (sg_state) {
+    case SG_S_INTRO:
+        sg_outer_off = (sg_outer_off - 1) & 255;
+        sg_draw_overlay(-1, 0, -1);
+        if (sg_timer >= 45) sg_start_spin();
+        break;
+    case SG_S_SPIN: {
+        int T = 72, p = sg_timer;
+        if (p > T) p = T;
+        int ease;
+        if (p <= T / 2) ease = (2 * p * p * 256) / (T * T);
+        else ease = 256 - (2 * (T - p) * (T - p) * 256) / (T * T);
+        sg_glyph_off = (sg_spin_from + (sg_spin_delta * ease) / 256) & 255;
+        /* outer ring counter-rotates, easing off as the glyph lands */
+        sg_outer_off = (sg_outer_off - ((p > 54) ? 1 : 2)) & 255;
+        sg_draw_overlay(-1, 0, -1);
+        if (sg_timer >= T) {
+            sg_glyph_off = sg_spin_target;
+            sg_state = SG_S_RAISE;
+            sg_timer = 0;
+        }
+    } break;
+    case SG_S_RAISE: {
+        /* chevron piece slides up/out of the ring */
+        int lift = (sg_timer * 6) / 14;
+        if (lift > 6) lift = 6;
+        if (sg_timer < 7) sg_outer_off = (sg_outer_off - 1) & 255;
+        sg_draw_overlay(chev, lift, -1);
+        if (sg_timer >= 14) { sg_state = SG_S_SLAM; sg_timer = 0; }
+    } break;
+    case SG_S_SLAM: {
+        /* ...and slams back down into it */
+        int lift = 6 - sg_timer * 3;
+        if (lift < 0) lift = 0;
+        int flash = (sg_timer >= 2 && sg_timer <= 4) ? chev : -1;
+        if (sg_timer == 2) sg_chev_lit[chev] = 1;
+        sg_draw_overlay(chev, lift, flash);
+        if (sg_timer == 2) {
+            int gx, gy;
+            sg_point(sg_chev_ang[chev], 52, &gx, &gy);
+            for (int i = 0; i < 10; i++) {
+                uint32_t h = sg_hash(i, sg_frame);
+                sg_px(gx + (int)(h & 15u) - 7, gy + (int)((h >> 4) & 15u) - 7,
+                      RGB15(31, 24, 10), 0);
+            }
+        }
+        if (sg_timer >= 10) {
+            sg_lock++;
+            if (sg_lock >= 7) { sg_state = SG_S_HOLD; sg_timer = 0; sg_prev_water_r = 0; }
+            else sg_start_spin();
+        }
+    } break;
+    case SG_S_HOLD: {
+        /* seventh chevron locked: light swells in the opening */
+        int R = 8 + (sg_timer * 40) / 36;
+        if (R > 48) R = 48;
+        sg_draw_water(R, sg_prev_water_r, 1);
+        sg_prev_water_r = R;
+        sg_water_r = R;
+        sg_draw_dashes(R, 0);
+        sg_draw_overlay(-1, 0, (sg_timer & 8) ? 0 : -1);
+        if (sg_timer >= 36) { sg_state = SG_S_OUT; sg_timer = 0; }
+    } break;
+    case SG_S_OUT: {
+        /* KAWOOSH: the water shoots out toward the screen */
+        if ((sg_timer & 1) && sg_timer < 30) break;
+        int T = 30, p = sg_timer;
+        if (p > T) p = T;
+        int ease = 256 - ((T - p) * (T - p) * 256) / (T * T);
+        int R = 48 + (127 * ease) / 256;
+        sg_draw_water(R, sg_prev_water_r, 0);
+        sg_prev_water_r = R;
+        sg_water_r = R;
+        sg_draw_dashes(R, 0);
+        if (R < 72) sg_draw_overlay(-1, 0, -1);
+        if (sg_timer >= T) { sg_state = SG_S_IN; sg_timer = 0; }
+    } break;
+    case SG_S_IN: {
+        /* ...then falls back into the ring */
+        if ((sg_timer & 1) && sg_timer < 44) break;
+        int T = 44, p = sg_timer;
+        if (p > T) p = T;
+        int ease;
+        if (p <= T / 2) ease = (2 * p * p * 256) / (T * T);
+        else ease = 256 - (2 * (T - p) * (T - p) * 256) / (T * T);
+        int R = 175 - (125 * ease) / 256;
+        sg_draw_water(R, sg_prev_water_r, 1);
+        sg_prev_water_r = R;
+        sg_water_r = R;
+        sg_draw_dashes(R, 0);
+        if (R < 72) sg_draw_overlay(-1, 0, -1);
+        if (sg_timer >= T) {
+            sg_water_r = SG_R_IN;
+            sg_prev_water_r = SG_R_IN;
+            sg_draw_water(SG_R_IN, SG_R_IN, 1);
+            sg_draw_overlay(-1, 0, -1);
+            sg_plot_n = 0;
+            sg_state = SG_S_OPEN;
+            sg_timer = 0;
+        }
+    } break;
+    case SG_S_OPEN:
+        /* settled event horizon: rippling, glowing */
+        sg_erase_dashes();
+        sg_draw_dashes(SG_R_IN, 1);
+        if ((sg_frame & 15) == 0)
+            for (int k = 0; k < 9; k++) if (sg_chev_lit[k]) sg_draw_chevron(k, 0, 0);
+        if (sg_timer >= 720) { sg_state = SG_S_CLOSE; sg_timer = 0; sg_erase_dashes(); }
+        break;
+    case SG_S_CLOSE: {
+        int T = 40, p = sg_timer;
+        if (p > T) p = T;
+        int R = SG_R_IN - (SG_R_IN * p * p) / (T * T);
+        sg_draw_water(R, sg_prev_water_r, 1);
+        sg_prev_water_r = R;
+        sg_water_r = R;
+        if (R > 4) sg_draw_dashes(R, 0);
+        int unlight = sg_timer / 6;
+        if (unlight < 7) sg_chev_lit[sg_lock_order[6 - unlight]] = 0;
+        sg_draw_overlay(-1, 0, -1);
+        if (sg_timer >= T) {
+            sg_draw_water(0, sg_prev_water_r, 1);
+            sg_reset_sequence();
+            sg_draw_overlay(-1, 0, -1);
+        }
+    } break;
+    default:
+        break;
     }
 }
 
@@ -13425,6 +14109,7 @@ reset_duel:
                     mana_rain_active = 0;
                     fairy_dust_active = 0;
                     best_card_active = 0;
+                    sg1_stop();
                     dvd_stop_logo();
                     if (widget_menu_sel == 0) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -13447,6 +14132,9 @@ reset_duel:
                     } else if (widget_menu_sel == 6) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); best_card_init();
+                    } else if (widget_menu_sel == 7) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); sg1_init();
                     }
                 }
             } else vsync();
@@ -13746,6 +14434,7 @@ reset_duel:
                 mana_rain_active = 0;
                 fairy_dust_active = 0;
                 best_card_active = 0;
+                sg1_stop();
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -13763,6 +14452,7 @@ reset_duel:
                 else if (mana_rain_active) mana_rain_tick();
                 else if (fairy_dust_active) fairy_dust_tick();
                 else if (best_card_active) best_card_tick();
+                else if (sg_active) sg1_tick();
             }
             prev_keys = keys; continue;
         }
