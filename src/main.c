@@ -646,12 +646,15 @@ static const char *flag_label(uint8_t flags) {
 }
 
 static uint32_t lcg_next(uint32_t *state) { *state = (*state * 1664525u) + 1013904223u; return *state; }
-static int roll_d20_1_to_20(uint32_t seed) {
-    unsigned int v = (unsigned int)(seed ^ (REG_VCOUNT * 1103515245u + 12345u));
-    unsigned int r0_19 = (v >> 3) & 15u;
-    if (v & 1u) r0_19 += 4u;
-    if (r0_19 > 19u) r0_19 -= 20u;
-    return (int)r0_19 + 1;
+static int roll_d20_1_to_20(uint32_t *seed) {
+    /* Mix live hardware entropy every roll so the very first match is not deterministic */
+    *seed ^= ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u)
+           ^ ((uint32_t)REG_KEYINPUT * 2246822519u) ^ (g_coin_anim_frame * 0x9E3779B9u);
+    lcg_next(seed);
+    lcg_next(seed);
+    uint32_t v = lcg_next(seed);
+    /* Uniform 1..20 without bias toward 20 */
+    return 1 + (int)umod_u32(v >> 3, 20u);
 }
 static int roll_load_frames(uint32_t *seed) {
     /* Weighted dial-up feel: often medium, sometimes instant-ish, sometimes full 7s slog */
@@ -3014,17 +3017,17 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
     }
 }
 static void shuffle_deck_40(struct Card deck[DECK_SIZE], uint32_t *seed) {
-    /* Mix hardware timer + vcount + keyinput entropy before shuffling */
-    uint32_t ent = ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u) ^ ((uint32_t)REG_KEYINPUT * 1103515245u);
-    *seed ^= ent;
-    lcg_next(seed);
-    lcg_next(seed);
-    /* Multi-pass Fisher-Yates shuffle for a genuinely new deck order every match */
-    for (int pass = 0; pass < 3; pass++) {
-        *seed ^= (uint32_t)REG_TM0CNT_L * 2246822519u;
+    /* Mix hardware timer + vcount + keyinput + frame entropy before every shuffle */
+    uint32_t ent = ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u)
+                 ^ ((uint32_t)REG_KEYINPUT * 1103515245u) ^ (g_coin_anim_frame * 0x85EBCA6Bu);
+    *seed ^= ent ^ 0xA5A5A5A5u;
+    lcg_next(seed); lcg_next(seed); lcg_next(seed);
+    /* Multi-pass Fisher-Yates so the opening hand is never the static table order */
+    for (int pass = 0; pass < 4; pass++) {
+        *seed ^= ((uint32_t)REG_TM0CNT_L * 2246822519u) ^ ((uint32_t)pass * 0x9E3779B9u);
         for (int i = DECK_SIZE - 1; i > 0; i--) {
             uint32_t r = lcg_next(seed);
-            int j = (int)umod_u32(r ^ (r >> 11), (uint32_t)(i + 1));
+            int j = (int)umod_u32(r ^ (r >> 11) ^ (r >> 17), (uint32_t)(i + 1));
             struct Card tmp; copy_card(&tmp, &deck[i]); copy_card(&deck[i], &deck[j]); copy_card(&deck[j], &tmp);
         }
     }
@@ -5007,9 +5010,12 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
 static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT],
                          struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT], int *plr_hp, int *ai_hp, int *plr_gy, int *ai_gy,
                          uint16_t bg_color, uint16_t creature_col, uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
-    /* Fatigue: an empty AI deck no longer reshuffles itself forever. */
+    /* Fatigue: an empty AI deck no longer reshuffles itself forever.
+     * Reset whenever the deck pointer is at the start of a fresh match. */
     static int ai_fatigue = 0;
     if (*ai_deck_pos == 0) ai_fatigue = 0;
+    /* Extra safety: if mana was never started this match, force clean state */
+    if (g_ai_max_mana == 0 && *ai_deck_pos == 0) ai_fatigue = 0;
     /* Limit AI to at most 1 creature, 1 spell, 1 gear, and 1 secret per turn. */
     int ai_played_cre = 0, ai_played_spell = 0, ai_played_gear = 0, ai_played_trap = 0;
     for (int ai_plays = 0; ai_plays < 4; ai_plays++) {
@@ -11275,12 +11281,26 @@ int main(void) {
     int unload_to_menu = 0; /* 1 = casino unload lands on main menu instead of title */
 
 reset_duel:
-    rng_seed ^= ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u + 1u) ^ ((uint32_t)REG_KEYINPUT * 2246822519u);
+    /* Strong entropy mix so first-ever and every subsequent match differ */
+    rng_seed ^= ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u + 1u)
+             ^ ((uint32_t)REG_KEYINPUT * 2246822519u) ^ (g_coin_anim_frame * 0x85EBCA6Bu);
+    for (int _si = 0; _si < 5; _si++) lcg_next(&rng_seed);
+    /* Full duel-state reset (prevents 2nd match instant-win / leftover mana/coin/fatigue) */
+    g_ai_mana = 0; g_ai_max_mana = 0; g_ai_temp_mana = 0;
+    g_ai_has_coin = 0; g_plr_fatigue = 0;
+    hud_plr_mana = 0; hud_plr_max_mana = 0;
     int plr_hp = MAX_HP, ai_hp = MAX_HP, plr_gy = 0, ai_gy = 0, creatures_summoned_this_turn = 0; (void)creatures_summoned_this_turn;
     int plr_mana = 0, plr_max_mana = 0, ai_mana = 0, ai_max_mana = 0;
     (void)ai_mana; (void)ai_max_mana;
     int plr_temp_mana = 0; /* The Coin / Innervate style temporary mana */
-    int plr_d20 = roll_d20_1_to_20(rng_seed), ai_d20 = roll_d20_1_to_20(rng_seed ^ 0x9E3779B9u);
+    /* Two independent rolls that each advance the shared seed */
+    int plr_d20 = roll_d20_1_to_20(&rng_seed);
+    int ai_d20 = roll_d20_1_to_20(&rng_seed);
+    /* Guarantee no permanent first-roll ties that always favor the same side */
+    if (plr_d20 == ai_d20) {
+        ai_d20 = 1 + (int)umod_u32(lcg_next(&rng_seed) >> 4, 20u);
+        if (ai_d20 == plr_d20) ai_d20 = (plr_d20 % 20) + 1;
+    }
     enum DuelPhase duel_phase = skip_title ? PHASE_D20_ROLL : PHASE_TITLE;
     enum DuelPhase first_turn_phase = (plr_d20 >= ai_d20) ? PHASE_PLR_TURN : PHASE_AI_TURN;
     int plr_first_turn_skip_draw = (first_turn_phase == PHASE_PLR_TURN) ? 1 : 0;
