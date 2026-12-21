@@ -3363,39 +3363,38 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(18, 26, 31));
             }
         }
-        /* Top-left duel field icons for AOE damage / heal / direct spells & secrets */
-        if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) && w >= 14 && h >= 10) {
-            if (card->spell_effect == SPELL_FIREBOLT) {
-                /* Hollow red circle (ring) */
-                uint16_t rc = RGB15(31, 6, 6);
-                int cx = x + 4, cy = y + 4;
-                for (int dy = -2; dy <= 2; dy++) {
-                    for (int dx = -2; dx <= 2; dx++) {
-                        int d2 = dx * dx + dy * dy;
-                        if (d2 >= 2 && d2 <= 5) {
-                            int px = cx + dx, py = cy + dy;
-                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                                VRAM[py * SCREEN_W + px] = rc;
-                        }
-                    }
-                }
-            } else if (card->spell_effect == SPELL_DIRECT && card->card_id != 1) {
-                /* Small 5x5 red bolt */
-                static const char *const bolt5[5] = {
-                    "...#.", "..##.", ".####", "..##.", ".#..."
+        /* Unified 5x5 effect mark: same anchor, footprint and crisp pixels
+         * for small spells and secrets. Single-target = bolt; AOE = hollow ring. */
+        if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) &&
+            card->spell_effect != SPELL_BLACKHOLE && card->spell_effect != SPELL_CONT &&
+            !(card->kind == CARD_SPELL && card->card_id == 1) && w >= 14 && h >= 10) {
+            static const char *const bolt5[5] = {
+                "...#.", "..##.", ".####", "..##.", ".#..."
+            };
+            int is_heal = (card->spell_effect == SPELL_HEAL);
+            int is_aoe = is_heal ? (card->atk == 0) :
+                         (card->spell_effect == SPELL_FIREBOLT);
+            uint16_t ic = is_heal ? RGB15(6, 31, 12) : RGB15(31, 6, 6);
+            if (is_aoe) {
+                /* Hollow 5x5 ring; keep the center transparent. */
+                static const char *const ring5[5] = {
+                    ".###.", "#...#", "#...#", "#...#", ".###."
                 };
-                uint16_t rc = RGB15(31, 6, 6);
-                for (int br = 0; br < 5; br++) {
-                    for (int bc = 0; bc < 5; bc++) {
-                        if (bolt5[br][bc] == '#') {
-                            int px = x + 2 + bc, py = y + 2 + br;
-                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                                VRAM[py * SCREEN_W + px] = rc;
-                        }
+                for (int ir = 0; ir < 5; ir++) for (int ix = 0; ix < 5; ix++) {
+                    if (ring5[ir][ix] == '#') {
+                        int px = x + 2 + ix, py = y + 2 + ir;
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = ic;
                     }
                 }
-            } else if (card->spell_effect == SPELL_HEAL) {
-                if (card->atk == 0) draw_filled_circle(x + 4, y + 4, 2, RGB15(6, 31, 12));
+            } else {
+                for (int ir = 0; ir < 5; ir++) for (int ix = 0; ix < 5; ix++) {
+                    if (bolt5[ir][ix] == '#') {
+                        int px = x + 2 + ix, py = y + 2 + ir;
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = ic;
+                    }
+                }
             }
         }
         /* Continuous on the field: blue infinity, centered on card. */
@@ -3749,6 +3748,13 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     fill_rect(bx - 2, by, bw + 4, bh, bg_color);
     if (act) {
         uint16_t rim = card_neon_color(card->kind, RGB15(4, 30, 31));
+        uint16_t name_col = RGB15(31, 31, 24);
+        if (card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL) {
+            rim = RGB15(6, 31, 12); name_col = RGB15(12, 31, 14);
+        } else if (card->kind == CARD_SPELL &&
+                   (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT)) {
+            rim = RGB15(31, 6, 6); name_col = RGB15(31, 13, 13);
+        }
         fill_rect(bx, by, bw, bh, RGB15(1, 2, 4));
         draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
         const char *nm = card_name(card);
@@ -3762,7 +3768,7 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         int i = 0;
         while (i < len && nm[i]) { tmp[i] = nm[i]; i++; }
         tmp[i] = 0;
-        draw_text_5x7(tx, by + 2, tmp, 1, RGB15(31, 31, 24));
+        draw_text_5x7(tx, by + 2, tmp, 1, name_col);
         if (card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
     }
 }
@@ -11041,12 +11047,16 @@ static void best_card_render_source(const struct Card *c, int show_back) {
         draw_prismatic_card_back(x + 3, y + 3, w - 6, h - 6);
     } else {
         const char *nm = card_name(c);
+        uint16_t title_col = gold;
+        if (c->kind == CARD_SPELL && c->spell_effect == SPELL_HEAL) title_col = RGB15(12, 31, 14);
+        else if (c->kind == CARD_SPELL &&
+                 (c->spell_effect == SPELL_FIREBOLT || c->spell_effect == SPELL_DIRECT)) title_col = RGB15(31, 13, 13);
         int nlen = str_len_simple(nm);
         fill_rect(x + 4, y + 4, w - 8, 11, name_fill);
         if (nlen > 0 && nlen * 6 <= w - 10) {
             int tx = x + (w - nlen * 6) / 2;
             if (tx < x + 14 && nlen * 6 <= w - 24) tx = x + 14; /* clear of corner icon */
-            draw_text_5x7(tx, y + 6, nm, 1, gold);
+            draw_text_5x7(tx, y + 6, nm, 1, title_col);
         }
 
         int art_y = y + 18, art_h = h - 40;
