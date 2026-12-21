@@ -564,7 +564,7 @@ static void draw_card_type_icon_corner(const struct Card *card, int x, int y, ui
         static const char *const spr_secret[7] = {
             ".#####.", "#######", "##...##", "##.o.##", "##...##", "#######", ".#####."
         };
-        static const char *const spr_heal[7] = {
+        static const char *const spr_heal[7] __attribute__((unused)) = {
             "..###..", "..###..", "#######", "###o###", "#######", "..###..", "..###.."
         };
         static const char *const spr_bolt[7] = {
@@ -921,7 +921,7 @@ static void bgs_clear_records(void) {
 static void bgs_set(uint16_t bg) { bgs_bg[0] = bg; bgs_bg_count = 1; bgs_on = 1; bgs_clear_records(); }
 static void bgs_set2(uint16_t bg, uint16_t panel) { bgs_bg[0] = bg; bgs_bg[1] = panel; bgs_bg_count = 2; bgs_on = 1; bgs_clear_records(); }
 __attribute__((unused)) static void bgs_set3(uint16_t bg, uint16_t panel, uint16_t panel2) { bgs_bg[0] = bg; bgs_bg[1] = panel; bgs_bg[2] = panel2; bgs_bg_count = 3; bgs_on = 1; bgs_clear_records(); }
-static void bgs_set4(uint16_t bg, uint16_t panel, uint16_t panel2, uint16_t panel3) { bgs_bg[0] = bg; bgs_bg[1] = panel; bgs_bg[2] = panel2; bgs_bg[3] = panel3; bgs_bg_count = 4; bgs_on = 1; bgs_clear_records(); }
+static __attribute__((unused)) void bgs_set4(uint16_t bg, uint16_t panel, uint16_t panel2, uint16_t panel3) { bgs_bg[0] = bg; bgs_bg[1] = panel; bgs_bg[2] = panel2; bgs_bg[3] = panel3; bgs_bg_count = 4; bgs_on = 1; bgs_clear_records(); }
 static void bgs_off(void) { bgs_on = 0; bgs_clear_records(); }
 static int bgs_is_bg(uint16_t col) {
     for (int i = 0; i < bgs_bg_count; i++) if (col == bgs_bg[i]) return 1;
@@ -1838,13 +1838,13 @@ static uint16_t card_inv_count(int idx) {
     if (idx < 0 || idx >= CARD_CATALOG_SIZE) return 0;
     return card_inventory[idx];
 }
-static void card_inv_add(int idx, int amount) {
+static __attribute__((unused)) void card_inv_add(int idx, int amount) {
     card_inv_init();
     if (idx < 0 || idx >= CARD_CATALOG_SIZE || amount <= 0) return;
     int nv = (int)card_inventory[idx] + amount;
     card_inventory[idx] = (uint16_t)(nv > CARD_INV_MAX ? CARD_INV_MAX : nv);
 }
-static int card_inv_spend(int idx, int amount) {
+static __attribute__((unused)) int card_inv_spend(int idx, int amount) {
     card_inv_init();
     if (idx < 0 || idx >= CARD_CATALOG_SIZE || amount <= 0) return 0;
     if ((int)card_inventory[idx] < amount) return 0;
@@ -1887,7 +1887,7 @@ static int card_name_less(int a, int b) {
     int i = 0; while (x[i] && y[i] && x[i] == y[i]) i++;
     return (unsigned char)x[i] < (unsigned char)y[i];
 }
-static int card_list_compare(int a, int b, int mode) {
+static __attribute__((unused)) int card_list_compare(int a, int b, int mode) {
     if (mode == 0) return card_name_less(a, b);
     struct Card ca, cb;
     get_catalog_card(a, &ca);
@@ -3245,8 +3245,10 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
     (void)glow_inner;
 }
 
+EWRAM_BSS static uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
+
 /* Green mist power-up with lots of particles that rise and fade off */
-static void animate_regen_green_mist(int cx, int cy) {
+static __attribute__((unused)) void animate_regen_green_mist(int cx, int cy) {
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     static const int8_t px_off[16] = { -10,-7,-4,-1,2,5,8,10,-8,-3,1,6,-6,0,4,9 };
     static const int8_t py_off[16] = { 10,8,12,6,11,7,9,13,2,4,1,5,-3,0,-2,3 };
@@ -3591,7 +3593,6 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
 }
 
 /* Full-screen snapshot buffer for zero-afterimage card float animations */
-EWRAM_BSS static uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
 EWRAM_BSS static uint16_t float_save_buf[(C_W + 10) * (CARD_H + 10)];
 
 static void save_rect_pixels(int x, int y, int w, int h, uint16_t *buf) {
@@ -5450,7 +5451,7 @@ static void draw_mana_coin_full_art(int art_x, int art_y, int art_w, int art_h, 
 }
 /* Refined mana cost bubble: soft shadow, bright rim, shaded blue body,
  * top-left highlight, cost digits with a drop shadow. */
-static void draw_mana_cost_bubble(int cx, int cy, int cost) {
+static __attribute__((unused)) void draw_mana_cost_bubble(int cx, int cy, int cost) {
     draw_filled_circle(cx + 1, cy + 2, 8, RGB15(0, 2, 8));
     draw_filled_circle(cx, cy, 9, RGB15(1, 5, 16));
     draw_filled_circle(cx, cy, 8, RGB15(8, 22, 31));
@@ -6102,7 +6103,7 @@ static void draw_casino_chrome(const char *title) {
 
 /* Slots wallet: retain the same size, alignment and bright readout, but use
  * a dark face so the top-right wallet does not become a solid cyan block. */
-static void draw_slots_wallet_right(void) {
+static __attribute__((unused)) void draw_slots_wallet_right(void) {
     uint32_t v = prismatic_mana;
     if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
     char buf[12];
@@ -6873,7 +6874,7 @@ static void draw_slots_screen(void) {
         draw_slot_sprite_2x(rx, ry, slot_reels[i]);
     }
     /* Always keep the right-aligned wallet current after wager/payout. */
-    draw_slots_wallet_right();
+    draw_casino_wallet_right();
     if (slot_phase == 0) {
         if (last_slot_bet < 0 || last_slot_phase != 0) {
             fill_rect(20, 104, SCREEN_W - 40, 44, bg_col);
