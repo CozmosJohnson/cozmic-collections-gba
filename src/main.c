@@ -189,6 +189,7 @@ static void draw_filled_circle(int cx, int cy, int r, uint16_t col);
 static void animate_regen_green_mist(int cx, int cy);
 static void animate_shield_shatter_dust(int cx, int cy);
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power);
+static int fireball_force_cyan = 0; /* continuous spells always fire cyan balls */
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
@@ -2460,7 +2461,8 @@ static void draw_d20_numbers_only(int plr_roll, int ai_roll, int cy, int settled
 }
 
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
-    int frames = 60, die_cy = 76;
+    /* 33% slower than the original 60-frame roll (60 * 4/3 = 80) */
+    int frames = 80, die_cy = 76;
     title_star_prev_valid = 0; vsync();
     if (!d20_skip_shell_redraw) draw_d20_static_shell(next_phase);
     d20_skip_shell_redraw = 0;
@@ -2472,20 +2474,20 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
     int p_show = plr_final, a_show = ai_final;
     int p_drawn = -1, a_drawn = -1;
     for (int f = 0; f <= frames; f++) {
-        if (f < 44) {
+        if (f < 59) {
             if ((f % 3) == 0) { p_show = (int)umod_u32(lcg_next(seed), 20u) + 1; a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
-        } else if (f < 55) {
+        } else if (f < 73) {
             p_show = plr_final;
             if ((f % 3) == 0) { a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
         } else {
             p_show = plr_final; a_show = ai_final;
         }
         vsync();
-        if (f == 0 || f == 56) {
-            draw_d20_dynamic_only(p_show, a_show, die_cy, f, (f >= 56), (f == 0 || f == 56), next_phase);
+        if (f == 0 || f == 75) {
+            draw_d20_dynamic_only(p_show, a_show, die_cy, f, (f >= 75), (f == 0 || f == 75), next_phase);
             p_drawn = p_show; a_drawn = a_show;
         } else if (p_show != p_drawn || a_show != a_drawn) {
-            draw_d20_numbers_only(p_show, a_show, die_cy, (f >= 56), next_phase);
+            draw_d20_numbers_only(p_show, a_show, die_cy, (f >= 75), next_phase);
             p_drawn = p_show; a_drawn = a_show;
         }
     }
@@ -3970,7 +3972,6 @@ static const uint16_t fireball_pal[8][7] = {
 };
 static uint32_t fireball_rng_state = 0x9E3779B9u;
 static int fireball_last_pal = -1;
-static int fireball_force_cyan = 0; /* continuous spells always fire cyan balls */
 /* Dedicated cyan palette (bright cyan core → deep teal trail) */
 static const uint16_t fireball_cyan_pal[7] = {
     RGB15(24,31,31), RGB15(8,28,31), RGB15(2,20,28), RGB15(1,10,22),
@@ -6314,44 +6315,9 @@ static void draw_casino_chrome(const char *title) {
     draw_casino_wallet_right();
 }
 
-/* Slots wallet: retain the same size, alignment and bright readout, but use
- * a dark face so the top-right wallet does not become a solid cyan block. */
+/* Slots wallet: identical to blackjack / Hold'em cyan prismatic wallet. */
 static void draw_slots_wallet_right(void) {
-    uint32_t v = prismatic_mana;
-    if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
-    char buf[12];
-    int pos = 0;
-    if (v == 0) buf[pos++] = '0';
-    else {
-        char tmp[12]; int t = 0;
-        while (v > 0 && t < 10) { tmp[t++] = (char)('0' + (v % 10u)); v /= 10u; }
-        while (t > 0) buf[pos++] = tmp[--t];
-    }
-    buf[pos] = '\0';
-    int digits = pos > 0 ? pos : 1;
-    int text_w = digits * 12 - 2;
-    int width = text_w + 16;
-    if (width < 36) width = 36;
-    int clear_width = casino_wallet_prev_width > width ? casino_wallet_prev_width : width;
-    int clear_left = SCREEN_W - 12 - clear_width;
-    if (clear_left < 104) clear_left = 104;
-    fill_rect(clear_left, 5, SCREEN_W - 12 - clear_left, 25, RGB15(0, 0, 0));
-
-    int x = SCREEN_W - 12 - width;
-    if (x < 104) x = 104;
-    uint16_t rim = RGB15(31, 26, 6);
-    uint16_t rim_inner = RGB15(18, 14, 3);
-    uint16_t body = RGB15(1, 2, 3);
-    fill_rect(x + 2, 6, width - 4, 22, body);
-    fill_rect(x, 8, width, 18, body);
-    draw_rect_outline(x, 6, width, 22, rim);
-    draw_rect_outline(x + 1, 7, width - 2, 20, rim_inner);
-    fill_rect(x + 4, 9, width - 8, 16, RGB15(0, 0, 1));
-    int tx = x + (width - text_w) / 2;
-    draw_text_5x7(tx + 1, 10, buf, 2, RGB15(4, 3, 1));
-    draw_text_5x7(tx, 10, buf, 2, RGB15(31, 31, 24));
-    draw_text_5x7(tx, 11, buf, 2, RGB15(31, 26, 6));
-    casino_wallet_prev_width = width;
+    draw_casino_wallet_right();
 }
 static void draw_casino_row(int i, int cas_sel) {
     static const char *opts[4] = { "50/50", "BLACKJACK", "SLOTS", "HOLD EM" };
@@ -7058,7 +7024,7 @@ static void draw_slots_screen(void) {
     static const int bets[4] = { 1, 3, 5, 10 };
     static int last_slot_phase = -1;
     static int last_slot_bet = -1;
-    uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(31, 26, 6);
+    uint16_t bg_col = RGB15(0, 0, 0), cyan = RGB15(4, 30, 31);
     int need_full = 0;
     if (casino_game_force_redraw) {
         last_slot_phase = -1;
@@ -7070,11 +7036,11 @@ static void draw_slots_screen(void) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(RGB15(0, 0, 0));
-        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, RGB15(4, 30, 31));
-        draw_text_5x7(14, 8, "SLOTS", 1, RGB15(31, 26, 6));
+        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, cyan);
+        draw_text_5x7(14, 8, "SLOTS", 1, cyan);
         casino_wallet_prev_width = 0;
         fill_rect(34, 42, 172, 54, RGB15(0, 0, 0));
-        draw_rect_outline(34, 42, 172, 54, gold);
+        draw_rect_outline(34, 42, 172, 54, cyan);
         last_slot_bet = -1;
     } else if (slot_phase != 1 && slot_phase != last_slot_phase) {
         /* Soft lower panel only — keeps chrome/reels visible, no black flash */
@@ -7083,7 +7049,7 @@ static void draw_slots_screen(void) {
     }
     for (int i = 0; i < 3; i++) {
         int rx = 52 + i * 52, ry = 53;
-        draw_rect_outline(rx - 2, ry - 2, 36, 36, RGB15(4, 30, 31));
+        draw_rect_outline(rx - 2, ry - 2, 36, 36, cyan);
         draw_slot_sprite_2x(rx, ry, slot_reels[i]);
     }
     /* Match blackjack: same cyan prismatic wallet and color frames. */
