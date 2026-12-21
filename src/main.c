@@ -189,7 +189,6 @@ static void draw_filled_circle(int cx, int cy, int r, uint16_t col);
 static void animate_regen_green_mist(int cx, int cy);
 static void animate_shield_shatter_dust(int cx, int cy);
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power);
-static int fireball_force_cyan = 0; /* continuous spells always fire cyan balls */
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
@@ -1668,11 +1667,11 @@ static void get_catalog_card(int idx, struct Card *out) {
         out->card_id = (uint16_t)idx; /* keep full index for naming */
         out->flags = (uint8_t)(idx - 2000);           /* 0..4 sub-effect selector */
         switch (idx - 2000) {
-            case 0: out->atk = 1; out->hp = 0; out->cost = 2; break; /* STARFORGE: +1 HP enemy dmg on enemy turn */
-            case 1: out->atk = 0; out->hp = 2; out->cost = 3; break; /* AETHER WELL: +2 HP heal player on player turn */
-            case 2: out->atk = 1; out->hp = 0; out->cost = 3; break; /* ION STORM: 1 dmg to all enemy units on enemy turn */
-            case 3: out->atk = 0; out->hp = 1; out->cost = 2; break; /* NEBULA MEND: +1 HP to all ally units on player turn */
-            case 4: out->atk = 1; out->hp = 1; out->cost = 4; break; /* VOID SIPHON: drain 1 HP from enemy to player on player turn */
+            case 0: out->atk = 1; out->hp = 0; out->cost = 2; break; /* STARFORGE: +1 HP enemy dmg at owner turn start */
+            case 1: out->atk = 0; out->hp = 2; out->cost = 3; break; /* AETHER WELL: +2 HP to owner at owner turn start */
+            case 2: out->atk = 1; out->hp = 0; out->cost = 3; break; /* ION STORM: 1 dmg to all enemy units at owner turn start */
+            case 3: out->atk = 0; out->hp = 1; out->cost = 2; break; /* NEBULA MEND: +1 HP to all allies at owner turn start */
+            case 4: out->atk = 1; out->hp = 1; out->cost = 4; break; /* VOID SIPHON: drain 1 foe HP and heal owner at owner turn start */
         }
         return;
     }
@@ -2613,7 +2612,7 @@ static void animate_victory_mana_and_rockets(uint32_t *seed) {
         draw_prismatic_mana_wallet((SCREEN_W - ww) / 2, 58);
         prismatic_mana = saved;
     }
-    draw_text_5x7((SCREEN_W - 14 * 6) / 2, 148, "START FOR MENU", 1, RGB15(31, 26, 6));
+    draw_text_5x7((SCREEN_W - 10 * 6) / 2, 148, "B FOR MENU", 1, RGB15(31, 26, 6));
     bgs_draw_current();
 
     int last_shown = (int)start_v;
@@ -2644,12 +2643,12 @@ static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
         draw_text_5x7((SCREEN_W - (8 * 6 * 2 - 2)) / 2, 36, "YOU WIN!", 2, RGB15(8, 31, 18));
         int ww = prismatic_mana_wallet_width();
         draw_prismatic_mana_wallet((SCREEN_W - ww) / 2, 70);
-        draw_text_5x7((SCREEN_W - 14 * 6) / 2, 140, "START FOR MENU", 1, RGB15(31, 26, 6));
+        draw_text_5x7((SCREEN_W - 10 * 6) / 2, 140, "B FOR MENU", 1, RGB15(31, 26, 6));
     } else {
         draw_text_5x7((SCREEN_W - (10 * 6 * 2 - 2)) / 2, 50, "GAME OVER!", 2, RGB15(31, 8, 16));
         int ww = prismatic_mana_wallet_width();
         draw_prismatic_mana_wallet((SCREEN_W - ww) / 2, 90);
-        draw_text_5x7((SCREEN_W - 14 * 6) / 2, 140, "START FOR MENU", 1, RGB15(31, 26, 6));
+        draw_text_5x7((SCREEN_W - 10 * 6) / 2, 140, "B FOR MENU", 1, RGB15(31, 26, 6));
     }
     bgs_draw_current();
 }
@@ -2824,55 +2823,56 @@ static void apply_regen_to_side(struct Card cre[ZONE_COUNT]) {
     }
 }
 
-static void tick_continuous_spells(struct Card traps[TRAP_COUNT], int is_owner_turn,
+static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                                    struct Card owner_cre[ZONE_COUNT], struct Card foe_cre[ZONE_COUNT],
+                                   struct Card foe_trap[TRAP_COUNT], int *foe_gy,
                                    int *owner_hp, int *foe_hp, int trap_row_y, int owner_cre_y, int foe_cre_y) {
     for (int t = 0; t < TRAP_COUNT; t++) {
         struct Card *c = &traps[t];
         if (!c->active || c->kind != CARD_SPELL || c->spell_effect != SPELL_CONT) continue;
+
         uint8_t sub = c->flags;
         int trap_cx = T_START_X + t * (T_W + T_GAP) + T_W / 2;
         int trap_cy = trap_row_y + T_H / 2;
-        if (is_owner_turn) {
-            if (sub == 1) { /* AETHER WELL: heal owner +2 HP — green mist */
-                *owner_hp += 2; if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
-                animate_regen_green_mist(trap_cx, trap_cy - 14);
-            } else if (sub == 3) { /* NEBULA MEND: +1 HP all allies — mist on each */
-                for (int z = 0; z < ZONE_COUNT; z++) {
-                    if (owner_cre[z].active) {
-                        int h = owner_cre[z].hp + 1; if (h > 35) h = 35; owner_cre[z].hp = (int8_t)h;
-                        int mx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
-                        int my = owner_cre_y + C_H / 2;
-                        animate_regen_green_mist(mx, my);
-                    }
-                }
-            } else if (sub == 4) { /* VOID SIPHON: drain 1 HP — cyan fireball */
-                if (*foe_hp > 0) *foe_hp -= 1;
-                *owner_hp += 1; if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
-                fireball_force_cyan = 1;
-                animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, 12, 1);
-                fireball_force_cyan = 0;
-                animate_regen_green_mist(trap_cx, trap_cy - 10);
+
+        /* Every continuous effect fires once, at the beginning of its owner's turn. */
+        if (sub == 0) { /* STARBURN AURA: 1 damage to foe HP */
+            if (*foe_hp > 0) *foe_hp -= 1;
+            int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
+            animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, hp_target_y, 1);
+        } else if (sub == 1) { /* AETHER WELL: heal owner +2 HP */
+            *owner_hp += 2;
+            if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
+            animate_regen_green_mist(trap_cx, trap_cy - 14);
+        } else if (sub == 2) { /* ION STORM: 1 damage to every foe unit */
+            for (int z = 0; z < ZONE_COUNT; z++) {
+                if (!foe_cre[z].active) continue;
+                int tx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
+                int ty = foe_cre_y + C_H / 2;
+                animate_fireball_volley(trap_cx, trap_cy, tx, ty, 1);
+                if (damage_creature_shield(&foe_cre[z], 1))
+                    animate_shield_shatter_dust(tx, ty);
+                if (foe_cre[z].active && foe_cre[z].hp <= 0)
+                    destroy_creature_and_gear(foe_cre, z, foe_trap, foe_gy);
             }
-        } else {
-            if (sub == 0) { /* STARBURN AURA: 1 dmg to foe HP — cyan fireball */
-                if (*foe_hp > 0) *foe_hp -= 1;
-                fireball_force_cyan = 1;
-                animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, 12, 1);
-                fireball_force_cyan = 0;
-            } else if (sub == 2) { /* ION STORM: 1 dmg to all foe units — cyan fireballs */
-                fireball_force_cyan = 1;
-                for (int z = 0; z < ZONE_COUNT; z++) {
-                    if (foe_cre[z].active) {
-                        int tx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
-                        int ty = foe_cre_y + C_H / 2;
-                        animate_fireball_volley(trap_cx, trap_cy, tx, ty, 1);
-                        if (damage_creature_shield(&foe_cre[z], 1))
-                            animate_shield_shatter_dust(tx, ty);
-                    }
-                }
-                fireball_force_cyan = 0;
+        } else if (sub == 3) { /* NEBULA MEND: +1 HP to all allied units */
+            animate_regen_green_mist(trap_cx, trap_cy);
+            for (int z = 0; z < ZONE_COUNT; z++) {
+                if (!owner_cre[z].active) continue;
+                int h = owner_cre[z].hp + 1;
+                if (h > 35) h = 35;
+                owner_cre[z].hp = (int8_t)h;
+                int mx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
+                int my = owner_cre_y + C_H / 2;
+                animate_regen_green_mist(mx, my);
             }
+        } else if (sub == 4) { /* VOID SIPHON: drain 1 foe HP and heal owner 1 */
+            if (*foe_hp > 0) *foe_hp -= 1;
+            *owner_hp += 1;
+            if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
+            int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
+            animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, hp_target_y, 1);
+            animate_regen_green_mist(trap_cx, trap_cy - 10);
         }
     }
 }
@@ -3030,9 +3030,9 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         else { *line1 = "TRAP CARD"; *line2 = "SET ON TRAP ROW"; }
     } else if (card->kind == CARD_SPELL) {
         if (card->spell_effect == SPELL_CONT) {
-            if (card->flags == 0)      { *line1 = "CONT: ENEMY TURN"; *line2 = "1 DMG TO ENEMY HP"; }
-            else if (card->flags == 1) { *line1 = "CONT: YOUR TURN";  *line2 = "HEAL 2 HP TO YOU"; }
-            else if (card->flags == 2) { *line1 = "CONT: ENEMY TURN"; *line2 = "1 DMG ALL FOES"; }
+            if (card->flags == 0)      { *line1 = "CONT: YOUR TURN"; *line2 = "1 DMG TO ENEMY HP"; }
+            else if (card->flags == 1) { *line1 = "CONT: YOUR TURN"; *line2 = "HEAL 2 HP TO YOU"; }
+            else if (card->flags == 2) { *line1 = "CONT: YOUR TURN"; *line2 = "1 DMG ALL FOES"; }
             else if (card->flags == 3) { *line1 = "CONT: YOUR TURN";  *line2 = "+1 HP ALL ALLIES"; }
             else                       { *line1 = "CONT: YOUR TURN";  *line2 = "DRAIN 1 HP FOE"; }
         } else if (card->spell_effect == SPELL_FIREBOLT) { *line1 = "FIREBOLT SPELL"; *line2 = "DMG ONE ENEMY"; }
@@ -4037,13 +4037,7 @@ static const uint16_t fireball_pal[8][7] = {
 };
 static uint32_t fireball_rng_state = 0x9E3779B9u;
 static int fireball_last_pal = -1;
-/* Dedicated cyan palette (bright cyan core → deep teal trail) */
-static const uint16_t fireball_cyan_pal[7] = {
-    RGB15(24,31,31), RGB15(8,28,31), RGB15(2,20,28), RGB15(1,10,22),
-    RGB15(16,30,31), RGB15(4,22,28), RGB15(1,12,20)
-};
 static const uint16_t *fireball_pick_palette(void) {
-    if (fireball_force_cyan) return fireball_cyan_pal;
     fireball_rng_state ^= (uint32_t)REG_VCOUNT * 2654435761u;
     int idx = (int)(lcg_next(&fireball_rng_state) >> 29);
     if (idx == fireball_last_pal) idx = (idx + 1) & 7;
@@ -5176,11 +5170,13 @@ static int resolve_secret_on_attack(struct Card def_trap[TRAP_COUNT], int def_tr
             destroy_creature_and_gear(atk_cre, atk_idx, atk_trap, atk_gy);
     } else if (effect == SPELL_FIREBOLT) {
         int dmg = (power > 0) ? power : 2;
-        animate_fireball_volley(trap_cx, def_trap_y + T_H / 2, creature_center_x(atk_idx), atk_y + C_H / 2, dmg);
         for (int z = 0; z < ZONE_COUNT; z++) {
             if (!atk_cre[z].active) continue;
+            int target_x = creature_center_x(z);
+            int target_y = atk_y + C_H / 2;
+            animate_fireball_volley(trap_cx, def_trap_y + T_H / 2, target_x, target_y, dmg);
             if (damage_creature_shield(&atk_cre[z], dmg))
-                animate_shield_shatter_dust(creature_center_x(z), atk_y + C_H / 2);
+                animate_shield_shatter_dust(target_x, target_y);
         }
         for (int z = 0; z < ZONE_COUNT; z++)
             if (atk_cre[z].active && atk_cre[z].hp <= 0) destroy_creature_and_gear(atk_cre, z, atk_trap, atk_gy);
@@ -5454,37 +5450,9 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             wait_frames(8);
         } else (*ai_gy)++;
     } else if (c.kind == CARD_SPELL) {
-        int tx = (SCREEN_W - CARD_W) / 2, ty = (SCREEN_H - CARD_H) / 2 - 12;
+        /* AI spells originate at the opponent's upper-edge casting point, not center field. */
+        int tx = opp_start_x, ty = 0;
         c.active = 1;
-        animate_card_float(opp_start_x, opp_start_y, tx, ty, CARD_W, CARD_H, &c, 0, bg_color, RGB15(4,16,31), glow_outer, glow_inner, 28);
-        {
-            /* Compact fireball burst (no trailing shimmer lines) */
-            int scx = tx + CARD_W / 2, scy = ty + CARD_H / 2;
-            int ex = tx - 6, ey = ty - 6, ew = CARD_W + 12, eh = CARD_H + 14;
-            static const int8_t ox[8] = {0, 3, 5, 3, 0, -3, -5, -3};
-            static const int8_t oy[8] = {-5, -3, 0, 3, 5, 3, 0, -3};
-            for (int ff = 0; ff < 12; ff++) {
-                vsync();
-                restore_rect_from_snapshot(ex, ey, ew, eh);
-                int rad = 2 + ff;
-                for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
-                    if (dx*dx + dy*dy > 5) continue;
-                    int px = scx + dx, py = scy + dy - ff / 3;
-                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                        VRAM[py * SCREEN_W + px] = RGB15(31, 28, 12);
-                }
-                for (int k = 0; k < 8; k++) {
-                    int px = scx + (ox[k] * rad) / 5;
-                    int py = scy + (oy[k] * rad) / 5 - ff / 3;
-                    uint16_t col = (k & 1) ? RGB15(31, 14, 2) : RGB15(31, 22, 4);
-                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                        VRAM[py * SCREEN_W + px] = col;
-                    if (px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H)
-                        VRAM[py * SCREEN_W + (px + 1)] = RGB15(31, 8, 0);
-                }
-            }
-            restore_rect_from_snapshot(ex, ey, ew, eh);
-        }
         vsync();
         draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
         for (int z = 0; z < ZONE_COUNT; z++) {
@@ -5508,6 +5476,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             }
         } else if (c.spell_effect == SPELL_HEAL) {
             int heal_amt = (c.hp > 0) ? c.hp : 2;
+            animate_regen_green_mist(tx + CARD_W / 2, ty + CARD_H / 2);
             if (c.atk > 0) {
                 /* SINGLE HEAL: weakest ally only. PARTY HEAL has atk 0. */
                 int weakest = -1;
@@ -5515,12 +5484,14 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
                     if (opp_cre[z].active && (weakest < 0 || opp_cre[z].hp < opp_cre[weakest].hp)) weakest = z;
                 if (weakest >= 0) {
                     int h = opp_cre[weakest].hp + heal_amt; if (h > 35) h = 35; opp_cre[weakest].hp = (int8_t)h;
+                    animate_regen_green_mist(creature_center_x(weakest), OPP_CREATURE_Y + C_H / 2);
                     vsync(); draw_creature_slot_at(C_START_X + weakest * (C_W + C_GAP), OPP_CREATURE_Y, 0, 0, &opp_cre[weakest], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                 }
             } else {
                 for (int z = 0; z < ZONE_COUNT; z++) if (opp_cre[z].active) {
                     int h = opp_cre[z].hp + heal_amt; if (h > 35) h = 35; opp_cre[z].hp = (int8_t)h;
                     int zx = C_START_X + z * (C_W + C_GAP);
+                    animate_regen_green_mist(creature_center_x(z), OPP_CREATURE_Y + C_H / 2);
                     vsync(); draw_creature_slot_at(zx, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                 }
             }
@@ -12977,6 +12948,23 @@ reset_duel:
             }
             prev_keys = keys; continue;
         }
+        if (duel_phase == PHASE_GAME_OVER && (pressed & KEY_B)) {
+            duel_paused = 0;
+            pause_restart_confirm = 0;
+            duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
+            for (int i = 0; i < MENU_BTN_COUNT; i++) {
+                menu_fill[i] = 0; prev_menu_fill_w[i] = -1; menu_fill_acc[i] = 0;
+                menu_drain_acc[i] = 0; menu_draining[i] = 0; menu_spark[i] = 0;
+            }
+            vsync(); draw_main_menu_shell();
+            for (int i = 0; i < MENU_BTN_COUNT; i++) {
+                draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
+                prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
+            }
+            prev_menu_sel = menu_sel; bgs_draw_current();
+            prev_keys = keys; continue;
+        }
+
         if (duel_paused) {
             if (pause_restart_confirm) {
                 if (pressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) { pause_restart_yes = !pause_restart_yes; vsync(); draw_pause_menu_overlay(pause_sel, 0); }
@@ -13194,8 +13182,8 @@ reset_duel:
             reset_creature_exhaustion(opp_cre); /* AI minions wake up at start of AI turn */
             start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
             apply_regen_to_side(opp_cre);
-            tick_continuous_spells(opp_trap, 1, opp_cre, plr_cre, &ai_hp, &plr_hp, OPP_TRAP_Y, OPP_CREATURE_Y, PLR_CREATURE_Y);
-            tick_continuous_spells(plr_trap, 0, plr_cre, opp_cre, &plr_hp, &ai_hp, PLR_TRAP_Y, PLR_CREATURE_Y, OPP_CREATURE_Y);
+            tick_continuous_spells(opp_trap, opp_cre, plr_cre, plr_trap, &plr_gy, &ai_hp, &plr_hp, OPP_TRAP_Y, OPP_CREATURE_Y, PLR_CREATURE_Y);
+            restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
             if (g_ai_has_coin) { g_ai_temp_mana += 1; g_ai_has_coin = 0; }
             ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
             vsync(); draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color); bgs_draw_current();
@@ -13212,8 +13200,7 @@ reset_duel:
             duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
             start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
             apply_regen_to_side(plr_cre);
-            tick_continuous_spells(plr_trap, 1, plr_cre, opp_cre, &plr_hp, &ai_hp, PLR_TRAP_Y, PLR_CREATURE_Y, OPP_CREATURE_Y);
-            tick_continuous_spells(opp_trap, 0, opp_cre, plr_cre, &ai_hp, &plr_hp, OPP_TRAP_Y, OPP_CREATURE_Y, PLR_CREATURE_Y);
+            tick_continuous_spells(plr_trap, plr_cre, opp_cre, opp_trap, &ai_gy, &plr_hp, &ai_hp, PLR_TRAP_Y, PLR_CREATURE_Y, OPP_CREATURE_Y);
             hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
             if (plr_first_turn_skip_draw) plr_first_turn_skip_draw = 0;
             else if (plr_deck_pos >= DECK_SIZE) { g_plr_fatigue++; plr_hp -= g_plr_fatigue; if (plr_hp < 0) plr_hp = 0; }
@@ -13274,7 +13261,7 @@ reset_duel:
                     struct Card played; copy_card(&played, &hand[hand_sel]);
                     int start_card_x = hand_card_x(hand_sel, hand_count);
                     int start_card_y = HAND_BASE_Y - lift[hand_sel];
-                    int src_x = hand_center_x(hand_sel, hand_count), placed = 0, touched_opp = -1, touched_plr = -1, touched_trap = -1, healed_all = 0;
+                    int src_x = hand_center_x(hand_sel, hand_count), placed = 0, touched_opp = -1, touched_plr = -1, touched_trap = -1, healed_all = 0, heal_party = 0;
                     int anim_tx = start_card_x, anim_ty = start_card_y, anim_w = CARD_W, anim_h = CARD_H, anim_is_cre = 0;
                     int gear_tap_ally = -1;
                     uint16_t anim_neon = card_border;
@@ -13348,18 +13335,24 @@ reset_duel:
                             copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_trap_sel = mem_plr_trap_sel = slot; touched_trap = slot; placed = 1;
                         }
                     } else if (played.kind == CARD_SPELL && can_play_spell(&played, plr_cre, opp_cre) && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
-                        anim_tx = (SCREEN_W - CARD_W) / 2; anim_ty = (SCREEN_H - CARD_H) / 2; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,16,31);
+                        /* Single-use spells cast from their hand position; they never fly to center field. */
+                        anim_tx = start_card_x; anim_ty = start_card_y; anim_w = CARD_W; anim_h = CARD_H; anim_is_cre = 0; anim_neon = RGB15(4,16,31);
                         if (played.spell_effect == SPELL_FIREBOLT) { int target = pick_taunt_or_aligned_creature(opp_cre, src_x, mem_opp_cre_sel);
-                        if (target >= 0) { /* cast to centre (anim_tx/anim_ty already centre); damage lands after the spell-power volley below */ opp_cre_sel = mem_opp_cre_sel = target; touched_opp = target; } }
+                        if (target >= 0) { /* target selection is independent of the card's hand-position cast origin */ opp_cre_sel = mem_opp_cre_sel = target; touched_opp = target; } }
                         else if (played.spell_effect == SPELL_HEAL) {
                             int heal_amt = (played.hp > 0) ? played.hp : 2;
                             if (played.atk > 0) {
                                 /* SINGLE HEAL: weakest ally only. PARTY HEAL has atk 0. */
                                 int weakest = -1;
                                 for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active && (weakest < 0 || plr_cre[z].hp < plr_cre[weakest].hp)) weakest = z;
-                                if (weakest >= 0) { int h = plr_cre[weakest].hp + heal_amt; if (h > 35) h = 35; plr_cre[weakest].hp = (int8_t)h; }
+                                if (weakest >= 0) {
+                                    int h = plr_cre[weakest].hp + heal_amt; if (h > 35) h = 35;
+                                    plr_cre[weakest].hp = (int8_t)h;
+                                    touched_plr = weakest;
+                                }
                             } else {
                                 for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active) { int h = plr_cre[z].hp + heal_amt; if (h > 35) h = 35; plr_cre[z].hp = (int8_t)h; }
+                                heal_party = 1;
                             }
                             healed_all = 1;
                         }
@@ -13470,6 +13463,15 @@ reset_duel:
                             for (int z = 0; z < ZONE_COUNT; z++) { int x = C_START_X + z * (C_W + C_GAP); draw_creature_slot_at(x, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); draw_creature_slot_at(x, PLR_CREATURE_Y, 0, 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
                             for (int t = 0; t < TRAP_COUNT; t++) { int tx = T_START_X + t * (T_W + T_GAP); draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); draw_trap_slot_at(tx, PLR_TRAP_Y, 0, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
                         } else if (healed_all) {
+                            int heal_sx = start_card_x + CARD_W / 2;
+                            int heal_sy = start_card_y + CARD_H / 2;
+                            animate_regen_green_mist(heal_sx, heal_sy);
+                            if (heal_party) {
+                                for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active)
+                                    animate_regen_green_mist(creature_center_x(z), PLR_CREATURE_Y + C_H / 2);
+                            } else if (touched_plr >= 0) {
+                                animate_regen_green_mist(creature_center_x(touched_plr), PLR_CREATURE_Y + C_H / 2);
+                            }
                             for (int z = 0; z < ZONE_COUNT; z++) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == z), (armed_cre_idx == z), &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
                         } else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_DIRECT) {
