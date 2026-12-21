@@ -7847,27 +7847,30 @@ static void draw_button_tester_screen(uint16_t keys) {
 }
 
 
-/* === WIDGET: BOOKCASE (20 cases x 50 tall books = 1000 books, 250 blank pages) === */
+/* === WIDGET: BOOKCASE (20 cases x 100 tall books = 2000 books, 500 blank pages) === */
 static int bookcase_mode = 0; /* 0 = shelf view, 1 = open book */
 static int bookcase_idx = 0;  /* 0..19 */
-static int book_sel = 0;      /* 0..999 global */
-static int book_page = 0;     /* 0..249 */
-static int book_cursor_x = 0; /* 0..9 */
+static int book_sel = 0;      /* 0..1999 global */
+static int book_page = 0;     /* 0..499 */
+static int book_cursor_x = 0; /* 0..19 */
 static int book_cursor_y = 0; /* 0..4 */
 static int book_drawn = 0;
+static int book_hold_l = 0;   /* frames holding L/LEFT while reading */
+static int book_hold_r = 0;   /* frames holding R/RIGHT while reading */
 
 #define BOOK_CASE_COUNT   20
-#define BOOKS_PER_CASE    50
+#define BOOKS_PER_CASE    100
 #define TOTAL_BOOKS      (BOOK_CASE_COUNT * BOOKS_PER_CASE)
-#define BOOK_COLS         10
+#define BOOK_COLS         20
 #define BOOK_ROWS         5
-#define BOOK_W            9
+#define BOOK_W            8
 #define BOOK_H            22
-#define BOOK_GAPX         3
+#define BOOK_GAPX         2
 #define BOOK_GAPY         2
-#define BOOK_ORIGIN_X     20
+#define BOOK_ORIGIN_X     12
 #define BOOK_ORIGIN_Y     28
-#define BOOK_PAGES        250
+#define BOOK_PAGES        500
+#define BOOK_HOLD_FRAMES  120  /* ~2s at 60fps before rapid page turn */
 
 static uint16_t book_spine_color(int global_idx) {
     /* Fun deterministic prismatic-ish palette from book index */
@@ -7975,19 +7978,6 @@ static void draw_bookcase_shelf(void) {
         }
     }
 
-    draw_text_5x7(14, 148, "A OPEN  B BACK  L/R CASE", 1, RGB15(20, 24, 30));
-    {
-        char buf[16];
-        int n = book_sel + 1;
-        buf[0] = 'B'; buf[1] = 'K'; buf[2] = ' ';
-        int p = 3;
-        if (n >= 1000) { buf[p++] = '1'; buf[p++] = '0'; buf[p++] = '0'; buf[p++] = '0'; }
-        else if (n >= 100) { buf[p++] = (char)('0' + n / 100); n %= 100; buf[p++] = (char)('0' + n / 10); buf[p++] = (char)('0' + n % 10); }
-        else if (n >= 10) { buf[p++] = (char)('0' + n / 10); buf[p++] = (char)('0' + n % 10); }
-        else { buf[p++] = (char)('0' + n); }
-        buf[p] = 0;
-        draw_text_5x7(170, 148, buf, 1, cyan);
-    }
     book_drawn = 1;
 }
 
@@ -8016,10 +8006,21 @@ static void draw_open_book(void) {
         int pg = book_page + 1;
         int p = 0;
         buf[p++]='B'; buf[p++]='O'; buf[p++]='O'; buf[p++]='K'; buf[p++]=' ';
-        if (bn >= 1000) { buf[p++]='1'; buf[p++]='0'; buf[p++]='0'; buf[p++]='0'; }
-        else if (bn >= 100) { buf[p++]=(char)('0'+bn/100); bn%=100; buf[p++]=(char)('0'+bn/10); buf[p++]=(char)('0'+bn%10); }
-        else if (bn >= 10) { buf[p++]=(char)('0'+bn/10); buf[p++]=(char)('0'+bn%10); }
-        else { buf[p++]=(char)('0'+bn); }
+        if (bn >= 1000) {
+            buf[p++]=(char)('0'+(bn/1000));
+            bn %= 1000;
+            buf[p++]=(char)('0'+(bn/100));
+            bn %= 100;
+            buf[p++]=(char)('0'+(bn/10));
+            buf[p++]=(char)('0'+(bn%10));
+        } else if (bn >= 100) {
+            buf[p++]=(char)('0'+bn/100); bn%=100;
+            buf[p++]=(char)('0'+bn/10); buf[p++]=(char)('0'+bn%10);
+        } else if (bn >= 10) {
+            buf[p++]=(char)('0'+bn/10); buf[p++]=(char)('0'+bn%10);
+        } else {
+            buf[p++]=(char)('0'+bn);
+        }
         buf[p] = 0;
         draw_text_5x7(left_x + 8, page_y + 4, buf, 1, ink);
 
@@ -8028,10 +8029,9 @@ static void draw_open_book(void) {
         if (pg >= 100) { buf[p++]=(char)('0'+pg/100); pg%=100; buf[p++]=(char)('0'+pg/10); buf[p++]=(char)('0'+pg%10); }
         else if (pg >= 10) { buf[p++]=(char)('0'+pg/10); buf[p++]=(char)('0'+pg%10); }
         else { buf[p++]=(char)('0'+pg); }
-        buf[p++]='/'; buf[p++]='2'; buf[p++]='5'; buf[p++]='0'; buf[p]=0;
+        buf[p++]='/'; buf[p++]='5'; buf[p++]='0'; buf[p++]='0'; buf[p]=0;
         draw_text_5x7(right_x + 8, page_y + 4, buf, 1, ink);
     }
-    draw_text_5x7(20, 150, "L/R PAGE  B CLOSE", 1, RGB15(20, 24, 30));
     book_drawn = 1;
 }
 
@@ -11701,6 +11701,8 @@ reset_duel:
                     book_global_from_cursor();
                     bookcase_mode = 1;
                     book_page = 0;
+                    book_hold_l = 0;
+                    book_hold_r = 0;
                     book_drawn = 0;
                     vsync(); draw_open_book();
                 } else {
@@ -11710,19 +11712,54 @@ reset_duel:
             } else {
                 if (pressed & KEY_B) {
                     bookcase_mode = 0;
+                    book_hold_l = 0;
+                    book_hold_r = 0;
                     book_drawn = 0;
                     vsync(); draw_bookcase_shelf();
-                } else if (pressed & (KEY_L | KEY_LEFT)) {
-                    if (book_page > 0) book_page--;
-                    else book_page = BOOK_PAGES - 1;
-                    vsync(); draw_open_book();
-                } else if (pressed & (KEY_R | KEY_RIGHT)) {
-                    if (book_page < BOOK_PAGES - 1) book_page++;
-                    else book_page = 0;
-                    vsync(); draw_open_book();
                 } else {
-                    vsync();
-                    if (!book_drawn) draw_open_book();
+                    int held_l = (keys & (KEY_L | KEY_LEFT)) != 0;
+                    int held_r = (keys & (KEY_R | KEY_RIGHT)) != 0;
+                    int page_changed = 0;
+                    if (held_l) {
+                        book_hold_l++;
+                        book_hold_r = 0;
+                        if (pressed & (KEY_L | KEY_LEFT)) {
+                            /* initial press: single step */
+                            if (book_page > 0) book_page--;
+                            else book_page = BOOK_PAGES - 1;
+                            page_changed = 1;
+                        } else if (book_hold_l >= BOOK_HOLD_FRAMES) {
+                            /* held ~2s+: rapid turn (every 3 frames) */
+                            if ((book_hold_l % 3) == 0) {
+                                if (book_page > 0) book_page--;
+                                else book_page = BOOK_PAGES - 1;
+                                page_changed = 1;
+                            }
+                        }
+                    } else if (held_r) {
+                        book_hold_r++;
+                        book_hold_l = 0;
+                        if (pressed & (KEY_R | KEY_RIGHT)) {
+                            if (book_page < BOOK_PAGES - 1) book_page++;
+                            else book_page = 0;
+                            page_changed = 1;
+                        } else if (book_hold_r >= BOOK_HOLD_FRAMES) {
+                            if ((book_hold_r % 3) == 0) {
+                                if (book_page < BOOK_PAGES - 1) book_page++;
+                                else book_page = 0;
+                                page_changed = 1;
+                            }
+                        }
+                    } else {
+                        book_hold_l = 0;
+                        book_hold_r = 0;
+                    }
+                    if (page_changed) {
+                        vsync(); draw_open_book();
+                    } else {
+                        vsync();
+                        if (!book_drawn) draw_open_book();
+                    }
                 }
             }
             prev_keys = keys; continue;
