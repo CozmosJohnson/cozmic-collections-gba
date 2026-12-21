@@ -170,6 +170,16 @@ struct Card {
     uint8_t foil;
 };
 
+/* Shield oval: drawn persistently on field creatures while FLAG_SHIELD
+ * is set. Suppressed only for the clean pre-summon-animation redraw, so
+ * the summon snapshot does not already contain the finished oval.
+ * g_shield_shatter_card is set by damage_creature_shield() so the
+ * shatter animation can redraw that exact slot afterwards (oval and
+ * shield icon gone if that was the last layer, kept if layers remain)
+ * instead of restoring the pre-shatter snapshot with the oval back. */
+static int g_suppress_shield_oval = 0;
+static const struct Card *g_shield_shatter_card = 0;
+
 #define CARD_META_FOIL_MASK       0x01u
 #define CARD_META_RUSH_SHIFT      1
 #define CARD_META_REGEN_SHIFT     3
@@ -2954,6 +2964,7 @@ static int damage_creature_shield(struct Card *c, int dmg) {
                          (CARD_META_LEVEL_MASK << CARD_META_REGEN_SHIFT))) |
                          ((layers & CARD_META_LEVEL_MASK) << CARD_META_SHIELD_SHIFT));
         if (layers == 0) c->flags &= (uint8_t)~FLAG_SHIELD;
+        g_shield_shatter_card = c;
         return 1; /* One complete hit is absorbed per shield layer. */
     }
     c->hp = (int8_t)(c->hp - dmg);
@@ -3396,6 +3407,31 @@ static void draw_field_wipe_swirl(int cx, int cy, int r) {
     }
 }
 
+/* Persistent shield oval: exact final frame of the summon animation
+ * (rx 9, ry 10, same gold rim colours), so the animation settles into
+ * this and every later field redraw keeps it until the shield pops. */
+static void draw_shield_oval(int cx, int cy) {
+    const int rx = 9, ry = 10;
+    int rx2 = rx * rx, ry2 = ry * ry;
+    int outer = rx2 * ry2;
+    int irx = rx - 2, iry = ry - 2;
+    int inner = (irx * irx) * (iry * iry);
+    for (int dy = -ry; dy <= ry; dy++) {
+        int py = cy + dy;
+        if (py < 0 || py >= SCREEN_H) continue;
+        for (int dx = -rx; dx <= rx; dx++) {
+            int px = cx + dx;
+            if (px < 0 || px >= SCREEN_W) continue;
+            int d2 = dx * dx * ry2 + dy * dy * rx2;
+            if (d2 <= outer && d2 >= inner) {
+                int ang = (dx * 3 + dy * 2 + 33);
+                VRAM[py * SCREEN_W + px] = ((ang & 15) < 5)
+                    ? RGB15(31, 31, 18) : RGB15(31, 27, 2);
+            }
+        }
+    }
+}
+
 /* No prismatic / foil frames — type color only for easy eye-ID */
 static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, int armed, const struct Card *card,
                                   int is_creature_zone, uint16_t bg_color, uint16_t zone_neon, uint16_t glow_outer, uint16_t glow_inner) {
@@ -3414,6 +3450,10 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         int is_field_wipe = (card->spell_effect == SPELL_BLACKHOLE &&
                              (card->kind == CARD_SPELL || card->kind == CARD_TRAP));
         int is_trap_row_slot = (w == T_W && h == T_H);
+        /* On the battlefield: creature slots and secret-row slots
+         * (including those exact field sizes while flying/wiping). */
+        int is_field_card = (is_creature_zone ||
+                             (w == C_W && h == C_H) || is_trap_row_slot);
         if (is_field_wipe) {
             /* Every field wipe is dark purple on the duel field. */
             fill = RGB15(7, 1, 13);
@@ -3455,10 +3495,15 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         /* Continuous flags pick the sub-effect, they are not a keyword. */
         if (card->flags && h >= 16 &&
             !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT))
-            draw_flag_icon(x + 1, y + 1, card->flags, 1);
+            /* Secret-row cards: icon centred now the cost corner is
+             * gone. Monsters keep their top-left icon exactly as-is. */
+            draw_flag_icon(is_trap_row_slot ? x + (w - 7) / 2 : x + 1,
+                           y + 1, card->flags, 1);
 
-        if (card->kind != CARD_NONE && h >= 16 && w >= 18)
-            /* Cost: 4px digit, right edge at x+w-3 (same margin as before).
+        if (card->kind != CARD_NONE && !is_field_card && h >= 16 && w >= 18)
+            /* Cost: hand / gallery / pack only. Never on a card that is
+             * on the field (monster, secret, gear or continuous):
+             * there it is irrelevant visual noise.
              * CARD_NONE is used only for a concealed enemy secret back. */
             draw_digit_board(x + w - 6, y + 1, (int)card->cost, RGB15(18, 26, 31));
 
@@ -3533,20 +3578,24 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             draw_two_digits_board(x + w - 10, y + h - 7, card->hp, RGB15(20, 20, 24));
         } else if (card->kind == CARD_TRAP) {
             if (card->spell_effect == SPELL_BLACKHOLE) {
-                draw_field_wipe_swirl(x + w / 2, y + h - 5, 3);
+                /* Field: swirl dead-centre, no cost/value to share with. */
+                draw_field_wipe_swirl(x + w / 2,
+                                      is_trap_row_slot ? y + h / 2 : y + h - 5, 3);
             } else if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
-                if (w >= 22 && h >= 14 && !is_trap_row_slot)
+                if (w >= 22 && h >= 14)
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
                 else
                     draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, hv, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
-                if (w >= 22 && h >= 14 && !is_trap_row_slot)
+                if (w >= 22 && h >= 14)
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
                 else
                     draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, card->atk, RGB15(31, 6, 6));
             } else {
-                draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1), y + h - 8, "S", 1, RGB15(28, 14, 31));
+                draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1),
+                              is_trap_row_slot ? y + (h - 7) / 2 : y + h - 8,
+                              "S", 1, RGB15(28, 14, 31));
             }
         } else if (card->kind == CARD_SPELL) {
             if (card->spell_effect == SPELL_BLACKHOLE) {
@@ -3558,15 +3607,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 draw_digit_board(x + w / 2 - 2, y + h - 7, 1, RGB15(8, 24, 31));
             } else if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
-                if (is_trap_row_slot)
-                    draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, hv, RGB15(6, 31, 12));
-                else
-                    draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
-                if (is_trap_row_slot)
-                    draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, card->atk, RGB15(31, 6, 6));
-                else
-                    draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
             } else if (card->spell_effect != SPELL_CONT) {
                 draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(18, 26, 31));
             }
@@ -3597,7 +3640,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                  * small value field; the existing cost/keyword icons remain
                  * separated along the top edge. */
                 int icon_x = x + (w - 7) / 2;
-                int icon_y = y + 2;
+                int icon_y = y + 1; /* icon y+1..7, value y+8..14 */
                 if (is_heal) draw_heal_effect_icon(icon_x, icon_y, ic, is_aoe);
                 else draw_damage_effect_icon(icon_x, icon_y, 7, is_aoe, ic);
             } else if (is_aoe) {
@@ -3622,30 +3665,46 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 }
             }
         }
-        /* Continuous cards use the same icon language and bottom-center
-         * value placement as the other mini spells. Infinity stays at the
-         * upper-left; the red/green bolt or hollow AOE ring sits down at
-         * the bottom, immediately left of the effect number.
-         * On the field's secret row, show only the centered infinity mark. */
+        /* Continuous cards: same icon language everywhere.
+         * Hand: infinity upper-left, red/green bolt (single target) or
+         * hollow circle (AOE) at the bottom left of the effect number.
+         * Field secret row (no mana cost there): one centred row,
+         * infinity | bolt/circle | number, all in the effect colour
+         * for the bolt/circle and number, so what it does each turn
+         * reads at a glance without inspecting it:
+         *   red bolt 1 = 1 dmg to foe HP / drain 1
+         *   green bolt 2 = heal owner 2
+         *   red circle 1 = 1 dmg to all foe units
+         *   green circle 1 = +1 HP to all allied units */
         if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && w >= 14 && h >= 10) {
-            int on_secret_row = (y == PLR_TRAP_Y || y == OPP_TRAP_Y);
-            if (on_secret_row || w < 22 || h < 16) {
+            static const char *const bolt5[5] = {
+                "...#.", "..##.", ".####", "..##.", ".#..."
+            };
+            static const char *const ring5[5] = {
+                ".###.", "#...#", "#...#", "#...#", ".###."
+            };
+            int sub = card->flags;
+            int healing = (sub == 1 || sub == 3);
+            int aoe = (sub == 2 || sub == 3);
+            int amount = (sub == 1) ? 2 : 1;
+            uint16_t ec = healing ? RGB15(6, 31, 12) : RGB15(31, 6, 6);
+            if (is_trap_row_slot) {
+                const char *const *effect_icon = aoe ? ring5 : bolt5;
+                draw_blue_infinity_icon(x + 1, y + (h - 5) / 2, 1);
+                for (int iy = 0; iy < 5; iy++) for (int ix = 0; ix < 5; ix++) {
+                    if (effect_icon[iy][ix] == '#') {
+                        int px = x + 11 + ix, py = y + (h - 5) / 2 + iy;
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = ec;
+                    }
+                }
+                draw_digit_board(x + 17, y + (h - 7) / 2, amount, ec);
+            } else if (w < 22 || h < 16) {
                 draw_blue_infinity_icon(x + (w - 9) / 2, y + (h - 5) / 2, 1);
             } else {
-                static const char *const bolt5[5] = {
-                    "...#.", "..##.", ".####", "..##.", ".#..."
-                };
-                static const char *const ring5[5] = {
-                    ".###.", "#...#", "#...#", "#...#", ".###."
-                };
-                int sub = card->flags;
-                int healing = (sub == 1 || sub == 3);
-                int aoe = (sub == 2 || sub == 3);
-                int amount = (sub == 1) ? 2 : 1;
-                uint16_t ec = healing ? RGB15(6, 31, 12) : RGB15(31, 6, 6);
                 draw_blue_infinity_icon(x + 2, y + 2, 1);
                 const char *const *effect_icon = aoe ? ring5 : bolt5;
-                /* Effect number stays centered along the lower edge (its
+                /* Hand only. Effect number stays centered along the lower edge (its
                  * single digit spans x+(w-9)/2+2 .. +6, top at y+h-8).
                  * Put the 5x5 bolt/ring immediately left of that digit,
                  * with a 1px gap, vertically centered on the digit. */
@@ -3667,10 +3726,14 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (h >= 14)
             draw_text_5x7(x + (w > 14 ? (w - 11) / 2 : 1), y + (h - 7) / 2, "--", 1, RGB15(6, 8, 12));
     }
-        /* Shield status is shown by the stable gold shield keyword icon.
-         * Do not animate a full-card pulse here: repeated redraws of many
-         * shielded slots can tear the direct Mode 3 framebuffer and make
-         * HUD digits and card borders appear to blink. */
+        /* Shield oval stays on the field monster for as long as the
+         * shield is up: static pixels, identical on every redraw, so
+         * it neither pulses nor disappears after the summon animation.
+         * It is gone on the first redraw after the last layer pops. */
+        if (occupied && is_creature_zone && card->kind == CARD_CREATURE &&
+            (card->flags & FLAG_SHIELD) && !g_suppress_shield_oval &&
+            w >= 16 && h >= 16)
+            draw_shield_oval(x + w / 2, y + h / 2);
         /* Red crosshair overlay on active Taunt creatures on the board */
         if (occupied && is_creature_zone && card->kind == CARD_CREATURE && (card->flags & FLAG_TAUNT) && w >= 16 && h >= 16) {
             int cx = x + w / 2, cy = y + h / 2;
@@ -3789,6 +3852,36 @@ static void animate_shield_shatter_dust(int cx, int cy) {
         }
     }
     restore_rect_from_snapshot(cx - 26, cy - 28, 52, 56);
+    /* The snapshot still contains the shield oval (and shield icon).
+     * Redraw the slot from the card as it is now, so a popped shield
+     * stays popped; if a layer remains, the oval is redrawn with it.
+     * The 1px outline ring is then put back from the snapshot so a
+     * selected/armed outline is preserved exactly. */
+    if (g_shield_shatter_card && g_shield_shatter_card->active) {
+        int sx = cx - C_W / 2, sy = cy - C_H / 2;
+        draw_mini_full_card_frame(sx, sy, C_W, C_H, 0, 0,
+                                  g_shield_shatter_card, 1,
+                                  RGB15(0, 0, 1), RGB15(18, 11, 5), 0, 0);
+        for (int px = sx - 1; px <= sx + C_W; px++) {
+            if (px < 0 || px >= SCREEN_W) continue;
+            if (sy - 1 >= 0 && sy - 1 < SCREEN_H)
+                VRAM[(sy - 1) * SCREEN_W + px] =
+                    float_bg_snapshot[(sy - 1) * SCREEN_W + px];
+            if (sy + C_H >= 0 && sy + C_H < SCREEN_H)
+                VRAM[(sy + C_H) * SCREEN_W + px] =
+                    float_bg_snapshot[(sy + C_H) * SCREEN_W + px];
+        }
+        for (int py = sy - 1; py <= sy + C_H; py++) {
+            if (py < 0 || py >= SCREEN_H) continue;
+            if (sx - 1 >= 0 && sx - 1 < SCREEN_W)
+                VRAM[py * SCREEN_W + sx - 1] =
+                    float_bg_snapshot[py * SCREEN_W + sx - 1];
+            if (sx + C_W >= 0 && sx + C_W < SCREEN_W)
+                VRAM[py * SCREEN_W + sx + C_W] =
+                    float_bg_snapshot[py * SCREEN_W + sx + C_W];
+        }
+    }
+    g_shield_shatter_card = 0;
 }
 
 static void conceal_enemy_secret_copy(struct Card *hidden) {
@@ -4152,6 +4245,10 @@ static void animate_shield_summon_oval(int cx, int cy) {
     }
     vsync();
     restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+    /* Settle into the persistent oval instead of erasing it: this is
+     * the same oval draw_mini_full_card_frame keeps redrawing while
+     * the shield is up, so it no longer shows then disappears. */
+    draw_shield_oval(cx, cy);
 }
 
 /* Pixel thought bubble with animated "..." while AI draws a card */
@@ -5677,7 +5774,9 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             animate_card_float(opp_start_x, opp_start_y, tx, OPP_CREATURE_Y, C_W, C_H, &c, 1, bg_color, creature_col, glow_outer, glow_inner, 28);
             copy_card(&opp_cre[slot], &c);
             vsync();
+            g_suppress_shield_oval = (opp_cre[slot].flags & FLAG_SHIELD) ? 1 : 0;
             draw_creature_slot_at(tx, OPP_CREATURE_Y, 0, 0, &opp_cre[slot], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+            g_suppress_shield_oval = 0;
             if (opp_cre[slot].flags & FLAG_SHIELD) animate_shield_summon_oval(tx + C_W / 2, OPP_CREATURE_Y + C_H / 2);
             if (opp_cre[slot].flags & FLAG_RUSH) animate_rush_wind_puff(tx + C_W / 2, OPP_CREATURE_Y + C_H / 2);
             if (opp_cre[slot].flags & FLAG_TAUNT) animate_taunt_angry_emoji(tx + C_W / 2, OPP_CREATURE_Y + C_H / 2);
@@ -14059,7 +14158,9 @@ reset_duel:
                         }
                         vsync();
                         if (played.kind == CARD_CREATURE && (played.flags & FLAG_SHIELD)) {
+                            g_suppress_shield_oval = 1;
                             draw_creature_slot_at(anim_tx, anim_ty, 0, 0, &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            g_suppress_shield_oval = 0;
                             animate_shield_summon_oval(anim_tx + C_W / 2, anim_ty + C_H / 2);
                         }
                         if (played.kind == CARD_CREATURE && (played.flags & FLAG_TAUNT)) {
