@@ -579,17 +579,22 @@ static void draw_card_type_icon_corner(const struct Card *card, int x, int y, ui
         const char *const *spr = spr_spark;
         uint16_t main_col = RGB15(6, 22, 31);
         uint16_t alt_col = RGB15(24, 31, 31);
+        static const char *const spr_circle[7] = {
+            "..###..", ".#...#.", "#.....#", "#.....#", "#.....#", ".#...#.", "..###.."
+        };
         if (card->kind == CARD_CREATURE) {
             spr = spr_monster; main_col = RGB15(18, 11, 5); alt_col = RGB15(31, 24, 6);
-        } else if (card->kind == CARD_TRAP) {
-            spr = spr_secret; main_col = RGB15(22, 10, 30); alt_col = RGB15(31, 26, 31);
-        } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL) {
-            spr = spr_heal; main_col = RGB15(6, 31, 12); alt_col = RGB15(22, 31, 24);
         } else if (card->kind == CARD_SPELL && card->card_id == 1 && card->atk == 0 && card->hp == 0) {
             spr = spr_coin; main_col = RGB15(31, 22, 4); alt_col = RGB15(8, 24, 31);
-        } else if (card->kind == CARD_SPELL &&
-                   (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT)) {
-            spr = spr_bolt; main_col = RGB15(31, 8, 6); alt_col = RGB15(31, 20, 6);
+        } else if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) && card->spell_effect == SPELL_HEAL) {
+            if (card->atk > 0) { spr = spr_bolt; main_col = RGB15(6, 31, 12); alt_col = RGB15(20, 31, 22); }
+            else { spr = spr_circle; main_col = RGB15(6, 31, 12); alt_col = RGB15(20, 31, 22); }
+        } else if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) && card->spell_effect == SPELL_FIREBOLT) {
+            spr = spr_circle; main_col = RGB15(31, 6, 6); alt_col = RGB15(31, 20, 6);
+        } else if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) && card->spell_effect == SPELL_DIRECT) {
+            spr = spr_bolt; main_col = RGB15(31, 6, 6); alt_col = RGB15(31, 20, 6);
+        } else if (card->kind == CARD_TRAP) {
+            spr = spr_secret; main_col = RGB15(22, 10, 30); alt_col = RGB15(31, 26, 31);
         }
         for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
             char ch = spr[r][c];
@@ -3149,11 +3154,19 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         } else if (card->kind == CARD_TRAP) {
             if (card->spell_effect == SPELL_BLACKHOLE) {
                 draw_field_wipe_swirl(x + w / 2, y + h - 5, 3);
+            } else if (card->spell_effect == SPELL_HEAL) {
+                int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
+                if (w >= 22 && h >= 14)
+                    draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
+                else
+                    draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, hv, RGB15(6, 31, 12));
+            } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
+                if (w >= 22 && h >= 14)
+                    draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
+                else
+                    draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, card->atk, RGB15(31, 6, 6));
             } else {
-                uint16_t tc = RGB15(28, 14, 31);
-                if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) tc = RGB15(31, 6, 6);
-                else if (card->spell_effect == SPELL_HEAL) tc = RGB15(6, 31, 12);
-                draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1), y + h - 8, "S", 1, tc);
+                draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1), y + h - 8, "S", 1, RGB15(28, 14, 31));
             }
         } else if (card->kind == CARD_SPELL) {
             if (card->spell_effect == SPELL_BLACKHOLE) {
@@ -3165,11 +3178,19 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 draw_digit_board(x + w / 2 - 2, y + h - 7, 1, RGB15(8, 24, 31));
             } else if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
-                draw_two_digits_board(x + 1, y + h - 7, hv, RGB15(6, 31, 12));
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
-                draw_two_digits_board(x + 1, y + h - 7, card->atk, RGB15(31, 6, 6));
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
             } else if (card->spell_effect != SPELL_CONT) {
-                draw_two_digits_board(x + 1, y + h - 7, card->atk, RGB15(18, 26, 31));
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(18, 26, 31));
+            }
+        }
+        /* Top-left duel field icons for AOE damage / heal / direct spells & secrets */
+        if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) && w >= 14 && h >= 10) {
+            if (card->spell_effect == SPELL_FIREBOLT) {
+                draw_filled_circle(x + 4, y + 4, 2, RGB15(31, 6, 6));
+            } else if (card->spell_effect == SPELL_HEAL) {
+                if (card->atk == 0) draw_filled_circle(x + 4, y + 4, 2, RGB15(6, 31, 12));
             }
         }
         /* Continuous on the field: blue infinity, very top-left. */
@@ -5542,59 +5563,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                   (is_field_wipe || is_secret || is_heal || is_cont) ? panel_tint : art_bg);
         draw_rect_outline(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
                           is_field_wipe ? RGB15(13, 3, 20) : badge_col);
-        if (card && card->active && card->kind == CARD_SPELL && !is_field_wipe) {
-            int icx = art_x + art_w / 2, icy = art_y + 18 + (art_h - 46) / 2;
-            if (card->spell_effect == SPELL_HEAL) {
-                badge_col = RGB15(6, 31, 12);
-                if (card->atk > 0) {
-                    /* Green heart for direct heal */
-                    static const char *const hspr[7] = {
-                        ".##.##.", "#o#####", "#######", "#######", ".#####.", "..###..", "...#..."
-                    };
-                    for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
-                        if (hspr[r][c] == '.') continue;
-                        uint16_t col = (hspr[r][c] == 'o') ? RGB15(20, 31, 22) : RGB15(6, 31, 12);
-                        fill_rect(icx - 3 + c, icy - 10 + r, 1, 1, col);
-                    }
-                } else {
-                    /* Green hollow circle for AOE heal */
-                    int rad = 6;
-                    for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
-                        int d2 = dx * dx + dy * dy;
-                        if (d2 <= rad * rad && d2 >= (rad - 2) * (rad - 2)) {
-                            int px = icx + dx, py = icy - 7 + dy;
-                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                                VRAM[py * SCREEN_W + px] = RGB15(6, 31, 12);
-                        }
-                    }
-                }
-            } else if (card->spell_effect == SPELL_CONT) {
-                badge_col = RGB15(6, 20, 31);
-                draw_blue_infinity_icon(icx - 4, icy - 9, 1);
-            } else if (card->spell_effect == SPELL_FIREBOLT) {
-                /* Red hollow circle for AOE damage */
-                badge_col = RGB15(31, 6, 6);
-                int rad = 6;
-                for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
-                    int d2 = dx * dx + dy * dy;
-                    if (d2 <= rad * rad && d2 >= (rad - 2) * (rad - 2)) {
-                        int px = icx + dx, py = icy - 7 + dy;
-                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                            VRAM[py * SCREEN_W + px] = RGB15(31, 6, 6);
-                    }
-                }
-            } else if (card->spell_effect == SPELL_DIRECT) {
-                /* Red bolt for direct damage */
-                badge_col = RGB15(31, 6, 6);
-                static const char *const bspr[7] = {
-                    "....##.", "...##..", "..####.", "...###.", "..##...", ".##....", "#......"
-                };
-                for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
-                    if (bspr[r][c] == '.') continue;
-                    fill_rect(icx - 3 + c, icy - 10 + r, 1, 1, RGB15(31, 6, 6));
-                }
-            }
-        }
+        /* No icons in center of any cards — icons appear only on corners and stats bar. */
         /* No type letters anywhere on the art: the type icon alone
          * sits in the very top-left corner, drawn below. */
         /* Bottom stats bar */
@@ -5607,46 +5576,43 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         if (is_field_wipe) {
             /* Only mark on the card: purple swirl, center-bottom. */
             draw_field_wipe_swirl(art_x + art_w / 2, by + 7, 5);
-        } else if (card && card->active && card->kind == CARD_SPELL) {
+        } else if (card && card->active && (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
             int scx = art_x + art_w / 2;
+            static const char *const bspr[7] = {
+                "....##.", "...##..", "..####.", "...###.", "..##...", ".##....", "#......"
+            };
             if (card->spell_effect == SPELL_HEAL) {
                 int hv = (hp > 0) ? hp : ((atk > 0) ? atk : 2);
                 if (atk > 0) {
-                    /* Green heart + green number */
-                    static const char *const hspr[7] = {
-                        ".##.##.", "#o#####", "#######", "#######", ".#####.", "..###..", "...#..."
-                    };
+                    /* Green bolt + centered green number */
                     for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
-                        if (hspr[r][c] == '.') continue;
-                        fill_rect(scx - 18 + c, by + 4 + r, 1, 1, (hspr[r][c] == 'o') ? RGB15(20, 31, 22) : RGB15(6, 31, 12));
+                        if (bspr[r][c] == '.') continue;
+                        fill_rect(scx - 20 + c, by + 4 + r, 1, 1, RGB15(6, 31, 12));
                     }
                 } else {
-                    /* Green hollow circle + green number */
+                    /* Green hollow circle + centered green number */
                     for (int dy = -5; dy <= 5; dy++) for (int dx = -5; dx <= 5; dx++) {
                         int d2 = dx * dx + dy * dy;
                         if (d2 <= 25 && d2 >= 16)
-                            VRAM[(by + 7 + dy) * SCREEN_W + (scx - 15 + dx)] = RGB15(6, 31, 12);
+                            VRAM[(by + 7 + dy) * SCREEN_W + (scx - 16 + dx)] = RGB15(6, 31, 12);
                     }
                 }
-                draw_two_digits(scx - 4, by, hv, 2, RGB15(6, 31, 12));
+                draw_two_digits(scx - 6, by, hv, 2, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT) {
-                /* Red hollow circle + red number */
+                /* Red hollow circle + centered red number (no HP) */
                 for (int dy = -5; dy <= 5; dy++) for (int dx = -5; dx <= 5; dx++) {
                     int d2 = dx * dx + dy * dy;
                     if (d2 <= 25 && d2 >= 16)
-                        VRAM[(by + 7 + dy) * SCREEN_W + (scx - 15 + dx)] = RGB15(31, 6, 6);
+                        VRAM[(by + 7 + dy) * SCREEN_W + (scx - 16 + dx)] = RGB15(31, 6, 6);
                 }
-                draw_two_digits(scx - 4, by, atk, 2, RGB15(31, 6, 6));
+                draw_two_digits(scx - 6, by, atk, 2, RGB15(31, 6, 6));
             } else if (card->spell_effect == SPELL_DIRECT) {
-                /* Red bolt + red number */
-                static const char *const bspr[7] = {
-                    "....##.", "...##..", "..####.", "...###.", "..##...", ".##....", "#......"
-                };
+                /* Red bolt + centered red number (no HP) */
                 for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
                     if (bspr[r][c] == '.') continue;
-                    fill_rect(scx - 18 + c, by + 4 + r, 1, 1, RGB15(31, 6, 6));
+                    fill_rect(scx - 20 + c, by + 4 + r, 1, 1, RGB15(31, 6, 6));
                 }
-                draw_two_digits(scx - 4, by, atk, 2, RGB15(31, 6, 6));
+                draw_two_digits(scx - 6, by, atk, 2, RGB15(31, 6, 6));
             } else {
                 draw_two_digits(scx - 12, by, atk, 2, soft_txt);
             }
@@ -5669,9 +5635,9 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
          * only their center-bottom swirl. */
         if (card && card->active && card->kind == CARD_CREATURE) {
             if (card->flags) {
-                fill_rect(art_x + 2, art_y + 2, 11, 11, RGB15(1, 2, 4));
-                draw_rect_outline(art_x + 2, art_y + 2, 11, 11, badge_col);
-                draw_flag_icon(art_x + 4, art_y + 4, card->flags, 1);
+                fill_rect(art_x + 2, art_y + 2, 18, 18, RGB15(1, 2, 4));
+                draw_rect_outline(art_x + 2, art_y + 2, 18, 18, badge_col);
+                draw_flag_icon(art_x + 4, art_y + 4, card->flags, 2);
             }
         } else if (!is_field_wipe && card && card->active) {
             draw_card_type_icon_corner(card, art_x + 2, art_y + 2, badge_col);
