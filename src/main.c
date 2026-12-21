@@ -628,12 +628,24 @@ static void draw_card_type_icon_corner(const struct Card *card, int x, int y, ui
         } else if (card->kind == CARD_TRAP) {
             spr = spr_secret; main_col = RGB15(22, 10, 30); alt_col = RGB15(31, 26, 31);
         }
-        for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
-            char ch = spr[r][c];
-            if (ch == '.') continue;
-            int px = x + 2 + c, py = y + 2 + r;
-            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                VRAM[py * SCREEN_W + px] = (ch == 'o') ? alt_col : main_col;
+        if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) && card->spell_effect == SPELL_DIRECT && spr == spr_bolt) {
+            /* Red bolt scaled up ~15% (7x7 -> 8x8) */
+            for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) {
+                int sr = (r * 7) / 8, sc = (c * 7) / 8;
+                char ch = spr[sr][sc];
+                if (ch == '.') continue;
+                int px = x + 2 + c, py = y + 2 + r;
+                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = (ch == 'o') ? alt_col : main_col;
+            }
+        } else {
+            for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
+                char ch = spr[r][c];
+                if (ch == '.') continue;
+                int px = x + 2 + c, py = y + 2 + r;
+                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = (ch == 'o') ? alt_col : main_col;
+            }
         }
     }
 }
@@ -3386,9 +3398,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 if (card->atk == 0) draw_filled_circle(x + 4, y + 4, 2, RGB15(6, 31, 12));
             }
         }
-        /* Continuous on the field: blue infinity, very top-left. */
+        /* Continuous on the field: blue infinity, centered on card. */
         if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && w >= 14 && h >= 10)
-            draw_blue_infinity_icon(x + 1, y + 1, 1);
+            draw_blue_infinity_icon(x + (w - 9) / 2, y + (h - 5) / 2, 1);
     } else {
         fill_rect(x, y, w, h, RGB15(1, 2, 4));
         draw_rect_outline(x, y, w, h, dim_rgb15(zone_neon, 2));
@@ -3491,7 +3503,7 @@ static void animate_taunt_angry_emoji(int cx, int cy) {
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     for (int f = 0; f < 18; f++) {
         vsync();
-        restore_rect_from_snapshot(cx - 16, cy - 16, 32, 32);
+        restore_rect_from_snapshot(cx - 22, cy - 22, 44, 44);
         if (f < 10) {
             /* Red angry circle face */
             for (int dy = -6; dy <= 6; dy++) for (int dx = -6; dx <= 6; dx++) {
@@ -3521,7 +3533,7 @@ static void animate_taunt_angry_emoji(int cx, int cy) {
             }
         }
     }
-    restore_rect_from_snapshot(cx - 16, cy - 16, 32, 32);
+    restore_rect_from_snapshot(cx - 22, cy - 22, 44, 44);
 }
 
 /* The yellow oval shatters into yellow pixel dust: particles start
@@ -4588,6 +4600,165 @@ static void draw_fieldwipe_prompt(int sel) {
 }
 
 /* Returns 1 for YES, 0 for NO / cancel. */
+
+static void animate_field_wipe_blackhole(const struct Card *wipe_card,
+                                         struct Card plr_cre[ZONE_COUNT], struct Card opp_cre[ZONE_COUNT],
+                                         struct Card plr_trap[TRAP_COUNT], struct Card opp_trap[TRAP_COUNT],
+                                         uint16_t bg_color, uint16_t creature_col, uint16_t trap_col,
+                                         uint16_t glow_outer, uint16_t glow_inner) {
+    int cx = SCREEN_W / 2;
+    int cy = (OPP_CREATURE_Y + PLR_CREATURE_Y + C_H) / 2;
+    int wx = cx - CARD_W / 2;
+    int wy = cy - CARD_H / 2;
+    int saved_bgs = bgs_on;
+    bgs_on = 0;
+
+    /* Collect ALL active cards in play across all zones (creatures, secrets, gear, continuous spells) */
+    struct SuckCard { int sx, sy, w, h; struct Card card; uint16_t neon; };
+    struct SuckCard items[ZONE_COUNT * 2 + TRAP_COUNT * 2];
+    int n_items = 0;
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        if (opp_cre[z].active) {
+            items[n_items].sx = C_START_X + z * (C_W + C_GAP);
+            items[n_items].sy = OPP_CREATURE_Y;
+            items[n_items].w = C_W; items[n_items].h = C_H;
+            items[n_items].neon = creature_col;
+            copy_card(&items[n_items].card, &opp_cre[z]);
+            n_items++;
+        }
+        if (plr_cre[z].active) {
+            items[n_items].sx = C_START_X + z * (C_W + C_GAP);
+            items[n_items].sy = PLR_CREATURE_Y;
+            items[n_items].w = C_W; items[n_items].h = C_H;
+            items[n_items].neon = creature_col;
+            copy_card(&items[n_items].card, &plr_cre[z]);
+            n_items++;
+        }
+    }
+    for (int t = 0; t < TRAP_COUNT; t++) {
+        if (opp_trap[t].active) {
+            items[n_items].sx = T_START_X + t * (T_W + T_GAP);
+            items[n_items].sy = OPP_TRAP_Y;
+            items[n_items].w = T_W; items[n_items].h = T_H;
+            items[n_items].neon = trap_col;
+            copy_card(&items[n_items].card, &opp_trap[t]);
+            n_items++;
+        }
+        if (plr_trap[t].active) {
+            items[n_items].sx = T_START_X + t * (T_W + T_GAP);
+            items[n_items].sy = PLR_TRAP_Y;
+            items[n_items].w = T_W; items[n_items].h = T_H;
+            items[n_items].neon = trap_col;
+            copy_card(&items[n_items].card, &plr_trap[t]);
+            n_items++;
+        }
+    }
+
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+
+    /* Phase 1: Hover above center of the board and shake with dark energy */
+    for (int f = 0; f < 24; f++) {
+        vsync();
+        restore_rect_from_snapshot(wx - 10, wy - 10, CARD_W + 20, CARD_H + 20);
+        int sh = (f < 8) ? 1 : ((f < 16) ? 2 : 3);
+        int ox = ((f & 1) ? sh : -sh);
+        int oy = (((f >> 1) & 1) ? 1 : -1) * (f > 10 ? 2 : 1);
+        draw_mini_full_card_frame(wx + ox, wy + oy, CARD_W, CARD_H, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
+    }
+
+    /* Phase 2: Suck ALL cards in play (all zones: creatures, secrets, gear, continuous spells) into the hovering card */
+    int suck_dur = 14;
+    int stagger = (n_items > 0) ? 2 : 0;
+    int total_suck_frames = (n_items > 0) ? ((n_items - 1) * stagger + suck_dur + 4) : 12;
+    /* Clear source slots from snapshot once cards begin getting pulled in */
+    for (int k = 0; k < n_items; k++) {
+        fill_rect(items[k].sx - 1, items[k].sy - 1, items[k].w + 2, items[k].h + 2, bg_color);
+    }
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+
+    for (int f = 0; f <= total_suck_frames; f++) {
+        vsync();
+        for (int i = 0; i < SCREEN_W * SCREEN_H; i++) VRAM[i] = float_bg_snapshot[i];
+        int sh = 2 + ((f & 1) ? 1 : 0);
+        int ox = ((f & 1) ? sh : -sh);
+        int oy = (((f >> 1) & 1) ? 1 : -1);
+        for (int k = 0; k < n_items; k++) {
+            int delay = k * stagger;
+            int age = f - delay;
+            if (age < 0) {
+                draw_mini_full_card_frame(items[k].sx, items[k].sy, items[k].w, items[k].h, 0, 0, &items[k].card, 0, bg_color, items[k].neon, glow_outer, glow_inner);
+            } else if (age < suck_dur) {
+                int p = (age * 256) / suck_dur;
+                int ease = (p * p) >> 8;
+                int cur_x = items[k].sx + (((cx - items[k].w / 2) - items[k].sx) * ease) / 256;
+                int cur_y = items[k].sy + (((cy - items[k].h / 2) - items[k].sy) * ease) / 256;
+                int cur_w = items[k].w - (items[k].w * ease) / 300;
+                int cur_h = items[k].h - (items[k].h * ease) / 300;
+                if (cur_w < 3) cur_w = 3;
+                if (cur_h < 3) cur_h = 3;
+                draw_mini_full_card_frame(cur_x, cur_y, cur_w, cur_h, 0, 0, &items[k].card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
+            }
+        }
+        draw_mini_full_card_frame(wx + ox, wy + oy, CARD_W, CARD_H, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
+    }
+
+    /* Phase 3: Shrink the hovering card into a spinning black swirl and pop */
+    static const int8_t sw_cos[8] = { 16, 11, 0, -11, -16, -11, 0, 11 };
+    static const int8_t sw_sin[8] = { 0, 11, 16, 11, 0, -11, -16, -11 };
+    for (int f = 0; f < 22; f++) {
+        vsync();
+        restore_rect_from_snapshot(wx - 12, wy - 12, CARD_W + 24, CARD_H + 24);
+        if (f < 12) {
+            /* Shrink card down into the center */
+            int sw = CARD_W - (CARD_W * f) / 12;
+            int sh = CARD_H - (CARD_H * f) / 12;
+            if (sw < 2) sw = 2;
+            if (sh < 2) sh = 2;
+            fill_rect(cx - sw / 2, cy - sh / 2, sw, sh, RGB15(2, 0, 4));
+            draw_rect_outline(cx - sw / 2, cy - sh / 2, sw, sh, RGB15(17, 4, 25));
+            /* Forming black swirl arms */
+            int arm_r = 4 + (12 - f);
+            for (int a = 0; a < 8; a++) {
+                int ai = (a + f) & 7;
+                int px = cx + (sw_cos[ai] * arm_r) / 16;
+                int py = cy + (sw_sin[ai] * arm_r) / 16;
+                uint16_t scol = (a & 1) ? RGB15(0, 0, 0) : RGB15(10, 2, 18);
+                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    fill_rect(px, py, 2, 2, scol);
+            }
+        } else if (f < 18) {
+            /* Tight spinning black swirl collapsing inward */
+            int sf = f - 12;
+            int sr = 6 - sf;
+            if (sr < 1) sr = 1;
+            draw_filled_circle(cx, cy, sr, RGB15(0, 0, 0));
+            for (int a = 0; a < 8; a++) {
+                int ai = (a + f * 2) & 7;
+                int px = cx + (sw_cos[ai] * (sr + 3)) / 16;
+                int py = cy + (sw_sin[ai] * (sr + 3)) / 16;
+                uint16_t scol = (a & 1) ? RGB15(0, 0, 0) : RGB15(16, 4, 26);
+                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = scol;
+            }
+        } else {
+            /* Pop burst */
+            int pf = f - 18;
+            int pr = 2 + pf * 4;
+            for (int a = 0; a < 8; a++) {
+                int px = cx + (sw_cos[a] * pr) / 16;
+                int py = cy + (sw_sin[a] * pr) / 16;
+                uint16_t pcol = (pf < 2) ? RGB15(28, 12, 31) : RGB15(14, 2, 22);
+                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    fill_rect(px, py, 2, 2, pcol);
+            }
+            if (pf == 0) draw_filled_circle(cx, cy, 3, RGB15(31, 24, 31));
+        }
+    }
+    vsync();
+    restore_rect_from_snapshot(wx - 12, wy - 12, CARD_W + 24, CARD_H + 24);
+    bgs_on = saved_bgs;
+}
+
 static int fieldwipe_prompt_confirm(void) {
     int sel = 0; /* default to NO */
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
@@ -4970,7 +5141,13 @@ static int resolve_secret_on_attack(struct Card def_trap[TRAP_COUNT], int def_tr
         for (int z = 0; z < ZONE_COUNT; z++)
             if (atk_cre[z].active && atk_cre[z].hp <= 0) destroy_creature_and_gear(atk_cre, z, atk_trap, atk_gy);
     } else if (effect == SPELL_BLACKHOLE) {
-        animate_fireball_volley(trap_cx, def_trap_y + T_H / 2, SCREEN_W / 2, (OPP_CREATURE_Y + PLR_CREATURE_Y) / 2 + C_H / 2, 3);
+        struct Card wipe_tmp;
+        zero_card(&wipe_tmp);
+        wipe_tmp.active = 1;
+        wipe_tmp.kind = CARD_TRAP;
+        wipe_tmp.spell_effect = SPELL_BLACKHOLE;
+        animate_field_wipe_blackhole(&wipe_tmp, def_cre, atk_cre, def_trap, atk_trap,
+                                     bg_color, trap_col, trap_col, glow_outer, glow_inner);
         for (int z = 0; z < ZONE_COUNT; z++) {
             if (def_cre[z].active) destroy_creature_and_gear(def_cre, z, def_trap, def_gy);
             if (atk_cre[z].active) destroy_creature_and_gear(atk_cre, z, atk_trap, atk_gy);
@@ -5276,6 +5453,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
         }
         if (c.spell_effect == SPELL_BLACKHOLE) {
             /* Board wipe: every card on the field, both sides. */
+            animate_field_wipe_blackhole(&c, plr_cre, opp_cre, plr_trap, opp_trap, bg_color, creature_col, trap_col, glow_outer, glow_inner);
             for (int z = 0; z < ZONE_COUNT; z++) {
                 if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, ai_gy);
                 if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, plr_gy);
@@ -7288,22 +7466,24 @@ static void draw_slots_screen(void) {
         casino_game_force_redraw = 0;
         need_full = 1;
     }
+    int phase_changed = (last_slot_phase < 0) || (slot_phase != last_slot_phase);
     if (need_full || (slot_phase != 1 && last_slot_phase < 0)) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(RGB15(0, 0, 0));
-        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, cyan);
-        draw_text_5x7(14, 8, "SLOTS", 1, cyan);
-        casino_wallet_prev_width = 0;
-        draw_casino_wallet_right(); /* ensure wallet visible from first frame */
+        draw_casino_chrome("SLOTS");
         fill_rect(34, 42, 172, 54, RGB15(0, 0, 0));
         draw_rect_outline(34, 42, 172, 54, cyan);
         last_slot_bet = -1;
-    } else if (slot_phase != 1 && slot_phase != last_slot_phase) {
-        /* Soft lower panel only — keeps chrome/reels visible, no black flash */
+    } else if (phase_changed) {
+        /* Soft lower panel only — keep chrome/wallet/reels intact */
         fill_rect(20, 104, SCREEN_W - 40, 44, bg_col);
+        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, cyan);
+        draw_text_5x7(14, 8, "SLOTS", 1, RGB15(31, 26, 6));
+        draw_casino_wallet_right();
         last_slot_bet = -1;
     }
+    /* Keep the common casino wallet current without clipping (matches Blackjack). */
+    draw_casino_wallet_right();
     for (int i = 0; i < 3; i++) {
         int rx = 52 + i * 52, ry = 53;
         draw_rect_outline(rx - 2, ry - 2, 36, 36, cyan);
@@ -7355,8 +7535,6 @@ static void draw_slots_screen(void) {
             draw_text_5x7((SCREEN_W - 15 * 6) / 2, 138, "A SPIN   B BACK", 1, RGB15(18, 22, 31));
         }
     }
-    /* Wallet always last so nothing (wager panel / spin text) can block it */
-    draw_casino_wallet_right();
     last_slot_phase = slot_phase;
 }
 
@@ -13136,7 +13314,7 @@ reset_duel:
                             healed_all = 1;
                         }
                         else if (played.spell_effect == SPELL_DIRECT) { /* damage applied after float anim */ }
-                        else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE) { if (!fieldwipe_prompt_confirm()) { prev_keys = keys; continue; } for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } for (int t = 0; t < TRAP_COUNT; t++) { if (plr_trap[t].active) send_trap_to_graveyard(plr_trap, t, &plr_gy); if (opp_trap[t].active) send_trap_to_graveyard(opp_trap, t, &ai_gy); } }
+                        else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE) { if (!fieldwipe_prompt_confirm()) { prev_keys = keys; continue; } animate_field_wipe_blackhole(&played, plr_cre, opp_cre, plr_trap, opp_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner); for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } for (int t = 0; t < TRAP_COUNT; t++) { if (plr_trap[t].active) send_trap_to_graveyard(plr_trap, t, &plr_gy); if (opp_trap[t].active) send_trap_to_graveyard(opp_trap, t, &ai_gy); } }
                         /* The Coin: grant +1 temporary mana instead of a normal effect */
                         if (played.card_id == 0 || played.card_id == 1 || (played.cost == 0 && played.atk == 0 && played.spell_effect == SPELL_DIRECT)) {
                             /* The Coin: +1 mana this turn only */
