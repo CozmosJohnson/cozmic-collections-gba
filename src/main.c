@@ -1742,27 +1742,27 @@ static uint8_t compute_balanced_mana_cost(const struct Card *c) {
         if (c->flags & FLAG_REGEN) effect_count++;
         if (c->flags & FLAG_TAUNT) effect_count++;
         if (c->flags & FLAG_SHIELD) effect_count++;
+        int stat_sum = (int)c->atk + (int)c->hp;
         int cost;
         if (c->atk <= 1 && c->hp <= 1) {
             cost = (effect_count > 0) ? 1 : 0;
-        } else if (c->atk <= 2 && c->hp <= 2) {
-            cost = (effect_count > 0) ? 3 : 2;
         } else {
-            int stat_sum = (int)c->atk + (int)c->hp;
-            cost = (stat_sum + 2) / 3;
-            if (cost < 2) cost = 2;
+            cost = (stat_sum + 1) / 2;
+            if (cost < 1) cost = 1;
             if (effect_count > 0) cost += 1;
+            if (effect_count >= 2) cost += 1;
         }
-        if (c->flags & FLAG_SHIELD) {
-            if (cost < 2) cost = 2;
-        }
-        if (effect_count >= 2) cost += 1;
+        if ((c->flags & FLAG_SHIELD) && cost < 2) cost = 2;
         if (cost < 0) cost = 0;
         if (cost > MAX_MANA) cost = MAX_MANA;
         return (uint8_t)cost;
     }
     if (c->kind == CARD_SPELL) {
-        int base = (c->spell_effect == SPELL_BLACKHOLE) ? 6 : ((c->spell_effect == SPELL_CONT) ? 3 : ((c->spell_effect == SPELL_HEAL) ? 2 : (1 + (int)c->atk / 3)));
+        int base;
+        if (c->spell_effect == SPELL_BLACKHOLE) base = 6;
+        else if (c->spell_effect == SPELL_CONT) base = (c->cost >= 1 && c->cost <= MAX_MANA) ? (int)c->cost : 3;
+        else if (c->spell_effect == SPELL_HEAL) base = (c->atk > 0) ? (1 + (int)c->hp / 2) : (2 + (int)c->hp / 2);
+        else base = 1 + (int)c->atk / 2;
         if (base < 1) base = 1;
         if (base > MAX_MANA) base = MAX_MANA;
         return (uint8_t)base;
@@ -1770,14 +1770,15 @@ static uint8_t compute_balanced_mana_cost(const struct Card *c) {
     if (c->kind == CARD_TRAP) {
         int base = 2;
         if (c->spell_effect == SPELL_BLACKHOLE) base = 5;
-        else if (c->spell_effect == SPELL_HEAL) base = 3;
-        else if (c->spell_effect == SPELL_FIREBOLT || c->spell_effect == SPELL_DIRECT) base = 3;
+        else if (c->spell_effect == SPELL_HEAL) base = (c->atk > 0) ? 3 : 2;
+        else if (c->spell_effect == SPELL_FIREBOLT) base = 3;
+        else if (c->spell_effect == SPELL_DIRECT) base = 2;
         return (uint8_t)base;
     }
     /* GEAR */
-    int gcost = 1 + (int)c->atk / 2;
+    int gcost = 1 + ((int)c->atk + (int)c->hp) / 3;
     if (gcost < 1) gcost = 1;
-    if (gcost > MAX_MANA) gcost = MAX_MANA;
+    if (gcost > 6) gcost = 6;
     return (uint8_t)gcost;
 }
 
@@ -1826,12 +1827,12 @@ static void get_catalog_card(int idx, struct Card *out) {
             case 2:  out->atk = 2; out->hp = 2; out->flags = FLAG_SHIELD; break; /* Onion Mimic */
             case 3:  out->atk = 3; out->hp = 2; out->flags = FLAG_REGEN; break; /* Bonsai Mimic */
             case 4:  out->atk = 1; out->hp = 2; out->flags = FLAG_SHIELD | FLAG_REGEN; break; /* Egg Mimic */
-            case 5:  out->atk = 7; out->hp = 7; out->flags = FLAG_TAUNT; break; /* Treasure Mimic */
-            case 6:  out->atk = 3; out->hp = 15; out->flags = FLAG_TAUNT; break; /* Planet Mimic */
+            case 5:  out->atk = 5; out->hp = 6; out->flags = FLAG_TAUNT; break; /* Treasure Mimic */
+            case 6:  out->atk = 3; out->hp = 9; out->flags = FLAG_TAUNT; break; /* Planet Mimic */
             case 7:  out->atk = 2; out->hp = 3; out->flags = FLAG_REGEN | FLAG_TAUNT; break; /* Pumpkin Mimic */
             case 8:  out->atk = 1; out->hp = 1; out->flags = FLAG_RUSH; break; /* Roomba Mimic */
             case 9:  out->atk = 3; out->hp = 2; out->flags = FLAG_RUSH; break; /* Pitbull Mimic */
-            case 10: out->atk = 5; out->hp = 2; out->flags = FLAG_RUSH; break; /* Drone Mimic */
+            case 10: out->atk = 4; out->hp = 2; out->flags = FLAG_RUSH; break; /* Drone Mimic */
         }
         out->cost = compute_balanced_mana_cost(out);
         return;
@@ -1880,18 +1881,18 @@ static void get_catalog_card(int idx, struct Card *out) {
     int atk = 1, hp = 1;
     uint8_t flags = 0;
     if (band == 0) { atk = 1; hp = 1; flags = (idx % 3 == 0) ? FLAG_RUSH : 0; }
-    else if (band == 1) { atk = 2; hp = 2; flags = (idx % 4 == 0) ? FLAG_SHIELD : ((idx % 3 == 0) ? FLAG_RUSH : 0); }
-    else if (band == 2) { atk = 2; hp = 3; flags = (idx % 2 == 0) ? FLAG_REGEN : FLAG_TAUNT; }
-    else if (band == 3) { atk = 3; hp = 2; flags = (idx % 2 == 0) ? FLAG_RUSH : FLAG_SHIELD; }
-    else if (band == 4) { atk = 3; hp = 4; flags = FLAG_TAUNT | ((idx % 3 == 0) ? FLAG_REGEN : 0); }
-    else if (band == 5) { atk = 4; hp = 5; flags = FLAG_SHIELD | ((idx % 4 == 0) ? FLAG_TAUNT : 0); }
-    else if (band == 6) { atk = 5; hp = 4; flags = FLAG_RUSH | ((idx % 3 == 0) ? FLAG_SHIELD : 0); }
-    else if (band == 7) { atk = 6; hp = 6; flags = FLAG_TAUNT | ((idx % 3 == 0) ? FLAG_RUSH : 0); }
-    else if (band == 8) { atk = 4; hp = 7; flags = FLAG_REGEN | FLAG_TAUNT; }
-    else { atk = 7; hp = 8; flags = FLAG_SHIELD | FLAG_TAUNT | ((idx % 5 == 0) ? FLAG_REGEN : 0); }
-    /* Mild theme scaling so later catalog blocks feel stronger on average */
-    if (idx >= 1000) { if (atk < 8) atk++; if (hp < 10) hp++; }
-    if (idx >= 1500) { if (atk < 9) atk++; }
+    else if (band == 1) { atk = 1; hp = 2; flags = (idx % 4 == 0) ? FLAG_SHIELD : ((idx % 3 == 0) ? FLAG_RUSH : 0); }
+    else if (band == 2) { atk = 2; hp = 2; flags = (idx % 2 == 0) ? FLAG_REGEN : FLAG_TAUNT; }
+    else if (band == 3) { atk = 2; hp = 3; flags = (idx % 2 == 0) ? FLAG_RUSH : FLAG_SHIELD; }
+    else if (band == 4) { atk = 3; hp = 3; flags = FLAG_TAUNT | ((idx % 4 == 0) ? FLAG_REGEN : 0); }
+    else if (band == 5) { atk = 3; hp = 4; flags = FLAG_SHIELD | ((idx % 5 == 0) ? FLAG_TAUNT : 0); }
+    else if (band == 6) { atk = 4; hp = 3; flags = FLAG_RUSH | ((idx % 4 == 0) ? FLAG_SHIELD : 0); }
+    else if (band == 7) { atk = 4; hp = 5; flags = FLAG_TAUNT | ((idx % 4 == 0) ? FLAG_RUSH : 0); }
+    else if (band == 8) { atk = 3; hp = 6; flags = FLAG_REGEN | FLAG_TAUNT; }
+    else { atk = 5; hp = 6; flags = FLAG_SHIELD | FLAG_TAUNT; }
+    /* Gentle first-set scaling (capped well below endgame stats) */
+    if (idx >= 1000 && hp < 7) hp++;
+    if (idx >= 1500 && atk < 6) atk++;
     out->atk = clamp_stat_35(atk);
     out->hp = clamp_stat_35(hp);
     out->flags = flags;
@@ -3345,6 +3346,7 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
     };
     for (int i = 0; i < DECK_SIZE; i++) {
         copy_card(&ai_deck_pool[i], &ai_starter[i]);
+        ai_deck_pool[i].cost = compute_balanced_mana_cost(&ai_deck_pool[i]);
     }
     /* Prefer the player's ACTIVE saved deck (must be exactly 40 cards) */
     init_deck_slots();
@@ -3357,7 +3359,10 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
             plr_deck[i].gear_slot = -1;
         }
     } else {
-        for (int i = 0; i < DECK_SIZE; i++) copy_card(&plr_deck[i], &plr_starter[i]);
+        for (int i = 0; i < DECK_SIZE; i++) {
+            copy_card(&plr_deck[i], &plr_starter[i]);
+            plr_deck[i].cost = compute_balanced_mana_cost(&plr_deck[i]);
+        }
     }
     shuffle_deck_40(plr_deck, seed);
     shuffle_deck_40(ai_deck_pool, seed);
