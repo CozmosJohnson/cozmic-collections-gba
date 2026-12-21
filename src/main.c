@@ -621,9 +621,11 @@ static void draw_card_type_icon_corner(const struct Card *card, int x, int y, ui
             if (card->atk > 0) { spr = spr_bolt; main_col = RGB15(6, 31, 12); alt_col = RGB15(20, 31, 22); }
             else { spr = spr_circle; main_col = RGB15(6, 31, 12); alt_col = RGB15(20, 31, 22); }
         } else if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) && card->spell_effect == SPELL_FIREBOLT) {
-            spr = spr_circle; main_col = RGB15(31, 6, 6); alt_col = RGB15(31, 20, 6);
+            /* AOE damage: hollow red circle. */
+            spr = spr_circle; main_col = RGB15(31, 6, 6); alt_col = RGB15(31, 6, 6);
         } else if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) && card->spell_effect == SPELL_DIRECT) {
-            spr = spr_bolt; main_col = RGB15(31, 6, 6); alt_col = RGB15(31, 20, 6);
+            /* Single-target damage: solid red lightning bolt. */
+            spr = spr_bolt; main_col = RGB15(31, 6, 6); alt_col = RGB15(31, 6, 6);
         } else if (card->kind == CARD_TRAP) {
             spr = spr_secret; main_col = RGB15(22, 10, 30); alt_col = RGB15(31, 26, 31);
         }
@@ -1572,7 +1574,7 @@ static const uint16_t k_starter_indices[DECK_SIZE] = {
     1, 2, 3, 4, 5, 6, 11, 12, 13, 14,
     15, 16, 21, 22, 23, 24, 25, 31, 32, 33,
     34, 35, 41, 42, 43, 51, 52, 61, 71, 81,
-    2003, 2000, 17, 18, 19, 27, 28, 29, 37, 38
+    2003, 2000, 17, 18, 19, 27, 28, 29, 55, 65
 };
 
 static void init_deck_slots(void) {
@@ -3389,9 +3391,12 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 "...#.", "..##.", ".####", "..##.", ".#..."
             };
             int is_heal = (card->spell_effect == SPELL_HEAL);
+            int is_damage = (card->spell_effect == SPELL_DIRECT ||
+                             card->spell_effect == SPELL_FIREBOLT);
             int is_aoe = is_heal ? (card->atk == 0) :
                          (card->spell_effect == SPELL_FIREBOLT);
-            uint16_t ic = is_heal ? RGB15(6, 31, 12) : RGB15(31, 6, 6);
+            uint16_t ic = is_heal ? RGB15(6, 31, 12) :
+                          (is_damage ? RGB15(31, 6, 6) : RGB15(18, 26, 31));
             if (is_aoe) {
                 /* Hollow 5x5 ring; keep the center transparent. */
                 static const char *const ring5[5] = {
@@ -3581,7 +3586,25 @@ static void animate_shield_shatter_dust(int cx, int cy) {
 }
 
 static void draw_creature_slot_at(int x, int y, int selected, int armed, const struct Card *card, uint16_t bg_color, uint16_t creature_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) { (void)occ_fill; draw_mini_full_card_frame(x, y, C_W, C_H, selected, armed, card, 1, bg_color, creature_col, glow_outer, glow_inner); }
-static void draw_trap_slot_at(int tx, int ty, int selected, const struct Card *card, uint16_t bg_color, uint16_t trap_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) { (void)occ_fill; draw_mini_full_card_frame(tx, ty, T_W, T_H, selected, 0, card, 0, bg_color, trap_col, glow_outer, glow_inner); }
+static void draw_trap_slot_at(int tx, int ty, int selected, const struct Card *card, uint16_t bg_color, uint16_t trap_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) {
+    (void)occ_fill;
+    /* Enemy secrets remain face-down: never leak their effect/type icon or
+       numeric value through the mini-card renderer. They still occupy a slot. */
+    if (ty == OPP_TRAP_Y && card && card->active) {
+        struct Card hidden;
+        copy_card(&hidden, card);
+        hidden.kind = CARD_NONE;
+        hidden.spell_effect = SPELL_NONE;
+        hidden.atk = 0;
+        hidden.hp = 0;
+        hidden.foil = 0;
+        draw_mini_full_card_frame(tx, ty, T_W, T_H, selected, 0, &hidden, 0,
+                                  bg_color, trap_col, glow_outer, glow_inner);
+        return;
+    }
+    draw_mini_full_card_frame(tx, ty, T_W, T_H, selected, 0, card, 0,
+                              bg_color, trap_col, glow_outer, glow_inner);
+}
 static void draw_hand_card_at(int x, int y, int selected, const struct Card *card, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) { (void)card_fill; draw_mini_full_card_frame(x, y, CARD_W, CARD_H, selected, 0, card, 0, RGB15(0,0,1), card_border, glow_outer, glow_inner); }
 static void draw_hand_card(int index, int hand_count, int lift_px, int selected, const struct Card *card, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) { draw_hand_card_at(hand_card_x(index, hand_count), HAND_BASE_Y - lift_px, selected, card, card_fill, card_border, glow_outer, glow_inner); }
 static void erase_card_delta_strips(int index, int hand_count, int old_lift, int new_lift, uint16_t bg_color) {
@@ -11574,13 +11597,18 @@ int main(void) {
     uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
     uint16_t card_fill = RGB15(1,2,4), card_border = RGB15(4,30,31), glow_outer = RGB15(4,30,31), glow_inner = RGB15(4,30,31);
     uint32_t rng_seed = 0x5A17C029u;
+    static uint32_t duel_sequence = 0;
     int skip_title = 0;
     int unload_to_menu = 0; /* 1 = casino unload lands on main menu instead of title */
 
 reset_duel:
     /* Fresh timing entropy per match; all rolls, deck shuffles and opening
        hands consume this one unpredictable stream. */
-    rng_seed = duel_entropy_seed(rng_seed ^ ((uint32_t)g_coin_anim_frame * 0x85EBCA6Bu));
+    duel_sequence++;
+    rng_seed = duel_entropy_seed(rng_seed
+              ^ ((uint32_t)g_coin_anim_frame * 0x85EBCA6Bu)
+              ^ (duel_sequence * 0x9E3779B9u)
+              ^ ((uint32_t)REG_TM0CNT_L << 11));
     /* Full duel-state reset (prevents 2nd match instant-win / leftover mana/coin/fatigue) */
     g_ai_mana = 0; g_ai_max_mana = 0; g_ai_temp_mana = 0;
     g_ai_has_coin = 0; g_plr_fatigue = 0;
@@ -11605,6 +11633,9 @@ reset_duel:
     struct Card plr_deck[DECK_SIZE], hand[MAX_HAND], ai_deck[DECK_SIZE];
     struct Card plr_cre[ZONE_COUNT], plr_trap[TRAP_COUNT], opp_cre[ZONE_COUNT], opp_trap[TRAP_COUNT];
     init_starter_cards(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy, ai_deck, &ai_deck_pos, plr_cre, plr_trap, opp_cre, opp_trap, &rng_seed);
+    if (skip_title) {
+        transition_duel_to_d20_smooth(plr_d20, ai_d20, first_turn_phase, &rng_seed);
+    }
 
     enum ViewMode view_mode = VIEW_BOARD, prev_view_mode = VIEW_BOARD;
     enum ArtSide art_side = ART_FRONT; enum DetailSide detail_side = DETAIL_DESC;
@@ -11779,8 +11810,11 @@ reset_duel:
                         prev_keys = ~REG_KEYINPUT; continue;
                     }
                     g_duel_difficulty = diff;
-                    duel_phase = PHASE_D20_ROLL; skip_title = 1;
-                    transition_duel_to_d20_smooth(plr_d20, ai_d20, first_turn_phase, &rng_seed);
+                    /* Re-enter the complete duel initializer. Reusing the
+                       previous stack state caused old dice/results/board to
+                       survive after returning to the menu. */
+                    skip_title = 1;
+                    goto reset_duel;
                 } else if (menu_sel == 3) {
                     /* Direct to casino — no loading screen */
                     duel_phase = PHASE_CASINO;
