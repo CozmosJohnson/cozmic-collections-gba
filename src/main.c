@@ -658,6 +658,23 @@ static const char *flag_label(uint8_t flags) {
 }
 
 static uint32_t lcg_next(uint32_t *state) { *state = (*state * 1664525u) + 1013904223u; return *state; }
+/* Gather timing entropy at the start of each duel.  Sampling a running GBA
+ * timer while the CPU executes a variable-length mix makes the opening roll
+ * and shuffle depend on when the player entered DUEL, not a fixed boot seed. */
+static uint32_t duel_entropy_seed(uint32_t seed) {
+    volatile uint32_t mix = seed ^ 0xA5C31E27u;
+    for (uint32_t i = 0; i < 1024u; i++) {
+        uint32_t sample = ((uint32_t)REG_TM0CNT_L << 16)
+                        ^ ((uint32_t)REG_VCOUNT << 7)
+                        ^ ((uint32_t)REG_KEYINPUT << 23)
+                        ^ (i * 0x9E3779B9u);
+        mix ^= sample + 0x7F4A7C15u + (mix << 6) + (mix >> 2);
+        mix = (mix << 7) | (mix >> 25);
+    }
+    seed ^= mix;
+    for (int i = 0; i < 8; i++) lcg_next(&seed);
+    return seed ? seed : 0x6D2B79F5u;
+}
 static int roll_d20_1_to_20(uint32_t *seed) {
     /* Mix live hardware entropy every roll so the very first match is not deterministic */
     *seed ^= ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u)
@@ -4812,7 +4829,7 @@ static int fieldwipe_prompt_confirm(void) {
 #define ATK_PROMPT_X ((SCREEN_W - ATK_PROMPT_W) / 2)
 #define ATK_PROMPT_Y ((SCREEN_H - ATK_PROMPT_H) / 2)
 
-static void draw_attack_prompt(int sel, int can_pick_target) {
+static void draw_attack_prompt(int sel, int can_attack, int can_pick_target) {
     static const char *opts[3] = { "DIRECT", "PICK TARGET", "END TURN" };
     uint16_t box_bg = RGB15(1,2,4), rim = RGB15(4,30,31);
     int bx = ATK_PROMPT_X, by = ATK_PROMPT_Y, bw = ATK_PROMPT_W, bh = ATK_PROMPT_H;
@@ -4823,7 +4840,7 @@ static void draw_attack_prompt(int sel, int can_pick_target) {
     for (int i = 0; i < 3; i++) {
         int oy = by + 16 + i * 13;
         int is_sel = (i == sel);
-        int is_disabled = (i == 1 && !can_pick_target);
+        int is_disabled = ((i == 0 || i == 1) && !can_attack) || (i == 1 && !can_pick_target);
         uint16_t row_bg = is_sel ? RGB15(4,16,20) : box_bg;
         uint16_t fg = is_disabled ? RGB15(9,10,12) : (is_sel ? RGB15(31,31,24) : RGB15(20,24,28));
         fill_rect(bx + 8, oy - 2, bw - 16, 11, row_bg);
@@ -4845,11 +4862,11 @@ static void draw_attack_prompt(int sel, int can_pick_target) {
  * The board under the prompt is snapshotted and restored exactly, so closing
  * it never flashes or leaves a box behind. The A press that opened the prompt
  * is already in modal_prev, so it cannot also confirm a choice. */
-static int attack_prompt_choose(int can_pick_target) {
-    int sel = 0;
+static int attack_prompt_choose(int can_attack, int can_pick_target) {
+    int sel = can_attack ? 0 : 2;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     vsync();
-    draw_attack_prompt(sel, can_pick_target);
+    draw_attack_prompt(sel, can_attack, can_pick_target);
     uint16_t modal_prev = ~REG_KEYINPUT;
     while (1) {
         vsync();
@@ -4857,16 +4874,20 @@ static int attack_prompt_choose(int can_pick_target) {
         uint16_t mpressed = mkeys & ~modal_prev;
         modal_prev = mkeys;
         if (mpressed & (KEY_DOWN | KEY_RIGHT)) {
-            sel = (sel + 1) % 3;
-            draw_attack_prompt(sel, can_pick_target);
+            if (can_attack) {
+                do { sel = (sel + 1) % 3; } while ((sel == 0 && !can_attack) || (sel == 1 && !can_pick_target));
+            } else sel = 2;
+            draw_attack_prompt(sel, can_attack, can_pick_target);
         } else if (mpressed & (KEY_UP | KEY_LEFT)) {
-            sel = (sel + 2) % 3;
-            draw_attack_prompt(sel, can_pick_target);
+            if (can_attack) {
+                do { sel = (sel + 2) % 3; } while ((sel == 0 && !can_attack) || (sel == 1 && !can_pick_target));
+            } else sel = 2;
+            draw_attack_prompt(sel, can_attack, can_pick_target);
         } else if (mpressed & KEY_B) {
             restore_rect_from_snapshot(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
             return -1;
         } else if (mpressed & KEY_A) {
-            if (sel == 1 && !can_pick_target) continue;
+            if ((sel == 0 && !can_attack) || (sel == 1 && (!can_attack || !can_pick_target))) continue;
             restore_rect_from_snapshot(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
             return sel;
         }
@@ -11586,10 +11607,9 @@ int main(void) {
     int unload_to_menu = 0; /* 1 = casino unload lands on main menu instead of title */
 
 reset_duel:
-    /* Strong entropy mix so first-ever and every subsequent match differ */
-    rng_seed ^= ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u + 1u)
-             ^ ((uint32_t)REG_KEYINPUT * 2246822519u) ^ (g_coin_anim_frame * 0x85EBCA6Bu);
-    for (int _si = 0; _si < 5; _si++) lcg_next(&rng_seed);
+    /* Fresh timing entropy per match; all rolls, deck shuffles and opening
+       hands consume this one unpredictable stream. */
+    rng_seed = duel_entropy_seed(rng_seed ^ ((uint32_t)g_coin_anim_frame * 0x85EBCA6Bu));
     /* Full duel-state reset (prevents 2nd match instant-win / leftover mana/coin/fatigue) */
     g_ai_mana = 0; g_ai_max_mana = 0; g_ai_temp_mana = 0;
     g_ai_has_coin = 0; g_plr_fatigue = 0;
@@ -13137,8 +13157,11 @@ reset_duel:
 
         int b_end_turn = 0;
         if (view_mode == VIEW_BOARD && armed_cre_idx < 0 && (pressed & KEY_B)) {
-            int can_pick = (focus_row == FOCUS_PLR_CREATURE && plr_cre[plr_cre_sel].active && !plr_cre[plr_cre_sel].exhausted && count_active_creatures(opp_cre) > 0);
-            int choice = attack_prompt_choose(can_pick);
+            int has_ready_monster = 0;
+            for (int ri = 0; ri < ZONE_COUNT; ri++)
+                if (plr_cre[ri].active && !plr_cre[ri].exhausted) { has_ready_monster = 1; break; }
+            int can_pick = has_ready_monster && (focus_row == FOCUS_PLR_CREATURE && plr_cre[plr_cre_sel].active && !plr_cre[plr_cre_sel].exhausted && count_active_creatures(opp_cre) > 0);
+            int choice = attack_prompt_choose(has_ready_monster, can_pick);
             if (choice == 0) {
                 armed_cre_idx = -1;
                 player_direct_attack_all(plr_cre, opp_cre, plr_trap, opp_trap, plr_hp, &ai_hp, &plr_gy, &ai_gy, duel_phase,
@@ -13496,7 +13519,7 @@ reset_duel:
                      * entirely and direct-attack with every ready monster. */
                     int atk_idx = plr_cre_sel;
                     int choice = (count_active_creatures(opp_cre) == 0)
-                               ? 0 : attack_prompt_choose(1);
+                               ? 0 : attack_prompt_choose(1, 1);
                     if (choice == 0) {
                         armed_cre_idx = -1;
                         player_direct_attack_all(plr_cre, opp_cre, plr_trap, opp_trap, plr_hp, &ai_hp, &plr_gy, &ai_gy, duel_phase,
