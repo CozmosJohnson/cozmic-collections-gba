@@ -415,16 +415,16 @@ static void draw_two_digits_3x5(int x, int y, int val, uint16_t color) {
  * cost read at a glance on the 24px-wide board slots. Two digits take a 9px
  * field (4 + 1 gap + 4); callers keep that whole field inside the card. */
 static void draw_digit_board(int x, int y, int d, uint16_t color) {
-    static const uint8_t d4x6[10][6] = {
-        {6,9,9,9,9,6},{2,6,2,2,2,7},{6,9,1,2,4,15},{14,1,6,1,1,14},
-        {2,6,10,15,2,2},{15,8,14,1,1,14},{6,8,14,9,9,6},{15,1,2,2,4,4},
-        {6,9,6,9,9,6},{6,9,9,7,1,6}
+    static const uint8_t d5x7[10][7] = {
+        {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,6,8,16,31},{30,1,1,14,1,1,30},
+        {2,6,10,18,31,2,2},{31,16,30,1,1,17,14},{14,16,30,17,17,17,14},{31,1,2,4,8,8,8},
+        {14,17,17,14,17,17,14},{14,17,17,15,1,1,14}
     };
     if (d < 0) d = 0;
     if (d > 9) d = 9;
-    for (int r = 0; r < 6; r++) {
-        uint8_t bits = d4x6[d][r];
-        for (int c = 0; c < 4; c++) if (bits & (1 << (3 - c))) {
+    for (int r = 0; r < 7; r++) {
+        uint8_t bits = d5x7[d][r];
+        for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
             int px = x + c, py = y + r;
             if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
                 VRAM[py * SCREEN_W + px] = color;
@@ -434,9 +434,9 @@ static void draw_digit_board(int x, int y, int d, uint16_t color) {
 static void draw_two_digits_board(int x, int y, int val, uint16_t color) {
     int v = (val < 0) ? 0 : ((val > 99) ? 99 : val), tens = 0;
     while (v >= 10) { v -= 10; tens++; }
-    if (tens == 0) { draw_digit_board(x + 2, y, v, color); return; }
-    draw_digit_board(x, y, tens, color);
-    draw_digit_board(x + 5, y, v, color);
+    if (tens == 0) { draw_digit_board(x + 2, y - 1, v, color); return; }
+    draw_digit_board(x - 1, y - 1, tens, color);
+    draw_digit_board(x + 5, y - 1, v, color);
 }
 /* 7x7 stat icons: kind 0 = sword (ATK), 1 = shield (DEF), 2 = heart (HP) */
 static void draw_stat_icon(int x, int y, int kind, int scale) {
@@ -2349,7 +2349,7 @@ static void draw_d20_numbers_only(int plr_roll, int ai_roll, int cy, int settled
 }
 
 static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
-    int frames = 36, die_cy = 76;
+    int frames = 60, die_cy = 76;
     title_star_prev_valid = 0; vsync();
     if (!d20_skip_shell_redraw) draw_d20_static_shell(next_phase);
     d20_skip_shell_redraw = 0;
@@ -2361,20 +2361,20 @@ static void animate_d20_drop_and_roll(int plr_final, int ai_final, enum DuelPhas
     int p_show = plr_final, a_show = ai_final;
     int p_drawn = -1, a_drawn = -1;
     for (int f = 0; f <= frames; f++) {
-        if (f < 28) {
+        if (f < 44) {
             if ((f % 3) == 0) { p_show = (int)umod_u32(lcg_next(seed), 20u) + 1; a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
-        } else if (f < 33) {
+        } else if (f < 55) {
             p_show = plr_final;
             if ((f % 3) == 0) { a_show = (int)umod_u32(lcg_next(seed), 20u) + 1; }
         } else {
             p_show = plr_final; a_show = ai_final;
         }
         vsync();
-        if (f == 0 || f == 34) {
-            draw_d20_dynamic_only(p_show, a_show, die_cy, f, (f >= 34), (f == 0 || f == 34), next_phase);
+        if (f == 0 || f == 56) {
+            draw_d20_dynamic_only(p_show, a_show, die_cy, f, (f >= 56), (f == 0 || f == 56), next_phase);
             p_drawn = p_show; a_drawn = a_show;
         } else if (p_show != p_drawn || a_show != a_drawn) {
-            draw_d20_numbers_only(p_show, a_show, die_cy, (f >= 34), next_phase);
+            draw_d20_numbers_only(p_show, a_show, die_cy, (f >= 56), next_phase);
             p_drawn = p_show; a_drawn = a_show;
         }
     }
@@ -3673,7 +3673,7 @@ static void draw_ai_thought_bubble(int dot_count, uint16_t bg_color) {
         save_rect_pixels(bx - 1, by - 1, 58, 32, bubble_save_buf);
         bubble_saved = 1;
     }
-    uint16_t bubble_bg = RGB15(2, 3, 7), rim = RGB15(31, 10, 24), dot_col = RGB15(31, 28, 12);
+    uint16_t bubble_bg = RGB15(1, 5, 8), rim = RGB15(4, 30, 31), dot_col = RGB15(14, 31, 31);
     fill_rect(bx + 18, by + bh + 1, 5, 5, bubble_bg);
     draw_rect_outline(bx + 18, by + bh + 1, 5, 5, rim);
     fill_rect(bx + 14, by + bh + 7, 3, 3, bubble_bg);
@@ -4678,7 +4678,8 @@ static int resolve_secret_on_attack(struct Card def_trap[TRAP_COUNT], int def_tr
         animate_fireball_volley(trap_cx, def_trap_y + T_H / 2, creature_center_x(atk_idx), atk_y + C_H / 2, dmg);
         if (damage_creature_shield(&atk_cre[atk_idx], dmg))
             animate_shield_shatter_dust(creature_center_x(atk_idx), atk_y + C_H / 2);
-        if (atk_cre[atk_idx].active && atk_cre[atk_idx].hp <= 0) destroy_creature_and_gear(atk_cre, atk_idx, atk_trap, atk_gy);
+        else if (atk_cre[atk_idx].active)
+            destroy_creature_and_gear(atk_cre, atk_idx, atk_trap, atk_gy);
     } else if (effect == SPELL_FIREBOLT) {
         int dmg = (power > 0) ? power : 2;
         animate_fireball_volley(trap_cx, def_trap_y + T_H / 2, creature_center_x(atk_idx), atk_y + C_H / 2, dmg);
@@ -5373,7 +5374,8 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
     uint16_t coin_shim_alt = RGB15(16, 14, 24);
     uint16_t art_bg = 0x30C8u; /* matches attached art edge color */
 
-    if (force_full || !mana_coin_base_ready || art_x != mana_coin_cached_x || art_y != mana_coin_cached_y) {
+    if (1 || force_full || !mana_coin_base_ready || art_x != mana_coin_cached_x || art_y != mana_coin_cached_y) {
+        fill_rect(art_x, art_y, art_w, art_h, art_bg);
         /* Slot 3:4 custom Mana Coin art tight into the full art frame */
         for (int ry = 0; ry < art_h; ry++) {
             int py = art_y + ry;
@@ -5640,7 +5642,9 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                 draw_flag_icon(art_x + 4, art_y + 4, card->flags, 2);
             }
         } else if (!is_field_wipe && card && card->active) {
-            draw_card_type_icon_corner(card, art_x + 2, art_y + 2, badge_col);
+            fill_rect(art_x + 2, art_y + 2, 18, 18, RGB15(1, 2, 4));
+            draw_rect_outline(art_x + 2, art_y + 2, 18, 18, badge_col);
+            draw_card_type_icon_corner(card, art_x + 5, art_y + 5, badge_col);
         }
         /* Small mana bubble in the very top-right, like the mini card */
         if (card && card->active)
@@ -11216,8 +11220,9 @@ reset_duel:
                 for (int frame = 0; frame < 60; frame++) { vsync(); REG_BLDY = (uint16_t)(16 - ((frame * 16) / 59)); }
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0u; prev_keys = keys; continue;
             }
-            if (pressed & KEY_A) {
-                /* No loading bar after D20 — go straight into the duel board */
+            wait_frames(90);
+            if (1 || (pressed & KEY_A)) {
+                /* Auto-start match after winner is shown (no loading bar) */
                 /* Hearthstone start-of-duel rules:
                  * - Starting hand is 5 cards no matter who goes first (OPENING_HAND == 5).
                  * - Dice loser (goes second) receives the animated prismatic Coin on the duel board.
