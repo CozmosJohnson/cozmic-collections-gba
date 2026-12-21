@@ -3428,41 +3428,38 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 }
             }
         }
-        /* Continuous spells: show only the infinity mark on the field.
-         * In hand/gallery views, pair it with a compact effect icon and value:
-         * red = damage, green = healing; hollow ring = AOE, bolt = single target.
-         * No labels or effect text are ever drawn in the secret row. */
+        /* Continuous cards use the same icon language and bottom-center
+         * value placement as the other mini spells. Infinity stays at the
+         * upper-left, with the red/green bolt or hollow AOE ring beside it.
+         * On the field's secret row, show only the centered infinity mark. */
         if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && w >= 14 && h >= 10) {
             int on_secret_row = (y == PLR_TRAP_Y || y == OPP_TRAP_Y);
-            if (on_secret_row) {
+            if (on_secret_row || w < 22 || h < 16) {
                 draw_blue_infinity_icon(x + (w - 9) / 2, y + (h - 5) / 2, 1);
             } else {
+                static const char *const bolt5[5] = {
+                    "...#.", "..##.", ".####", "..##.", ".#..."
+                };
+                static const char *const ring5[5] = {
+                    ".###.", "#...#", "#...#", "#...#", ".###."
+                };
                 int sub = card->flags;
                 int healing = (sub == 1 || sub == 3);
                 int aoe = (sub == 2 || sub == 3);
                 int amount = (sub == 1) ? 2 : 1;
-                uint16_t ec = healing ? RGB15(5, 31, 10) : RGB15(31, 5, 5);
+                uint16_t ec = healing ? RGB15(6, 31, 12) : RGB15(31, 6, 6);
                 draw_blue_infinity_icon(x + 2, y + 2, 1);
-                /* 5x5 hollow ring for AOE, compact bolt for single target. */
-                if (aoe) {
-                    for (int iy = 0; iy < 5; iy++) for (int ix = 0; ix < 5; ix++) {
-                        if (iy == 0 || iy == 4 || ix == 0 || ix == 4) {
-                            int px = x + w - 13 + ix, py = y + 2 + iy;
-                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                                VRAM[py * SCREEN_W + px] = ec;
-                        }
-                    }
-                } else {
-                    static const char *const bolt[5] = { "..#..", ".##..", "####.", "..##.", "..#.." };
-                    for (int iy = 0; iy < 5; iy++) for (int ix = 0; ix < 5; ix++) {
-                        if (bolt[iy][ix] == '#') {
-                            int px = x + w - 13 + ix, py = y + 2 + iy;
-                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                                VRAM[py * SCREEN_W + px] = ec;
-                        }
+                const char *const *effect_icon = aoe ? ring5 : bolt5;
+                for (int iy = 0; iy < 5; iy++) for (int ix = 0; ix < 5; ix++) {
+                    if (effect_icon[iy][ix] == '#') {
+                        int px = x + w - 13 + ix, py = y + 2 + iy;
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = ec;
                     }
                 }
-                draw_digit_board(x + w - 7, y + 8, amount, ec);
+                /* Match ordinary spell cards: number centered along the
+                 * lower edge rather than tucked under the upper-right icon. */
+                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, amount, ec);
             }
         }
     } else {
@@ -4972,9 +4969,8 @@ static int attack_prompt_choose(int can_attack, int can_pick_target) {
 }
 
 /* ---- Difficulty prompt: shown when DUEL is pressed on the main menu ----
- * Easy and Medium currently enter the same battle implementation. The
- * selected enum is retained in g_duel_difficulty so their AI policies can
- * be developed independently without changing the battle entry flow. */
+ * All four selectable modes currently use the same opponent and fixed AI
+ * starter deck; the selected enum is retained for future difficulty tuning. */
 enum DuelDifficulty {
     DIFF_EASY = 0, DIFF_MEDIUM = 1, DIFF_HARD = 2, DIFF_NIGHTMARE = 3
 };
@@ -4984,7 +4980,7 @@ static int g_duel_difficulty = DIFF_EASY;
 #define DIFF_PROMPT_X ((SCREEN_W - DIFF_PROMPT_W) / 2)
 #define DIFF_PROMPT_Y ((SCREEN_H - DIFF_PROMPT_H) / 2)
 
-static void draw_difficulty_prompt(int sel, int soon_flash) {
+static void draw_difficulty_prompt(int sel) {
     static const char *labels[4] = { "EASY", "MEDIUM", "HARD", "NIGHTMARE" };
     static const uint16_t cols[4] = {
         RGB15(8,31,18), RGB15(31,26,6), RGB15(31,13,3), RGB15(31,7,24)
@@ -5004,7 +5000,6 @@ static void draw_difficulty_prompt(int sel, int soon_flash) {
     for (int i = 0; i < 4; i++) {
         int oy = by + 18 + i * 13;
         int is_sel = (i == sel);
-        int locked = (i >= DIFF_HARD);
         uint16_t fg = is_sel ? cols[i] : dim_cols[i];
         fill_rect(bx + 8, oy, bw - 16, 11, is_sel ? row_bgs[i] : box_bg);
         if (is_sel) draw_rect_outline(bx + 8, oy, bw - 16, 11, cols[i]);
@@ -5016,63 +5011,39 @@ static void draw_difficulty_prompt(int sel, int soon_flash) {
         }
         const char *lbl = labels[i]; int len = 0; while (lbl[len] != '\0') len++;
         draw_text_5x7(bx + (bw - len * 6) / 2, oy + 2, lbl, 1, fg);
-        if (locked) {
-            int lx = bx + bw - 20;
-            draw_rect_outline(lx + 1, oy + 1, 4, 4, dim_cols[i]);
-            fill_rect(lx, oy + 5, 6, 5, dim_cols[i]);
-            fill_rect(lx + 2, oy + 7, 2, 2, is_sel ? row_bgs[i] : box_bg);
-        }
     }
-    if (sel <= DIFF_MEDIUM)
-        draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
-    else
-        draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 10, "SOON  B BACK", 1,
-                      soon_flash ? RGB15(31,20,8) : RGB15(20,16,8));
+    draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
 }
 
-/* Modal mid-screen prompt. Returns Easy or Medium, or -1 on B.
- * Hard and Nightmare remain locked. The menu under the prompt is
- * snapshotted and restored exactly; only the prompt rect is copied, not
- * the whole screen. The A press that opened it is already in modal_prev,
- * so it cannot also confirm Easy. */
+/* All four difficulty entries are selectable. They currently share the same
+ * opponent and the same fixed AI starter deck while difficulty tuning is
+ * deferred. The menu is snapshotted and restored exactly. */
 static int difficulty_prompt_choose(void) {
     int sel = DIFF_EASY;
-    int soon_flash = 0;
     for (int ry = DIFF_PROMPT_Y - 1; ry < DIFF_PROMPT_Y + DIFF_PROMPT_H + 1; ry++) {
         int row = ry * SCREEN_W;
         for (int rx = DIFF_PROMPT_X - 1; rx < DIFF_PROMPT_X + DIFF_PROMPT_W + 1; rx++)
             float_bg_snapshot[row + rx] = VRAM[row + rx];
     }
     vsync();
-    draw_difficulty_prompt(sel, 0);
+    draw_difficulty_prompt(sel);
     uint16_t modal_prev = ~REG_KEYINPUT;
     while (1) {
         vsync();
         uint16_t mkeys = ~REG_KEYINPUT;
         uint16_t mpressed = mkeys & ~modal_prev;
         modal_prev = mkeys;
-        if (soon_flash > 0) {
-            soon_flash--;
-            if (soon_flash == 0) draw_difficulty_prompt(sel, 0);
-        }
         if (mpressed & (KEY_DOWN | KEY_RIGHT)) {
             sel = (sel + 1 > DIFF_NIGHTMARE) ? DIFF_EASY : sel + 1;
-            soon_flash = 0;
-            draw_difficulty_prompt(sel, 0);
+            draw_difficulty_prompt(sel);
         } else if (mpressed & (KEY_UP | KEY_LEFT)) {
             sel = (sel - 1 < DIFF_EASY) ? DIFF_NIGHTMARE : sel - 1;
-            soon_flash = 0;
-            draw_difficulty_prompt(sel, 0);
+            draw_difficulty_prompt(sel);
         } else if (mpressed & KEY_B) {
             restore_rect_from_snapshot(DIFF_PROMPT_X - 1, DIFF_PROMPT_Y - 1,
                                        DIFF_PROMPT_W + 2, DIFF_PROMPT_H + 2);
             return -1;
         } else if (mpressed & (KEY_A | KEY_START)) {
-            if (sel >= DIFF_HARD) {
-                soon_flash = 14;
-                draw_difficulty_prompt(sel, 1);
-                continue;
-            }
             restore_rect_from_snapshot(DIFF_PROMPT_X - 1, DIFF_PROMPT_Y - 1,
                                        DIFF_PROMPT_W + 2, DIFF_PROMPT_H + 2);
             return sel;
@@ -5422,11 +5393,12 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     struct Card c;
     int played_card = 0;
     {
-        /* Look ahead 5: take the most expensive card that is affordable AND
-         * actually playable right now, so spells/gear/traps are never
-         * burned into the graveyard for having no legal target. */
+        /* Search the remaining deck for the best affordable legal play.
+         * This prevents the AI from passing just because its next five cards
+         * are too expensive or temporarily lack a target while a playable
+         * card is farther down the deck. Unchosen cards stay in the deck. */
         int found = -1, best_cost = -1;
-        for (int look = 0; look < 5 && (*ai_deck_pos + look) < DECK_SIZE; look++) {
+        for (int look = 0; (*ai_deck_pos + look) < DECK_SIZE; look++) {
             struct Card trial;
             copy_card(&trial, &ai_deck[*ai_deck_pos + look]);
             if ((int)trial.cost > available_mana(g_ai_mana, g_ai_temp_mana)) continue;
@@ -13053,8 +13025,11 @@ reset_duel:
                     draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                            plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                            bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
-                    /* Enemy ends their first turn immediately without playing a move */
-                    wait_frames(18);
+                    /* The AI now takes its actual opening turn when it wins
+                     * the D20 roll, using the same shared opponent deck as
+                     * every other difficulty setting. */
+                    ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy,
+                                 bg_color, creature_color, trap_color, glow_outer, glow_inner);
                     if (plr_hp <= 0 || ai_hp <= 0) {
                         int won = (ai_hp <= 0);
                         if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
