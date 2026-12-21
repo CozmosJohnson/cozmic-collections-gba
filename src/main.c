@@ -112,12 +112,12 @@ const uint8_t gba_header[0xC0] = {
 #define C_W            24
 #define C_H            32
 #define C_GAP          3
-/* Shifted left so board sits cleanly between mana HUD and lifepoint hearts */
-#define C_START_X      10
+/* Centered between mana HUD (left) and lifepoint hearts (right) */
+#define C_START_X      25
 #define OPP_CREATURE_Y 22
 #define PLR_CREATURE_Y 58
 
-/* Secrets: evenly spaced and centered to the monster slots, shifted left clear of HP icon */
+/* Secrets: evenly spaced and centered to the monster slots */
 #define T_W            18
 #define T_H            12
 #define T_GAP          16
@@ -12986,7 +12986,7 @@ reset_duel:
                             healed_all = 1;
                         }
                         else if (played.spell_effect == SPELL_DIRECT) { /* damage applied after float anim */ }
-                        else if (played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } }
+                        else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } }
                         /* The Coin: grant +1 temporary mana instead of a normal effect */
                         if (played.card_id == 0 || played.card_id == 1 || (played.cost == 0 && played.atk == 0 && played.spell_effect == SPELL_DIRECT)) {
                             /* The Coin: +1 mana this turn only */
@@ -13084,13 +13084,13 @@ reset_duel:
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
                             redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
                         }
-                        if (played.spell_effect == SPELL_BLACKHOLE) {
+                        if (played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE) {
                             for (int z = 0; z < ZONE_COUNT; z++) { int x = C_START_X + z * (C_W + C_GAP); draw_creature_slot_at(x, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); draw_creature_slot_at(x, PLR_CREATURE_Y, 0, 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
                             for (int t = 0; t < TRAP_COUNT; t++) { int tx = T_START_X + t * (T_W + T_GAP); draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); draw_trap_slot_at(tx, PLR_TRAP_Y, 0, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
                         } else if (healed_all) {
                             for (int z = 0; z < ZONE_COUNT; z++) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == z), (armed_cre_idx == z), &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
-                        } else if (played.spell_effect == SPELL_DIRECT) {
+                        } else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_DIRECT) {
                             if (played.card_id == 0 || played.card_id == 1 || (played.cost == 0 && played.atk == 0)) {
                                 int new_m = plr_mana + plr_temp_mana;
                                 animate_mana_coin_boost(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, new_m - 1, new_m, plr_max_mana, bg_color);
