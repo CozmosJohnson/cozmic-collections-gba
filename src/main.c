@@ -4601,6 +4601,32 @@ static void draw_fieldwipe_prompt(int sel) {
 
 /* Returns 1 for YES, 0 for NO / cancel. */
 
+/* Black hole drawn ON the field wipe card: two spiral arms, a glowing rim and a pitch-black core. */
+static const int8_t bh_fx_cos[16] = { 16, 15, 11, 6, 0, -6, -11, -15, -16, -15, -11, -6, 0, 6, 11, 15 };
+static const int8_t bh_fx_sin[16] = { 0, 6, 11, 15, 16, 15, 11, 6, 0, -6, -11, -15, -16, -15, -11, -6 };
+static void draw_black_hole_fx(int cx, int cy, int r, int t) {
+    if (r < 1) return;
+    for (int arm = 0; arm < 2; arm++) {
+        for (int j = 0; j < 7; j++) {
+            int rad = r + 2 + j;
+            int ai = (t + arm * 8 + j) & 15;
+            int px = cx + (bh_fx_cos[ai] * rad) / 16;
+            int py = cy + (bh_fx_sin[ai] * rad) / 16;
+            uint16_t col = (j < 2) ? RGB15(31, 24, 31) : ((j < 4) ? RGB15(24, 8, 30) : RGB15(13, 3, 20));
+            if (px >= 0 && px < SCREEN_W - 1 && py >= 0 && py < SCREEN_H - 1)
+                fill_rect(px, py, 2, 2, col);
+        }
+    }
+    draw_filled_circle(cx, cy, r, RGB15(0, 0, 0));
+    for (int k = 0; k < 16; k++) {
+        int px = cx + (bh_fx_cos[k] * (r + 1)) / 16;
+        int py = cy + (bh_fx_sin[k] * (r + 1)) / 16;
+        uint16_t col = ((k + t) & 3) ? RGB15(17, 4, 25) : RGB15(28, 14, 31);
+        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+            VRAM[py * SCREEN_W + px] = col;
+    }
+}
+
 static void animate_field_wipe_blackhole(const struct Card *wipe_card,
                                          struct Card plr_cre[ZONE_COUNT], struct Card opp_cre[ZONE_COUNT],
                                          struct Card plr_trap[TRAP_COUNT], struct Card opp_trap[TRAP_COUNT],
@@ -4610,18 +4636,20 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
     int cy = (OPP_CREATURE_Y + PLR_CREATURE_Y + C_H) / 2;
     int wx = cx - CARD_W / 2;
     int wy = cy - CARD_H / 2;
+    /* One box that always covers the card, the black hole and its arms */
+    int bx = cx - 26, by = cy - 26, bw = 52, bh = 52;
     int saved_bgs = bgs_on;
     bgs_on = 0;
 
     /* Collect ALL active cards in play across all zones (creatures, secrets, gear, continuous spells) */
-    struct SuckCard { int sx, sy, w, h; struct Card card; uint16_t neon; };
+    struct SuckCard { int sx, sy, w, h, is_trap; struct Card card; uint16_t neon; };
     struct SuckCard items[ZONE_COUNT * 2 + TRAP_COUNT * 2];
     int n_items = 0;
     for (int z = 0; z < ZONE_COUNT; z++) {
         if (opp_cre[z].active) {
             items[n_items].sx = C_START_X + z * (C_W + C_GAP);
             items[n_items].sy = OPP_CREATURE_Y;
-            items[n_items].w = C_W; items[n_items].h = C_H;
+            items[n_items].w = C_W; items[n_items].h = C_H; items[n_items].is_trap = 0;
             items[n_items].neon = creature_col;
             copy_card(&items[n_items].card, &opp_cre[z]);
             n_items++;
@@ -4629,7 +4657,7 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
         if (plr_cre[z].active) {
             items[n_items].sx = C_START_X + z * (C_W + C_GAP);
             items[n_items].sy = PLR_CREATURE_Y;
-            items[n_items].w = C_W; items[n_items].h = C_H;
+            items[n_items].w = C_W; items[n_items].h = C_H; items[n_items].is_trap = 0;
             items[n_items].neon = creature_col;
             copy_card(&items[n_items].card, &plr_cre[z]);
             n_items++;
@@ -4639,7 +4667,7 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
         if (opp_trap[t].active) {
             items[n_items].sx = T_START_X + t * (T_W + T_GAP);
             items[n_items].sy = OPP_TRAP_Y;
-            items[n_items].w = T_W; items[n_items].h = T_H;
+            items[n_items].w = T_W; items[n_items].h = T_H; items[n_items].is_trap = 1;
             items[n_items].neon = trap_col;
             copy_card(&items[n_items].card, &opp_trap[t]);
             n_items++;
@@ -4647,35 +4675,47 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
         if (plr_trap[t].active) {
             items[n_items].sx = T_START_X + t * (T_W + T_GAP);
             items[n_items].sy = PLR_TRAP_Y;
-            items[n_items].w = T_W; items[n_items].h = T_H;
+            items[n_items].w = T_W; items[n_items].h = T_H; items[n_items].is_trap = 1;
             items[n_items].neon = trap_col;
             copy_card(&items[n_items].card, &plr_trap[t]);
             n_items++;
         }
     }
 
+    /* Clean snapshot of the board BEFORE anything is drawn on it */
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
-    /* Phase 1: Hover above center of the board and shake with dark energy */
+    /* Phase 1: wipe card hovers and shakes while a black hole forms on it */
     for (int f = 0; f < 24; f++) {
         vsync();
-        restore_rect_from_snapshot(wx - 10, wy - 10, CARD_W + 20, CARD_H + 20);
+        restore_rect_from_snapshot(bx, by, bw, bh);
         int sh = (f < 8) ? 1 : ((f < 16) ? 2 : 3);
         int ox = ((f & 1) ? sh : -sh);
         int oy = (((f >> 1) & 1) ? 1 : -1) * (f > 10 ? 2 : 1);
         draw_mini_full_card_frame(wx + ox, wy + oy, CARD_W, CARD_H, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
+        draw_black_hole_fx(cx + ox, cy + oy, (f * 9) / 23, f);
     }
 
-    /* Phase 2: Suck ALL cards in play (all zones: creatures, secrets, gear, continuous spells) into the hovering card */
-    int suck_dur = 14;
-    int stagger = (n_items > 0) ? 2 : 0;
-    int total_suck_frames = (n_items > 0) ? ((n_items - 1) * stagger + suck_dur + 4) : 12;
-    /* Clear source slots from snapshot once cards begin getting pulled in */
-    for (int k = 0; k < n_items; k++) {
-        fill_rect(items[k].sx - 1, items[k].sy - 1, items[k].w + 2, items[k].h + 2, bg_color);
+    /* Build the board the suck phase draws on: hover card gone, and every slot
+     * that held a card gets its normal EMPTY slot back, so the board never has gaps. */
+    restore_rect_from_snapshot(bx, by, bw, bh);
+    {
+        struct Card empty;
+        zero_card(&empty);
+        for (int k = 0; k < n_items; k++) {
+            fill_rect(items[k].sx - 1, items[k].sy - 1, items[k].w + 2, items[k].h + 2, bg_color);
+            if (items[k].is_trap)
+                draw_trap_slot_at(items[k].sx, items[k].sy, 0, &empty, bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
+            else
+                draw_creature_slot_at(items[k].sx, items[k].sy, 0, 0, &empty, bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+        }
     }
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
+    /* Phase 2: the black hole pulls every card in play into itself */
+    int suck_dur = 14;
+    int stagger = (n_items > 0) ? 2 : 0;
+    int total_suck_frames = (n_items > 0) ? ((n_items - 1) * stagger + suck_dur + 4) : 12;
     for (int f = 0; f <= total_suck_frames; f++) {
         vsync();
         for (int i = 0; i < SCREEN_W * SCREEN_H; i++) VRAM[i] = float_bg_snapshot[i];
@@ -4700,62 +4740,39 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
             }
         }
         draw_mini_full_card_frame(wx + ox, wy + oy, CARD_W, CARD_H, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
+        /* Black hole on top so pulled cards vanish into it */
+        draw_black_hole_fx(cx + ox, cy + oy, 9 + ((f >> 2) & 1), f * 2);
     }
 
-    /* Phase 3: Shrink the hovering card into a spinning black swirl and pop */
-    static const int8_t sw_cos[8] = { 16, 11, 0, -11, -16, -11, 0, 11 };
-    static const int8_t sw_sin[8] = { 0, 11, 16, 11, 0, -11, -16, -11 };
+    /* Phase 3: card shrinks into the hole, the hole collapses, then pops */
     for (int f = 0; f < 22; f++) {
         vsync();
-        restore_rect_from_snapshot(wx - 12, wy - 12, CARD_W + 24, CARD_H + 24);
-        if (f < 12) {
-            /* Shrink card down into the center */
-            int sw = CARD_W - (CARD_W * f) / 12;
-            int sh = CARD_H - (CARD_H * f) / 12;
-            if (sw < 2) sw = 2;
-            if (sh < 2) sh = 2;
-            fill_rect(cx - sw / 2, cy - sh / 2, sw, sh, RGB15(2, 0, 4));
-            draw_rect_outline(cx - sw / 2, cy - sh / 2, sw, sh, RGB15(17, 4, 25));
-            /* Forming black swirl arms */
-            int arm_r = 4 + (12 - f);
-            for (int a = 0; a < 8; a++) {
-                int ai = (a + f) & 7;
-                int px = cx + (sw_cos[ai] * arm_r) / 16;
-                int py = cy + (sw_sin[ai] * arm_r) / 16;
-                uint16_t scol = (a & 1) ? RGB15(0, 0, 0) : RGB15(10, 2, 18);
-                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                    fill_rect(px, py, 2, 2, scol);
-            }
+        restore_rect_from_snapshot(bx, by, bw, bh);
+        if (f < 10) {
+            int sw = CARD_W - (CARD_W * f) / 10;
+            int shh = CARD_H - (CARD_H * f) / 10;
+            if (sw < 3) sw = 3;
+            if (shh < 3) shh = 3;
+            draw_mini_full_card_frame(cx - sw / 2, cy - shh / 2, sw, shh, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
+            draw_black_hole_fx(cx, cy, 9, f * 3);
         } else if (f < 18) {
-            /* Tight spinning black swirl collapsing inward */
-            int sf = f - 12;
-            int sr = 6 - sf;
-            if (sr < 1) sr = 1;
-            draw_filled_circle(cx, cy, sr, RGB15(0, 0, 0));
-            for (int a = 0; a < 8; a++) {
-                int ai = (a + f * 2) & 7;
-                int px = cx + (sw_cos[ai] * (sr + 3)) / 16;
-                int py = cy + (sw_sin[ai] * (sr + 3)) / 16;
-                uint16_t scol = (a & 1) ? RGB15(0, 0, 0) : RGB15(16, 4, 26);
-                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                    VRAM[py * SCREEN_W + px] = scol;
-            }
+            int r = 9 - ((f - 10) * 8) / 7;
+            draw_black_hole_fx(cx, cy, r, f * 3);
         } else {
-            /* Pop burst */
             int pf = f - 18;
             int pr = 2 + pf * 4;
             for (int a = 0; a < 8; a++) {
-                int px = cx + (sw_cos[a] * pr) / 16;
-                int py = cy + (sw_sin[a] * pr) / 16;
+                int px = cx + (bh_fx_cos[a * 2] * pr) / 16;
+                int py = cy + (bh_fx_sin[a * 2] * pr) / 16;
                 uint16_t pcol = (pf < 2) ? RGB15(28, 12, 31) : RGB15(14, 2, 22);
-                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                if (px >= 0 && px < SCREEN_W - 1 && py >= 0 && py < SCREEN_H - 1)
                     fill_rect(px, py, 2, 2, pcol);
             }
             if (pf == 0) draw_filled_circle(cx, cy, 3, RGB15(31, 24, 31));
         }
     }
     vsync();
-    restore_rect_from_snapshot(wx - 12, wy - 12, CARD_W + 24, CARD_H + 24);
+    restore_rect_from_snapshot(bx, by, bw, bh);
     bgs_on = saved_bgs;
 }
 
