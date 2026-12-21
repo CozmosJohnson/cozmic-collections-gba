@@ -157,7 +157,7 @@ void resolve_traps_before_monster_damage(Card *attacker, Card *defender) {
             // Apply trap effect damage / destruction to the attacker
             // Placeholder: assume trap deals enough damage or has destroy effect
             // In full game this would look up the trap's specific effect
-            attacker->hp = 0;  // trap destroys / reduces attacker to 0
+            attacker->hp = 0;  // trap destroys / drops attacker to 0
             // Clear the trap after it activates
             trap->id = 0;
             trap->is_trap = 0;
