@@ -1818,7 +1818,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
     draw_stat_icon(86, 88, 0, 1);
     draw_two_digits(98, 88, c.atk, 1, RGB15(31,24,6));
     draw_stat_icon(126, 88, 2, 1);
-    draw_two_digits(138, 88, c.hp, 1, RGB15(8,31,18));
+    draw_two_digits(138, 88, c.hp, 1, RGB15(31,24,6));
     draw_text_5x7(20, 132, "L/R CARD  U/D +10  B BACK", 1, RGB15(18,22,31));
 }
 
@@ -2051,7 +2051,7 @@ static void draw_deck_builder_screen(int slot, int cat_idx) {
         draw_stat_icon(right_x, 108, 0, 1);
         draw_two_digits(right_x + 12, 108, c.atk, 1, RGB15(31,24,6));
         draw_stat_icon(right_x + 36, 108, 2, 1);
-        draw_two_digits(right_x + 48, 108, c.hp, 1, RGB15(8,31,18));
+        draw_two_digits(right_x + 48, 108, c.hp, 1, RGB15(31,24,6));
         {
             int copies = deck_count_copies(slot, pool_idx);
             draw_text_5x7(right_x, 120, "IN DECK", 1, dim);
@@ -3147,7 +3147,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             draw_two_digits_board(x + 1, y + h - 7, card->atk,
                                   card->exhausted ? tapped_rim : RGB15(31, 24, 6));
             draw_two_digits_board(x + w - 10, y + h - 7, card->hp,
-                                  card->exhausted ? tapped_rim : RGB15(8, 31, 18));
+                                  card->exhausted ? tapped_rim : RGB15(31, 24, 6));
         } else if (card->kind == CARD_GEAR && w >= 22 && h >= 14) {
             draw_two_digits_board(x + 1, y + h - 7, card->atk, RGB15(31, 24, 6));
             draw_two_digits_board(x + w - 10, y + h - 7, card->hp, RGB15(20, 20, 24));
@@ -5669,14 +5669,14 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             if (has_flag) {
                 draw_stat_icon(art_x + 7, by + 4, 0, 1);
                 draw_two_digits(art_x + 15, by, atk, 2, RGB15(31, 24, 6));
-                draw_flag_icon(art_x + (art_w / 2) - 4, by + 4, card->flags, 1);
+                draw_flag_icon(art_x + (art_w / 2) - 7, by, card->flags, 2);
                 draw_stat_icon(art_x + art_w - 43, by + 4, 2, 1);
-                draw_two_digits(art_x + art_w - 35, by, hp, 2, RGB15(8, 31, 18));
+                draw_two_digits(art_x + art_w - 35, by, hp, 2, RGB15(31, 24, 6));
             } else {
                 draw_stat_icon(art_x + 16, by + 4, 0, 1);
                 draw_two_digits(art_x + 26, by, atk, 2, RGB15(31, 24, 6));
                 draw_stat_icon(art_x + 62, by + 4, 2, 1);
-                draw_two_digits(art_x + 72, by, hp, 2, RGB15(8, 31, 18));
+                draw_two_digits(art_x + 72, by, hp, 2, RGB15(31, 24, 6));
             }
         }
         /* Monsters match the mini card: no MN / type icon at all,
@@ -10406,14 +10406,24 @@ reset_duel:
                         vsync(); draw_card_list_screen();
                     } else if ((pressed & KEY_R) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
-                        card_list_view_mode = 1;
-                        card_list_art_side = ART_FRONT;
+                        if (card_list_view_mode == 1) {
+                            card_list_art_side = (card_list_art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
+                        } else {
+                            card_list_view_mode = 1;
+                            card_list_art_side = ART_FRONT;
+                        }
+                        mana_coin_base_ready = 0;
+                        mana_coin_prev_diag = -999;
                         bgs_off();
                         vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
                     } else if ((pressed & KEY_L) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
-                        card_list_view_mode = 2;
-                        card_list_detail_side = DETAIL_DESC;
+                        if (card_list_view_mode == 2) {
+                            card_list_detail_side = (card_list_detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
+                        } else {
+                            card_list_view_mode = 2;
+                            card_list_detail_side = DETAIL_DESC;
+                        }
                         bgs_off();
                         vsync(); draw_inspection_overlay_full(VIEW_DETAILS, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
                     } else if (pressed & KEY_A) {
@@ -10428,9 +10438,9 @@ reset_duel:
                             card_list_detail_side = (card_list_detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
                             vsync(); draw_inspection_overlay_full(VIEW_DETAILS, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
                         }
-                    } else if (pressed & (KEY_LEFT | KEY_RIGHT)) {
+                    } else if (pressed & (KEY_UP | KEY_DOWN)) {
                         int max_idx = CARD_CATALOG_SIZE - 2;
-                        if (pressed & KEY_RIGHT) card_list_cursor = (card_list_cursor >= max_idx) ? 0 : (card_list_cursor + 1);
+                        if (pressed & KEY_DOWN) card_list_cursor = (card_list_cursor >= max_idx) ? 0 : (card_list_cursor + 1);
                         else card_list_cursor = (card_list_cursor <= 0) ? max_idx : (card_list_cursor - 1);
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         bgs_off();
