@@ -70,7 +70,7 @@ const uint8_t gba_header[0xC0] = {
 #define OPENING_HAND         5
 #define MAX_HAND             8
 #define MAX_NORMAL_HAND      7
-#define DECK_SIZE            30
+#define DECK_SIZE            40
 #define MAX_COPIES_PER_CARD  2
 #define POOL_SIZE            100
 #define ZONE_COUNT           7
@@ -478,7 +478,7 @@ static void draw_flag_icon(int x, int y, uint8_t flags, int scale) {
     if (flags & FLAG_RUSH)        { spr = spr_rush;   col = RGB15(31, 26, 4); }
     else if (flags & FLAG_REGEN)  { spr = spr_regen;  col = RGB15(6, 31, 14); }
     else if (flags & FLAG_TAUNT)  { spr = spr_taunt;  col = RGB15(31, 14, 4); }
-    else if (flags & FLAG_SHIELD) { spr = spr_shield; col = RGB15(4, 28, 31); }
+    else if (flags & FLAG_SHIELD) { spr = spr_shield; col = RGB15(31, 27, 2); } /* yellow, matches the oval */
     else return;
     for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
         if (spr[r][c] == '.') continue;
@@ -580,7 +580,7 @@ static void draw_card_type_icon_corner(const struct Card *card, int x, int y, ui
         uint16_t main_col = RGB15(6, 22, 31);
         uint16_t alt_col = RGB15(24, 31, 31);
         if (card->kind == CARD_CREATURE) {
-            spr = spr_monster; main_col = RGB15(28, 16, 5); alt_col = RGB15(31, 28, 18);
+            spr = spr_monster; main_col = RGB15(18, 11, 5); alt_col = RGB15(31, 24, 6);
         } else if (card->kind == CARD_TRAP) {
             spr = spr_secret; main_col = RGB15(22, 10, 30); alt_col = RGB15(31, 26, 31);
         } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL) {
@@ -1348,6 +1348,7 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 #define CARD_CATALOG_SIZE 2005
 #define DECK_SLOT_COUNT   10
 #define DECK_POOL_SIZE    100  /* first 100 balanced cards in the deck builder pool */
+#define DECK_POOL_COUNT   104  /* pool positions: catalog 1..99 plus continuous 2000..2004 */
 
 /* ========================================================================
  * BOOSTER PACK RARITY SYSTEM (bones for up to 10,000 future cards)
@@ -1486,8 +1487,8 @@ static const char *const cat_suffixes[10] = {
     "HAWK", "WOLF", "LYNX", "BEAR", "WYRM"
 };
 
-/* 10 save slots: each holds up to 30 catalog indices (0..DECK_POOL_SIZE-1) */
-EWRAM_BSS static uint8_t deck_slots[DECK_SLOT_COUNT][DECK_SIZE];
+/* 10 save slots: each holds up to 40 catalog indices (1..99 or 2000..2004) */
+EWRAM_BSS static uint16_t deck_slots[DECK_SLOT_COUNT][DECK_SIZE];
 EWRAM_BSS static uint8_t deck_counts[DECK_SLOT_COUNT];
 static int active_deck_slot = 0;   /* which slot is used when a duel starts */
 static int deck_slots_inited = 0;
@@ -1495,13 +1496,15 @@ static __attribute__((unused)) int gallery_idx = 0;
 static int deck_view_slot = 0;     /* slot currently being edited (0..9) */
 static int deck_focus_pane = 0;    /* 0 = deck list, 1 = pool browser */
 static int deck_list_cursor = 0;   /* index into current deck (0..count-1) */
-static int deck_pool_cursor = 0;   /* index into DECK_POOL_SIZE catalog */
+static int deck_pool_cursor = 0;   /* pool position 0..DECK_POOL_COUNT-1 (see deck_pool_catalog_idx) */
 
-/* Default legal 30-card starter as catalog indices into pool 0..59 */
-static const uint8_t k_starter_indices[DECK_SIZE] = {
+/* Default legal 40-card starter: catalog indices, incl. 2 continuous
+ * spells (2003 Nebula Mend, 2000 Starburn Aura), 4 secrets, 2 gear. */
+static const uint16_t k_starter_indices[DECK_SIZE] = {
     1, 2, 3, 4, 5, 6, 11, 12, 13, 14,
     15, 16, 21, 22, 23, 24, 25, 31, 32, 33,
-    34, 35, 41, 42, 43, 51, 52, 61, 71, 81
+    34, 35, 41, 42, 43, 51, 52, 61, 71, 81,
+    2003, 2000, 17, 18, 19, 27, 28, 29, 37, 38
 };
 
 static void init_deck_slots(void) {
@@ -1510,7 +1513,7 @@ static void init_deck_slots(void) {
         deck_counts[s] = 0;
         for (int i = 0; i < DECK_SIZE; i++) deck_slots[s][i] = 0;
     }
-    /* Slot 0 starts as the legal starter deck (30/30) so duels work out of the box */
+    /* Slot 0 starts as the legal starter deck (40/40) so duels work out of the box */
     for (int i = 0; i < DECK_SIZE; i++) {
         deck_slots[0][i] = k_starter_indices[i];
     }
@@ -1677,7 +1680,15 @@ static void get_catalog_card(int idx, struct Card *out) {
     out->cost = compute_balanced_mana_cost(out);
 }
 
-static int deck_count_copies(int slot, uint8_t cat_idx) {
+/* Pool position -> catalog index: 0..98 = catalog 1..99,
+ * 99..103 = continuous spells 2000..2004, so they can be browsed
+ * and added in the deck builder like any other card. */
+static int deck_pool_catalog_idx(int pos) {
+    if (pos < 0) pos = 0;
+    if (pos >= DECK_POOL_COUNT) pos = DECK_POOL_COUNT - 1;
+    return (pos < 99) ? pos + 1 : 2000 + (pos - 99);
+}
+static int deck_count_copies(int slot, int cat_idx) {
     int n = 0;
     int lim = deck_counts[slot];
     if (lim > DECK_SIZE) lim = DECK_SIZE;
@@ -1685,10 +1696,11 @@ static int deck_count_copies(int slot, uint8_t cat_idx) {
     return n;
 }
 
-static int deck_try_add(int slot, uint8_t cat_idx) {
+static int deck_try_add(int slot, int cat_idx) {
     if (slot < 0 || slot >= DECK_SLOT_COUNT) return 0;
     if (deck_counts[slot] >= DECK_SIZE) return 0;
-    if (cat_idx == 0 || cat_idx >= DECK_POOL_SIZE) return 0; /* no Mana Coin in decks */
+    if (!((cat_idx >= 1 && cat_idx < DECK_POOL_SIZE) ||
+          (cat_idx >= 2000 && cat_idx <= 2004))) return 0; /* no Mana Coin in decks */
     if (deck_count_copies(slot, cat_idx) >= MAX_COPIES_PER_CARD) return 0;
     deck_slots[slot][deck_counts[slot]] = cat_idx;
     deck_counts[slot]++;
@@ -1792,7 +1804,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
     while (r > 0) nbuf[p++] = rev[--r];
     nbuf[p++] = '/'; nbuf[p++] = '1'; nbuf[p++] = '0'; nbuf[p++] = '0'; nbuf[p] = '\0';
     draw_text_5x7(166, 14, nbuf, 1, cyan);
-    draw_mini_full_card_frame(28, 42, 42, 54, 1, 0, &c, (c.kind == CARD_CREATURE), bg_col, cyan, cyan, cyan);
+    draw_mini_full_card_frame(28, 42, 42, 54, 1, 0, &c, 0, bg_col, cyan, cyan, cyan);
     draw_text_5x7(86, 44, cat_prefixes[(idx / 10) % 25], 1, RGB15(31,31,24));
     draw_text_5x7(126, 44, cat_suffixes[idx % 10], 1, RGB15(31,31,24));
     draw_text_5x7(86, 60, card_type_badge(&c), 1, card_neon_color(c.kind, cyan));
@@ -1980,7 +1992,7 @@ static void draw_deck_builder_screen(int slot, int cat_idx) {
     {
         int cnt = deck_counts[slot];
         draw_two_digits(90, 8, cnt, 1, (cnt == DECK_SIZE) ? RGB15(8,31,14) : RGB15(31,20,6));
-        draw_text_5x7(108, 8, "/30", 1, dim);
+        draw_text_5x7(108, 8, "/40", 1, dim);
     }
     if (slot == active_deck_slot)
         draw_text_5x7(140, 8, "ACTIVE", 1, RGB15(8,31,18));
@@ -2021,11 +2033,12 @@ static void draw_deck_builder_screen(int slot, int cat_idx) {
                   (deck_focus_pane == 1) ? pane_hi : pane_lo);
     {
         struct Card c;
-        get_catalog_card(deck_pool_cursor, &c);
+        int pool_idx = deck_pool_catalog_idx(deck_pool_cursor);
+        get_catalog_card(pool_idx, &c);
         draw_mini_full_card_frame(right_x + 8, 36, 36, 44, 1, 0, &c,
-                                  (c.kind == CARD_CREATURE), bg_col, cyan, cyan, cyan);
+                                  0, bg_col, cyan, cyan, cyan);
         char nm[16];
-        catalog_short_name(deck_pool_cursor, nm, 16);
+        catalog_short_name(pool_idx, nm, 16);
         draw_text_5x7(right_x, 84, nm, 1, RGB15(31,31,24));
         draw_text_5x7(right_x, 96, card_type_badge(&c), 1, card_neon_color(c.kind, cyan));
         draw_text_5x7(right_x + 40, 96, "C", 1, RGB15(14, 22, 28));
@@ -2035,7 +2048,7 @@ static void draw_deck_builder_screen(int slot, int cat_idx) {
         draw_stat_icon(right_x + 36, 108, 2, 1);
         draw_two_digits(right_x + 48, 108, c.hp, 1, RGB15(8,31,18));
         {
-            int copies = deck_count_copies(slot, (uint8_t)deck_pool_cursor);
+            int copies = deck_count_copies(slot, pool_idx);
             draw_text_5x7(right_x, 120, "IN DECK", 1, dim);
             draw_two_digits(right_x + 48, 120, copies, 1, (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,8,8) : cyan);
             draw_text_5x7(right_x + 64, 120, "/2", 1, dim);
@@ -2764,7 +2777,7 @@ static uint16_t card_neon_color(uint8_t kind, uint16_t fallback) {
 }
 static const char *card_type_badge(const struct Card *card) {
     if (!card || !card->active) return "--";
-    if (card->kind == CARD_CREATURE) return "MN"; /* Minion */
+    if (card->kind == CARD_CREATURE) return ""; /* no MN text: skill icon top-left instead */
     if (card->kind == CARD_TRAP) return "SC";     /* Secret */
     if (card->kind == CARD_GEAR) return "WP";     /* Weapon */
     if (card->kind == CARD_SPELL) {
@@ -2833,7 +2846,7 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         *line1 = "UNKNOWN CARD"; *line2 = "NO EFFECT";
     }
 }
-static void shuffle_deck_30(struct Card deck[DECK_SIZE], uint32_t *seed) {
+static void shuffle_deck_40(struct Card deck[DECK_SIZE], uint32_t *seed) {
     /* Mix hardware timer + vcount + keyinput entropy before shuffling */
     uint32_t ent = ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u) ^ ((uint32_t)REG_KEYINPUT * 1103515245u);
     *seed ^= ent;
@@ -2849,8 +2862,8 @@ static void shuffle_deck_30(struct Card deck[DECK_SIZE], uint32_t *seed) {
         }
     }
 }
-static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Card ai_deck_pool[DECK_SIZE], uint32_t *seed) {
-    /* Balanced 30-card starter deck: 22 mostly weak monsters, 3 Gear, 3 Spells, 2 Traps */
+static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Card ai_deck_pool[DECK_SIZE], uint32_t *seed) {
+    /* Balanced 40-card starter decks, each with 2 continuous spells */
     /* Field order must match struct Card: active, kind, card_id, atk, hp,
      * origin_hand, exhausted, flags, gear_slot, spell_effect, cost, foil.
      * (These tables were written cost-first, which zeroed every flag,
@@ -2885,7 +2898,17 @@ static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_SPELL, 14, 0, 0, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
         { 1, CARD_SPELL, 15, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
         { 1, CARD_TRAP, 17, 2, 2, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
-        { 1, CARD_TRAP, 18, 2, 2, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 }
+        { 1, CARD_TRAP, 18, 2, 2, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_SPELL, 249, 0, 1, -1, 0, 3, -1, SPELL_CONT, 2, 0 }, /* Nebula Mend */
+        { 1, CARD_SPELL, 246, 1, 0, -1, 0, 0, -1, SPELL_CONT, 2, 0 }, /* Starburn Aura */
+        { 1, CARD_TRAP, 19, 0, 3, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_TRAP, 20, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_GEAR, 11, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_GEAR, 12, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 6, 3, 3, -1, 0, FLAG_TAUNT, -1, 0, 4, 0 },
+        { 1, CARD_CREATURE, 5, 4, 3, -1, 0, FLAG_SHIELD, -1, 0, 4, 0 },
+        { 1, CARD_CREATURE, 7, 2, 3, -1, 0, FLAG_REGEN, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 4, 3, 2, -1, 0, FLAG_RUSH, -1, 0, 3, 0 }
     };
     static const struct Card ai_starter[DECK_SIZE] = {
         { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
@@ -2917,12 +2940,22 @@ static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_SPELL, 116, 0, 0, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
         { 1, CARD_SPELL, 113, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
         { 1, CARD_TRAP, 117, 2, 2, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
-        { 1, CARD_TRAP, 118, 2, 2, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 }
+        { 1, CARD_TRAP, 118, 2, 2, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_SPELL, 247, 0, 2, -1, 0, 1, -1, SPELL_CONT, 3, 0 }, /* Aether Well */
+        { 1, CARD_SPELL, 248, 1, 0, -1, 0, 2, -1, SPELL_CONT, 3, 0 }, /* Ion Storm */
+        { 1, CARD_TRAP, 119, 0, 3, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_TRAP, 120, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_GEAR, 112, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 109, 4, 3, -1, 0, 0, -1, 0, 4, 0 },
+        { 1, CARD_CREATURE, 106, 3, 3, -1, 0, FLAG_TAUNT, -1, 0, 4, 0 },
+        { 1, CARD_SPELL, 113, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
+        { 1, CARD_SPELL, 116, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 }
     };
     for (int i = 0; i < DECK_SIZE; i++) {
         copy_card(&ai_deck_pool[i], &ai_starter[i]);
     }
-    /* Prefer the player's ACTIVE saved deck (must be exactly 30 cards) */
+    /* Prefer the player's ACTIVE saved deck (must be exactly 40 cards) */
     init_deck_slots();
     if (active_deck_slot >= 0 && active_deck_slot < DECK_SLOT_COUNT &&
         deck_counts[active_deck_slot] == DECK_SIZE) {
@@ -2935,8 +2968,8 @@ static void build_legal_30_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
     } else {
         for (int i = 0; i < DECK_SIZE; i++) copy_card(&plr_deck[i], &plr_starter[i]);
     }
-    shuffle_deck_30(plr_deck, seed);
-    shuffle_deck_30(ai_deck_pool, seed);
+    shuffle_deck_40(plr_deck, seed);
+    shuffle_deck_40(ai_deck_pool, seed);
 }
 static int hand_has_coin(const struct Card hand[MAX_HAND], int hand_count) {
     for (int i = 0; i < hand_count; i++) if (hand[i].active && hand[i].card_id == 1) return 1;
@@ -2953,7 +2986,7 @@ static int draw_one_from_deck(struct Card deck[DECK_SIZE], int *deck_pos, struct
 static void init_starter_cards(struct Card plr_deck[DECK_SIZE], int *plr_deck_pos, struct Card hand[MAX_HAND], int *hand_count, int *plr_gy,
                                struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT],
                                struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT], uint32_t *rng_seed) {
-    build_legal_30_card_decks(plr_deck, ai_deck, rng_seed);
+    build_legal_40_card_decks(plr_deck, ai_deck, rng_seed);
     g_plr_fatigue = 0;
     *plr_deck_pos = 0; *ai_deck_pos = 0; *hand_count = 0;
     for (int i = 0; i < MAX_HAND; i++) hand[i].active = 0;
@@ -3182,11 +3215,17 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (h >= 14)
             draw_text_5x7(x + (w > 14 ? (w - 11) / 2 : 1), y + (h - 7) / 2, "--", 1, RGB15(6, 8, 12));
     }
-        /* Animated flexing yellow oval energy field — ONLY on board after played */
+        /* Undulating yellow oval energy field — ONLY on the field
+         * after summoning, never in hand / gallery / pack / float.
+         * Phase advances with the frame counter; the duel loop
+         * redraws shielded slots each phase so it visibly breathes:
+         * wide, tall, wide, tall... with a highlight sweeping round. */
         if (occupied && is_creature_zone && card->kind == CARD_CREATURE && (card->flags & FLAG_SHIELD) && w >= 16 && h >= 16) {
-            int flex = ((int)(REG_VCOUNT >> 5) & 1);
+            static const int8_t und[4] = { 0, 1, 0, -1 };
+            int phase = (int)((g_coin_anim_frame >> 3) & 3u);
+            int flex = und[phase];
             int cx = x + w / 2, cy = y + h / 2;
-            int rx = w / 2 + 1 + flex, ry = h / 2 + 2 - (flex & 1);
+            int rx = w / 2 + 1 + flex, ry = h / 2 + 2 - flex;
             uint16_t y_rim = RGB15(31, 27, 2);
             uint16_t y_hi  = RGB15(31, 31, 20);
             int rx2 = rx * rx, ry2 = ry * ry;
@@ -3200,7 +3239,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                     if (px < 0 || px >= SCREEN_W) continue;
                     int d2 = dx * dx * ry2 + dy * dy * rx2;
                     if (d2 <= outer && d2 >= inner) {
-                        VRAM[py * SCREEN_W + px] = ((dx + dy + flex) < 0) ? y_hi : y_rim;
+                        VRAM[py * SCREEN_W + px] = ((((dx + dy + phase * 2) & 7) < 2) || (dx + dy) < -rx) ? y_hi : y_rim;
                     }
                 }
             }
@@ -3219,7 +3258,6 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
     (void)glow_inner;
 }
 
-/* Turn a broken bubble shield into drifting cyan/white dust particles */
 /* Green mist power-up with lots of particles that rise and fade off */
 static void animate_regen_green_mist(int cx, int cy) {
     static const int8_t px_off[16] = { -10,-7,-4,-1,2,5,8,10,-8,-3,1,6,-6,0,4,9 };
@@ -3293,26 +3331,34 @@ static void animate_taunt_angry_emoji(int cx, int cy) {
     restore_rect_from_snapshot(cx - 16, cy - 16, 32, 32);
 }
 
+/* The yellow oval shatters into yellow pixel dust: particles start
+ * on the oval rim, fly outward, then drift down and fade. */
 static void animate_shield_shatter_dust(int cx, int cy) {
-    static const int8_t dx_lut[10] = { -6, -3, 0, 3, 6, -5, -1, 2, 5, 0 };
-    static const int8_t dy_lut[10] = { -8, -10, -7, -9, -6, 2, 4, 3, 1, -2 };
-    for (int f = 0; f < 10; f++) {
+    static const int8_t dx_lut[20] = { 0, 5, 9, 12, 13, 12, 9, 5, 0, -5,
+                                       -9, -12, -13, -12, -9, -5, 7, -7, 11, -11 };
+    static const int8_t dy_lut[20] = { -16, -15, -12, -7, 0, 7, 12, 15, 16, 15,
+                                       12, 7, 0, -7, -12, -15, -14, -14, 10, 10 };
+    for (int f = 0; f < 16; f++) {
         vsync();
-        for (int i = 0; i < 10; i++) {
-            int px = cx + dx_lut[i] + ((dx_lut[i] >= 0) ? f / 2 : -f / 2);
-            int py = cy + dy_lut[i] - f / 2;
+        restore_rect_from_snapshot(cx - 18, cy - 20, 36, 40);
+        uint16_t col = (f < 4) ? RGB15(31, 31, 20)
+                     : (f < 9) ? RGB15(31, 27, 2)
+                     : (f < 13) ? RGB15(24, 19, 1) : RGB15(13, 10, 0);
+        for (int i = 0; i < 20; i++) {
+            int px = cx + dx_lut[i] + (dx_lut[i] * f) / 10 + (((f + i) & 1) ? 1 : 0);
+            int py = cy + dy_lut[i] + (dy_lut[i] * f) / 12 + (f * f) / 14;
             if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
-                uint16_t col = (f < 5) ? RGB15(18, 31, 31) : RGB15(6, 16, 20);
                 VRAM[py * SCREEN_W + px] = col;
+                if (f < 8 && px + 1 < SCREEN_W) VRAM[py * SCREEN_W + px + 1] = RGB15(31, 27, 2);
             }
         }
     }
-    restore_rect_from_snapshot(cx - 14, cy - 16, 28, 32);
+    restore_rect_from_snapshot(cx - 18, cy - 20, 36, 40);
 }
 
 static void draw_creature_slot_at(int x, int y, int selected, int armed, const struct Card *card, uint16_t bg_color, uint16_t creature_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) { (void)occ_fill; draw_mini_full_card_frame(x, y, C_W, C_H, selected, armed, card, 1, bg_color, creature_col, glow_outer, glow_inner); }
 static void draw_trap_slot_at(int tx, int ty, int selected, const struct Card *card, uint16_t bg_color, uint16_t trap_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) { (void)occ_fill; draw_mini_full_card_frame(tx, ty, T_W, T_H, selected, 0, card, 0, bg_color, trap_col, glow_outer, glow_inner); }
-static void draw_hand_card_at(int x, int y, int selected, const struct Card *card, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) { (void)card_fill; draw_mini_full_card_frame(x, y, CARD_W, CARD_H, selected, 0, card, (card && card->kind == CARD_CREATURE), RGB15(0,0,1), card_border, glow_outer, glow_inner); }
+static void draw_hand_card_at(int x, int y, int selected, const struct Card *card, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) { (void)card_fill; draw_mini_full_card_frame(x, y, CARD_W, CARD_H, selected, 0, card, 0, RGB15(0,0,1), card_border, glow_outer, glow_inner); }
 static void draw_hand_card(int index, int hand_count, int lift_px, int selected, const struct Card *card, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) { draw_hand_card_at(hand_card_x(index, hand_count), HAND_BASE_Y - lift_px, selected, card, card_fill, card_border, glow_outer, glow_inner); }
 static void erase_card_delta_strips(int index, int hand_count, int old_lift, int new_lift, uint16_t bg_color) {
     int x = hand_card_x(index, hand_count) - 2;
@@ -3589,6 +3635,48 @@ static void restore_rect_from_snapshot(int x, int y, int w, int h) {
     }
 }
 
+/* Shield forms on summon: a small yellow oval grows out of the
+ * landed card, overshoots, then settles into the undulating oval.
+ * Snapshots the landed card first so each frame restores cleanly. */
+static void animate_shield_summon_oval(int cx, int cy) {
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    for (int f = 0; f < 14; f++) {
+        vsync();
+        restore_rect_from_snapshot(cx - 18, cy - 20, 36, 40);
+        int rx = (f < 10) ? 4 + f : ((f < 12) ? 14 : 13);
+        int ry = rx + 3;
+        int rx2 = rx * rx, ry2 = ry * ry;
+        int outer = rx2 * ry2;
+        int inner = ((rx - 1) * (rx - 1)) * ((ry - 1) * (ry - 1));
+        for (int dy = -ry; dy <= ry; dy++) {
+            int py = cy + dy;
+            if (py < 0 || py >= SCREEN_H) continue;
+            for (int dx = -rx; dx <= rx; dx++) {
+                int px = cx + dx;
+                if (px < 0 || px >= SCREEN_W) continue;
+                int d2 = dx * dx * ry2 + dy * dy * rx2;
+                if (d2 <= outer && d2 >= inner)
+                    VRAM[py * SCREEN_W + px] = (((dx + dy + f) & 7) < 2)
+                        ? RGB15(31, 31, 20) : RGB15(31, 27, 2);
+            }
+        }
+        /* a few yellow sparks thrown off as the oval locks in */
+        if (f >= 8) {
+            static const int8_t sxo[8] = { 0, 9, 13, 9, 0, -9, -13, -9 };
+            static const int8_t syo[8] = { -16, -12, 0, 12, 16, 12, 0, -12 };
+            int p = f - 8;
+            for (int k = 0; k < 8; k++) {
+                int px = cx + sxo[k] + (sxo[k] * p) / 6;
+                int py = cy + syo[k] + (syo[k] * p) / 6 - p;
+                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = RGB15(31, 29, 8);
+            }
+        }
+    }
+    vsync();
+    restore_rect_from_snapshot(cx - 18, cy - 20, 36, 40);
+}
+
 /* Pixel thought bubble with animated "..." while AI draws a card */
 EWRAM_BSS static uint16_t bubble_save_buf[58 * 32];
 static int bubble_saved = 0;
@@ -3647,7 +3735,7 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
         int nx = cx - pad, ny = cy - pad;
         vsync();
         if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
-        draw_mini_full_card_frame(cx, cy, w, h, 1, 0, card, is_creature_zone, bg_color, zone_neon, glow_outer, glow_inner);
+        draw_mini_full_card_frame(cx, cy, w, h, 1, 0, card, 0, bg_color, zone_neon, glow_outer, glow_inner); (void)is_creature_zone;
         px = nx; py = ny;
     }
     /* Always restore final float rect from snapshot so spells/gear never leave a neon frame.
@@ -4768,6 +4856,8 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
                                             pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0)) continue;
             if (trial.kind == CARD_TRAP && (ai_played_trap || pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0)) continue;
             if (trial.kind == CARD_SPELL && (ai_played_spell || !can_play_spell(&trial, opp_cre, plr_cre))) continue;
+            if (trial.kind == CARD_SPELL && trial.spell_effect == SPELL_CONT &&
+                pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0) continue;
             best_cost = (int)trial.cost; found = look;
         }
         if (found >= 0) {
@@ -4819,6 +4909,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             copy_card(&opp_cre[slot], &c);
             vsync();
             draw_creature_slot_at(tx, OPP_CREATURE_Y, 0, 0, &opp_cre[slot], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+            if (opp_cre[slot].flags & FLAG_SHIELD) animate_shield_summon_oval(tx + C_W / 2, OPP_CREATURE_Y + C_H / 2);
             if (opp_cre[slot].flags & FLAG_RUSH) animate_rush_wind_puff(tx + C_W / 2, OPP_CREATURE_Y + C_H / 2);
             if (opp_cre[slot].flags & FLAG_TAUNT) animate_taunt_angry_emoji(tx + C_W / 2, OPP_CREATURE_Y + C_H / 2);
             draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -4841,6 +4932,20 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
             vsync();
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
             draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
+            bgs_draw_current();
+            wait_frames(8);
+        } else (*ai_gy)++;
+    } else if (c.kind == CARD_SPELL && c.spell_effect == SPELL_CONT) {
+        /* Continuous: stays on the field in the trap row, like the player's. */
+        int tslot = pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2);
+        if (tslot >= 0) {
+            c.active = 1; c.exhausted = 0; c.gear_slot = -1;
+            int tx = T_START_X + tslot * (T_W + T_GAP);
+            animate_card_float(opp_start_x, opp_start_y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, RGB15(6, 20, 31), glow_outer, glow_inner, 28);
+            copy_card(&opp_trap[tslot], &c);
+            vsync();
+            draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
+            draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
             bgs_draw_current();
             wait_frames(8);
         } else (*ai_gy)++;
@@ -5361,38 +5466,61 @@ static void draw_mana_cost_bubble(int cx, int cy, int cost) {
     draw_two_digits(cx - 6, cy - 2, cost, 1, RGB15(1, 4, 14));
     draw_two_digits(cx - 6, cy - 3, cost, 1, 0x7FFF);
 }
-/* Full-art frame colors by type: field wipes darkest purple, secrets
- * a lighter purple, heals green, continuous blue. */
+/* Small mana bubble for full art, matching the mini card's compact
+ * top-right cost: 13px across instead of 19px. */
+static void draw_mana_cost_bubble_small(int cx, int cy, int cost) {
+    draw_filled_circle(cx + 1, cy + 1, 6, RGB15(0, 2, 8));
+    draw_filled_circle(cx, cy, 6, RGB15(1, 5, 16));
+    draw_filled_circle(cx, cy, 5, RGB15(8, 22, 31));
+    draw_filled_circle(cx, cy, 4, RGB15(3, 13, 28));
+    fill_rect(cx - 3, cy - 4, 2, 1, RGB15(20, 30, 31));
+    draw_two_digits_3x5(cx - 3, cy - 2, cost, 0x7FFF);
+}
+/* Full-art frame colors match the mini cards exactly: same fill and
+ * frame color per type (field wipe dark purple, secret purple,
+ * heal green, continuous blue, damage red, gear gold, monster brown). */
 static void full_art_frame_colors(const struct Card *card, uint16_t *bg, uint16_t *rim, uint16_t *in) {
-    *bg = RGB15(6, 4, 2); *rim = RGB15(31, 26, 6); *in = RGB15(20, 15, 4);
+    *bg = RGB15(6, 3, 1); *rim = RGB15(18, 11, 5); *in = RGB15(12, 7, 3); /* monster mini */
     if (!card || !card->active) return;
     if (card->spell_effect == SPELL_BLACKHOLE &&
         (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
         *bg = RGB15(7, 1, 13); *rim = RGB15(17, 4, 25); *in = RGB15(11, 2, 19);
     } else if (card->kind == CARD_TRAP) {
-        *bg = RGB15(14, 5, 22); *rim = RGB15(24, 10, 31); *in = RGB15(18, 7, 27);
+        *bg = RGB15(8, 2, 14); *rim = RGB15(20, 8, 31); *in = RGB15(13, 5, 22);
+    } else if (card->kind == CARD_GEAR) {
+        *bg = RGB15(12, 8, 1); *rim = RGB15(31, 22, 4); *in = RGB15(20, 14, 2);
     } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL) {
-        *bg = RGB15(2, 14, 5); *rim = RGB15(8, 31, 14); *in = RGB15(4, 22, 8);
+        *bg = RGB15(1, 9, 3); *rim = RGB15(6, 31, 12); *in = RGB15(3, 20, 7);
     } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT) {
-        *bg = RGB15(2, 8, 20); *rim = RGB15(6, 22, 31); *in = RGB15(4, 16, 28);
+        *bg = RGB15(1, 5, 16); *rim = RGB15(6, 20, 31); *in = RGB15(3, 12, 24);
     } else if (card->kind == CARD_SPELL &&
                (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT)) {
         *bg = RGB15(10, 1, 2); *rim = RGB15(31, 6, 6); *in = RGB15(18, 3, 4);
+    } else if (card->kind == CARD_SPELL) {
+        *bg = RGB15(1, 4, 12); *rim = RGB15(4, 16, 31); *in = RGB15(2, 10, 22);
     }
 }
 static void full_art_outer_colors(const struct Card *card, uint16_t glow_outer, uint16_t glow_inner,
                                   uint16_t *outer, uint16_t *inner) {
-    *outer = glow_outer; *inner = glow_inner;
+    (void)glow_outer; (void)glow_inner;
+    *outer = RGB15(12, 7, 3); *inner = RGB15(18, 11, 5); /* monster mini */
     if (!card || !card->active) return;
     if (card->spell_effect == SPELL_BLACKHOLE &&
         (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
         *outer = RGB15(13, 3, 20); *inner = RGB15(17, 4, 25);
     } else if (card->kind == CARD_TRAP) {
-        *outer = RGB15(18, 7, 27); *inner = RGB15(24, 10, 31);
+        *outer = RGB15(13, 5, 22); *inner = RGB15(20, 8, 31);
+    } else if (card->kind == CARD_GEAR) {
+        *outer = RGB15(20, 14, 2); *inner = RGB15(31, 22, 4);
     } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL) {
-        *outer = RGB15(4, 22, 8); *inner = RGB15(8, 31, 14);
+        *outer = RGB15(3, 20, 7); *inner = RGB15(6, 31, 12);
     } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT) {
-        *outer = RGB15(3, 12, 24); *inner = RGB15(6, 22, 31);
+        *outer = RGB15(3, 12, 24); *inner = RGB15(6, 20, 31);
+    } else if (card->kind == CARD_SPELL &&
+               (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT)) {
+        *outer = RGB15(18, 3, 4); *inner = RGB15(31, 6, 6);
+    } else if (card->kind == CARD_SPELL) {
+        *outer = RGB15(2, 10, 22); *inner = RGB15(4, 16, 31);
     }
 }
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
@@ -5407,8 +5535,8 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
             draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
             draw_mana_coin_full_art(art_x, art_y, art_w, art_h, nm);
-            /* Refined mana bubble, nudged up, on Mana Coin full art */
-            draw_mana_cost_bubble(art_x + art_w - 13, art_y + 18, (int)card->cost);
+            /* Small mana bubble, top-right, on Mana Coin full art */
+            draw_mana_cost_bubble_small(art_x + art_w - 10, art_y + 10, (int)card->cost);
             return;
         }
         int is_field_wipe = (card && card->active && card->spell_effect == SPELL_BLACKHOLE &&
@@ -5417,10 +5545,10 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         int is_heal = (card && card->active && card->kind == CARD_SPELL && card->spell_effect == SPELL_HEAL);
         int is_cont = (card && card->active && card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT);
         uint16_t badge_col = (card && card->active) ? card_neon_color(card->kind, glow_outer) : RGB15(12,14,18);
-        if (card && card->active && card->kind == CARD_CREATURE) badge_col = RGB15(28, 16, 5);
-        else if (is_secret) badge_col = RGB15(24, 10, 31);
+        if (card && card->active && card->kind == CARD_CREATURE) badge_col = RGB15(18, 11, 5);
+        else if (is_secret) badge_col = RGB15(20, 8, 31);
         else if (is_heal) badge_col = RGB15(6, 31, 12);
-        else if (is_cont) badge_col = RGB15(6, 22, 31);
+        else if (is_cont) badge_col = RGB15(6, 20, 31);
         else if (card && card->active && card->kind == CARD_SPELL &&
                  (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT))
             badge_col = RGB15(31, 6, 6);
@@ -5436,10 +5564,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             draw_rect_outline(art_x, art_y, art_w, art_h, fa_rim);
             draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, fa_in);
         }
-        uint16_t panel_tint = is_field_wipe ? RGB15(4, 0, 9)
-                            : is_secret ? RGB15(9, 3, 16)
-                            : is_heal ? RGB15(1, 8, 3)
-                            : is_cont ? RGB15(1, 4, 14) : RGB15(1, 2, 4);
+        uint16_t panel_tint = is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6); /* mini art window */
         /* Name banner */
         fill_rect(art_x + 3, art_y + 3, art_w - 6, 12, panel_tint);
         int nlen = str_len_simple(nm);
@@ -5450,8 +5575,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         fill_rect(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
                   (is_field_wipe || is_secret || is_heal || is_cont) ? panel_tint : art_bg);
         draw_rect_outline(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
-                          is_field_wipe ? RGB15(17, 4, 25)
-                          : (is_secret || is_heal || is_cont) ? badge_col : glow_outer);
+                          is_field_wipe ? RGB15(13, 3, 20) : badge_col);
         if (card && card->active && card->kind == CARD_SPELL && !is_field_wipe) {
             int icx = art_x + art_w / 2, icy = art_y + 18 + (art_h - 46) / 2;
             if (card->spell_effect == SPELL_HEAL) {
@@ -5464,11 +5588,11 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                     for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
                         if (hspr[r][c] == '.') continue;
                         uint16_t col = (hspr[r][c] == 'o') ? RGB15(20, 31, 22) : RGB15(6, 31, 12);
-                        fill_rect(icx - 7 + c * 2, icy - 14 + r * 2, 2, 2, col);
+                        fill_rect(icx - 3 + c, icy - 10 + r, 1, 1, col);
                     }
                 } else {
                     /* Green hollow circle for AOE heal */
-                    int rad = 10;
+                    int rad = 6;
                     for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
                         int d2 = dx * dx + dy * dy;
                         if (d2 <= rad * rad && d2 >= (rad - 2) * (rad - 2)) {
@@ -5479,12 +5603,12 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                     }
                 }
             } else if (card->spell_effect == SPELL_CONT) {
-                badge_col = RGB15(6, 22, 31);
-                draw_blue_infinity_icon(icx - 9, icy - 12, 2);
+                badge_col = RGB15(6, 20, 31);
+                draw_blue_infinity_icon(icx - 4, icy - 9, 1);
             } else if (card->spell_effect == SPELL_FIREBOLT) {
                 /* Red hollow circle for AOE damage */
                 badge_col = RGB15(31, 6, 6);
-                int rad = 10;
+                int rad = 6;
                 for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++) {
                     int d2 = dx * dx + dy * dy;
                     if (d2 <= rad * rad && d2 >= (rad - 2) * (rad - 2)) {
@@ -5501,7 +5625,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
                 };
                 for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
                     if (bspr[r][c] == '.') continue;
-                    fill_rect(icx - 7 + c * 2, icy - 14 + r * 2, 2, 2, RGB15(31, 6, 6));
+                    fill_rect(icx - 3 + c, icy - 10 + r, 1, 1, RGB15(31, 6, 6));
                 }
             }
         }
@@ -5510,8 +5634,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         /* Bottom stats bar */
         fill_rect(art_x + 4, art_y + art_h - 24, art_w - 8, 20, panel_tint);
         draw_rect_outline(art_x + 4, art_y + art_h - 24, art_w - 8, 20,
-                          is_field_wipe ? RGB15(17, 4, 25)
-                          : (is_secret || is_heal || is_cont) ? badge_col : gold_txt);
+                          is_field_wipe ? RGB15(17, 4, 25) : badge_col);
         int atk = (card && card->active) ? card->atk : 0;
         int hp  = (card && card->active) ? card->hp  : 0;
         int by = art_y + art_h - 21;
@@ -5563,26 +5686,33 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             }
         } else if (card && card->active && card->kind == CARD_GEAR) {
             /* Gear buffs: gold pluses, not sword / heart. */
-            draw_gold_plus_icon(art_x + 15, by + 3, 4);
+            draw_gold_plus_icon(art_x + 16, by + 4, 3);
             draw_two_digits(art_x + 26, by, atk, 2, gold_txt);
-            draw_gold_plus_icon(art_x + 61, by + 3, 4);
+            draw_gold_plus_icon(art_x + 62, by + 4, 3);
             draw_two_digits(art_x + 72, by, hp, 2, gold_txt);
         } else {
             draw_stat_icon(art_x + 16, by + 4, 0, 1);
-            draw_two_digits(art_x + 26, by, atk, 2, soft_txt);
+            draw_two_digits(art_x + 26, by, atk, 2, RGB15(31, 24, 6));
             draw_stat_icon(art_x + 62, by + 4, 2, 1);
-            draw_two_digits(art_x + 72, by, hp, 2, soft_txt);
+            draw_two_digits(art_x + 72, by, hp, 2, RGB15(8, 31, 18));
         }
-        /* Type icon only, no letters, shrunk into the very top-left
-         * corner of the full art. Field wipes keep only their swirl.
-         * Continuous gets the blue infinity here too. */
-        if (!is_field_wipe && card && card->active)
+        /* Monsters match the mini card: no MN / type icon at all,
+         * just the small skill icon in the very top-left corner.
+         * Other types keep their small type icon there (gear cog,
+         * continuous infinity, secret, spell). Field wipes keep
+         * only their center-bottom swirl. */
+        if (card && card->active && card->kind == CARD_CREATURE) {
+            if (card->flags) {
+                fill_rect(art_x + 2, art_y + 2, 11, 11, RGB15(1, 2, 4));
+                draw_rect_outline(art_x + 2, art_y + 2, 11, 11, badge_col);
+                draw_flag_icon(art_x + 4, art_y + 4, card->flags, 1);
+            }
+        } else if (!is_field_wipe && card && card->active) {
             draw_card_type_icon_corner(card, art_x + 2, art_y + 2, badge_col);
-        /* Keyword mark in the art window (lightning / plus / shield / diamond) */
-        if (card && card->flags && !is_field_wipe && !is_cont) draw_flag_icon(art_x + 10, art_y + 32, card->flags, 2);
-        /* Refined mana bubble, nudged up, top-right on all full arts */
+        }
+        /* Small mana bubble in the very top-right, like the mini card */
         if (card && card->active)
-            draw_mana_cost_bubble(art_x + art_w - 13, art_y + 18, (int)card->cost);
+            draw_mana_cost_bubble_small(art_x + art_w - 10, art_y + 10, (int)card->cost);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_DESC) {
         int px = 8, py = 6, pw = SCREEN_W - 16;
         const char *d1 = "", *d2 = "";
@@ -5872,21 +6002,21 @@ static void animate_shop_pack_open(int mult) {
                 int ox = tx + (card_w - cur_w) / 2;
                 /* Draw face at current width */
                 draw_mini_full_card_frame(ox, row_y, cur_w, card_h, 0, 0, &revealed[i],
-                                          (revealed[i].kind == CARD_CREATURE), bg_col,
+                                          0, bg_col,
                                           card_neon_color(revealed[i].kind, gold), gold, gold);
             }
         }
         /* Final solid face */
         fill_rect(tx - 1, row_y - 1, card_w + 2, card_h + 2, bg_col);
         draw_mini_full_card_frame(tx, row_y, card_w, card_h, 0, 0, &revealed[i],
-                                  (revealed[i].kind == CARD_CREATURE), bg_col,
+                                  0, bg_col,
                                   card_neon_color(revealed[i].kind, gold), gold, gold);
         /* Extra shimmer frames for foil cards */
         if (revealed[i].foil) {
             for (int sf = 0; sf < 8; sf++) {
                 vsync();
                 draw_mini_full_card_frame(tx, row_y, card_w, card_h, 0, 0, &revealed[i],
-                                          (revealed[i].kind == CARD_CREATURE), bg_col,
+                                          0, bg_col,
                                           card_neon_color(revealed[i].kind, gold), gold, gold);
             }
         } else {
@@ -5919,7 +6049,7 @@ static void animate_shop_pack_open(int mult) {
                 if (!revealed[i].foil) continue;
                 int tx = start_x + i * (card_w + gap);
                 draw_mini_full_card_frame(tx, row_y, card_w, card_h, 0, 0, &revealed[i],
-                                          (revealed[i].kind == CARD_CREATURE), bg_col,
+                                          0, bg_col,
                                           card_neon_color(revealed[i].kind, gold), gold, gold);
             }
             uint16_t keys = REG_KEYINPUT;
@@ -9687,18 +9817,21 @@ static void best_card_render_source(const struct Card *c, int show_back) {
     /* Same full-art type colors: secret lighter purple, heal green,
      * continuous blue, damage spells red. */
     if (!is_field_wipe && c->kind == CARD_TRAP) {
-        fill = RGB15(13, 4, 20); neon = RGB15(24, 10, 31); inner_col = RGB15(18, 7, 27);
-        art_fill = RGB15(9, 3, 16); name_fill = RGB15(9, 3, 16);
+        fill = RGB15(8, 2, 14); neon = RGB15(20, 8, 31); inner_col = RGB15(13, 5, 22);
     } else if (!is_field_wipe && c->kind == CARD_SPELL && c->spell_effect == SPELL_HEAL) {
-        fill = RGB15(2, 14, 5); neon = RGB15(8, 31, 14); inner_col = RGB15(4, 22, 8);
-        art_fill = RGB15(1, 8, 3); name_fill = RGB15(1, 8, 3);
+        fill = RGB15(1, 9, 3); neon = RGB15(6, 31, 12); inner_col = RGB15(3, 20, 7);
     } else if (!is_field_wipe && c->kind == CARD_SPELL && c->spell_effect == SPELL_CONT) {
-        fill = RGB15(2, 8, 20); neon = RGB15(6, 22, 31); inner_col = RGB15(4, 16, 28);
-        art_fill = RGB15(1, 4, 14); name_fill = RGB15(1, 4, 14);
+        fill = RGB15(1, 5, 16); neon = RGB15(6, 20, 31); inner_col = RGB15(3, 12, 24);
     } else if (!is_field_wipe && c->kind == CARD_SPELL &&
                (c->spell_effect == SPELL_FIREBOLT || c->spell_effect == SPELL_DIRECT) &&
                !(c->card_id == 1 && c->atk == 0 && c->hp == 0)) {
         fill = RGB15(10, 1, 2); neon = RGB15(31, 6, 6); inner_col = RGB15(18, 3, 4);
+    } else if (!is_field_wipe && c->kind == CARD_GEAR) {
+        fill = RGB15(12, 8, 1); neon = RGB15(31, 22, 4); inner_col = RGB15(20, 14, 2);
+    } else if (!is_field_wipe && c->kind == CARD_CREATURE) {
+        fill = RGB15(6, 3, 1); neon = RGB15(18, 11, 5); inner_col = RGB15(12, 7, 3);
+    } else if (!is_field_wipe && c->kind == CARD_SPELL) {
+        fill = RGB15(1, 4, 12); neon = RGB15(4, 16, 31); inner_col = RGB15(2, 10, 22);
     }
 
     fill_rect(x, y, w, h, fill);
@@ -9724,27 +9857,32 @@ static void best_card_render_source(const struct Card *c, int show_back) {
             draw_field_wipe_swirl(x + w / 2, y + h - 10, 5);
         } else {
             if (c->kind == CARD_SPELL && c->spell_effect == SPELL_CONT)
-                draw_blue_infinity_icon(x + (w - 18) / 2, art_y + (art_h - 10) / 2, 2);
-            else if (c->flags)
-                draw_flag_icon(x + (w - 21) / 2, art_y + (art_h - 21) / 2, c->flags, 3);
-            /* Same corner type icon as full art: icon only, no letters,
-             * shrunk into the very top-left corner. */
-            draw_card_type_icon_corner(c, x + 2, y + 2,
-                                       (c->kind == CARD_CREATURE) ? RGB15(28, 16, 5) : neon);
+                draw_blue_infinity_icon(x + (w - 9) / 2, art_y + (art_h - 5) / 2, 1);
+            /* Monsters: no MN / type icon, small skill icon in the
+             * very top-left like the mini card. Others: type icon. */
+            if (c->kind == CARD_CREATURE) {
+                if (c->flags) {
+                    fill_rect(x + 2, y + 2, 11, 11, RGB15(1, 2, 4));
+                    draw_rect_outline(x + 2, y + 2, 11, 11, neon);
+                    draw_flag_icon(x + 4, y + 4, c->flags, 1);
+                }
+            } else {
+                draw_card_type_icon_corner(c, x + 2, y + 2, neon);
+            }
         }
-        draw_mana_cost_bubble(x + w - 11, y + 20, (int)c->cost);
+        draw_mana_cost_bubble_small(x + w - 9, y + 9, (int)c->cost);
         {
             int by = y + h - 17;
             if (c->kind == CARD_GEAR) {
                 /* Gear buffs: gold pluses, not sword / heart. */
-                draw_gold_plus_icon(x + 6, by, 6);
+                draw_gold_plus_icon(x + 8, by + 4, 3);
                 draw_two_digits(x + 22, by, (int)c->atk, 2, RGB15(31, 24, 6));
-                draw_gold_plus_icon(x + w - 44, by, 6);
+                draw_gold_plus_icon(x + w - 42, by + 4, 3);
                 draw_two_digits(x + w - 28, by, (int)c->hp, 2, RGB15(31, 24, 6));
             } else if (c->kind == CARD_CREATURE) {
-                draw_stat_icon(x + 6, by, 0, 2);
+                draw_stat_icon(x + 8, by + 4, 0, 1);
                 draw_two_digits(x + 22, by, (int)c->atk, 2, RGB15(31, 24, 6));
-                draw_stat_icon(x + w - 44, by, 2, 2);
+                draw_stat_icon(x + w - 42, by + 4, 2, 1);
                 draw_two_digits(x + w - 28, by, (int)c->hp, 2, RGB15(8, 31, 18));
             } else if (c->kind == CARD_SPELL && c->card_id != 1 && !is_field_wipe) {
                 int v = (c->spell_effect == SPELL_HEAL) ? (int)c->hp : (int)c->atk;
@@ -10231,7 +10369,7 @@ reset_duel:
                     duel_phase = PHASE_SUB_MENU;
                     if (sub_menu_kind == SUB_DECK) {
                         init_deck_slots();
-                        if (deck_pool_cursor < 1 || deck_pool_cursor >= DECK_POOL_SIZE) deck_pool_cursor = 1;
+                        if (deck_pool_cursor < 0 || deck_pool_cursor >= DECK_POOL_COUNT) deck_pool_cursor = 0;
                         deck_focus_pane = 1; /* start in the pool, A adds */
                         if (deck_list_cursor >= deck_counts[deck_view_slot]) deck_list_cursor = 0;
                         vsync(); draw_deck_builder_screen(deck_view_slot, deck_pool_cursor);
@@ -10365,7 +10503,7 @@ reset_duel:
                     } else if (pressed & KEY_SELECT) {
                         deck_focus_pane ^= 1; redraw = 1;
                     } else if (pressed & KEY_START) {
-                        /* Only a full legal 30 can become the duel deck. */
+                        /* Only a full legal 40 can become the duel deck. */
                         if (deck_counts[deck_view_slot] == DECK_SIZE) active_deck_slot = deck_view_slot;
                         redraw = 1;
                     } else if (deck_focus_pane == 1) {
@@ -10377,11 +10515,11 @@ reset_duel:
                         else if (pressed & KEY_RIGHT) delta = 10;
                         if (delta != 0) {
                             deck_pool_cursor += delta;
-                            if (deck_pool_cursor < 1) deck_pool_cursor += DECK_POOL_SIZE - 1;
-                            if (deck_pool_cursor >= DECK_POOL_SIZE) deck_pool_cursor -= DECK_POOL_SIZE - 1;
+                            if (deck_pool_cursor < 0) deck_pool_cursor += DECK_POOL_COUNT;
+                            if (deck_pool_cursor >= DECK_POOL_COUNT) deck_pool_cursor -= DECK_POOL_COUNT;
                             redraw = 1;
                         } else if (pressed & KEY_A) {
-                            deck_try_add(deck_view_slot, (uint8_t)deck_pool_cursor);
+                            deck_try_add(deck_view_slot, deck_pool_catalog_idx(deck_pool_cursor));
                             redraw = 1;
                         }
                     } else {
@@ -11404,6 +11542,10 @@ reset_duel:
                             animate_card_float(start_card_x, start_card_y, anim_tx, anim_ty, anim_w, anim_h, &played, anim_is_cre, bg_color, anim_neon, glow_outer, glow_inner, 30);
                         }
                         vsync();
+                        if (played.kind == CARD_CREATURE && (played.flags & FLAG_SHIELD)) {
+                            draw_creature_slot_at(anim_tx, anim_ty, 0, 0, &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            animate_shield_summon_oval(anim_tx + C_W / 2, anim_ty + C_H / 2);
+                        }
                         /* Spells: brief fire-fall then fade away (never stay on board).
                          * Do NOT paint large solid bg rects over inter-slot board space —
                          * that left temporary black boxes between minion slots. */
@@ -11662,6 +11804,14 @@ reset_duel:
                     if (was_a != now_a) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), OPP_TRAP_Y, now_a, &opp_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
                     if (focus_row != prev_focus_row || plr_trap_sel != prev_plr_trap_sel) { int was_a = (prev_focus_row == FOCUS_PLR_TRAP && t == prev_plr_trap_sel), now_a = (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel);
                     if (was_a != now_a) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), PLR_TRAP_Y, now_a, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
+                }
+                if ((g_coin_anim_frame & 7u) == 0u) {
+                    for (int z = 0; z < ZONE_COUNT; z++) {
+                        if (opp_cre[z].active && (opp_cre[z].flags & FLAG_SHIELD))
+                            draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && z == opp_cre_sel), 0, &opp_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                        if (plr_cre[z].active && (plr_cre[z].flags & FLAG_SHIELD))
+                            draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && z == plr_cre_sel), (armed_cre_idx == z), &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                    }
                 }
                 for (int i = 0; i < hand_count; i++) {
                     int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel), now_sel = (focus_row == FOCUS_HAND && i == hand_sel);
