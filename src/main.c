@@ -8208,7 +8208,9 @@ static void draw_bookcase_shelf(void) {
     uint16_t wood_lo = RGB15(6, 3, 1);
     uint16_t cyan = RGB15(4, 30, 31);
     uint16_t gold = RGB15(31, 26, 6);
-    clear_vram_fast(bg);
+    /* Soft fill only the interior – never full-screen clear – prevents
+     * visible blink when switching cases with L/R. Outer frame stays. */
+    fill_rect(9, 9, SCREEN_W - 18, SCREEN_H - 18, bg);
     draw_rect_outline(8, 8, SCREEN_W - 16, SCREEN_H - 16, cyan);
 
     /* Title + case indicator */
@@ -8319,179 +8321,268 @@ static void draw_open_book_page_numbers(void) {
     }
 }
 static void draw_book1_page_content(int left_x, int right_x, int page_w, int page_y) {
-    /* Content for book 1 (book_sel==0), pages 0..9. Dense text + art to
-     * evaluate how much 5x7 text fits on a parchment page and readability. */
+    /* Book 1 (first book) pages 0..9: readable codex prose + 3 full-art spreads.
+     * Font is uppercase-only 5x7; keep all text UPPERCASE, short lines. */
     uint16_t ink = RGB15(6, 4, 2);
     uint16_t accent = RGB15(18, 10, 4);
     uint16_t gold = RGB15(28, 22, 6);
     uint16_t soft = RGB15(14, 10, 6);
+    uint16_t purple = RGB15(12, 4, 22);
+    uint16_t cyan = RGB15(4, 22, 31);
+    uint16_t deep = RGB15(2, 1, 6);
     int pg = book_page;
     if (pg > 9) return;
+
+    /* Helper: simple filled circle for art */
+    #define BOOK_CIRCLE(cx,cy,r,col) do { \
+        int _r = (r); int _cx = (cx); int _cy = (cy); \
+        for (int _dy = -_r; _dy <= _r; _dy++) { \
+            for (int _dx = -_r; _dx <= _r; _dx++) { \
+                if (_dx*_dx + _dy*_dy <= _r*_r) { \
+                    int _px = _cx + _dx, _py = _cy + _dy; \
+                    if (_px >= left_x && _px < left_x + page_w && _py >= page_y && _py < page_y + 128) \
+                        VRAM[_py * SCREEN_W + _px] = (col); \
+                } \
+            } \
+        } \
+    } while(0)
+
     if (pg == 0) {
-        draw_text_5x7(left_x + 8, page_y + 12, "THE COZMIC CODEX", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 22, "VOLUME I", 1, accent);
-        draw_text_5x7(left_x + 8, page_y + 36, "A tome of stars,", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 46, "mana, and secrets.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 58, "Written for those", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 68, "who duel under", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 78, "neon skies.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 94, "Line height ~10px.", 1, soft);
-        draw_text_5x7(left_x + 8, page_y + 104, "Fits ~11 lines.", 1, soft);
-        for (int i = 0; i < 14; i++) {
-            int sx = right_x + 12 + ((i * 19) % 78);
-            int sy = page_y + 18 + ((i * 11) % 90);
-            fill_rect(sx, sy, 2, 2, gold);
-            if (i & 1) fill_rect(sx - 1, sy + 1, 4, 1, soft);
-        }
-        draw_text_5x7(right_x + 10, page_y + 112, "Turn the page...", 1, soft);
-    } else if (pg == 1) {
-        draw_text_5x7(left_x + 8, page_y + 12, "CHAPTER 1", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 22, "Of Opening Hands", 1, accent);
-        draw_text_5x7(left_x + 8, page_y + 36, "Five cards begin", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 46, "the duel. Draw with", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 56, "care; the deck is", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 66, "finite and fierce.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 80, "Mulligans cost a", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 90, "card. Keep what", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 100, "curves cleanly.", 1, ink);
-        draw_rect_outline(right_x + 26, page_y + 28, 44, 58, accent);
-        fill_rect(right_x + 30, page_y + 34, 36, 22, soft);
-        draw_text_5x7(right_x + 32, page_y + 64, "CARD", 1, gold);
-        draw_text_5x7(right_x + 18, page_y + 100, "Art test box", 1, soft);
-    } else if (pg == 2) {
-        draw_text_5x7(left_x + 8, page_y + 12, "ON MANA", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 26, "Crystals grow each", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 36, "turn. Spend wisely.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 50, "Temp mana fades", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 60, "at end of turn.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 74, "Max crystals: 10.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 84, "Coins grant one", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 94, "extra this turn.", 1, ink);
-        int cx = right_x + 52, cy = page_y + 56;
-        draw_line_15(cx, cy - 18, cx + 14, cy, gold);
-        draw_line_15(cx + 14, cy, cx, cy + 18, gold);
-        draw_line_15(cx, cy + 18, cx - 14, cy, gold);
-        draw_line_15(cx - 14, cy, cx, cy - 18, gold);
-        draw_line_15(cx, cy - 10, cx + 8, cy, accent);
-        draw_line_15(cx + 8, cy, cx, cy + 10, accent);
-        draw_line_15(cx, cy + 10, cx - 8, cy, accent);
-        draw_line_15(cx - 8, cy, cx, cy - 10, accent);
-        draw_text_5x7(right_x + 18, page_y + 100, "Crystal form", 1, soft);
-    } else if (pg == 3) {
-        draw_text_5x7(left_x + 8, page_y + 12, "CREATURES", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 26, "ATK strikes. HP", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 36, "holds the line.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 50, "Exhausted after", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 60, "attack unless", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 70, "RUSH is present.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 84, "Summon sick ends", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 94, "next turn start.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 20, "Keywords:", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 34, "RUSH - attack now", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 46, "REGEN - heal 1", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 58, "TAUNT - force hit", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 70, "SHIELD - absorb 1", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 90, "Icons stack half", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 100, "and half when 2.", 1, soft);
-    } else if (pg == 4) {
-        draw_text_5x7(left_x + 8, page_y + 12, "SPELLS", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 26, "Firebolt rains", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 36, "damage volleys.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 50, "Heal restores", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 60, "friendly HP.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 74, "Direct hits the", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 84, "opposing life.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 98, "Blackhole clears", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 108, "the whole board.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 24, "Continuous spells", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 38, "linger and pulse", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 50, "each turn with", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 62, "cyan fireballs.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 80, "Infinity mark", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 90, "marks them.", 1, soft);
-    } else if (pg == 5) {
-        draw_text_5x7(left_x + 8, page_y + 12, "SECRETS & GEAR", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 26, "Secrets wait face", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 36, "down. Triggers", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 46, "fire on events.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 60, "Gear attaches to", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 70, "a creature and", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 80, "boosts ATK/HP.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 94, "Gear dies with", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 104, "its host.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 30, "Trap slots: 5", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 44, "Creature slots: 7", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 64, "Gear shows gold", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 74, "plus icons on", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 84, "full art.", 1, soft);
-    } else if (pg == 6) {
-        draw_text_5x7(left_x + 8, page_y + 12, "THE BOARD", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 26, "Enemy secrets sit", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 36, "above their line.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 50, "Your secrets rest", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 60, "below your line.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 74, "Hand elevates the", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 84, "selected card by", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 94, "four pixels.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 24, "Focus rows:", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 38, "Hand", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 48, "Your secrets", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 58, "Your creatures", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 68, "Enemy creatures", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 78, "Enemy gear", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 96, "UP skips empty.", 1, soft);
-    } else if (pg == 7) {
-        draw_text_5x7(left_x + 8, page_y + 12, "COMBAT", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 26, "Ready creatures", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 36, "may attack once.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 50, "Target a taunt if", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 60, "one stands, else", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 70, "any foe or face.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 84, "Face damage cuts", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 94, "life total.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 28, "Victory grants", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 40, "prismatic mana.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 56, "Defeat teaches", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 68, "another path.", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 88, "Max display mana", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 98, "caps the wallet.", 1, soft);
-    } else if (pg == 8) {
-        draw_text_5x7(left_x + 8, page_y + 12, "CASINO", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 26, "50/50. Blackjack.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 36, "Slots. Hold'em.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 46, "War. Risk mana", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 56, "for fortune.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 70, "Wagers: 1, 3, 5,", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 80, "10 or higher for", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 90, "War stakes.", 1, ink);
-        int cx = right_x + 52, cy = page_y + 56;
-        for (int dy = -14; dy <= 14; dy++) {
-            for (int dx = -14; dx <= 14; dx++) {
-                if (dx*dx + dy*dy <= 196 && dx*dx + dy*dy >= 120)
-                    if (cx+dx >= 0 && cx+dx < 240 && cy+dy >= 0 && cy+dy < 160)
-                        VRAM[(cy+dy)*240 + (cx+dx)] = gold;
+        /* TITLE SPREAD - left text, right constellation */
+        draw_text_5x7(left_x + 8, page_y + 16, "THE COZMIC CODEX", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 28, "VOLUME I", 1, accent);
+        draw_text_5x7(left_x + 8, page_y + 48, "A TOME OF STARS,", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 60, "MANA, AND THE", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 72, "SECRETS KEPT BY", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 84, "THOSE WHO DUEL", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 96, "BENEATH NEON", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 108, "SKIES.", 1, ink);
+        /* Right: starfield + small egg silhouette */
+        for (int i = 0; i < 28; i++) {
+            int sx = right_x + 10 + ((i * 37) % 86);
+            int sy = page_y + 20 + ((i * 23) % 100);
+            VRAM[sy * SCREEN_W + sx] = gold;
+            if ((i & 3) == 0) {
+                VRAM[(sy) * SCREEN_W + sx + 1] = soft;
+                VRAM[(sy + 1) * SCREEN_W + sx] = soft;
             }
         }
-        fill_rect(cx - 3, cy - 3, 6, 6, accent);
-        draw_text_5x7(right_x + 18, page_y + 100, "Coin of fate", 1, soft);
+        BOOK_CIRCLE(right_x + 54, page_y + 70, 22, deep);
+        BOOK_CIRCLE(right_x + 54, page_y + 70, 18, purple);
+        BOOK_CIRCLE(right_x + 54, page_y + 70, 10, RGB15(8, 2, 16));
+        draw_text_5x7(right_x + 22, page_y + 112, "TURN THE PAGE", 1, soft);
+    } else if (pg == 1) {
+        draw_text_5x7(left_x + 8, page_y + 14, "CHAPTER 1", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 26, "OF OPENING HANDS", 1, accent);
+        draw_text_5x7(left_x + 8, page_y + 44, "FIVE CARDS BEGIN", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 56, "EVERY DUEL. DRAW", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 68, "WITH CARE. THE", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 80, "DECK IS FINITE", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 92, "AND FIERCE.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 108, "MULLIGANS COST", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 20, "ONE CARD FROM", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 32, "YOUR HAND. KEEP", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 44, "ONLY WHAT CURVES", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 56, "CLEANLY INTO THE", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 68, "TURNS AHEAD.", 1, ink);
+        draw_rect_outline(right_x + 28, page_y + 84, 48, 30, accent);
+        draw_text_5x7(right_x + 36, page_y + 94, "HAND", 1, gold);
+        draw_text_5x7(right_x + 30, page_y + 104, "OF FIVE", 1, soft);
+    } else if (pg == 2) {
+        /* FULL ART PAGE - Cosmic Egg (inspired by the reference) */
+        /* Left page: cracked egg shell with galaxy core */
+        BOOK_CIRCLE(left_x + 53, page_y + 64, 42, RGB15(20, 18, 14));
+        BOOK_CIRCLE(left_x + 53, page_y + 64, 38, RGB15(26, 24, 20));
+        /* Crack / open section */
+        for (int dy = -30; dy < 30; dy++) {
+            for (int dx = -8; dx < 28; dx++) {
+                int px = left_x + 53 + dx;
+                int py = page_y + 64 + dy;
+                if (dx*dx/4 + dy*dy < 900) {
+                    if (px >= left_x && px < left_x + page_w && py >= page_y && py < page_y + 128)
+                        VRAM[py * SCREEN_W + px] = deep;
+                }
+            }
+        }
+        /* Galaxy swirl */
+        BOOK_CIRCLE(left_x + 60, page_y + 64, 22, purple);
+        BOOK_CIRCLE(left_x + 62, page_y + 62, 14, RGB15(6, 2, 18));
+        BOOK_CIRCLE(left_x + 64, page_y + 60, 7, cyan);
+        BOOK_CIRCLE(left_x + 65, page_y + 59, 3, RGB15(28, 28, 31));
+        /* Floating smaller eggs */
+        BOOK_CIRCLE(left_x + 20, page_y + 30, 6, RGB15(24, 22, 18));
+        BOOK_CIRCLE(left_x + 88, page_y + 38, 5, RGB15(22, 20, 16));
+        BOOK_CIRCLE(left_x + 18, page_y + 100, 5, RGB15(24, 22, 18));
+        BOOK_CIRCLE(left_x + 90, page_y + 96, 7, RGB15(26, 24, 20));
+        /* Stars */
+        for (int i = 0; i < 18; i++) {
+            int sx = left_x + 8 + ((i * 41) % 90);
+            int sy = page_y + 14 + ((i * 29) % 110);
+            VRAM[sy * SCREEN_W + sx] = gold;
+        }
+        /* Right page: caption + more cosmic detail */
+        for (int i = 0; i < 22; i++) {
+            int sx = right_x + 8 + ((i * 47) % 90);
+            int sy = page_y + 16 + ((i * 31) % 100);
+            VRAM[sy * SCREEN_W + sx] = (i & 1) ? cyan : gold;
+        }
+        BOOK_CIRCLE(right_x + 54, page_y + 70, 28, deep);
+        BOOK_CIRCLE(right_x + 54, page_y + 70, 22, purple);
+        BOOK_CIRCLE(right_x + 54, page_y + 70, 12, RGB15(4, 1, 12));
+        BOOK_CIRCLE(right_x + 54, page_y + 70, 4, cyan);
+        draw_text_5x7(right_x + 16, page_y + 108, "THE FIRST EGG", 1, gold);
+        draw_text_5x7(right_x + 22, page_y + 118, "OF CREATION", 1, soft);
+    } else if (pg == 3) {
+        draw_text_5x7(left_x + 8, page_y + 14, "ON MANA", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 30, "CRYSTALS GROW", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 42, "EACH TURN. SPEND", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 54, "THEM WISELY.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 70, "TEMP MANA FADES", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 82, "AT THE END OF", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 94, "YOUR TURN.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 110, "MAX CRYSTALS: 10", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 20, "COINS GRANT ONE", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 32, "EXTRA THIS TURN", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 44, "ONLY. THEY DO", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 56, "NOT PERSIST.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 76, "PRISMATIC MANA", 1, gold);
+        draw_text_5x7(right_x + 10, page_y + 88, "IS RARE AND", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 100, "WON FROM VICTORY.", 1, ink);
+    } else if (pg == 4) {
+        /* FULL ART PAGE 2 - Egg constellation */
+        for (int i = 0; i < 40; i++) {
+            int sx = left_x + 6 + ((i * 53) % 94);
+            int sy = page_y + 12 + ((i * 37) % 112);
+            VRAM[sy * SCREEN_W + sx] = (i % 5 == 0) ? cyan : gold;
+        }
+        BOOK_CIRCLE(left_x + 53, page_y + 64, 36, RGB15(22, 20, 16));
+        BOOK_CIRCLE(left_x + 53, page_y + 64, 30, deep);
+        BOOK_CIRCLE(left_x + 53, page_y + 64, 20, purple);
+        BOOK_CIRCLE(left_x + 53, page_y + 64, 10, RGB15(8, 2, 14));
+        BOOK_CIRCLE(left_x + 53, page_y + 64, 4, RGB15(28, 26, 31));
+        /* Orbiting eggs */
+        BOOK_CIRCLE(left_x + 20, page_y + 28, 5, RGB15(24, 22, 18));
+        BOOK_CIRCLE(left_x + 86, page_y + 32, 6, RGB15(26, 24, 20));
+        BOOK_CIRCLE(left_x + 16, page_y + 98, 5, RGB15(22, 20, 16));
+        BOOK_CIRCLE(left_x + 90, page_y + 94, 5, RGB15(24, 22, 18));
+        /* Right page continues the field */
+        for (int i = 0; i < 36; i++) {
+            int sx = right_x + 6 + ((i * 59) % 94);
+            int sy = page_y + 14 + ((i * 41) % 108);
+            VRAM[sy * SCREEN_W + sx] = (i % 4 == 0) ? cyan : soft;
+        }
+        BOOK_CIRCLE(right_x + 54, page_y + 68, 24, purple);
+        BOOK_CIRCLE(right_x + 54, page_y + 68, 14, deep);
+        BOOK_CIRCLE(right_x + 54, page_y + 68, 5, cyan);
+        draw_text_5x7(right_x + 18, page_y + 108, "EGGS OF THE", 1, gold);
+        draw_text_5x7(right_x + 22, page_y + 118, "VOID BETWEEN", 1, soft);
+    } else if (pg == 5) {
+        draw_text_5x7(left_x + 8, page_y + 14, "CREATURES", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 30, "ATK STRIKES.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 42, "HP HOLDS THE", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 54, "LINE. EXHAUSTED", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 66, "AFTER ATTACK", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 78, "UNLESS RUSH.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 94, "SUMMON SICKNESS", 1, soft);
+        draw_text_5x7(left_x + 8, page_y + 106, "ENDS NEXT TURN.", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 18, "KEYWORDS", 1, gold);
+        draw_text_5x7(right_x + 10, page_y + 34, "RUSH - ATTACK", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 46, "  ON THE TURN", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 58, "  IT ARRIVES", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 74, "REGEN - HEAL 1", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 86, "TAUNT - FORCE", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 98, "  THE ATTACK", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 110, "SHIELD - BLOCK 1", 1, ink);
+    } else if (pg == 6) {
+        /* FULL ART PAGE 3 - deeper void egg */
+        BOOK_CIRCLE(left_x + 53, page_y + 64, 44, RGB15(18, 16, 12));
+        BOOK_CIRCLE(left_x + 53, page_y + 64, 40, RGB15(24, 22, 18));
+        /* Large open mouth / crack */
+        for (int a = 0; a < 360; a += 3) {
+            /* simple radial crack using integer approx */
+        }
+        for (int dy = -36; dy <= 36; dy++) {
+            int open = 18 + (dy * dy) / 80;
+            for (int dx = -open; dx < open + 8; dx++) {
+                int px = left_x + 58 + dx;
+                int py = page_y + 64 + dy;
+                if (px >= left_x && px < left_x + page_w && py >= page_y && py < page_y + 128)
+                    VRAM[py * SCREEN_W + px] = deep;
+            }
+        }
+        BOOK_CIRCLE(left_x + 64, page_y + 60, 18, purple);
+        BOOK_CIRCLE(left_x + 66, page_y + 58, 10, RGB15(4, 1, 14));
+        BOOK_CIRCLE(left_x + 67, page_y + 56, 4, cyan);
+        /* Debris / shards */
+        for (int i = 0; i < 12; i++) {
+            int sx = left_x + 12 + ((i * 67) % 84);
+            int sy = page_y + 18 + ((i * 43) % 100);
+            fill_rect(sx, sy, 3, 2, RGB15(22, 20, 16));
+        }
+        /* Right */
+        for (int i = 0; i < 30; i++) {
+            int sx = right_x + 8 + ((i * 51) % 90);
+            int sy = page_y + 16 + ((i * 33) % 104);
+            VRAM[sy * SCREEN_W + sx] = gold;
+        }
+        BOOK_CIRCLE(right_x + 54, page_y + 64, 26, deep);
+        BOOK_CIRCLE(right_x + 54, page_y + 64, 16, purple);
+        BOOK_CIRCLE(right_x + 54, page_y + 64, 6, cyan);
+        draw_text_5x7(right_x + 14, page_y + 108, "FROM THE SHELL", 1, gold);
+        draw_text_5x7(right_x + 22, page_y + 118, "THE VOID SINGS", 1, soft);
+    } else if (pg == 7) {
+        draw_text_5x7(left_x + 8, page_y + 14, "SPELLS AND GEAR", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 30, "FIREBOLT RAINS", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 42, "DAMAGE. HEAL", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 54, "RESTORES LIFE.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 66, "DIRECT STRIKES", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 78, "THE OPPONENT.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 94, "BLACKHOLE CLEARS", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 106, "THE ENTIRE BOARD.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 20, "CONTINUOUS SPELLS", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 34, "LINGER AND PULSE", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 46, "EACH TURN WITH", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 58, "CYAN FIREBALLS.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 78, "GEAR ATTACHES", 1, gold);
+        draw_text_5x7(right_x + 10, page_y + 90, "TO A CREATURE", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 102, "AND BOOSTS IT.", 1, ink);
+    } else if (pg == 8) {
+        draw_text_5x7(left_x + 8, page_y + 14, "SECRETS", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 30, "SECRETS WAIT", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 42, "FACE DOWN. THEY", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 54, "TRIGGER ON THE", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 66, "EVENTS THEY", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 78, "WERE SET FOR.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 96, "FIVE SECRET", 1, soft);
+        draw_text_5x7(left_x + 8, page_y + 108, "SLOTS EXIST.", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 20, "THE BOARD", 1, gold);
+        draw_text_5x7(right_x + 10, page_y + 36, "ENEMY SECRETS", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 48, "SIT ABOVE THEIR", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 60, "CREATURE LINE.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 76, "YOURS REST BELOW", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 88, "YOUR OWN LINE.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 108, "SEVEN CREATURE", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 118, "ZONES EACH.", 1, soft);
     } else if (pg == 9) {
-        draw_text_5x7(left_x + 8, page_y + 12, "END OF PREVIEW", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 26, "Further pages", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 36, "remain blank", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 46, "parchment...", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 60, "Use this spread", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 70, "to judge if the", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 80, "5x7 font is too", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 90, "small to read on", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 100, "real hardware.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 30, "Close the book", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 42, "with B.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 58, "Explore cases", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 70, "with L / R.", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 90, "Page turns are", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 100, "soft redraws.", 1, soft);
+        draw_text_5x7(left_x + 8, page_y + 14, "END OF VOLUME", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 30, "FURTHER PAGES", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 42, "AWAIT IN OTHER", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 54, "TOMES. THIS", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 66, "CODEX HAS SHOWN", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 78, "THE FIRST TEN", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 90, "LEAVES ONLY.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 108, "CLOSE WITH B.", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 24, "EXPLORE MORE", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 40, "BOOKCASES WITH", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 52, "L AND R ON THE", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 64, "SHELF VIEW.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 84, "EACH CASE HOLDS", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 96, "ONE HUNDRED", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 108, "UNIQUE TOMES.", 1, soft);
     }
+    #undef BOOK_CIRCLE
 }
+
 
 static void draw_open_book(void) {
     uint16_t bg = RGB15(2, 1, 0);
