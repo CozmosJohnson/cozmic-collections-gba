@@ -5567,12 +5567,16 @@ static __attribute__((unused)) void draw_mana_cost_bubble(int cx, int cy, int co
 /* Small mana bubble for full art, matching the mini card's compact
  * top-right cost: 13px across instead of 19px. */
 static void draw_mana_cost_bubble_small(int cx, int cy, int cost) {
-    draw_filled_circle(cx + 1, cy + 1, 6, RGB15(0, 2, 8));
-    draw_filled_circle(cx, cy, 6, RGB15(1, 5, 16));
-    draw_filled_circle(cx, cy, 5, RGB15(8, 22, 31));
-    draw_filled_circle(cx, cy, 4, RGB15(3, 13, 28));
-    fill_rect(cx - 3, cy - 4, 2, 1, RGB15(20, 30, 31));
-    draw_two_digits_3x5(cx - 3, cy - 2, cost, 0x7FFF);
+    /* Slightly larger bubble + scale-1 digits for full-art readability */
+    draw_filled_circle(cx + 1, cy + 2, 8, RGB15(0, 2, 8));
+    draw_filled_circle(cx, cy, 8, RGB15(1, 5, 16));
+    draw_filled_circle(cx, cy, 7, RGB15(8, 22, 31));
+    draw_filled_circle(cx, cy, 6, RGB15(3, 13, 28));
+    draw_filled_circle(cx - 1, cy - 1, 5, RGB15(4, 18, 31));
+    fill_rect(cx - 4, cy - 5, 3, 2, RGB15(20, 30, 31));
+    fill_rect(cx - 5, cy - 3, 2, 2, RGB15(14, 26, 31));
+    draw_two_digits(cx - 6, cy - 2, cost, 1, RGB15(1, 4, 14));
+    draw_two_digits(cx - 6, cy - 3, cost, 1, 0x7FFF);
 }
 /* Full-art frame colors match the mini cards exactly: same fill and
  * frame color per type (field wipe dark purple, secret purple,
@@ -5635,7 +5639,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             /* Force full coin base whenever cache was invalidated by another card */
             draw_mana_coin_full_art_ex(art_x, art_y, art_w, art_h, nm, !mana_coin_base_ready);
             /* Small mana bubble, top-right, on Mana Coin full art */
-            draw_mana_cost_bubble_small(art_x + art_w - 10, art_y + 10, (int)card->cost);
+            draw_mana_cost_bubble_small(art_x + art_w - 12, art_y + 12, (int)card->cost);
             return;
         }
         /* Leaving Mana Coin (or any non-coin): invalidate so return always rebuilds */
@@ -5776,7 +5780,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         /* Top-left icons removed on full art for all card types (monster icon moved to bottom bar). */
         /* Small mana bubble in the very top-right, like the mini card */
         if (card && card->active)
-            draw_mana_cost_bubble_small(art_x + art_w - 10, art_y + 10, (int)card->cost);
+            draw_mana_cost_bubble_small(art_x + art_w - 12, art_y + 12, (int)card->cost);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_DESC) {
         int px = 8, py = 6, pw = SCREEN_W - 16;
         const char *d1 = "", *d2 = "";
@@ -6978,8 +6982,8 @@ static void draw_slots_screen(void) {
         draw_rect_outline(rx - 2, ry - 2, 36, 36, RGB15(4, 30, 31));
         draw_slot_sprite_2x(rx, ry, slot_reels[i]);
     }
-    /* Slots uses dark wallet face so cyan chrome never covers the readout. */
-    draw_slots_wallet_right();
+    /* Match blackjack: same cyan prismatic wallet and color frames. */
+    draw_casino_wallet_right();
     if (slot_phase == 0) {
         if (last_slot_bet < 0 || last_slot_phase != 0) {
             fill_rect(20, 104, SCREEN_W - 40, 44, bg_col);
@@ -7184,8 +7188,8 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 8;
-    if (widget_menu_page == 2) return 4;
+    if (widget_menu_page == 1) return 7;
+    if (widget_menu_page == 2) return 5;
     return 2;
 }
 /* What the widget menu last painted, so navigation can repaint only
@@ -7774,8 +7778,8 @@ static void draw_button_tester_screen(uint16_t keys) {
 
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[8] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "HOURGLASS" };
-    static const char *const w_labels[4] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE" };
+    static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
+    static const char *const w_labels[5] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
@@ -9934,7 +9938,7 @@ static void best_card_render_source(const struct Card *c, int show_back) {
                 draw_card_type_icon_corner(c, x + 2, y + 2, neon);
             }
         }
-        draw_mana_cost_bubble_small(x + w - 9, y + 9, (int)c->cost);
+        draw_mana_cost_bubble_small(x + w - 11, y + 11, (int)c->cost);
         {
             int by = y + h - 17;
             if (c->kind == CARD_GEAR) {
@@ -11312,11 +11316,14 @@ reset_duel:
                         btn_test_prev_keys = 0xFFFF;
                         prev_keys = ~REG_KEYINPUT;
                         vsync(); draw_button_tester_screen(0);
-                    } else {
+                    } else if (widget_menu_sel == 3) {
                         duel_phase = PHASE_WIDGET_GAMECONSOLE;
                         gc_sel = 0; gc_drawn_sel = -1;
                         prev_keys = ~REG_KEYINPUT;
                         vsync(); draw_game_console_menu(1);
+                    } else {
+                        duel_phase = PHASE_WIDGET_HOURGLASS;
+                        vsync(); hourglass_init();
                     }
                 } else {
                     widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -11350,9 +11357,6 @@ reset_duel:
                     } else if (widget_menu_sel == 6) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); best_card_init();
-                    } else if (widget_menu_sel == 7) {
-                        duel_phase = PHASE_WIDGET_HOURGLASS;
-                        vsync(); hourglass_init();
                     }
                 }
             } else vsync();
