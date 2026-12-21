@@ -11315,7 +11315,6 @@ static void portal_tick(void) {
 #define SG_R_IN 50
 #define SG_GLYPHS 39
 #define SG_TICKS 36
-#define SG_DASHES 140
 enum SgState {
     SG_S_INTRO = 0, SG_S_SPIN, SG_S_RAISE, SG_S_SLAM, SG_S_HOLD,
     SG_S_OUT, SG_S_IN, SG_S_OPEN, SG_S_CLOSE
@@ -11326,10 +11325,6 @@ static int sg_lock = 0, sg_glyph_off = 0, sg_outer_off = 0;
 static int sg_spin_from = 0, sg_spin_delta = 0, sg_spin_target = 0;
 static int sg_water_r = 0, sg_prev_water_r = 0, sg_overlay_valid = 0;
 static uint8_t sg_chev_lit[9];
-static int16_t sg_prev_glyph[SG_GLYPHS][2];
-static int16_t sg_prev_tick[SG_TICKS][2];
-struct SgDash { uint8_t ang, rad, len, bright; };
-static struct SgDash sg_dashes[SG_DASHES];
 static uint8_t sg_plot_x[1024], sg_plot_y[1024];
 static int sg_plot_n = 0;
 static const uint8_t sg_chev_ang[9] = { 0, 28, 57, 85, 114, 142, 171, 199, 228 };
@@ -11360,7 +11355,9 @@ static void sg_point(int ang, int r, int *x, int *y) {
     *y = SG_CY - ((sg_cos_u(ang) * r) >> 7);
 }
 /* --- drawing into the snapshot (static scene) or VRAM (dynamic) --- */
-static void sg_span(int x0, int x1, int y, uint16_t col, int to_snap) {
+static int sg_fg_clip = 0;      /* dynamic art stays behind ramp/railings */
+static int sg_clip_disc_r = 0;  /* dynamic ring art stays behind the water */
+static void sg_span_raw(int x0, int x1, int y, uint16_t col, int to_snap) {
     if (y < 0 || y >= SCREEN_H) return;
     if (x0 < 0) x0 = 0;
     if (x1 >= SCREEN_W) x1 = SCREEN_W - 1;
@@ -11372,6 +11369,65 @@ static void sg_span(int x0, int x1, int y, uint16_t col, int to_snap) {
         volatile uint16_t *row = VRAM + y * SCREEN_W;
         for (int x = x0; x <= x1; x++) row[x] = col;
     }
+}
+static void sg_span(int x0, int x1, int y, uint16_t col, int to_snap) {
+    if (to_snap || (!sg_fg_clip && sg_clip_disc_r <= 0)) {
+        sg_span_raw(x0, x1, y, col, to_snap);
+        return;
+    }
+    int lo[4], hi[4], n = 0;
+    if (sg_fg_clip) {
+        if (y >= 126 && y < SCREEN_H) {
+            int inset = ((y - 126) * 22) / 34;
+            lo[n] = 96 - inset; hi[n] = 144 + inset; n++;
+        }
+        if (y >= 124 && y <= 152) {
+            int t = y - 124;
+            int lc = 90 - (t * 42) / 22;
+            int rc = 150 + (t * 42) / 22;
+            lo[n] = lc - 4; hi[n] = lc + 4; n++;
+            lo[n] = rc - 4; hi[n] = rc + 4; n++;
+        }
+    }
+    if (sg_clip_disc_r > 0) {
+        int dy = y - SG_CY;
+        int ady = (dy < 0) ? -dy : dy;
+        if (ady < sg_clip_disc_r) {
+            int half = sg_isqrt(sg_clip_disc_r * sg_clip_disc_r - dy * dy);
+            lo[n] = SG_CX - half; hi[n] = SG_CX + half; n++;
+        }
+    }
+    for (int a = 0; a < n; a++)
+        for (int b = a + 1; b < n; b++)
+            if (lo[b] < lo[a]) {
+                int t = lo[a]; lo[a] = lo[b]; lo[b] = t;
+                t = hi[a]; hi[a] = hi[b]; hi[b] = t;
+            }
+    int cur = x0;
+    for (int i = 0; i < n && cur <= x1; i++) {
+        if (hi[i] < cur) continue;
+        if (lo[i] > cur) {
+            int xe = lo[i] - 1;
+            if (xe > x1) xe = x1;
+            sg_span_raw(cur, xe, y, col, to_snap);
+        }
+        if (hi[i] + 1 > cur) cur = hi[i] + 1;
+    }
+    if (cur <= x1) sg_span_raw(cur, x1, y, col, to_snap);
+}
+static int sg_fg_occluded(int x, int y) {
+    if (y >= 126 && y < SCREEN_H) {
+        int inset = ((y - 126) * 22) / 34;
+        if (x >= 96 - inset && x <= 144 + inset) return 1;
+    }
+    if (y >= 124 && y <= 152) {
+        int t = y - 124;
+        int lc = 90 - (t * 42) / 22;
+        int rc = 150 + (t * 42) / 22;
+        if (x >= lc - 4 && x <= lc + 4) return 1;
+        if (x >= rc - 4 && x <= rc + 4) return 1;
+    }
+    return 0;
 }
 static void sg_px(int x, int y, uint16_t col, int to_snap) { sg_span(x, x, y, col, to_snap); }
 static void sg_fill(int x, int y, int w, int h, uint16_t col, int to_snap) {
@@ -11437,6 +11493,9 @@ static void sg_restore_box_ring(int cx, int cy, int half) {
             if (x < 0 || x >= SCREEN_W) continue;
             int gdx = x - SG_CX, gdy = y - SG_CY;
             if (gdx * gdx + gdy * gdy < 51 * 51) continue;
+            if (sg_fg_occluded(x, y)) continue;
+            if (sg_clip_disc_r > 0 &&
+                gdx * gdx + gdy * gdy < sg_clip_disc_r * sg_clip_disc_r) continue;
             VRAM[y * SCREEN_W + x] = float_bg_snapshot[y * SCREEN_W + x];
         }
     }
@@ -11592,11 +11651,40 @@ static void sg_render_room(void) {
     }
 }
 
-/* --- dynamic overlay: counter-rotating rings + chevrons --- */
+/* --- dynamic overlay: counter-rotating rings + chevrons ---
+ * Only the exact pixels plotted last frame are restored (not whole
+ * boxes), and everything dynamic is clipped behind the ramp and
+ * railings, so nothing layers through the foreground. */
+static void sg_tri_fast(const int *xs, const int *ys, uint16_t col) {
+    int x[3] = { xs[0], xs[1], xs[2] };
+    int y[3] = { ys[0], ys[1], ys[2] };
+    for (int a = 0; a < 3; a++)
+        for (int b = a + 1; b < 3; b++)
+            if (y[b] < y[a]) {
+                int t = y[a]; y[a] = y[b]; y[b] = t;
+                t = x[a]; x[a] = x[b]; x[b] = t;
+            }
+    if (y[2] == y[0]) return;
+    int dx_long = ((x[2] - x[0]) << 8) / (y[2] - y[0]);
+    int dx_top  = (y[1] > y[0]) ? ((x[1] - x[0]) << 8) / (y[1] - y[0]) : 0;
+    int dx_bot  = (y[2] > y[1]) ? ((x[2] - x[1]) << 8) / (y[2] - y[1]) : 0;
+    int xa = x[0] << 8;
+    int xb = (y[1] == y[0]) ? (x[1] << 8) : (x[0] << 8);
+    for (int yy = y[0]; yy <= y[2]; yy++) {
+        if (yy == y[1]) xb = x[1] << 8;
+        int xlo = (xa < xb) ? (xa >> 8) : (xb >> 8);
+        int xhi = (xa < xb) ? (xb >> 8) : (xa >> 8);
+        sg_span(xlo, xhi, yy, col, 0);
+        xa += dx_long;
+        xb += (yy < y[1]) ? dx_top : dx_bot;
+    }
+}
 static void sg_draw_chevron(int k, int lift, int flash) {
     int a = sg_chev_ang[k];
     int sv = sg_sin_u(a), cv = sg_cos_u(a);
     int lit = sg_chev_lit[k] || flash || lift > 0;
+    sg_fg_clip = 1;
+    sg_clip_disc_r = (sg_water_r > 50) ? sg_water_r - 1 : 0;
     int xs[3], ys[3];
     sg_point(a, 54 + lift, &xs[0], &ys[0]);
     {
@@ -11606,7 +11694,7 @@ static void sg_draw_chevron(int k, int lift, int flash) {
         xs[1] = cx - tx; ys[1] = cy - ty;
         xs[2] = cx + tx; ys[2] = cy + ty;
     }
-    sg_poly(xs, ys, 3, lit ? RGB15(22,10,2) : RGB15(14,9,5), 0);
+    sg_tri_fast(xs, ys, lit ? RGB15(22,10,2) : RGB15(14,9,5));
     sg_line(xs[0], ys[0], xs[1], ys[1], RGB15(25,27,29), 0);
     sg_line(xs[0], ys[0], xs[2], ys[2], RGB15(25,27,29), 0);
     sg_line(xs[1], ys[1], xs[2], ys[2], RGB15(12,13,15), 0);
@@ -11621,36 +11709,57 @@ static void sg_draw_chevron(int k, int lift, int flash) {
     }
     uint16_t inner = flash ? RGB15(31,27,12)
                    : (lit ? RGB15(31,18,3) : RGB15(11,6,3));
-    sg_poly(ix, iy, 3, inner, 0);
+    sg_tri_fast(ix, iy, inner);
     if (lit) {
         int gx, gy;
         sg_point(a, 62 + lift, &gx, &gy);
         sg_px(gx, gy, RGB15(31,29,16), 0);
     }
+    sg_fg_clip = 0;
+    sg_clip_disc_r = 0;
+}
+static void sg_plot_px(int x, int y, uint16_t col) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    if (sg_fg_occluded(x, y)) return;
+    if (sg_clip_disc_r > 0) {
+        int dx = x - SG_CX, dy = y - SG_CY;
+        if (dx * dx + dy * dy < sg_clip_disc_r * sg_clip_disc_r) return;
+    }
+    VRAM[y * SCREEN_W + x] = col;
+    if (sg_plot_n < 1024) {
+        sg_plot_x[sg_plot_n] = (uint8_t)x;
+        sg_plot_y[sg_plot_n] = (uint8_t)y;
+        sg_plot_n++;
+    }
 }
 static void sg_draw_overlay(int lift_chev, int lift, int flash_chev) {
-    if (sg_overlay_valid) {
-        for (int j = 0; j < SG_GLYPHS; j++)
-            sg_restore_box_ring(sg_prev_glyph[j][0], sg_prev_glyph[j][1], 4);
-        for (int i = 0; i < SG_TICKS; i++)
-            sg_restore_box_ring(sg_prev_tick[i][0], sg_prev_tick[i][1], 4);
-        for (int k = 0; k < 9; k++) {
-            int x, y;
-            sg_point(sg_chev_ang[k], 62, &x, &y);
-            sg_restore_box_ring(x, y, 14);
+    sg_fg_clip = 1;
+    sg_clip_disc_r = (sg_water_r > 50) ? sg_water_r - 1 : 0;
+    /* erase exactly what the rings plotted last frame */
+    for (int i = 0; i < sg_plot_n; i++) {
+        int x = sg_plot_x[i], y = sg_plot_y[i];
+        if (sg_fg_occluded(x, y)) continue;
+        if (sg_clip_disc_r > 0) {
+            int dx = x - SG_CX, dy = y - SG_CY;
+            if (dx * dx + dy * dy < sg_clip_disc_r * sg_clip_disc_r) continue;
         }
+        VRAM[y * SCREEN_W + x] = float_bg_snapshot[y * SCREEN_W + x];
     }
-    /* outer track ring: ticks turning one way... */
+    sg_plot_n = 0;
+    if (lift_chev >= 0) {
+        int x, y;
+        sg_point(sg_chev_ang[lift_chev], 62, &x, &y);
+        sg_restore_box_ring(x, y, 14);
+    }
+    /* outer track ring: dotted ticks turning one way... */
     for (int i = 0; i < SG_TICKS; i++) {
         int a = ((i * 256) / SG_TICKS + sg_outer_off) & 255;
-        int x0, y0, x1, y1, cx, cy;
-        sg_point(a, 63, &x0, &y0);
-        sg_point(a, 69, &x1, &y1);
-        sg_point(a, 66, &cx, &cy);
-        sg_line(x0, y0, x1, y1, RGB15(4,5,6), 0);
-        sg_px(x1, y1, RGB15(21,25,27), 0);
-        sg_prev_tick[i][0] = (int16_t)cx;
-        sg_prev_tick[i][1] = (int16_t)cy;
+        static const int rr[3] = { 63, 66, 69 };
+        for (int s = 0; s < 3; s++) {
+            int x, y;
+            sg_point(a, rr[s], &x, &y);
+            sg_plot_px(x, y, (s == 2) ? RGB15(21,25,27) : RGB15(4,5,6));
+        }
     }
     /* ...inner glyph ring turning the other */
     for (int j = 0; j < SG_GLYPHS; j++) {
@@ -11668,134 +11777,95 @@ static void sg_draw_overlay(int lift_chev, int lift, int flash_chev) {
                 int ro = v - 2, to = u - 1;
                 int px = gx + ((sv * ro + cv * to) >> 7);
                 int py = gy + ((-cv * ro + sv * to) >> 7);
-                if (!lit_glyph) sg_px(px + 1, py, RGB15(16,18,20), 0);
-                sg_px(px, py, lit_glyph ? RGB15(31,20,4) : RGB15(3,4,5), 0);
+                if (!lit_glyph) sg_plot_px(px + 1, py, RGB15(16,18,20));
+                sg_plot_px(px, py, lit_glyph ? RGB15(31,20,4) : RGB15(3,4,5));
             }
         }
-        sg_prev_glyph[j][0] = (int16_t)gx;
-        sg_prev_glyph[j][1] = (int16_t)gy;
     }
+    sg_fg_clip = 0;
+    sg_clip_disc_r = 0;
     for (int k = 0; k < 9; k++)
         sg_draw_chevron(k, (k == lift_chev) ? lift : 0, k == flash_chev);
     sg_overlay_valid = 1;
 }
 
-/* --- event horizon water --- */
-static const uint16_t sg_water_pal[6] = {
-    RGB15(7,16,27), RGB15(4,11,25), RGB15(2,7,22),
-    RGB15(1,5,19), RGB15(1,3,15), RGB15(0,2,11)
+/* --- event horizon water ---
+ * One smooth radial gradient with a travelling ripple wave shading it,
+ * redrawn whole each frame: no dash sprites, no square sparkles, no
+ * hard concentric bands. Shrinking restores only the annulus the
+ * water just vacated. The ramp and railings always stay in front. */
+static const uint16_t sg_water_pal[12] = {
+    RGB15(24,29,31), RGB15(16,26,31), RGB15(10,22,31), RGB15(6,18,30),
+    RGB15(4,16,29),  RGB15(2,12,27),  RGB15(1,9,24),   RGB15(1,7,21),
+    RGB15(0,5,18),   RGB15(0,4,15),   RGB15(0,3,12),   RGB15(0,2,9)
 };
-static uint16_t sg_horizon_base(int x, int y) {
-    int dx = x - SG_CX, dy = y - SG_CY;
-    int r2 = dx * dx + dy * dy;
-    if (r2 < 36) return RGB15(20,27,31);
-    if (r2 < 100) return RGB15(14,22,30);
-    if (r2 < 81) return sg_water_pal[0];
-    if (r2 < 289) return sg_water_pal[1];
-    if (r2 < 625) return sg_water_pal[2];
-    if (r2 < 1156) return sg_water_pal[3];
-    if (r2 < 1764) return sg_water_pal[4];
-    return sg_water_pal[5];
-}
-static void sg_draw_water(int R, int prev_R, int restore_first) {
+static void sg_draw_water(int R, int prev_R) {
     if (R < 0) R = 0;
-    int thr2[5];
-    for (int i = 0; i < 5; i++) {
-        int t = (R * (i + 1)) / 6;
+    if (prev_R > R) {
+        int y0 = SG_CY - prev_R, y1 = SG_CY + prev_R;
+        if (y0 < 0) y0 = 0;
+        if (y1 >= SCREEN_H) y1 = SCREEN_H - 1;
+        for (int y = y0; y <= y1; y++) {
+            int dy = y - SG_CY;
+            int ady = (dy < 0) ? -dy : dy;
+            int ph = sg_isqrt(prev_R * prev_R - dy * dy);
+            int nh = (ady <= R && R > 0) ? sg_isqrt(R * R - dy * dy) : -1;
+            if (nh < 0) {
+                sg_restore_span(y, SG_CX - ph, SG_CX + ph);
+            } else if (ph > nh) {
+                sg_restore_span(y, SG_CX - ph, SG_CX - nh - 1);
+                sg_restore_span(y, SG_CX + nh + 1, SG_CX + ph);
+            }
+        }
+    }
+    if (R == 0) return;
+    int thr2[11];
+    for (int i = 0; i < 11; i++) {
+        int t = (R * (i + 1)) / 12;
         thr2[i] = t * t;
     }
-    int foam2 = (R > 4) ? (R - 4) * (R - 4) : 0;
-    int y0 = SG_CY - ((prev_R > R) ? prev_R : R);
-    int y1 = SG_CY + ((prev_R > R) ? prev_R : R);
+    int foam2 = (R > 3) ? (R - 3) * (R - 3) : 0;
+    int block = (R > 100) ? 6 : ((R > 60) ? 4 : 2);
+    int y0 = SG_CY - R, y1 = SG_CY + R;
     if (y0 < 0) y0 = 0;
     if (y1 >= SCREEN_H) y1 = SCREEN_H - 1;
+    sg_clip_disc_r = 0;
     for (int y = y0; y <= y1; y++) {
+        sg_fg_clip = (y >= 124) ? 1 : 0;
         int dy = y - SG_CY;
-        int ady = (dy < 0) ? -dy : dy;
-        if (restore_first && ady <= prev_R) {
-            int ph = sg_isqrt(prev_R * prev_R - dy * dy);
-            sg_restore_span(y, SG_CX - ph, SG_CX + ph);
-        }
-        if (ady > R || R == 0) continue;
         int half = sg_isqrt(R * R - dy * dy);
         int x0 = SG_CX - half, x1 = SG_CX + half;
         if (x0 < 0) x0 = 0;
         if (x1 >= SCREEN_W) x1 = SCREEN_W - 1;
-        for (int x = x0; x <= x1; x += 4) {
-            int bx = x + 2;
+        for (int x = x0; x <= x1; x += block) {
+            int bx = x + (block >> 1);
             if (bx > x1) bx = x1;
             int dx = bx - SG_CX;
             int r2 = dx * dx + dy * dy;
-            int idx = 5;
-            for (int i = 0; i < 5; i++) if (r2 < thr2[i]) { idx = i; break; }
+            int idx = 11;
+            for (int i = 0; i < 11; i++) if (r2 < thr2[i]) { idx = i; break; }
+            int wave = fp_sin[((unsigned)(((dx + dy) >> 2) -
+                                           (sg_frame >> 1) +
+                                           (r2 >> 8))) & 63u];
+            if (wave > 100 && idx > 0) idx--;
+            else if (wave < -100 && idx < 11) idx++;
             uint16_t col = sg_water_pal[idx];
-            uint32_t h = sg_hash(x >> 2, y >> 2);
-            if (((h + (uint32_t)sg_frame * 37u) & 255u) > 250u) col = RGB15(13,20,27);
-            else if (((h >> 8) & 255u) > 246u) col = RGB15(6,13,24);
-            if (r2 > foam2 && ((h >> 4) & 7u) != 0u) col = RGB15(24,28,31);
-            if (r2 < 100) col = RGB15(14,22,30);
-            if (r2 < 36) col = RGB15(20,27,31);
-            int xe = x + 3;
+            int h = ((x * 73) ^ (y * 149) ^ (sg_frame * 31)) & 255;
+            if ((h & 3) == 0 && idx < 11) col = sg_water_pal[idx + 1];
+            if (wave > 116 && (h & 15) == 0) col = RGB15(24,29,31);
+            if (R > 55 && idx > 2) {
+                int streak = (int)(((unsigned)(dx * 3 - dy * 5 +
+                                               (sg_frame << 1))) & 31u);
+                if (streak < 1) col = sg_water_pal[idx - 2];
+            }
+            if (R <= 90 && r2 > foam2 && (h & 3) != 0)
+                col = RGB15(24,29,31);
+            int xe = x + block - 1;
             if (xe > x1) xe = x1;
             sg_span(x, xe, y, col, 0);
         }
     }
-}
-static void sg_dashes_init(void) {
-    uint32_t s = 0x5EED1234u;
-    for (int i = 0; i < SG_DASHES; i++) {
-        s = s * 1664525u + 1013904223u;
-        sg_dashes[i].ang = (uint8_t)(s >> 24);
-        s = s * 1664525u + 1013904223u;
-        int rr = (int)((s >> 24) & 63u);
-        sg_dashes[i].rad = (uint8_t)(4 + (rr * rr) / 92);
-        if (sg_dashes[i].rad > 47) sg_dashes[i].rad = 47;
-        s = s * 1664525u + 1013904223u;
-        sg_dashes[i].len = (uint8_t)(2 + ((s >> 24) % 5u));
-        sg_dashes[i].bright = (uint8_t)((s >> 16) & 3u);
-    }
-    sg_plot_n = 0;
-}
-/* White squiggle dashes on the water. record=1 while the horizon is
- * settled, so they can be erased back to the base surface. */
-static void sg_draw_dashes(int R, int record) {
-    static const uint16_t cols[4] = {
-        RGB15(7,13,25), RGB15(12,20,30), RGB15(20,26,31), RGB15(26,30,31)
-    };
-    for (int i = 0; i < SG_DASHES; i++) {
-        int a = (sg_dashes[i].ang + (sg_frame >> 2) + (i & 3)) & 255;
-        int rad = (sg_dashes[i].rad * R) / SG_R_IN;
-        rad += (fp_sin[(sg_frame + i * 5) & 63] >> 6);
-        if (rad < 2) rad = 2;
-        if (rad > R - 2) continue;
-        int x, y;
-        sg_point(a, rad, &x, &y);
-        int len = sg_dashes[i].len;
-        if (R > SG_R_IN) len = len + (R - SG_R_IN) / 24;
-        uint16_t col = cols[sg_dashes[i].bright];
-        int px = x, py = y;
-        for (int s2 = 0; s2 < len; s2++) {
-            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
-                VRAM[py * SCREEN_W + px] = col;
-                if (record && sg_plot_n < 1024) {
-                    sg_plot_x[sg_plot_n] = (uint8_t)px;
-                    sg_plot_y[sg_plot_n] = (uint8_t)py;
-                    sg_plot_n++;
-                }
-            }
-            px++;
-            py += (int)((sg_hash(i, s2 + (sg_frame >> 3)) >> 8) & 3u) - 1;
-            if (py < y - 2) py = y - 2;
-            if (py > y + 2) py = y + 2;
-        }
-    }
-}
-static void sg_erase_dashes(void) {
-    for (int i = 0; i < sg_plot_n; i++) {
-        int x = sg_plot_x[i], y = sg_plot_y[i];
-        VRAM[y * SCREEN_W + x] = sg_horizon_base(x, y);
-    }
-    sg_plot_n = 0;
+    sg_fg_clip = 0;
 }
 
 static void sg_start_spin(void) {
@@ -11804,7 +11874,7 @@ static void sg_start_spin(void) {
     sg_spin_target = (sg_chev_ang[chev] - sg_glyph_ang[glyph]) & 255;
     sg_spin_from = sg_glyph_off;
     int delta = (sg_spin_target - sg_spin_from) & 255;
-    if (delta < 80) delta += 256;
+    if (delta < 64) delta += 256;
     sg_spin_delta = delta;
     sg_state = SG_S_SPIN;
     sg_timer = 0;
@@ -11814,12 +11884,13 @@ static void sg_reset_sequence(void) {
     sg_lock = 0;
     sg_water_r = 0;
     sg_prev_water_r = 0;
-    sg_plot_n = 0;
     sg_state = SG_S_INTRO;
     sg_timer = 0;
 }
 static void sg1_stop(void) {
     sg_active = 0;
+    sg_fg_clip = 0;
+    sg_clip_disc_r = 0;
     REG_BLDCNT = 0x0000u;
     REG_BLDY = 0x0000u;
 }
@@ -11834,7 +11905,7 @@ static void sg1_init(void) {
     sg_glyph_off = 0;
     sg_outer_off = 0;
     sg_overlay_valid = 0;
-    sg_dashes_init();
+    sg_plot_n = 0;
     sg_render_room();
     for (int band = 0; band < 4; band++) {
         vsync();
@@ -11847,27 +11918,27 @@ static void sg1_tick(void) {
     if (!sg_active) return;
     sg_frame++;
     sg_timer++;
-    if (sg_fade < 30) {
+    if (sg_fade < 20) {
         sg_fade++;
-        REG_BLDY = (uint16_t)(16 - (sg_fade * 16) / 30);
-        if (sg_fade >= 30) { REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u; }
+        REG_BLDY = (uint16_t)(16 - (sg_fade * 16) / 20);
+        if (sg_fade >= 20) { REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u; }
     }
     int chev = (sg_lock < 7) ? sg_lock_order[sg_lock] : 0;
     switch (sg_state) {
     case SG_S_INTRO:
         sg_outer_off = (sg_outer_off - 1) & 255;
         sg_draw_overlay(-1, 0, -1);
-        if (sg_timer >= 45) sg_start_spin();
+        if (sg_timer >= 24) sg_start_spin();
         break;
     case SG_S_SPIN: {
-        int T = 72, p = sg_timer;
+        int T = 38, p = sg_timer;
         if (p > T) p = T;
         int ease;
         if (p <= T / 2) ease = (2 * p * p * 256) / (T * T);
         else ease = 256 - (2 * (T - p) * (T - p) * 256) / (T * T);
         sg_glyph_off = (sg_spin_from + (sg_spin_delta * ease) / 256) & 255;
         /* outer ring counter-rotates, easing off as the glyph lands */
-        sg_outer_off = (sg_outer_off - ((p > 54) ? 1 : 2)) & 255;
+        sg_outer_off = (sg_outer_off - ((p > 28) ? 1 : 2)) & 255;
         sg_draw_overlay(-1, 0, -1);
         if (sg_timer >= T) {
             sg_glyph_off = sg_spin_target;
@@ -11877,29 +11948,30 @@ static void sg1_tick(void) {
     } break;
     case SG_S_RAISE: {
         /* chevron piece slides up/out of the ring */
-        int lift = (sg_timer * 6) / 14;
+        int lift = (sg_timer * 6) / 9;
         if (lift > 6) lift = 6;
-        if (sg_timer < 7) sg_outer_off = (sg_outer_off - 1) & 255;
+        if (sg_timer < 5) sg_outer_off = (sg_outer_off - 1) & 255;
         sg_draw_overlay(chev, lift, -1);
-        if (sg_timer >= 14) { sg_state = SG_S_SLAM; sg_timer = 0; }
+        if (sg_timer >= 9) { sg_state = SG_S_SLAM; sg_timer = 0; }
     } break;
     case SG_S_SLAM: {
         /* ...and slams back down into it */
-        int lift = 6 - sg_timer * 3;
+        int lift = 6 - sg_timer * 2;
         if (lift < 0) lift = 0;
-        int flash = (sg_timer >= 2 && sg_timer <= 4) ? chev : -1;
-        if (sg_timer == 2) sg_chev_lit[chev] = 1;
+        int flash = (sg_timer >= 3 && sg_timer <= 5) ? chev : -1;
+        if (sg_timer == 3) sg_chev_lit[chev] = 1;
         sg_draw_overlay(chev, lift, flash);
-        if (sg_timer == 2) {
+        if (sg_timer == 3) {
             int gx, gy;
             sg_point(sg_chev_ang[chev], 52, &gx, &gy);
             for (int i = 0; i < 10; i++) {
                 uint32_t h = sg_hash(i, sg_frame);
-                sg_px(gx + (int)(h & 15u) - 7, gy + (int)((h >> 4) & 15u) - 7,
-                      RGB15(31, 24, 10), 0);
+                sg_plot_px(gx + (int)(h & 15u) - 7,
+                           gy + (int)((h >> 4) & 15u) - 7,
+                           RGB15(31, 24, 10));
             }
         }
-        if (sg_timer >= 10) {
+        if (sg_timer >= 7) {
             sg_lock++;
             if (sg_lock >= 7) { sg_state = SG_S_HOLD; sg_timer = 0; sg_prev_water_r = 0; }
             else sg_start_spin();
@@ -11907,74 +11979,65 @@ static void sg1_tick(void) {
     } break;
     case SG_S_HOLD: {
         /* seventh chevron locked: light swells in the opening */
-        int R = 8 + (sg_timer * 40) / 36;
+        int R = 10 + (sg_timer * 38) / 24;
         if (R > 48) R = 48;
-        sg_draw_water(R, sg_prev_water_r, 1);
+        sg_draw_water(R, sg_prev_water_r);
         sg_prev_water_r = R;
         sg_water_r = R;
-        sg_draw_dashes(R, 0);
-        sg_draw_overlay(-1, 0, (sg_timer & 8) ? 0 : -1);
-        if (sg_timer >= 36) { sg_state = SG_S_OUT; sg_timer = 0; }
+        if ((sg_timer & 7) == 0)
+            sg_draw_chevron(0, 0, (sg_timer >> 3) & 1);
+        if (sg_timer >= 24) { sg_state = SG_S_OUT; sg_timer = 0; }
     } break;
     case SG_S_OUT: {
         /* KAWOOSH: the water shoots out toward the screen */
-        if ((sg_timer & 1) && sg_timer < 30) break;
-        int T = 30, p = sg_timer;
+        int T = 22, p = sg_timer;
         if (p > T) p = T;
         int ease = 256 - ((T - p) * (T - p) * 256) / (T * T);
         int R = 48 + (127 * ease) / 256;
-        sg_draw_water(R, sg_prev_water_r, 0);
+        sg_draw_water(R, sg_prev_water_r);
         sg_prev_water_r = R;
         sg_water_r = R;
-        sg_draw_dashes(R, 0);
-        if (R < 72) sg_draw_overlay(-1, 0, -1);
         if (sg_timer >= T) { sg_state = SG_S_IN; sg_timer = 0; }
     } break;
     case SG_S_IN: {
         /* ...then falls back into the ring */
-        if ((sg_timer & 1) && sg_timer < 44) break;
-        int T = 44, p = sg_timer;
+        int T = 34, p = sg_timer;
         if (p > T) p = T;
         int ease;
         if (p <= T / 2) ease = (2 * p * p * 256) / (T * T);
         else ease = 256 - (2 * (T - p) * (T - p) * 256) / (T * T);
         int R = 175 - (125 * ease) / 256;
-        sg_draw_water(R, sg_prev_water_r, 1);
+        sg_draw_water(R, sg_prev_water_r);
         sg_prev_water_r = R;
         sg_water_r = R;
-        sg_draw_dashes(R, 0);
-        if (R < 72) sg_draw_overlay(-1, 0, -1);
+        if (R < 74) sg_draw_overlay(-1, 0, -1);
         if (sg_timer >= T) {
             sg_water_r = SG_R_IN;
             sg_prev_water_r = SG_R_IN;
-            sg_draw_water(SG_R_IN, SG_R_IN, 1);
+            sg_draw_water(SG_R_IN, SG_R_IN);
             sg_draw_overlay(-1, 0, -1);
-            sg_plot_n = 0;
             sg_state = SG_S_OPEN;
             sg_timer = 0;
         }
     } break;
     case SG_S_OPEN:
-        /* settled event horizon: rippling, glowing */
-        sg_erase_dashes();
-        sg_draw_dashes(SG_R_IN, 1);
-        if ((sg_frame & 15) == 0)
-            for (int k = 0; k < 9; k++) if (sg_chev_lit[k]) sg_draw_chevron(k, 0, 0);
-        if (sg_timer >= 720) { sg_state = SG_S_CLOSE; sg_timer = 0; sg_erase_dashes(); }
+        /* settled event horizon: the whole surface ripples */
+        sg_draw_water(SG_R_IN, SG_R_IN);
+        if (sg_timer >= 540) { sg_state = SG_S_CLOSE; sg_timer = 0; }
         break;
     case SG_S_CLOSE: {
-        int T = 40, p = sg_timer;
+        int T = 32, p = sg_timer;
         if (p > T) p = T;
         int R = SG_R_IN - (SG_R_IN * p * p) / (T * T);
-        sg_draw_water(R, sg_prev_water_r, 1);
+        sg_draw_water(R, sg_prev_water_r);
         sg_prev_water_r = R;
         sg_water_r = R;
-        if (R > 4) sg_draw_dashes(R, 0);
-        int unlight = sg_timer / 6;
-        if (unlight < 7) sg_chev_lit[sg_lock_order[6 - unlight]] = 0;
+        int unlight = (sg_timer * 7) / T;
+        for (int k = 0; k < unlight && k < 7; k++)
+            sg_chev_lit[sg_lock_order[6 - k]] = 0;
         sg_draw_overlay(-1, 0, -1);
         if (sg_timer >= T) {
-            sg_draw_water(0, sg_prev_water_r, 1);
+            sg_draw_water(0, sg_prev_water_r);
             sg_reset_sequence();
             sg_draw_overlay(-1, 0, -1);
         }
@@ -12489,25 +12552,36 @@ static void best_card_tick(void) {
     if (redraw) best_card_draw();
 }
 
-/* --- Hourglass widget: crystal frame, prismatic sand ---
+/* --- Hourglass widget: walnut, brass and prismatic sand ---
  * A starts the flow, A again flips the whole glass upside down (and
  * again, and again), R cycles the runtime 30 SEC -> 60 SEC -> 60 MIN.
  * Sand left is always measured in the physical top chamber, so a flip
- * swaps remaining <-> elapsed exactly like a real hourglass. */
+ * swaps remaining <-> elapsed exactly like a real hourglass.
+ *
+ * Rendering: the clean scene (starfield background + body) lives in
+ * the snapshot. Nothing is ever erased-and-redrawn on screen: sand
+ * height changes re-render the body off-screen and blit the glass
+ * rectangle, flip frames render into a crop buffer and blit that,
+ * and per-frame motion (stream, grains, sparkles, twinkling stars)
+ * is plotted pixels restored from the snapshot. No blinking. */
 #define HG_CY 76
 #define HG_TOP_Y 25
 #define HG_NECK_TOP 72
 #define HG_NECK_BOT 80
 #define HG_BOT_Y 127
-#define HG_FLIP_FRAMES 24
+#define HG_FLIP_FRAMES 20
 #define HG_GRAIN_MAX 40
-#define HG_BG RGB15(0, 0, 2)
-#define HG_GLASS_IN RGB15(2, 6, 12)
+#define HG_STARS 150
+#define HG_CROP_X 56
+#define HG_CROP_Y 12
+#define HG_CROP_W 128
+#define HG_CROP_H 128
 static const int hg_durations[3] = { 30 * 60, 60 * 60, 60 * 60 * 60 };
 static int hg_active = 0;
 static int hg_running = 0;
 static int hg_flipping = 0;
 static int hg_flip_frame = 0;
+static int hg_flip_prev_y0 = 12, hg_flip_prev_y1 = 139;
 static int hg_orientation = 0;   /* 0 = cyan gem on top, 1 = magenta on top */
 static int hg_duration_idx = 0;  /* 0 = 30 SEC, 1 = 60 SEC, 2 = 60 MIN */
 static int hg_sand_left = 30 * 60;
@@ -12517,7 +12591,7 @@ static int hg_prev_secs = -1;
 struct HgGrain { int16_t x, y, vy; uint8_t life, hue; };
 EWRAM_BSS static struct HgGrain hg_grains[HG_GRAIN_MAX];
 static uint32_t hg_seed = 0xA5A5C0DEu;
-/* Prismatic palette: [hue][dark, mid, bright] */
+/* Prismatic sand palette: [hue][dark, mid, bright] */
 static const uint16_t hg_pal[8][3] = {
     { RGB15(15,4,6),  RGB15(23,6,9),   RGB15(31,8,12) },
     { RGB15(15,9,2),  RGB15(23,13,3),  RGB15(31,18,4) },
@@ -12528,6 +12602,24 @@ static const uint16_t hg_pal[8][3] = {
     { RGB15(12,5,15), RGB15(18,7,23),  RGB15(24,10,31) },
     { RGB15(15,5,14), RGB15(23,7,21),  RGB15(31,10,28) }
 };
+/* Stars: mostly white, a few warm / cyan / rose. [kind][dim..bright] */
+static const uint16_t hg_star_pal[4][4] = {
+    { RGB15(9,11,15),  RGB15(16,18,22), RGB15(23,25,28), RGB15(31,31,31) },
+    { RGB15(12,9,5),   RGB15(19,14,8),  RGB15(26,20,12), RGB15(31,26,17) },
+    { RGB15(5,10,13),  RGB15(8,16,20),  RGB15(13,23,27), RGB15(20,29,31) },
+    { RGB15(12,7,11),  RGB15(18,11,16), RGB15(24,16,22), RGB15(30,21,27) }
+};
+static uint8_t hg_star_x[HG_STARS], hg_star_y[HG_STARS];
+static uint8_t hg_star_phase[HG_STARS], hg_star_kind[HG_STARS];
+static int hg_stars_ready = 0;
+/* dynamic plotted pixels, restored from the snapshot each frame */
+static uint8_t hg_plot_x[512], hg_plot_y[512];
+static int hg_plot_n = 0;
+/* off-screen render target: snapshot (full) or flip crop buffer */
+static uint16_t *hg_tgt = 0;
+static int hg_tgt_stride = SCREEN_W, hg_tgt_ox = 0, hg_tgt_oy = 0;
+static int hg_tgt_w = SCREEN_W, hg_tgt_h = SCREEN_H;
+static int hg_scale_cur = 100;
 
 static int hg_duration(void) { return hg_durations[hg_duration_idx]; }
 static int hg_pct_top(void) {
@@ -12536,22 +12628,34 @@ static int hg_pct_top(void) {
     if (pct > 100) pct = 100;
     return pct;
 }
-/* Vertical squash around the neck, for the flip animation. */
-static int hg_map_y(int y, int scale) {
-    if (scale >= 100) return y;
-    return HG_CY + ((y - HG_CY) * scale) / 100;
+static uint32_t hg_hash(int x, int y) {
+    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
+    h ^= h >> 13;
+    h *= 1274126177u;
+    return h ^ (h >> 16);
 }
-static void hg_fill(int x, int y, int w, int h, uint16_t col, int scale) {
-    if (scale >= 100) { fill_rect(x, y, w, h, col); return; }
-    int dy = hg_map_y(y, scale);
-    int dy2 = hg_map_y(y + h, scale);
-    if (dy2 <= dy) dy2 = dy + 1;
-    fill_rect(x, dy, w, dy2 - dy, col);
+static int hg_map_y(int y) {
+    if (hg_scale_cur >= 100) return y;
+    return HG_CY + ((y - HG_CY) * hg_scale_cur) / 100;
 }
-static void hg_px(int x, int y, uint16_t col, int scale) {
-    int dy = hg_map_y(y, scale);
-    if (x >= 0 && x < SCREEN_W && dy >= 0 && dy < SCREEN_H)
-        VRAM[dy * SCREEN_W + x] = col;
+static void hg_span_mapped(int x0, int x1, int my, uint16_t col) {
+    int ty = my - hg_tgt_oy;
+    if (ty < 0 || ty >= hg_tgt_h) return;
+    int tx0 = x0 - hg_tgt_ox, tx1 = x1 - hg_tgt_ox;
+    if (tx0 < 0) tx0 = 0;
+    if (tx1 >= hg_tgt_w) tx1 = hg_tgt_w - 1;
+    if (tx1 < tx0) return;
+    uint16_t *row = hg_tgt + ty * hg_tgt_stride;
+    for (int x = tx0; x <= tx1; x++) row[x] = col;
+}
+static void hg_span(int x0, int x1, int y, uint16_t col) {
+    hg_span_mapped(x0, x1, hg_map_y(y), col);
+}
+static void hg_px(int x, int y, uint16_t col) { hg_span(x, x, y, col); }
+static void hg_fill(int x, int y, int w, int h, uint16_t col) {
+    int y0 = hg_map_y(y), y1 = hg_map_y(y + h);
+    if (y1 <= y0) y1 = y0 + 1;
+    for (int my = y0; my < y1; my++) hg_span_mapped(x, x + w - 1, my, col);
 }
 /* Glass half-width by distance from the neck: narrow throat, fat belly,
  * slightly rounded outer end. */
@@ -12580,6 +12684,22 @@ static void hg_append_num2(char *buf, int *pos, int v) {
     buf[(*pos)++] = (char)('0' + (v / 10) % 10);
     buf[(*pos)++] = (char)('0' + v % 10);
 }
+static void hg_restore_span(int y, int x0, int x1) {
+    if (y < 0 || y >= SCREEN_H) return;
+    if (x0 < 0) x0 = 0;
+    if (x1 >= SCREEN_W) x1 = SCREEN_W - 1;
+    volatile uint16_t *dst = VRAM + y * SCREEN_W + x0;
+    const uint16_t *src = float_bg_snapshot + y * SCREEN_W + x0;
+    int n = x1 - x0 + 1;
+    if ((x0 & 1) && n > 0) { *dst++ = *src++; n--; }
+    volatile uint32_t *dst32 = (volatile uint32_t *)dst;
+    while (n >= 2) {
+        *dst32++ = ((uint32_t)src[1] << 16) | (uint32_t)src[0];
+        src += 2;
+        n -= 2;
+    }
+    if (n > 0) *(volatile uint16_t *)dst32 = *src;
+}
 static void hg_draw_status(void) {
     char buf[28];
     int p = 0;
@@ -12603,253 +12723,268 @@ static void hg_draw_status(void) {
     } else {
         hg_append(buf, &p, "READY");
     }
-    buf[p] = ' ';
-    fill_rect(45, 141, 150, 10, HG_BG);
+    buf[p] = '\0';
+    for (int y = 141; y <= 150; y++) hg_restore_span(y, 40, 199);
     hg_draw_centered(142, buf, hg_running ? RGB15(31, 28, 12) : RGB15(24, 28, 31));
     hg_prev_secs = (hg_sand_left + 59) / 60;
 }
 
-static void hg_draw_background(void) {
-    clear_vram_fast(HG_BG);
-    for (int i = 0; i < 80; i++) {
-        int x = (i * 53 + 17) % SCREEN_W;
-        int y = (i * 37 + 11) % SCREEN_H;
-        if (x > 56 && x < 184 && y > 8 && y < 142) continue;
-        VRAM[y * SCREEN_W + x] = hg_pal[i & 7][0];
-        if ((i % 9) == 0) {
-            if (x > 0) VRAM[y * SCREEN_W + x - 1] = hg_pal[i & 7][1];
-            if (x < SCREEN_W - 1) VRAM[y * SCREEN_W + x + 1] = hg_pal[i & 7][1];
-            if (y > 0) VRAM[(y - 1) * SCREEN_W + x] = hg_pal[i & 7][1];
-            if (y < SCREEN_H - 1) VRAM[(y + 1) * SCREEN_W + x] = hg_pal[i & 7][1];
+/* --- starfield background --- */
+static void hg_build_stars(void) {
+    uint32_t seed = 0x57A12u;
+    for (int i = 0; i < HG_STARS; i++) {
+        int x = 4 + (i % 40), y = 4 + ((i * 37) % 150);
+        for (int tries = 0; tries < 24; tries++) {
+            int cx = (int)(lcg_next(&seed) % SCREEN_W);
+            int cy = (int)(lcg_next(&seed) % SCREEN_H);
+            if (cx >= 54 && cx <= 186 && cy >= 9 && cy <= 143) continue;
+            if (cy < 13 && cx >= 70 && cx <= 170) continue;
+            if (cy >= 138 && cx >= 30 && cx <= 210) continue;
+            x = cx; y = cy;
+            break;
+        }
+        hg_star_x[i] = (uint8_t)x;
+        hg_star_y[i] = (uint8_t)y;
+        hg_star_phase[i] = (uint8_t)(lcg_next(&seed) & 127u);
+        int r = (int)(lcg_next(&seed) % 100u);
+        hg_star_kind[i] = (uint8_t)((r < 78) ? 0 : ((r < 86) ? 1 :
+                                    ((r < 94) ? 2 : 3)));
+    }
+    hg_stars_ready = 1;
+}
+static int hg_star_level(int i) {
+    int shift = (hg_star_phase[i] >= 64) ? 3 : 2;
+    int v = fp_sin[((hg_frame >> shift) + hg_star_phase[i]) & 63];
+    return (v > 70) ? 3 : ((v > 0) ? 2 : ((v > -70) ? 1 : 0));
+}
+static void hg_draw_star(int i) {
+    int x = hg_star_x[i], y = hg_star_y[i];
+    int lvl = hg_star_level(i);
+    int kind = hg_star_kind[i];
+    VRAM[y * SCREEN_W + x] = hg_star_pal[kind][lvl];
+    if ((i % 17) == 0) {
+        /* a few bright stars get a tiny cross glint at peak */
+        static const int8_t arm[4][2] = { {-1,0}, {1,0}, {0,-1}, {0,1} };
+        for (int a = 0; a < 4; a++) {
+            int ax = x + arm[a][0], ay = y + arm[a][1];
+            if (ax < 0 || ax >= SCREEN_W || ay < 0 || ay >= SCREEN_H) continue;
+            VRAM[ay * SCREEN_W + ax] = (lvl == 3)
+                ? hg_star_pal[kind][1]
+                : float_bg_snapshot[ay * SCREEN_W + ax];
         }
     }
-    hg_draw_centered(3, "HOURGLASS", RGB15(31, 26, 6));
-    hg_draw_centered(151, "A START/FLIP  R TIME  B BACK", RGB15(18, 22, 28));
 }
-
-static void hg_draw_sand_row(int y, int x0, int x1, int shade, int scale) {
-    for (int x = x0; x <= x1; x += 6) {
-        int w = x1 - x + 1;
-        if (w > 6) w = 6;
-        int hue = ((x / 6) + (y / 4) + (hg_frame / 10)) & 7;
-        hg_fill(x, y, w, 1, hg_pal[hue][shade], scale);
-    }
-    for (int x = x0 + ((y * 7 + hg_frame) & 7); x <= x1; x += 11)
-        if (((x * 13 + y * 7 + hg_frame) & 15) == 0)
-            hg_px(x, y, 0x7FFF, scale);
+static void hg_draw_all_stars(void) {
+    if (!hg_stars_ready) hg_build_stars();
+    for (int i = 0; i < HG_STARS; i++) hg_draw_star(i);
 }
-
-static void hg_draw_sand(int pct_top, int scale) {
-    int last_dy = -999;
-    /* Clear both chamber interiors (edges and highlights stay). */
-    for (int y = HG_TOP_Y; y <= HG_BOT_Y; y++) {
-        int dy = hg_map_y(y, scale);
-        if (dy == last_dy) continue;
-        last_dy = dy;
-        int half = hg_glass_half_y(y);
-        hg_fill(120 - half + 2, y, half * 2 - 4, 1, HG_GLASS_IN, scale);
-    }
-    /* Upper sand: fills down to the throat, funnel dip in the surface. */
-    int h_top = (pct_top * 43) / 100;
-    last_dy = -999;
-    for (int i = 0; i < h_top; i++) {
-        int y = (HG_NECK_TOP - 1) - i;
-        int dy = hg_map_y(y, scale);
-        if (dy == last_dy) continue;
-        last_dy = dy;
-        int half = hg_glass_half_y(y);
-        int shade = (i > h_top - 4) ? 2 : ((i > h_top / 2) ? 1 : 0);
-        hg_draw_sand_row(y, 120 - half + 2, 120 + half - 3, shade, scale);
-    }
-    if (h_top > 3) {
-        for (int d = 0; d < 3; d++) {
-            int w = 7 - d * 2;
-            hg_fill(120 - w / 2, HG_NECK_TOP - h_top + d, w, 1, HG_GLASS_IN, scale);
-        }
-    }
-    /* Lower sand: a cone pile growing up from the floor. */
-    int h_bot = ((100 - pct_top) * 43) / 100;
-    last_dy = -999;
-    for (int r = 0; r < h_bot; r++) {
-        int y = (HG_BOT_Y - 1) - r;
-        int dy = hg_map_y(y, scale);
-        if (dy == last_dy) continue;
-        last_dy = dy;
-        int max_half = hg_glass_half_y(y) - 2;
-        int pile_half = 6 + h_bot - r;
-        if (pile_half > max_half) pile_half = max_half;
-        int shade = (r > h_bot - 4) ? 2 : ((r > h_bot / 3) ? 1 : 0);
-        hg_draw_sand_row(y, 120 - pile_half, 120 + pile_half - 1, shade, scale);
-    }
-    /* Sand plug in the throat while any remains up top. */
-    if (pct_top > 0)
-        hg_fill(118, HG_NECK_TOP, 4, HG_NECK_BOT - HG_NECK_TOP,
-                hg_pal[(hg_frame / 6) & 7][1], scale);
+static void hg_twinkle(void) {
+    int start = (hg_frame * 25) % HG_STARS;
+    for (int k = 0; k < 25; k++) hg_draw_star((start + k) % HG_STARS);
 }
-
-static void hg_draw_highlights(int scale) {
-    for (int y = HG_TOP_Y + 3; y <= HG_BOT_Y - 3; y++) {
-        if (y > HG_NECK_TOP - 2 && y < HG_NECK_BOT + 2) continue;
-        int half = hg_glass_half_y(y);
-        if ((y & 3) != 0) hg_px(120 - half + 3, y, RGB15(24, 31, 31), scale);
-        if ((y & 1) == 0) hg_px(120 + half - 4, y, RGB15(16, 10, 26), scale);
+static void hg_render_background(void) {
+    for (int y = hg_tgt_oy; y < hg_tgt_oy + hg_tgt_h; y++) {
+        int b = 4 - (y >> 6);
+        hg_span_mapped(0, SCREEN_W - 1, y, RGB15(0, 0, b));
     }
 }
 
-static void hg_draw_stream(int pct_top) {
-    if (pct_top <= 0) return;
-    int pile_top = HG_BOT_Y - ((100 - pct_top) * 43) / 100;
-    for (int y = HG_NECK_TOP + 2; y < pile_top; y++) {
-        if (((y + hg_frame) & 3) == 0) continue;
-        uint16_t col = hg_pal[((y / 4) + (hg_frame / 4)) & 7][2];
-        VRAM[y * SCREEN_W + 119] = col;
-        VRAM[y * SCREEN_W + 120] = col;
-    }
-    /* Splash where the stream lands. */
-    for (int dx = -3; dx <= 3; dx++) {
-        if (((dx + hg_frame) & 1) == 0) continue;
-        int y = pile_top - 1 - ((dx < 0) ? -dx : dx) / 2;
-        if (y > HG_NECK_BOT)
-            VRAM[y * SCREEN_W + 120 + dx] = hg_pal[(hg_frame / 4) & 7][2];
+/* --- body: halo, glass, sand, pillars, caps --- */
+static void hg_sand_row(int y, int x0, int x1, int shade) {
+    int ty = hg_map_y(y) - hg_tgt_oy;
+    if (ty < 0 || ty >= hg_tgt_h) return;
+    uint16_t *row = hg_tgt + ty * hg_tgt_stride;
+    for (int x = x0; x <= x1; x++) {
+        int tx = x - hg_tgt_ox;
+        if (tx < 0 || tx >= hg_tgt_w) continue;
+        uint32_t h = hg_hash(x, y);
+        /* golden sand with prismatic glitter mixed through it */
+        int hue = ((h & 3u) != 0u) ? 2 : (int)((h >> 8) & 7u);
+        int sh = shade;
+        if ((h & 7u) == 0u && sh < 2) sh++;
+        if ((h & 15u) == 8u && sh > 0) sh--;
+        row[tx] = ((h & 127u) == 0u) ? (uint16_t)0x7FFF : hg_pal[hue][sh];
     }
 }
-
-static void hg_draw_diamond(int cx, int cy, int r, uint16_t col, uint16_t hi, int scale) {
+static void hg_draw_diamond(int cx, int cy, int r, uint16_t col, uint16_t hi) {
     for (int dy = -r; dy <= r; dy++) {
         int ady = (dy < 0) ? -dy : dy;
         int w = r - ady;
-        hg_fill(cx - w, cy + dy, w * 2 + 1, 1, (ady < r / 2) ? hi : col, scale);
+        hg_span(cx - w, cx + w, cy + dy, (dy < 0) ? hi : col);
     }
-    hg_px(cx, cy, 0x7FFF, scale);
+    hg_px(cx, cy, 0x7FFF);
 }
-
-static void hg_draw_cap(int top, int flipped_visual, int scale) {
+static void hg_draw_cap(int top, int flipped_visual) {
     int y0 = top ? 14 : 128;
     for (int row = 0; row < 11; row++) {
         int y = y0 + row;
         int inset;
         if (top) inset = (row < 3) ? (3 - row) : ((row > 8) ? (row - 8) : 0);
         else     inset = (row < 2) ? (2 - row) : ((row > 7) ? (row - 7) : 0);
-        int x0 = 70 + inset, x1 = 169 - inset;
-        int shade = (row >= 4 && row <= 6) ? 2 : 1;
-        for (int x = x0; x <= x1; x += 8) {
-            int w = x1 - x + 1;
-            if (w > 8) w = 8;
-            int hue = ((x / 10) + (top ? 0 : 4) + (flipped_visual ? 4 : 0)) & 7;
-            hg_fill(x, y, w, 1, hg_pal[hue][shade], scale);
+        int light = top ? (10 - row) : row;
+        uint16_t col = RGB15(8 + light, 5 + (light * 2) / 3, 3 + light / 3);
+        hg_span(70 + inset, 169 - inset, y, col);
+        for (int x = 70 + inset; x <= 169 - inset; x++) {
+            uint32_t h = hg_hash(x, y * 3);
+            if ((h & 31u) == 0u) hg_px(x, y, RGB15(6, 4, 2));
+            else if ((h & 31u) == 1u) hg_px(x, y, RGB15(21, 14, 7));
         }
+        hg_px(94, y, RGB15(5, 3, 2));
+        hg_px(120, y, RGB15(5, 3, 2));
+        hg_px(146, y, RGB15(5, 3, 2));
     }
-    /* Gold trim on the inner edge, bright facet line on the outer edge. */
-    hg_fill(72, top ? 24 : 128, 96, 1, RGB15(31, 26, 6), scale);
-    hg_fill(76, top ? 14 : 138, 88, 1, RGB15(28, 31, 31), scale);
-    /* Centre gem: cyan upright, magenta once flipped (and vice versa). */
+    /* brass trim + corner plates with rivets */
+    hg_span(72, 167, top ? 24 : 128, RGB15(28, 21, 7));
+    hg_span(76, 163, top ? 14 : 138, RGB15(24, 18, 6));
+    for (int side = 0; side < 2; side++) {
+        int x = side ? 162 : 70;
+        hg_fill(x, y0 + 2, 8, 7, RGB15(16, 12, 4));
+        hg_span(x, x + 7, y0 + 2, RGB15(26, 20, 7));
+        hg_px(x + 2, y0 + 4, RGB15(31, 26, 12));
+        hg_px(x + 5, y0 + 6, RGB15(31, 26, 12));
+    }
     int magenta = flipped_visual ^ (top ? 0 : 1);
     hg_draw_diamond(120, top ? 19 : 133, 5,
                     magenta ? hg_pal[7][1] : hg_pal[4][1],
-                    magenta ? hg_pal[7][2] : hg_pal[4][2], scale);
-    hg_draw_diamond(82, top ? 19 : 133, 3, hg_pal[6][1], hg_pal[6][2], scale);
-    hg_draw_diamond(158, top ? 19 : 133, 3, hg_pal[5][1], hg_pal[5][2], scale);
+                    magenta ? hg_pal[7][2] : hg_pal[4][2]);
+    hg_draw_diamond(84, top ? 19 : 133, 3, hg_pal[2][1], hg_pal[2][2]);
+    hg_draw_diamond(156, top ? 19 : 133, 3, hg_pal[2][1], hg_pal[2][2]);
 }
-
-static void hg_draw_pillars(int flipped_visual, int scale) {
+static void hg_draw_pillars(int flipped_visual) {
+    static const uint16_t wood[9] = {
+        RGB15(5,3,2), RGB15(9,5,3), RGB15(13,8,4), RGB15(17,11,6),
+        RGB15(20,13,7), RGB15(17,11,6), RGB15(13,8,4), RGB15(9,5,3),
+        RGB15(5,3,2)
+    };
+    static const uint16_t brass[5] = {
+        RGB15(12,8,2), RGB15(20,14,4), RGB15(28,21,7),
+        RGB15(20,14,4), RGB15(12,8,2)
+    };
     for (int side = 0; side < 2; side++) {
         int x = side ? 158 : 74;
-        /* Faceted crystal column. */
-        hg_fill(x,     24, 2, 104, RGB15(8, 4, 16), scale);
-        hg_fill(x + 2, 24, 2, 104, RGB15(4, 18, 24), scale);
-        hg_fill(x + 4, 24, 1, 104, RGB15(24, 31, 31), scale);
-        hg_fill(x + 5, 24, 2, 104, RGB15(14, 6, 24), scale);
-        hg_fill(x + 7, 24, 2, 104, RGB15(5, 3, 12), scale);
-        for (int y = 28; y <= 124; y += 4)
-            hg_px(x + (side ? (7 - ((y / 4) & 7)) : ((y / 4) & 7)), y,
-                  RGB15(28, 31, 31), scale);
-        /* Collars top, middle, bottom. */
-        hg_fill(x - 2, 24, 13, 5, hg_pal[side ? 6 : 4][1], scale);
-        hg_fill(x - 2, 72, 13, 8, hg_pal[side ? 4 : 6][1], scale);
-        hg_fill(x - 2, 123, 13, 5, hg_pal[side ? 6 : 4][1], scale);
-        hg_fill(x - 2, 72, 13, 1, RGB15(31, 26, 6), scale);
-        hg_fill(x - 2, 79, 13, 1, RGB15(31, 26, 6), scale);
-        /* Gems: big one at the neck, small ones along the column.
-         * Left/right swap when the glass is upside down. */
-        int magenta = side ^ flipped_visual;
-        hg_draw_diamond(x + 4, HG_CY, 6,
-                        magenta ? hg_pal[7][1] : hg_pal[4][1],
-                        magenta ? hg_pal[7][2] : hg_pal[4][2], scale);
-        hg_draw_diamond(x + 4, 44, 3, hg_pal[2][1], hg_pal[2][2], scale);
-        hg_draw_diamond(x + 4, 108, 3, hg_pal[3][1], hg_pal[3][2], scale);
-        /* Crystal claws reaching in to hold the glass. */
-        int claw_x = side ? 146 : 82;
-        for (int r = 0; r < 5; r++) {
-            hg_fill(claw_x + (side ? r : 0), 29 + r, 12 - r, 1, hg_pal[4][1], scale);
-            hg_fill(claw_x + (side ? r : 0), 123 - r, 12 - r, 1, hg_pal[6][1], scale);
+        for (int s = 0; s < 9; s++) hg_fill(x + s, 24, 1, 104, wood[s]);
+        for (int y = 36; y <= 116; y += 16) {
+            hg_span(x, x + 8, y, RGB15(4, 2, 1));
+            hg_span(x, x + 8, y + 1, RGB15(22, 15, 8));
         }
-        hg_px(side ? 146 : 93, 31, RGB15(31, 26, 6), scale);
-        hg_px(side ? 146 : 93, 121, RGB15(31, 26, 6), scale);
-        /* Corner spikes. */
-        for (int i = 0; i < 10; i++) {
-            int sx = side ? (166 + i) : (70 - i);
-            hg_fill(sx, 18 - i / 2, 4, 1, hg_pal[4][2], scale);
-            hg_fill(sx, 134 + i / 2, 4, 1, hg_pal[7][2], scale);
+        /* brass collars */
+        static const int collar_y[3] = { 24, 72, 123 };
+        static const int collar_h[3] = { 5, 8, 5 };
+        for (int c = 0; c < 3; c++)
+            for (int r = 0; r < collar_h[c]; r++)
+                hg_span(x - 2, x + 10, collar_y[c] + r,
+                        brass[(r * 5) / collar_h[c]]);
+        int magenta = side ^ flipped_visual;
+        hg_draw_diamond(x + 4, HG_CY, 5,
+                        magenta ? hg_pal[7][1] : hg_pal[4][1],
+                        magenta ? hg_pal[7][2] : hg_pal[4][2]);
+        hg_draw_diamond(x + 4, 44, 3, hg_pal[2][1], hg_pal[2][2]);
+        hg_draw_diamond(x + 4, 108, 3, hg_pal[2][1], hg_pal[2][2]);
+        /* brass claws reaching in to hold the glass */
+        int claw_x = side ? 150 : 82;
+        for (int r = 0; r < 5; r++) {
+            hg_span(claw_x + (side ? r : 0), claw_x + (side ? r : 0) + 7 - r,
+                    29 + r, brass[1 + (r & 1)]);
+            hg_span(claw_x + (side ? r : 0), claw_x + (side ? r : 0) + 7 - r,
+                    123 - r, brass[1 + (r & 1)]);
         }
     }
 }
-
-static void hg_draw_body(int scale, int pct_top, int flipped_visual) {
-    /* Prismatic glow behind the glass. */
-    int last_dy = -999;
-    for (int y = 20; y <= 132; y++) {
-        int dy = hg_map_y(y, scale);
-        if (dy == last_dy) continue;
-        last_dy = dy;
-        int dist = (y < HG_CY) ? (HG_CY - y) : (y - HG_CY);
-        int half = 56 - (dist * 3) / 4;
-        uint16_t col = (dist < 28) ? RGB15(5, 2, 11) :
-                       (dist < 44) ? RGB15(3, 1, 8) : RGB15(1, 0, 5);
-        hg_fill(120 - half, y, half * 2, 1, col, scale);
-    }
-    /* Glass silhouette. */
-    last_dy = -999;
+static void hg_render_body(int pct_top, int flipped_visual, int scale) {
+    hg_scale_cur = scale;
+    /* glass silhouette + interior */
+    int last_my = -999;
     for (int y = HG_TOP_Y; y <= HG_BOT_Y; y++) {
-        int dy = hg_map_y(y, scale);
-        if (dy == last_dy) continue;
-        last_dy = dy;
+        int my = hg_map_y(y);
+        if (my == last_my) continue;
+        last_my = my;
         int half = hg_glass_half_y(y);
-        hg_fill(120 - half + 1, y, half * 2 - 2, 1, HG_GLASS_IN, scale);
-        hg_px(120 - half, y, RGB15(18, 30, 31), scale);
-        hg_px(120 - half + 1, y, RGB15(8, 18, 22), scale);
-        hg_px(120 + half - 1, y, RGB15(20, 12, 31), scale);
-        hg_px(120 + half - 2, y, RGB15(10, 6, 20), scale);
+        uint16_t in = (y < HG_CY) ? RGB15(1, 4, 8) : RGB15(1, 3, 7);
+        hg_span_mapped(120 - half + 1, 120 + half - 2, my, in);
+        hg_span_mapped(120 - half, 120 - half, my, RGB15(20, 28, 30));
+        hg_span_mapped(120 - half + 1, 120 - half + 1, my, RGB15(8, 16, 20));
+        hg_span_mapped(120 + half - 1, 120 + half - 1, my, RGB15(16, 20, 26));
+        hg_span_mapped(120 + half - 2, 120 + half - 2, my, RGB15(6, 10, 16));
     }
-    hg_draw_sand(pct_top, scale);
-    hg_draw_highlights(scale);
-    hg_draw_pillars(flipped_visual, scale);
-    hg_draw_cap(1, flipped_visual, scale);
-    hg_draw_cap(0, flipped_visual, scale);
-    /* Gold collar ring around the throat. */
+    /* upper sand, funnel dip in the surface */
+    int h_top = (pct_top * 46) / 100;
+    last_my = -999;
+    for (int i = 0; i < h_top; i++) {
+        int y = (HG_NECK_TOP - 1) - i;
+        int my = hg_map_y(y);
+        if (my == last_my) continue;
+        last_my = my;
+        int half = hg_glass_half_y(y) - 2;
+        int shade = (i > h_top - 4) ? 2 : ((i > h_top / 2) ? 1 : 0);
+        hg_sand_row(y, 120 - half, 120 + half - 1, shade);
+    }
+    if (h_top > 3) {
+        for (int d = 0; d < 3; d++) {
+            int w = 5 - d;
+            hg_span(120 - w / 2, 120 - w / 2 + w - 1,
+                    HG_NECK_TOP - h_top + d, RGB15(1, 4, 8));
+        }
+    }
+    /* lower sand: cone pile */
+    int h_bot = ((100 - pct_top) * 46) / 100;
+    last_my = -999;
+    for (int r = 0; r < h_bot; r++) {
+        int y = (HG_BOT_Y - 1) - r;
+        int my = hg_map_y(y);
+        if (my == last_my) continue;
+        last_my = my;
+        int max_half = hg_glass_half_y(y) - 2;
+        int pile_half = 4 + h_bot - r;
+        if (pile_half > max_half) pile_half = max_half;
+        int shade = (r > h_bot - 4) ? 2 : ((r > h_bot / 3) ? 1 : 0);
+        hg_sand_row(y, 120 - pile_half, 120 + pile_half - 1, shade);
+    }
+    if (pct_top > 0)
+        hg_fill(118, HG_NECK_TOP, 4, HG_NECK_BOT - HG_NECK_TOP, hg_pal[2][1]);
+    /* glass specular streaks */
+    for (int y = HG_TOP_Y + 3; y <= HG_BOT_Y - 3; y++) {
+        if (y > HG_NECK_TOP - 2 && y < HG_NECK_BOT + 2) continue;
+        int half = hg_glass_half_y(y);
+        if ((y & 3) != 0) hg_px(120 - half + 3, y, RGB15(24, 30, 31));
+        if ((y & 1) == 0) hg_px(120 + half - 4, y, RGB15(12, 16, 24));
+    }
+    hg_draw_pillars(flipped_visual);
+    hg_draw_cap(1, flipped_visual);
+    hg_draw_cap(0, flipped_visual);
+    /* brass collar ring around the throat */
     for (int dx = -7; dx <= 7; dx++) {
         int adx = (dx < 0) ? -dx : dx;
-        hg_px(120 + dx, HG_CY - (7 - adx), RGB15(31, 26, 6), scale);
-        hg_px(120 + dx, HG_CY + (7 - adx), RGB15(31, 26, 6), scale);
+        hg_px(120 + dx, HG_CY - (7 - adx), RGB15(28, 21, 7));
+        hg_px(120 + dx, HG_CY + (7 - adx), RGB15(28, 21, 7));
     }
     if (scale < 25) {
-        /* Edge-on mid-flip: one bright crystal flash. */
-        fill_rect(68, HG_CY - 1, 104, 2, RGB15(28, 31, 31));
-        fill_rect(84, HG_CY, 72, 1, 0x7FFF);
-        for (int i = 0; i < 12; i++) {
-            int x = 72 + ((i * 37 + hg_frame * 13) % 96);
-            int y = HG_CY - 6 + ((i * 17 + hg_frame * 7) % 13);
-            VRAM[y * SCREEN_W + x] = hg_pal[i & 7][2];
-        }
+        /* edge-on mid-flip: one bright flash */
+        hg_span_mapped(68, 171, HG_CY - 1, RGB15(24, 28, 30));
+        hg_span_mapped(84, 155, HG_CY, 0x7FFF);
+        hg_span_mapped(68, 171, HG_CY + 1, RGB15(16, 19, 22));
     }
+    hg_scale_cur = 100;
 }
-
-static void hg_draw_scene(int scale, int pct_top, int flipped_visual, int full) {
-    if (full) hg_draw_background();
-    else fill_rect(56, 10, 128, 131, HG_BG);
-    hg_draw_body(scale, pct_top, flipped_visual);
-    hg_draw_status();
+static void hg_set_snapshot_target(void) {
+    hg_tgt = float_bg_snapshot;
+    hg_tgt_stride = SCREEN_W;
+    hg_tgt_ox = 0; hg_tgt_oy = 0;
+    hg_tgt_w = SCREEN_W; hg_tgt_h = SCREEN_H;
 }
-
+static void hg_render_scene_snapshot(void) {
+    hg_set_snapshot_target();
+    hg_render_background();
+    hg_render_body(hg_pct_top(), hg_orientation, 100);
+}
+static void hg_blit_full(void) {
+    for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++)
+        VRAM32[i] = ((uint32_t)float_bg_snapshot[i * 2 + 1] << 16) |
+                    (uint32_t)float_bg_snapshot[i * 2];
+}
+static void hg_blit_crop_from_snapshot(void) {
+    for (int y = HG_CROP_Y; y < HG_CROP_Y + HG_CROP_H; y++)
+        hg_restore_span(y, HG_CROP_X, HG_CROP_X + HG_CROP_W - 1);
+}
 static void hg_clear_grains(void) {
     for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
 }
@@ -12865,6 +13000,56 @@ static void hg_spawn_grain(void) {
         return;
     }
 }
+static void hg_plot_dyn(int x, int y, uint16_t col) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    VRAM[y * SCREEN_W + x] = col;
+    if (hg_plot_n < 512) {
+        hg_plot_x[hg_plot_n] = (uint8_t)x;
+        hg_plot_y[hg_plot_n] = (uint8_t)y;
+        hg_plot_n++;
+    }
+}
+static void hg_restore_dyn(void) {
+    for (int i = 0; i < hg_plot_n; i++) {
+        int x = hg_plot_x[i], y = hg_plot_y[i];
+        VRAM[y * SCREEN_W + x] = float_bg_snapshot[y * SCREEN_W + x];
+    }
+    hg_plot_n = 0;
+}
+static void hg_draw_sparkles(int pct_top) {
+    int h_top = (pct_top * 46) / 100;
+    int h_bot = ((100 - pct_top) * 46) / 100;
+    int pile_top = HG_BOT_Y - h_bot;
+    for (int i = 0; i < 18; i++) {
+        uint32_t h = hg_hash(i * 13 + 7, hg_frame >> 3);
+        int x = 92 + (int)(h % 56u);
+        int y = 30 + (int)((h >> 8) % 92u);
+        int half = hg_glass_half_y(y) - 3;
+        int dx = x - 120;
+        if (dx < 0) dx = -dx;
+        if (dx > half) continue;
+        int in_sand = 0;
+        if (y < HG_NECK_TOP && y >= HG_NECK_TOP - h_top) in_sand = 1;
+        if (y >= pile_top && y < HG_BOT_Y) {
+            int r = (HG_BOT_Y - 1) - y;
+            int pile_half = 4 + h_bot - r;
+            if (dx <= pile_half) in_sand = 1;
+        }
+        if (!in_sand) continue;
+        hg_plot_dyn(x, y, ((h >> 16) & 3u) ? (uint16_t)0x7FFF
+                                            : hg_pal[(h >> 20) & 7u][2]);
+    }
+}
+static void hg_full_redraw(void) {
+    hg_render_scene_snapshot();
+    vsync();
+    hg_blit_full();
+    hg_plot_n = 0;
+    hg_draw_centered(3, "HOURGLASS", RGB15(31, 26, 6));
+    hg_draw_centered(151, "A START/FLIP  R TIME  B BACK", RGB15(18, 22, 28));
+    hg_draw_all_stars();
+    hg_draw_status();
+}
 static void hg_reset(void) {
     hg_running = 0;
     hg_flipping = 0;
@@ -12872,15 +13057,15 @@ static void hg_reset(void) {
     hg_orientation = 0;
     hg_frame = 0;
     hg_sand_left = hg_duration();
-    hg_prev_pct = -1;
+    hg_prev_pct = 100;
     hg_prev_secs = -1;
     hg_clear_grains();
-    hg_draw_scene(100, 100, 0, 1);
-    hg_prev_pct = 100;
+    hg_full_redraw();
 }
 static void hourglass_init(void) {
     hg_active = 1;
     bgs_off();
+    title_star_prev_valid = 0;
     hg_reset();
 }
 static void hourglass_restart(void) { hg_reset(); }
@@ -12898,88 +13083,130 @@ static void hourglass_press_a(void) {
     }
     hg_flipping = 1;
     hg_flip_frame = 0;
+    hg_flip_prev_y0 = HG_CROP_Y;
+    hg_flip_prev_y1 = HG_CROP_Y + HG_CROP_H - 1;
     hg_running = 0;
     hg_clear_grains();
+    hg_restore_dyn();
     hg_draw_status();
+}
+static void hg_flip_tick(void) {
+    hg_flip_frame++;
+    if (hg_flip_frame >= HG_FLIP_FRAMES) {
+        hg_flipping = 0;
+        hg_orientation ^= 1;
+        hg_sand_left = hg_duration() - hg_sand_left;
+        if (hg_sand_left < 0) hg_sand_left = 0;
+        hg_running = (hg_sand_left > 0);
+        hg_clear_grains();
+        hg_render_scene_snapshot();
+        hg_blit_crop_from_snapshot();
+        hg_plot_n = 0;
+        hg_prev_pct = hg_pct_top();
+        hg_draw_status();
+        return;
+    }
+    int half = HG_FLIP_FRAMES / 2;
+    int scale = (hg_flip_frame <= half)
+              ? 100 - (hg_flip_frame * 100) / half
+              : ((hg_flip_frame - half) * 100) / half;
+    int after = (hg_flip_frame > half);
+    int pct = hg_pct_top();
+    if (after) pct = 100 - pct;
+    /* render the squashed body off-screen into the mana coin buffer
+     * (a different widget, never live at the same time) */
+    hg_tgt = mana_coin_base;
+    mana_coin_base_ready = 0;
+    hg_tgt_stride = HG_CROP_W;
+    hg_tgt_ox = HG_CROP_X; hg_tgt_oy = HG_CROP_Y;
+    hg_tgt_w = HG_CROP_W; hg_tgt_h = HG_CROP_H;
+    hg_render_background();
+    hg_render_body(pct, hg_orientation ^ after, scale);
+    int y0 = HG_CY - ((64 * scale) / 100) - 2;
+    int y1 = HG_CY + ((64 * scale) / 100) + 2;
+    if (y0 < HG_CROP_Y) y0 = HG_CROP_Y;
+    if (y1 >= HG_CROP_Y + HG_CROP_H) y1 = HG_CROP_Y + HG_CROP_H - 1;
+    int uy0 = (y0 < hg_flip_prev_y0) ? y0 : hg_flip_prev_y0;
+    int uy1 = (y1 > hg_flip_prev_y1) ? y1 : hg_flip_prev_y1;
+    for (int y = uy0; y <= uy1; y++) {
+        const uint16_t *src = mana_coin_base + (y - HG_CROP_Y) * HG_CROP_W;
+        volatile uint32_t *dst32 =
+            (volatile uint32_t *)(VRAM + y * SCREEN_W + HG_CROP_X);
+        for (int x = 0; x < HG_CROP_W; x += 2)
+            *dst32++ = ((uint32_t)src[x + 1] << 16) | (uint32_t)src[x];
+    }
+    hg_flip_prev_y0 = y0;
+    hg_flip_prev_y1 = y1;
 }
 
 static void hourglass_tick(void) {
     if (!hg_active) return;
     hg_frame++;
-
+    hg_twinkle();
     if (hg_flipping) {
-        hg_flip_frame++;
-        if (hg_flip_frame >= HG_FLIP_FRAMES) {
-            hg_flipping = 0;
-            hg_orientation ^= 1;
-            hg_sand_left = hg_duration() - hg_sand_left;
-            if (hg_sand_left < 0) hg_sand_left = 0;
-            hg_running = (hg_sand_left > 0);
-            hg_clear_grains();
-            hg_draw_scene(100, hg_pct_top(), hg_orientation, 1);
-            hg_prev_pct = hg_pct_top();
-            return;
-        }
-        int half = HG_FLIP_FRAMES / 2;
-        int scale = (hg_flip_frame <= half)
-                  ? 100 - (hg_flip_frame * 100) / half
-                  : ((hg_flip_frame - half) * 100) / half;
-        int after = (hg_flip_frame > half);
-        int pct = hg_pct_top();
-        if (after) pct = 100 - pct;
-        hg_draw_scene(scale, pct, hg_orientation ^ after, 0);
+        hg_flip_tick();
         return;
     }
-
+    int pct = hg_pct_top();
     if (hg_running) {
         if (hg_sand_left > 0) {
             hg_sand_left--;
             if (hg_sand_left == 0) {
                 hg_running = 0;
-                hg_prev_pct = -1;
                 hg_clear_grains();
             } else if ((hg_frame & 1) == 0) {
                 hg_spawn_grain();
             }
         }
-        int pct = hg_pct_top();
-        int pile_top = HG_BOT_Y - ((100 - pct) * 43) / 100;
-        int sand_dirty = (pct != hg_prev_pct) || ((hg_frame & 7) == 0);
+        pct = hg_pct_top();
+        int pile_top = HG_BOT_Y - ((100 - pct) * 46) / 100;
         for (int i = 0; i < HG_GRAIN_MAX; i++) {
             if (!hg_grains[i].life) continue;
-            int ox = hg_grains[i].x, oy = hg_grains[i].y;
-            if (!sand_dirty && oy >= 0 && oy < SCREEN_H) {
-                VRAM[oy * SCREEN_W + ox] = HG_GLASS_IN;
-                VRAM[oy * SCREEN_W + ox + 1] = HG_GLASS_IN;
-            }
             hg_grains[i].y = (int16_t)(hg_grains[i].y + hg_grains[i].vy);
             hg_grains[i].life--;
             if (hg_grains[i].y >= pile_top - 1) hg_grains[i].life = 0;
         }
-        if (sand_dirty) {
-            hg_draw_sand(pct, 100);
-            hg_draw_highlights(100);
+        if (pct != hg_prev_pct) {
+            /* sand level moved: re-render off-screen, blit the glass */
+            hg_restore_dyn();
+            hg_set_snapshot_target();
+            hg_render_body(pct, hg_orientation, 100);
+            for (int y = 24; y <= 128; y++) hg_restore_span(y, 82, 157);
             hg_prev_pct = pct;
+        } else {
+            hg_restore_dyn();
         }
-        if (hg_running) hg_draw_stream(pct);
+        if (hg_running && pct > 0) {
+            /* continuous stream with bright pulses running down it */
+            for (int y = HG_NECK_BOT; y < pile_top; y++) {
+                int pulse = (y - (hg_frame >> 1)) & 7;
+                uint16_t col = (pulse < 2)
+                    ? hg_pal[((y >> 3) + (hg_frame >> 4)) & 7][2]
+                    : hg_pal[(y >> 3) & 7][1];
+                hg_plot_dyn(119, y, col);
+                hg_plot_dyn(120, y, col);
+            }
+            for (int dx = -3; dx <= 3; dx++) {
+                if (((dx + hg_frame) & 1) == 0) continue;
+                int y = pile_top - 1 - ((dx < 0) ? -dx : dx) / 2;
+                if (y > HG_NECK_BOT)
+                    hg_plot_dyn(120 + dx, y, hg_pal[(hg_frame >> 4) & 7][2]);
+            }
+        }
         for (int i = 0; i < HG_GRAIN_MAX; i++) {
             if (!hg_grains[i].life) continue;
-            int gx = hg_grains[i].x, gy = hg_grains[i].y;
-            if (gy < 0 || gy >= SCREEN_H) continue;
             uint16_t col = hg_pal[(hg_grains[i].hue + (hg_frame / 6)) & 7][2];
-            VRAM[gy * SCREEN_W + gx] = col;
-            VRAM[gy * SCREEN_W + gx + 1] = col;
+            hg_plot_dyn(hg_grains[i].x, hg_grains[i].y, col);
+            hg_plot_dyn(hg_grains[i].x + 1, hg_grains[i].y, col);
         }
+        hg_draw_sparkles(pct);
         int secs = (hg_sand_left + 59) / 60;
         if (secs != hg_prev_secs || !hg_running) hg_draw_status();
         return;
     }
-
-    /* Idle: slow prismatic shimmer in the settled sand. */
-    if ((hg_frame & 15) == 0) {
-        hg_draw_sand(hg_pct_top(), 100);
-        hg_draw_highlights(100);
-    }
+    /* idle / done: twinkling stars and settled-sand sparkles only */
+    hg_restore_dyn();
+    hg_draw_sparkles(pct);
 }
 
 static void draw_calc_overlay(void) {
