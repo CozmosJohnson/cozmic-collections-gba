@@ -148,7 +148,7 @@ enum DuelPhase {
     PHASE_GAME_OVER = 7, PHASE_UNLOADING = 8,
     PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15, PHASE_SHOP = 16, PHASE_SHOP_PACK = 17,
     PHASE_WIDGET_MENU = 18, PHASE_WIDGET_CALC = 19, PHASE_WIDGET_STOPWATCH = 20, PHASE_WIDGET_TIMER = 21, PHASE_WIDGET_NOTEPAD = 22, PHASE_WIDGET_SLIDESHOW = 23, PHASE_WIDGET_MAGIC8 = 24, PHASE_WIDGET_BTNTEST = 25,
-    PHASE_WIDGET_GAMECONSOLE = 26, PHASE_WIDGET_GC_PLACEHOLDER = 27, PHASE_WIDGET_HOURGLASS = 28
+    PHASE_WIDGET_GAMECONSOLE = 26, PHASE_WIDGET_GC_PLACEHOLDER = 27, PHASE_WIDGET_HOURGLASS = 28, PHASE_WIDGET_BOOKCASE = 29
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -186,6 +186,9 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                uint16_t neon, uint16_t glow_outer, uint16_t glow_inner, int frames);
 static void draw_simple_heart(int x, int y);
 static void draw_filled_circle(int cx, int cy, int r, uint16_t col);
+static void animate_regen_green_mist(int cx, int cy);
+static void animate_shield_shatter_dust(int cx, int cy);
+static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power);
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
@@ -2763,28 +2766,45 @@ static void apply_regen_to_side(struct Card cre[ZONE_COUNT]) {
 
 static void tick_continuous_spells(struct Card traps[TRAP_COUNT], int is_owner_turn,
                                    struct Card owner_cre[ZONE_COUNT], struct Card foe_cre[ZONE_COUNT],
-                                   int *owner_hp, int *foe_hp) {
+                                   int *owner_hp, int *foe_hp, int trap_row_y, int owner_cre_y, int foe_cre_y) {
     for (int t = 0; t < TRAP_COUNT; t++) {
         struct Card *c = &traps[t];
         if (!c->active || c->kind != CARD_SPELL || c->spell_effect != SPELL_CONT) continue;
         uint8_t sub = c->flags;
+        int trap_cx = T_START_X + t * (T_W + T_GAP) + T_W / 2;
+        int trap_cy = trap_row_y + T_H / 2;
         if (is_owner_turn) {
-            if (sub == 1) { /* AETHER WELL: heal owner +2 HP */
+            if (sub == 1) { /* AETHER WELL: heal owner +2 HP — green mist */
                 *owner_hp += 2; if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
-            } else if (sub == 3) { /* NEBULA MEND: +1 HP all allies */
+                animate_regen_green_mist(trap_cx, trap_cy - 14);
+            } else if (sub == 3) { /* NEBULA MEND: +1 HP all allies — mist on each */
                 for (int z = 0; z < ZONE_COUNT; z++) {
-                    if (owner_cre[z].active) { int h = owner_cre[z].hp + 1; if (h > 35) h = 35; owner_cre[z].hp = (int8_t)h; }
+                    if (owner_cre[z].active) {
+                        int h = owner_cre[z].hp + 1; if (h > 35) h = 35; owner_cre[z].hp = (int8_t)h;
+                        int mx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
+                        int my = owner_cre_y + C_H / 2;
+                        animate_regen_green_mist(mx, my);
+                    }
                 }
             } else if (sub == 4) { /* VOID SIPHON: drain 1 HP */
                 if (*foe_hp > 0) *foe_hp -= 1;
                 *owner_hp += 1; if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
+                animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, 12, 1);
+                animate_regen_green_mist(trap_cx, trap_cy - 10);
             }
         } else {
-            if (sub == 0) { /* STARBURN AURA: 1 dmg to foe HP */
+            if (sub == 0) { /* STARBURN AURA: 1 dmg to foe HP — fireball */
                 if (*foe_hp > 0) *foe_hp -= 1;
-            } else if (sub == 2) { /* ION STORM: 1 dmg to all foe units */
+                animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, 12, 1);
+            } else if (sub == 2) { /* ION STORM: 1 dmg to all foe units — fireballs */
                 for (int z = 0; z < ZONE_COUNT; z++) {
-                    if (foe_cre[z].active) damage_creature_shield(&foe_cre[z], 1);
+                    if (foe_cre[z].active) {
+                        int tx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
+                        int ty = foe_cre_y + C_H / 2;
+                        animate_fireball_volley(trap_cx, trap_cy, tx, ty, 1);
+                        if (damage_creature_shield(&foe_cre[z], 1))
+                            animate_shield_shatter_dust(tx, ty);
+                    }
                 }
             }
         }
@@ -3207,7 +3227,8 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 RGB15(31,31,28), RGB15(20,31,31), RGB15(28,18,31), RGB15(31,12,24),
                 RGB15(31,28,8), RGB15(12,31,20), RGB15(8,20,31), RGB15(31,20,12)
             };
-            uint32_t phase = (uint32_t)REG_VCOUNT * 2u + (uint32_t)(x * 3 + y);
+            /* Use frame counter (stable) instead of REG_VCOUNT to eliminate mid-draw flicker */
+            uint32_t phase = (g_coin_anim_frame * 3u) + (uint32_t)(x * 3 + y);
             int ax = x + 1, ay = y + 1, aw = w - 2, ah = h - 2;
             for (int i = 0; i < 10; i++) {
                 int sx = ax + (int)((phase * 5 + (uint32_t)i * 7) % (uint32_t)(aw > 1 ? aw : 1));
@@ -3293,16 +3314,23 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
          * redraws shielded slots each phase so it visibly breathes:
          * wide, tall, wide, tall... with a highlight sweeping round. */
         if (occupied && is_creature_zone && card->kind == CARD_CREATURE && (card->flags & FLAG_SHIELD) && w >= 16 && h >= 16) {
+            /* Compact soft oval — smaller than the card so no overhang or leftover rim pixels */
             static const int8_t und[4] = { 0, 1, 0, -1 };
             int phase = (int)((g_coin_anim_frame >> 3) & 3u);
             int flex = und[phase];
             int cx = x + w / 2, cy = y + h / 2;
-            int rx = w / 2 + 1 + flex, ry = h / 2 + 2 - flex;
+            int rx = (w / 2) - 3 + (flex > 0 ? 1 : 0);
+            int ry = (h / 2) - 2 - (flex < 0 ? 1 : 0);
+            if (rx < 5) rx = 5;
+            if (ry < 5) ry = 5;
             uint16_t y_rim = RGB15(31, 27, 2);
-            uint16_t y_hi  = RGB15(31, 31, 20);
+            uint16_t y_hi  = RGB15(31, 31, 18);
             int rx2 = rx * rx, ry2 = ry * ry;
             int outer = rx2 * ry2;
-            int inner = ((rx - 1) * (rx - 1)) * ((ry - 1) * (ry - 1));
+            /* Thicker rim (2px) so no sparse radial lines */
+            int inner_rx = rx - 2; if (inner_rx < 1) inner_rx = 1;
+            int inner_ry = ry - 2; if (inner_ry < 1) inner_ry = 1;
+            int inner = (inner_rx * inner_rx) * (inner_ry * inner_ry);
             for (int dy = -ry; dy <= ry; dy++) {
                 int py = cy + dy;
                 if (py < 0 || py >= SCREEN_H) continue;
@@ -3311,7 +3339,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                     if (px < 0 || px >= SCREEN_W) continue;
                     int d2 = dx * dx * ry2 + dy * dy * rx2;
                     if (d2 <= outer && d2 >= inner) {
-                        VRAM[py * SCREEN_W + px] = ((((dx + dy + phase * 2) & 7) < 2) || (dx + dy) < -rx) ? y_hi : y_rim;
+                        /* Smooth highlight arc instead of sparse lines */
+                        int ang = (dx * 3 + dy * 2 + phase * 5);
+                        VRAM[py * SCREEN_W + px] = ((ang & 15) < 4) ? y_hi : y_rim;
                     }
                 }
             }
@@ -3333,7 +3363,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 EWRAM_BSS static uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
 
 /* Green mist power-up with lots of particles that rise and fade off */
-static __attribute__((unused)) void animate_regen_green_mist(int cx, int cy) {
+static void animate_regen_green_mist(int cx, int cy) {
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     static const int8_t px_off[16] = { -10,-7,-4,-1,2,5,8,10,-8,-3,1,6,-6,0,4,9 };
     static const int8_t py_off[16] = { 10,8,12,6,11,7,9,13,2,4,1,5,-3,0,-2,3 };
@@ -3411,26 +3441,29 @@ static void animate_taunt_angry_emoji(int cx, int cy) {
 /* The yellow oval shatters into yellow pixel dust: particles start
  * on the oval rim, fly outward, then drift down and fade. */
 static void animate_shield_shatter_dust(int cx, int cy) {
+    /* Snapshot once so every frame restores cleanly — prevents leftover pixels */
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     static const int8_t dx_lut[20] = { 0, 5, 9, 12, 13, 12, 9, 5, 0, -5,
                                        -9, -12, -13, -12, -9, -5, 7, -7, 11, -11 };
     static const int8_t dy_lut[20] = { -16, -15, -12, -7, 0, 7, 12, 15, 16, 15,
                                        12, 7, 0, -7, -12, -15, -14, -14, 10, 10 };
-    for (int f = 0; f < 16; f++) {
+    for (int f = 0; f < 14; f++) {
         vsync();
-        restore_rect_from_snapshot(cx - 18, cy - 20, 36, 40);
-        uint16_t col = (f < 4) ? RGB15(31, 31, 20)
-                     : (f < 9) ? RGB15(31, 27, 2)
-                     : (f < 13) ? RGB15(24, 19, 1) : RGB15(13, 10, 0);
+        /* Larger restore rect covers the farthest particle travel */
+        restore_rect_from_snapshot(cx - 26, cy - 28, 52, 56);
+        uint16_t col = (f < 3) ? RGB15(31, 31, 20)
+                     : (f < 7) ? RGB15(31, 27, 2)
+                     : (f < 11) ? RGB15(24, 19, 1) : RGB15(13, 10, 0);
         for (int i = 0; i < 20; i++) {
-            int px = cx + dx_lut[i] + (dx_lut[i] * f) / 10 + (((f + i) & 1) ? 1 : 0);
-            int py = cy + dy_lut[i] + (dy_lut[i] * f) / 12 + (f * f) / 14;
+            int px = cx + (dx_lut[i] * (4 + f)) / 12 + (((f + i) & 1) ? 1 : 0);
+            int py = cy + (dy_lut[i] * (4 + f)) / 14 + (f * f) / 18;
             if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
                 VRAM[py * SCREEN_W + px] = col;
-                if (f < 8 && px + 1 < SCREEN_W) VRAM[py * SCREEN_W + px + 1] = RGB15(31, 27, 2);
+                if (f < 6 && px + 1 < SCREEN_W) VRAM[py * SCREEN_W + px + 1] = RGB15(31, 27, 2);
             }
         }
     }
-    restore_rect_from_snapshot(cx - 18, cy - 20, 36, 40);
+    restore_rect_from_snapshot(cx - 26, cy - 28, 52, 56);
 }
 
 static void draw_creature_slot_at(int x, int y, int selected, int armed, const struct Card *card, uint16_t bg_color, uint16_t creature_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) { (void)occ_fill; draw_mini_full_card_frame(x, y, C_W, C_H, selected, armed, card, 1, bg_color, creature_col, glow_outer, glow_inner); }
@@ -3716,14 +3749,20 @@ static void restore_rect_from_snapshot(int x, int y, int w, int h) {
  * Snapshots the landed card first so each frame restores cleanly. */
 static void animate_shield_summon_oval(int cx, int cy) {
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    for (int f = 0; f < 14; f++) {
+    for (int f = 0; f < 12; f++) {
         vsync();
-        restore_rect_from_snapshot(cx - 18, cy - 20, 36, 40);
-        int rx = (f < 10) ? 4 + f : ((f < 12) ? 14 : 13);
-        int ry = rx + 3;
+        /* Larger restore so no spark or rim pixels remain */
+        restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+        /* Grow to a compact final size (no oversized rim that leaves lines) */
+        int rx = (f < 8) ? (3 + f) : 9;
+        int ry = (f < 8) ? (4 + f) : 10;
+        if (rx > 9) rx = 9;
+        if (ry > 10) ry = 10;
         int rx2 = rx * rx, ry2 = ry * ry;
         int outer = rx2 * ry2;
-        int inner = ((rx - 1) * (rx - 1)) * ((ry - 1) * (ry - 1));
+        int irx = rx - 2; if (irx < 1) irx = 1;
+        int iry = ry - 2; if (iry < 1) iry = 1;
+        int inner = (irx * irx) * (iry * iry);
         for (int dy = -ry; dy <= ry; dy++) {
             int py = cy + dy;
             if (py < 0 || py >= SCREEN_H) continue;
@@ -3731,26 +3770,28 @@ static void animate_shield_summon_oval(int cx, int cy) {
                 int px = cx + dx;
                 if (px < 0 || px >= SCREEN_W) continue;
                 int d2 = dx * dx * ry2 + dy * dy * rx2;
-                if (d2 <= outer && d2 >= inner)
-                    VRAM[py * SCREEN_W + px] = (((dx + dy + f) & 7) < 2)
-                        ? RGB15(31, 31, 20) : RGB15(31, 27, 2);
+                if (d2 <= outer && d2 >= inner) {
+                    int ang = (dx * 3 + dy * 2 + f * 3);
+                    VRAM[py * SCREEN_W + px] = ((ang & 15) < 5)
+                        ? RGB15(31, 31, 18) : RGB15(31, 27, 2);
+                }
             }
         }
-        /* a few yellow sparks thrown off as the oval locks in */
-        if (f >= 8) {
-            static const int8_t sxo[8] = { 0, 9, 13, 9, 0, -9, -13, -9 };
-            static const int8_t syo[8] = { -16, -12, 0, 12, 16, 12, 0, -12 };
-            int p = f - 8;
+        /* Soft sparks only near the end, short travel so they stay inside restore */
+        if (f >= 7) {
+            static const int8_t sxo[8] = { 0, 6, 9, 6, 0, -6, -9, -6 };
+            static const int8_t syo[8] = { -11, -8, 0, 8, 11, 8, 0, -8 };
+            int p = f - 7;
             for (int k = 0; k < 8; k++) {
-                int px = cx + sxo[k] + (sxo[k] * p) / 6;
-                int py = cy + syo[k] + (syo[k] * p) / 6 - p;
+                int px = cx + sxo[k] + (sxo[k] * p) / 8;
+                int py = cy + syo[k] + (syo[k] * p) / 8 - p;
                 if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
                     VRAM[py * SCREEN_W + px] = RGB15(31, 29, 8);
             }
         }
     }
     vsync();
-    restore_rect_from_snapshot(cx - 18, cy - 20, 36, 40);
+    restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
 }
 
 /* Pixel thought bubble with animated "..." while AI draws a card */
@@ -5506,6 +5547,8 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
     if (diag_pos == mana_coin_prev_diag) return;
 
     if (mana_coin_base_ready && art_w == FA_W && art_h == FA_H && mana_coin_prev_diag > -900) {
+        /* Wait for full vblank so the delta erase never tears / flickers */
+        while (REG_VCOUNT >= 160) {}
         while (REG_VCOUNT < 160) {}
         int old_d = mana_coin_prev_diag;
         for (int ry = 1; ry < art_h - 1; ry++) {
@@ -7189,7 +7232,7 @@ static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
     if (widget_menu_page == 1) return 7;
-    if (widget_menu_page == 2) return 5;
+    if (widget_menu_page == 2) return 6;
     return 2;
 }
 /* What the widget menu last painted, so navigation can repaint only
@@ -7776,19 +7819,138 @@ static void draw_button_tester_screen(uint16_t keys) {
     draw_text_5x7(ax - 2, ay - 3, "A", 1, a_on ? RGB15(0, 0, 0) : RGB15(24, 24, 28));
 }
 
+
+/* === WIDGET: BOOKCASE (100 books, 100 blank pages each) === */
+static int bookcase_mode = 0; /* 0 = shelf view, 1 = open book */
+static int book_sel = 0;      /* 0..99 */
+static int book_page = 0;     /* 0..99 */
+static int book_cursor_x = 0; /* 0..9 */
+static int book_cursor_y = 0; /* 0..9 */
+static int book_drawn = 0;
+
+#define BOOK_COLS 10
+#define BOOK_ROWS 10
+#define BOOK_W    18
+#define BOOK_H    12
+#define BOOK_GAPX 4
+#define BOOK_GAPY 3
+#define BOOK_ORIGIN_X 14
+#define BOOK_ORIGIN_Y 28
+
+static uint16_t book_spine_color(int idx) {
+    static const uint16_t cols[10] = {
+        RGB15(18, 6, 4), RGB15(6, 10, 22), RGB15(4, 14, 8), RGB15(22, 14, 4),
+        RGB15(14, 4, 18), RGB15(20, 8, 8), RGB15(4, 16, 16), RGB15(22, 18, 6),
+        RGB15(10, 6, 4), RGB15(8, 8, 18)
+    };
+    return cols[idx % 10];
+}
+
+static void draw_bookcase_shelf(void) {
+    uint16_t bg = RGB15(1, 1, 2);
+    uint16_t wood = RGB15(12, 7, 3);
+    uint16_t wood_hi = RGB15(18, 11, 5);
+    uint16_t wood_lo = RGB15(6, 3, 1);
+    uint16_t cyan = RGB15(4, 30, 31);
+    uint16_t gold = RGB15(31, 26, 6);
+    clear_vram_fast(bg);
+    draw_rect_outline(8, 8, SCREEN_W - 16, SCREEN_H - 16, cyan);
+    draw_text_5x7((SCREEN_W - 8 * 6) / 2, 12, "BOOKCASE", 1, gold);
+    /* 5 shelf boards grouping 2 rows each */
+    for (int s = 0; s < 5; s++) {
+        int sy = BOOK_ORIGIN_Y + s * (2 * (BOOK_H + BOOK_GAPY) + 4) - 3;
+        fill_rect(BOOK_ORIGIN_X - 4, sy, BOOK_COLS * (BOOK_W + BOOK_GAPX) + 4, 3, wood);
+        fill_rect(BOOK_ORIGIN_X - 4, sy, BOOK_COLS * (BOOK_W + BOOK_GAPX) + 4, 1, wood_hi);
+        fill_rect(BOOK_ORIGIN_X - 4, sy + 2, BOOK_COLS * (BOOK_W + BOOK_GAPX) + 4, 1, wood_lo);
+    }
+    fill_rect(BOOK_ORIGIN_X - 6, BOOK_ORIGIN_Y - 4, 3, 5 * (2 * (BOOK_H + BOOK_GAPY) + 4) + 4, wood);
+    fill_rect(BOOK_ORIGIN_X + BOOK_COLS * (BOOK_W + BOOK_GAPX) - 2, BOOK_ORIGIN_Y - 4, 3, 5 * (2 * (BOOK_H + BOOK_GAPY) + 4) + 4, wood);
+    for (int r = 0; r < BOOK_ROWS; r++) {
+        for (int c = 0; c < BOOK_COLS; c++) {
+            int idx = r * BOOK_COLS + c;
+            int bx = BOOK_ORIGIN_X + c * (BOOK_W + BOOK_GAPX);
+            int by = BOOK_ORIGIN_Y + r * (BOOK_H + BOOK_GAPY) + (r / 2) * 4;
+            uint16_t col = book_spine_color(idx);
+            int selected = (c == book_cursor_x && r == book_cursor_y);
+            fill_rect(bx, by, BOOK_W, BOOK_H, col);
+            if (selected) {
+                draw_rect_outline(bx - 1, by - 1, BOOK_W + 2, BOOK_H + 2, gold);
+                draw_rect_outline(bx, by, BOOK_W, BOOK_H, RGB15(31, 31, 20));
+            } else {
+                draw_rect_outline(bx, by, BOOK_W, BOOK_H, dim_rgb15(col, 1));
+            }
+            fill_rect(bx + BOOK_W - 2, by + 1, 1, BOOK_H - 2, RGB15(28, 26, 22));
+        }
+    }
+    draw_text_5x7(20, 148, "A OPEN  B BACK", 1, RGB15(20, 24, 30));
+    {
+        char buf[16];
+        int n = book_sel + 1;
+        buf[0] = 'B'; buf[1] = 'K'; buf[2] = ' ';
+        if (n >= 100) { buf[3] = '1'; buf[4] = '0'; buf[5] = '0'; buf[6] = 0; }
+        else if (n >= 10) { buf[3] = (char)('0' + n / 10); buf[4] = (char)('0' + n % 10); buf[5] = 0; }
+        else { buf[3] = (char)('0' + n); buf[4] = 0; }
+        draw_text_5x7(160, 148, buf, 1, cyan);
+    }
+    book_drawn = 1;
+}
+
+static void draw_open_book(void) {
+    uint16_t bg = RGB15(2, 1, 0);
+    uint16_t page = RGB15(28, 26, 20);
+    uint16_t page_shadow = RGB15(20, 18, 14);
+    uint16_t spine = RGB15(10, 5, 2);
+    uint16_t ink = RGB15(4, 3, 2);
+    uint16_t cyan = RGB15(4, 30, 31);
+    clear_vram_fast(bg);
+    int left_x = 12, right_x = 122, page_w = 106, page_h = 128, page_y = 16;
+    fill_rect(left_x, page_y, page_w, page_h, page);
+    fill_rect(right_x, page_y, page_w, page_h, page);
+    fill_rect(116, page_y, 8, page_h, spine);
+    fill_rect(118, page_y + 4, 4, page_h - 8, RGB15(6, 3, 1));
+    for (int i = 0; i < 14; i++) {
+        int ly = page_y + 14 + i * 8;
+        fill_rect(left_x + 10, ly, page_w - 20, 1, page_shadow);
+        fill_rect(right_x + 10, ly, page_w - 20, 1, page_shadow);
+    }
+    {
+        char buf[24];
+        int bn = book_sel + 1;
+        int pg = book_page + 1;
+        buf[0]='B'; buf[1]='O'; buf[2]='O'; buf[3]='K'; buf[4]=' ';
+        int p = 5;
+        if (bn >= 100) { buf[p++]='1'; buf[p++]='0'; buf[p++]='0'; }
+        else if (bn >= 10) { buf[p++]=(char)('0'+bn/10); buf[p++]=(char)('0'+bn%10); }
+        else { buf[p++]=(char)('0'+bn); }
+        buf[p] = 0;
+        draw_text_5x7(left_x + 8, page_y + 4, buf, 1, ink);
+        buf[0]='P'; buf[1]='A'; buf[2]='G'; buf[3]='E'; buf[4]=' ';
+        p = 5;
+        if (pg >= 100) { buf[p++]='1'; buf[p++]='0'; buf[p++]='0'; }
+        else if (pg >= 10) { buf[p++]=(char)('0'+pg/10); buf[p++]=(char)('0'+pg%10); }
+        else { buf[p++]=(char)('0'+pg); }
+        buf[p++]='/'; buf[p++]='1'; buf[p++]='0'; buf[p++]='0'; buf[p]=0;
+        draw_text_5x7(right_x + 8, page_y + 4, buf, 1, ink);
+    }
+    draw_text_5x7(20, 150, "L/R PAGE  B CLOSE", 1, RGB15(20, 24, 30));
+    book_drawn = 1;
+}
+
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
     static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
-    static const char *const w_labels[5] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS" };
+    static const char *const w_labels[6] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     /* Four generously-spaced rows leave enough VBlank time for a clean
      * scroll refresh on real GBA hardware. */
-    int visible = (widget_menu_page == 1) ? 4 : count;
+    int visible = 4;
+    if (count <= 4) visible = count;
     if (widget_menu_sel < widget_menu_scroll) widget_menu_scroll = widget_menu_sel;
     if (widget_menu_sel >= widget_menu_scroll + visible) widget_menu_scroll = widget_menu_sel - visible + 1;
+    if (widget_menu_scroll < 0) widget_menu_scroll = 0;
     int row_step = 24;
     int start_y = 39;
     int box_h = 18;
@@ -7816,7 +7978,7 @@ static void draw_widget_menu(int sel) {
             draw_widget_menu_row(sel - widget_menu_scroll, sel - widget_menu_scroll,
                                  labels[sel], row_step, start_y, box_h);
         }
-        if (widget_menu_page == 1) {
+        if (count > visible) {
             draw_text_5x7(194, 41, widget_menu_scroll ? "^" : " ", 1, cyan);
             draw_text_5x7(194, 113, (widget_menu_scroll + visible < count) ? "v" : " ", 1, cyan);
         }
@@ -7833,7 +7995,7 @@ static void draw_widget_menu(int sel) {
         int item = i + widget_menu_scroll;
         if (item < count) draw_widget_menu_row(i, sel - widget_menu_scroll, labels[item], row_step, start_y, box_h);
     }
-    if (widget_menu_page == 1) {
+    if (count > visible) {
         draw_text_5x7(194, 41, widget_menu_scroll ? "^" : " ", 1, cyan);
         draw_text_5x7(194, 113, (widget_menu_scroll + visible < count) ? "v" : " ", 1, cyan);
     }
@@ -11321,9 +11483,19 @@ reset_duel:
                         gc_sel = 0; gc_drawn_sel = -1;
                         prev_keys = ~REG_KEYINPUT;
                         vsync(); draw_game_console_menu(1);
-                    } else {
+                    } else if (widget_menu_sel == 4) {
                         duel_phase = PHASE_WIDGET_HOURGLASS;
                         vsync(); hourglass_init();
+                    } else if (widget_menu_sel == 5) {
+                        duel_phase = PHASE_WIDGET_BOOKCASE;
+                        bookcase_mode = 0;
+                        book_sel = 0;
+                        book_page = 0;
+                        book_cursor_x = 0;
+                        book_cursor_y = 0;
+                        book_drawn = 0;
+                        prev_keys = ~REG_KEYINPUT;
+                        vsync(); draw_bookcase_shelf();
                     }
                 } else {
                     widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -11380,6 +11552,63 @@ reset_duel:
             } else {
                 vsync();
                 hourglass_tick();
+            }
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_WIDGET_BOOKCASE) {
+            if (bookcase_mode == 0) {
+                if (pressed & KEY_B) {
+                    duel_phase = PHASE_WIDGET_MENU;
+                    widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                    prev_keys = ~REG_KEYINPUT;
+                    bgs_off();
+                    vsync(); draw_widget_menu(widget_menu_sel);
+                } else if (pressed & KEY_LEFT) {
+                    if (book_cursor_x > 0) book_cursor_x--;
+                    else book_cursor_x = BOOK_COLS - 1;
+                    book_sel = book_cursor_y * BOOK_COLS + book_cursor_x;
+                    vsync(); draw_bookcase_shelf();
+                } else if (pressed & KEY_RIGHT) {
+                    if (book_cursor_x < BOOK_COLS - 1) book_cursor_x++;
+                    else book_cursor_x = 0;
+                    book_sel = book_cursor_y * BOOK_COLS + book_cursor_x;
+                    vsync(); draw_bookcase_shelf();
+                } else if (pressed & KEY_UP) {
+                    if (book_cursor_y > 0) book_cursor_y--;
+                    else book_cursor_y = BOOK_ROWS - 1;
+                    book_sel = book_cursor_y * BOOK_COLS + book_cursor_x;
+                    vsync(); draw_bookcase_shelf();
+                } else if (pressed & KEY_DOWN) {
+                    if (book_cursor_y < BOOK_ROWS - 1) book_cursor_y++;
+                    else book_cursor_y = 0;
+                    book_sel = book_cursor_y * BOOK_COLS + book_cursor_x;
+                    vsync(); draw_bookcase_shelf();
+                } else if (pressed & (KEY_A | KEY_START)) {
+                    bookcase_mode = 1;
+                    book_page = 0;
+                    book_drawn = 0;
+                    vsync(); draw_open_book();
+                } else {
+                    vsync();
+                    if (!book_drawn) draw_bookcase_shelf();
+                }
+            } else {
+                if (pressed & KEY_B) {
+                    bookcase_mode = 0;
+                    book_drawn = 0;
+                    vsync(); draw_bookcase_shelf();
+                } else if (pressed & (KEY_L | KEY_LEFT)) {
+                    if (book_page > 0) book_page--;
+                    else book_page = 99;
+                    vsync(); draw_open_book();
+                } else if (pressed & (KEY_R | KEY_RIGHT)) {
+                    if (book_page < 99) book_page++;
+                    else book_page = 0;
+                    vsync(); draw_open_book();
+                } else {
+                    vsync();
+                    if (!book_drawn) draw_open_book();
+                }
             }
             prev_keys = keys; continue;
         }
@@ -11719,8 +11948,8 @@ reset_duel:
             reset_creature_exhaustion(opp_cre); /* AI minions wake up at start of AI turn */
             start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
             apply_regen_to_side(opp_cre);
-            tick_continuous_spells(opp_trap, 1, opp_cre, plr_cre, &ai_hp, &plr_hp);
-            tick_continuous_spells(plr_trap, 0, plr_cre, opp_cre, &plr_hp, &ai_hp);
+            tick_continuous_spells(opp_trap, 1, opp_cre, plr_cre, &ai_hp, &plr_hp, OPP_TRAP_Y, OPP_CREATURE_Y, PLR_CREATURE_Y);
+            tick_continuous_spells(plr_trap, 0, plr_cre, opp_cre, &plr_hp, &ai_hp, PLR_TRAP_Y, PLR_CREATURE_Y, OPP_CREATURE_Y);
             if (g_ai_has_coin) { g_ai_temp_mana += 1; g_ai_has_coin = 0; }
             ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
             vsync(); draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color); bgs_draw_current();
@@ -11737,8 +11966,8 @@ reset_duel:
             duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
             start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
             apply_regen_to_side(plr_cre);
-            tick_continuous_spells(plr_trap, 1, plr_cre, opp_cre, &plr_hp, &ai_hp);
-            tick_continuous_spells(opp_trap, 0, opp_cre, plr_cre, &ai_hp, &plr_hp);
+            tick_continuous_spells(plr_trap, 1, plr_cre, opp_cre, &plr_hp, &ai_hp, PLR_TRAP_Y, PLR_CREATURE_Y, OPP_CREATURE_Y);
+            tick_continuous_spells(opp_trap, 0, opp_cre, plr_cre, &ai_hp, &plr_hp, OPP_TRAP_Y, OPP_CREATURE_Y, PLR_CREATURE_Y);
             hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
             if (plr_first_turn_skip_draw) plr_first_turn_skip_draw = 0;
             else if (plr_deck_pos >= DECK_SIZE) { g_plr_fatigue++; plr_hp -= g_plr_fatigue; if (plr_hp < 0) plr_hp = 0; }
