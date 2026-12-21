@@ -2594,8 +2594,11 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
     REG_BLDCNT = 0x00E4u;
     for (int frame = 0; frame < dice_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)(16 - ((frame * 16) / (dice_fade_frames - 1))); }
     REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
+    /* The caller performs the single roll animation after setup.  Do not
+     * animate here as well: the main duel initialization path also starts
+     * the roll once, which previously made the settled dice appear to roll
+     * a second time with the same final values. */
     d20_skip_shell_redraw = 1;
-    animate_d20_drop_and_roll(plr_final, ai_final, next_phase, seed);
 }
 
 static void animate_victory_mana_and_rockets(uint32_t *seed) {
@@ -3275,8 +3278,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT))
             draw_flag_icon(x + 1, y + 1, card->flags, 1);
 
-        if (h >= 16 && w >= 18)
-            /* Cost: 4px digit, right edge at x+w-3 (same margin as before). */
+        if (card->kind != CARD_NONE && h >= 16 && w >= 18)
+            /* Cost: 4px digit, right edge at x+w-3 (same margin as before).
+             * CARD_NONE is used only for a concealed enemy secret back. */
             draw_digit_board(x + w - 6, y + 1, (int)card->cost, RGB15(18, 26, 31));
 
         /* The Coin: refined teal-cyan body, purple outer frame, smooth diagonal shimmer */
@@ -3393,8 +3397,13 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             int is_heal = (card->spell_effect == SPELL_HEAL);
             int is_damage = (card->spell_effect == SPELL_DIRECT ||
                              card->spell_effect == SPELL_FIREBOLT);
+            /* FIREBOLT spells hit one selected creature, while FIREBOLT
+             * traps hit every enemy creature. DIRECT damage is also
+             * single-target (the opposing hero for spells, attacker for traps).
+             * Only the FIREBOLT trap uses the AOE hollow-circle marker. */
             int is_aoe = is_heal ? (card->atk == 0) :
-                         (card->spell_effect == SPELL_FIREBOLT);
+                         (card->kind == CARD_TRAP &&
+                          card->spell_effect == SPELL_FIREBOLT);
             uint16_t ic = is_heal ? RGB15(6, 31, 12) :
                           (is_damage ? RGB15(31, 6, 6) : RGB15(18, 26, 31));
             if (is_aoe) {
@@ -3585,20 +3594,30 @@ static void animate_shield_shatter_dust(int cx, int cy) {
     restore_rect_from_snapshot(cx - 26, cy - 28, 52, 56);
 }
 
+static void conceal_enemy_secret_copy(struct Card *hidden) {
+    if (!hidden) return;
+    hidden->kind = CARD_NONE;
+    hidden->card_id = 0;
+    hidden->spell_effect = SPELL_NONE;
+    hidden->atk = 0;
+    hidden->hp = 0;
+    hidden->cost = 0;
+    hidden->flags = 0;
+    hidden->foil = 0;
+    hidden->exhausted = 0;
+    hidden->gear_slot = -1;
+}
 static void draw_creature_slot_at(int x, int y, int selected, int armed, const struct Card *card, uint16_t bg_color, uint16_t creature_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) { (void)occ_fill; draw_mini_full_card_frame(x, y, C_W, C_H, selected, armed, card, 1, bg_color, creature_col, glow_outer, glow_inner); }
 static void draw_trap_slot_at(int tx, int ty, int selected, const struct Card *card, uint16_t bg_color, uint16_t trap_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) {
     (void)occ_fill;
-    /* Enemy secrets remain face-down: never leak their effect/type icon or
-       numeric value through the mini-card renderer. They still occupy a slot. */
-    if (ty == OPP_TRAP_Y && card && card->active) {
+    /* Only enemy SECRET/TRAP cards are concealed. Enemy continuous spells
+     * and gear use the exact same face-up mini-card renderer as player cards. */
+    if (ty == OPP_TRAP_Y && card && card->active && card->kind == CARD_TRAP) {
         struct Card hidden;
         copy_card(&hidden, card);
-        hidden.kind = CARD_NONE;
-        hidden.spell_effect = SPELL_NONE;
-        hidden.atk = 0;
-        hidden.hp = 0;
-        hidden.foil = 0;
-        draw_mini_full_card_frame(tx, ty, T_W, T_H, selected, 0, &hidden, 0,
+        conceal_enemy_secret_copy(&hidden);
+        /* A concealed secret is never a cursor target or inspectable card. */
+        draw_mini_full_card_frame(tx, ty, T_W, T_H, 0, 0, &hidden, 0,
                                   bg_color, trap_col, glow_outer, glow_inner);
         return;
     }
@@ -4710,6 +4729,9 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
             items[n_items].w = T_W; items[n_items].h = T_H; items[n_items].is_trap = 1;
             items[n_items].neon = trap_col;
             copy_card(&items[n_items].card, &opp_trap[t]);
+            /* Field-wipe animation also keeps enemy secrets face-down. */
+            if (items[n_items].card.kind == CARD_TRAP)
+                conceal_enemy_secret_copy(&items[n_items].card);
             n_items++;
         }
         if (plr_trap[t].active) {
@@ -6327,6 +6349,7 @@ static const struct Card *resolve_focused_card(int focus_row, int hand_count, co
     if (focus_row == FOCUS_PLR_CREATURE) return &plr_cre[plr_cre_sel];
     if (focus_row == FOCUS_OPP_CREATURE) return &opp_cre[opp_cre_sel];
     if (focus_row == FOCUS_OPP_TRAP) {
+        /* Never expose an enemy secret through the hover name or inspection UI. */
         if (opp_trap[opp_trap_sel].active && opp_trap[opp_trap_sel].kind == CARD_TRAP) return &empty_card;
         return &opp_trap[opp_trap_sel];
     }
@@ -8597,8 +8620,9 @@ static void draw_bookcase_shelf(void) {
 
 static void draw_open_book_page_numbers(void) {
     uint16_t page = RGB15(27, 23, 16); /* light tan parchment */
-    uint16_t ink = RGB15(4, 3, 2);
+    uint16_t ink = RGB15(0, 0, 0);
     int left_x = 12, right_x = 122, page_y = 16;
+    if (book_sel == 0 && (book_page == 2 || book_page == 5 || book_page == 8)) return;
     /* Erase previous header area only (no full-screen clear = no blink) */
     fill_rect(left_x + 6, page_y + 2, 96, 12, page);
     fill_rect(right_x + 6, page_y + 2, 96, 12, page);
@@ -8643,268 +8667,163 @@ static void draw_open_book_page_numbers(void) {
     }
 }
 static void draw_book1_page_content(int left_x, int right_x, int page_w, int page_y) {
-    /* Book 1 (first book) pages 0..9: readable codex prose + 3 full-art spreads.
-     * Font is uppercase-only 5x7; keep all text UPPERCASE, short lines. */
-    uint16_t ink = RGB15(6, 4, 2);
-    uint16_t accent = RGB15(18, 10, 4);
-    uint16_t gold = RGB15(28, 22, 6);
-    uint16_t soft = RGB15(14, 10, 6);
-    uint16_t purple = RGB15(12, 4, 22);
-    uint16_t cyan = RGB15(4, 22, 31);
-    uint16_t deep = RGB15(2, 1, 6);
-    int pg = book_page;
-    if (pg > 9) return;
+    /* BOOK ONE: THE MANA COIN.
+     * Seven text spreads use enlarged, pure-black type. Three spreads are
+     * full-bleed coin illustrations with no captions or decorative text. */
+    const uint16_t ink = RGB15(0, 0, 0);
+    const uint16_t night = RGB15(1, 1, 5);
+    const uint16_t gold = RGB15(31, 24, 7);
+    const uint16_t gold_hi = RGB15(31, 30, 19);
+    const uint16_t gold_shadow = RGB15(17, 9, 2);
+    const uint16_t teal = RGB15(3, 22, 24);
+    const uint16_t teal_hi = RGB15(12, 31, 29);
+    const uint16_t violet = RGB15(13, 4, 24);
+    const uint16_t violet_hi = RGB15(25, 10, 30);
+    const int pg = book_page;
 
-    /* Helper: simple filled circle for art */
     #define BOOK_CIRCLE(cx,cy,r,col) do { \
         int _r = (r); int _cx = (cx); int _cy = (cy); \
         for (int _dy = -_r; _dy <= _r; _dy++) { \
             for (int _dx = -_r; _dx <= _r; _dx++) { \
                 if (_dx*_dx + _dy*_dy <= _r*_r) { \
                     int _px = _cx + _dx, _py = _cy + _dy; \
-                    if (_px >= left_x && _px < left_x + page_w && _py >= page_y && _py < page_y + 128) \
+                    if (_px >= left_x && _px < left_x + page_w * 2 + 4 && _py >= page_y && _py < page_y + 128) \
                         VRAM[_py * SCREEN_W + _px] = (col); \
                 } \
             } \
         } \
     } while(0)
 
-    if (pg == 0) {
-        /* TITLE SPREAD - left text, right constellation */
-        draw_text_5x7(left_x + 8, page_y + 16, "THE COZMIC CODEX", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 28, "VOLUME I", 1, accent);
-        draw_text_5x7(left_x + 8, page_y + 48, "A TOME OF STARS,", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 60, "MANA, AND THE", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 72, "SECRETS KEPT BY", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 84, "THOSE WHO DUEL", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 96, "BENEATH NEON", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 108, "SKIES.", 1, ink);
-        /* Right: starfield + small egg silhouette */
-        for (int i = 0; i < 28; i++) {
-            int sx = right_x + 10 + ((i * 37) % 86);
-            int sy = page_y + 20 + ((i * 23) % 100);
-            VRAM[sy * SCREEN_W + sx] = gold;
-            if ((i & 3) == 0) {
-                VRAM[(sy) * SCREEN_W + sx + 1] = soft;
-                VRAM[(sy + 1) * SCREEN_W + sx] = soft;
+    if (pg > 9) return;
+
+    /* The book font is 5x7. Scale 2 gives clear, larger 10x14 lettering.
+       Eight short lines fit comfortably on each leaf. */
+    if (pg == 0 || pg == 1 || pg == 3 || pg == 4 || pg == 6 || pg == 7 || pg == 9) {
+        static const char *const text_pages[7][2][8] = {
+            {
+                { "MANA", "COIN", "", "A SMALL", "TREASURE", "WITH A", "MIGHTY", "PURPOSE" },
+                { "THE COIN", "HOLDS A", "BURST OF", "STORED", "MANA.", "USE IT", "TO GAIN", "MORE MANA" }
+            },
+            {
+                { "A MOMENT", "OF POWER", "THE COIN", "GIVES YOU", "ONE MORE", "MANA", "THIS", "TURN." },
+                { "MANA", "IS TEMP-", "ORARY.", "SPEND IT", "BEFORE", "THE TURN", "ENDS OR", "LOSE IT." }
+            },
+            {
+                { "WHEN TO", "USE IT", "", "THE BEST", "MOMENT", "DEPENDS", "ON YOUR", "HAND." },
+                { "NEED ONE", "MANA", "TO PLAY", "A CARD?", "THE COIN", "CAN OPEN", "A NEW", "OPTION." }
+            },
+            {
+                { "PLAN", "AHEAD.", "", "COUNT", "MANA YOU", "TODAY.", "THEN ADD", "COIN." },
+                { "SAVE IT", "UNTIL IT", "MATTERS.", "EXTRA", "MANA CAN", "CHANGE A", "WHOLE", "TURN." }
+            },
+            {
+                { "THE COIN", "AND TURN", "ORDER", "", "SECOND", "PLAYER", "RECEIVES", "COIN." },
+                { "IT HELPS", "BALANCE", "FIRST", "MOVE.", "USE THAT", "FLEXIBLE", "MANA TO", "RESPOND." }
+            },
+            {
+                { "USE WITH", "PURPOSE.", "", "DO NOT", "SPEND IT", "JUST TO", "SPEND.", "LOOK FOR" },
+                { "A CLEAR", "AN EDGE:", "A STRONG", "CREATURE", "A TIMELY", "SPELL OR", "A SAFER", "DEFENSE." }
+            },
+            {
+                { "A LITTLE", "SPARK", "", "THE MANA", "COIN IS", "SIMPLE.", "ITS", "COMES" },
+                { "YOUR", "CHOICE.", "WATCH", "MANA.", "READ THE", "BOARD.", "THEN USE", "COIN." }
+            }
+        };
+        int text_index = (pg == 0) ? 0 : (pg == 1) ? 1 : (pg == 3) ? 2 :
+                         (pg == 4) ? 3 : (pg == 6) ? 4 : (pg == 7) ? 5 : 6;
+        int side, line;
+        for (side = 0; side < 2; side++) {
+            int x = (side == 0) ? left_x + 7 : right_x + 7;
+            for (line = 0; line < 8; line++) {
+                const char *str = text_pages[text_index][side][line];
+                if (str[0])
+                    draw_text_5x7(x, page_y + 8 + line * 15, str, 2, ink);
             }
         }
-        BOOK_CIRCLE(right_x + 54, page_y + 70, 22, deep);
-        BOOK_CIRCLE(right_x + 54, page_y + 70, 18, purple);
-        BOOK_CIRCLE(right_x + 54, page_y + 70, 10, RGB15(8, 2, 16));
-        draw_text_5x7(right_x + 22, page_y + 112, "TURN THE PAGE", 1, soft);
-    } else if (pg == 1) {
-        draw_text_5x7(left_x + 8, page_y + 14, "CHAPTER 1", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 26, "OF OPENING HANDS", 1, accent);
-        draw_text_5x7(left_x + 8, page_y + 44, "FIVE CARDS BEGIN", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 56, "EVERY DUEL. DRAW", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 68, "WITH CARE. THE", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 80, "DECK IS FINITE", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 92, "AND FIERCE.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 108, "MULLIGANS COST", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 20, "ONE CARD FROM", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 32, "YOUR HAND. KEEP", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 44, "ONLY WHAT CURVES", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 56, "CLEANLY INTO THE", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 68, "TURNS AHEAD.", 1, ink);
-        draw_rect_outline(right_x + 28, page_y + 84, 48, 30, accent);
-        draw_text_5x7(right_x + 36, page_y + 94, "HAND", 1, gold);
-        draw_text_5x7(right_x + 30, page_y + 104, "OF FIVE", 1, soft);
-    } else if (pg == 2) {
-        /* FULL ART PAGE - Cosmic Egg (inspired by the reference) */
-        /* Left page: cracked egg shell with galaxy core */
-        BOOK_CIRCLE(left_x + 53, page_y + 64, 42, RGB15(20, 18, 14));
-        BOOK_CIRCLE(left_x + 53, page_y + 64, 38, RGB15(26, 24, 20));
-        /* Crack / open section */
-        for (int dy = -30; dy < 30; dy++) {
-            for (int dx = -8; dx < 28; dx++) {
-                int px = left_x + 53 + dx;
-                int py = page_y + 64 + dy;
-                if (dx*dx/4 + dy*dy < 900) {
-                    if (px >= left_x && px < left_x + page_w && py >= page_y && py < page_y + 128)
-                        VRAM[py * SCREEN_W + px] = deep;
-                }
+        return;
+    }
+
+    /* Full-art spreads: one large Mana Coin, painted edge-to-edge across
+       both leaves. Each spread has a distinct treatment; no text is drawn. */
+    {
+        int cx = (left_x + right_x + page_w) / 2;
+        int cy = page_y + 64;
+        int r = (pg == 2) ? 48 : (pg == 5) ? 45 : 49;
+        int i;
+        fill_rect(left_x, page_y, page_w * 2 + 4, 128, night);
+
+        /* Distant stars and tiny glints across the complete spread. */
+        for (i = 0; i < 64; i++) {
+            int sx = left_x + 5 + ((i * 47 + pg * 13) % (page_w * 2 - 6));
+            int sy = page_y + 5 + ((i * 31 + pg * 19) % 118);
+            uint16_t star = (i % 7 == 0) ? gold_hi : (i % 3 == 0) ? teal_hi : gold;
+            fill_rect(sx, sy, (i % 9 == 0) ? 2 : 1, (i % 9 == 0) ? 2 : 1, star);
+        }
+
+        if (pg == 2) {
+            /* First portrait: a classic golden coin with a mana core. */
+            BOOK_CIRCLE(cx, cy, r, gold_shadow);
+            BOOK_CIRCLE(cx, cy, r - 4, gold);
+            BOOK_CIRCLE(cx, cy, r - 8, gold_hi);
+            BOOK_CIRCLE(cx, cy, r - 12, gold_shadow);
+            BOOK_CIRCLE(cx, cy, r - 15, teal);
+            BOOK_CIRCLE(cx, cy, r - 20, teal_hi);
+            BOOK_CIRCLE(cx, cy, 15, violet);
+            BOOK_CIRCLE(cx, cy, 9, gold_hi);
+            BOOK_CIRCLE(cx, cy, 4, RGB15(31, 31, 31));
+            /* Engraved radial marks around the rim. */
+            for (i = 0; i < 24; i++) {
+                int a = i * 15;
+                int dx = (a < 90) ? (a * (r - 10) / 90) :
+                         (a < 180) ? ((180 - a) * (r - 10) / 90) :
+                         (a < 270) ? (-(a - 180) * (r - 10) / 90) :
+                                     (-(360 - a) * (r - 10) / 90);
+                int dy = (i % 2) ? 3 : -3;
+                fill_rect(cx + dx - 1, cy + dy, 2, 5, gold_shadow);
+            }
+        } else if (pg == 5) {
+            /* Second portrait: the coin suspended in a teal energy halo. */
+            BOOK_CIRCLE(cx, cy, r, violet);
+            BOOK_CIRCLE(cx, cy, r - 5, teal);
+            BOOK_CIRCLE(cx, cy, r - 10, teal_hi);
+            BOOK_CIRCLE(cx, cy, r - 14, gold_shadow);
+            BOOK_CIRCLE(cx, cy, r - 18, gold);
+            BOOK_CIRCLE(cx, cy, r - 22, gold_hi);
+            BOOK_CIRCLE(cx, cy, 21, teal);
+            BOOK_CIRCLE(cx, cy, 15, violet_hi);
+            BOOK_CIRCLE(cx, cy, 8, gold_hi);
+            for (i = 0; i < 12; i++) {
+                int sx = cx - 62 + ((i * 29) % 125);
+                int sy = cy - 54 + ((i * 43) % 109);
+                fill_rect(sx, sy, 3, 3, (i & 1) ? teal_hi : violet_hi);
+            }
+            /* Four bright energy flares. */
+            fill_rect(cx - 2, cy - 61, 4, 12, gold_hi);
+            fill_rect(cx - 2, cy + 49, 4, 12, gold_hi);
+            fill_rect(cx - 61, cy - 2, 12, 4, teal_hi);
+            fill_rect(cx + 49, cy - 2, 12, 4, teal_hi);
+        } else {
+            /* Third portrait: prismatic light reflected through the coin. */
+            BOOK_CIRCLE(cx, cy, r, violet);
+            BOOK_CIRCLE(cx, cy, r - 4, gold_shadow);
+            BOOK_CIRCLE(cx, cy, r - 8, gold);
+            BOOK_CIRCLE(cx, cy, r - 12, violet_hi);
+            BOOK_CIRCLE(cx, cy, r - 16, teal);
+            BOOK_CIRCLE(cx, cy, r - 21, violet);
+            BOOK_CIRCLE(cx, cy, 19, gold);
+            BOOK_CIRCLE(cx, cy, 13, teal_hi);
+            BOOK_CIRCLE(cx, cy, 7, RGB15(31, 31, 31));
+            /* Prismatic facets around the medallion. */
+            for (i = 0; i < 8; i++) {
+                int ox = (i - 4) * 20;
+                int oy = ((i & 1) ? -1 : 1) * (30 + (i % 3) * 7);
+                fill_rect(cx + ox, cy + oy, 5, 5,
+                          (i & 1) ? teal_hi : gold_hi);
             }
         }
-        /* Galaxy swirl */
-        BOOK_CIRCLE(left_x + 60, page_y + 64, 22, purple);
-        BOOK_CIRCLE(left_x + 62, page_y + 62, 14, RGB15(6, 2, 18));
-        BOOK_CIRCLE(left_x + 64, page_y + 60, 7, cyan);
-        BOOK_CIRCLE(left_x + 65, page_y + 59, 3, RGB15(28, 28, 31));
-        /* Floating smaller eggs */
-        BOOK_CIRCLE(left_x + 20, page_y + 30, 6, RGB15(24, 22, 18));
-        BOOK_CIRCLE(left_x + 88, page_y + 38, 5, RGB15(22, 20, 16));
-        BOOK_CIRCLE(left_x + 18, page_y + 100, 5, RGB15(24, 22, 18));
-        BOOK_CIRCLE(left_x + 90, page_y + 96, 7, RGB15(26, 24, 20));
-        /* Stars */
-        for (int i = 0; i < 18; i++) {
-            int sx = left_x + 8 + ((i * 41) % 90);
-            int sy = page_y + 14 + ((i * 29) % 110);
-            VRAM[sy * SCREEN_W + sx] = gold;
-        }
-        /* Right page: caption + more cosmic detail */
-        for (int i = 0; i < 22; i++) {
-            int sx = right_x + 8 + ((i * 47) % 90);
-            int sy = page_y + 16 + ((i * 31) % 100);
-            VRAM[sy * SCREEN_W + sx] = (i & 1) ? cyan : gold;
-        }
-        BOOK_CIRCLE(right_x + 54, page_y + 70, 28, deep);
-        BOOK_CIRCLE(right_x + 54, page_y + 70, 22, purple);
-        BOOK_CIRCLE(right_x + 54, page_y + 70, 12, RGB15(4, 1, 12));
-        BOOK_CIRCLE(right_x + 54, page_y + 70, 4, cyan);
-        draw_text_5x7(right_x + 16, page_y + 108, "THE FIRST EGG", 1, gold);
-        draw_text_5x7(right_x + 22, page_y + 118, "OF CREATION", 1, soft);
-    } else if (pg == 3) {
-        draw_text_5x7(left_x + 8, page_y + 14, "ON MANA", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 30, "CRYSTALS GROW", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 42, "EACH TURN. SPEND", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 54, "THEM WISELY.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 70, "TEMP MANA FADES", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 82, "AT THE END OF", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 94, "YOUR TURN.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 110, "MAX CRYSTALS: 10", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 20, "COINS GRANT ONE", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 32, "EXTRA THIS TURN", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 44, "ONLY. THEY DO", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 56, "NOT PERSIST.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 76, "PRISMATIC MANA", 1, gold);
-        draw_text_5x7(right_x + 10, page_y + 88, "IS RARE AND", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 100, "WON FROM VICTORY.", 1, ink);
-    } else if (pg == 4) {
-        /* FULL ART PAGE 2 - Egg constellation */
-        for (int i = 0; i < 40; i++) {
-            int sx = left_x + 6 + ((i * 53) % 94);
-            int sy = page_y + 12 + ((i * 37) % 112);
-            VRAM[sy * SCREEN_W + sx] = (i % 5 == 0) ? cyan : gold;
-        }
-        BOOK_CIRCLE(left_x + 53, page_y + 64, 36, RGB15(22, 20, 16));
-        BOOK_CIRCLE(left_x + 53, page_y + 64, 30, deep);
-        BOOK_CIRCLE(left_x + 53, page_y + 64, 20, purple);
-        BOOK_CIRCLE(left_x + 53, page_y + 64, 10, RGB15(8, 2, 14));
-        BOOK_CIRCLE(left_x + 53, page_y + 64, 4, RGB15(28, 26, 31));
-        /* Orbiting eggs */
-        BOOK_CIRCLE(left_x + 20, page_y + 28, 5, RGB15(24, 22, 18));
-        BOOK_CIRCLE(left_x + 86, page_y + 32, 6, RGB15(26, 24, 20));
-        BOOK_CIRCLE(left_x + 16, page_y + 98, 5, RGB15(22, 20, 16));
-        BOOK_CIRCLE(left_x + 90, page_y + 94, 5, RGB15(24, 22, 18));
-        /* Right page continues the field */
-        for (int i = 0; i < 36; i++) {
-            int sx = right_x + 6 + ((i * 59) % 94);
-            int sy = page_y + 14 + ((i * 41) % 108);
-            VRAM[sy * SCREEN_W + sx] = (i % 4 == 0) ? cyan : soft;
-        }
-        BOOK_CIRCLE(right_x + 54, page_y + 68, 24, purple);
-        BOOK_CIRCLE(right_x + 54, page_y + 68, 14, deep);
-        BOOK_CIRCLE(right_x + 54, page_y + 68, 5, cyan);
-        draw_text_5x7(right_x + 18, page_y + 108, "EGGS OF THE", 1, gold);
-        draw_text_5x7(right_x + 22, page_y + 118, "VOID BETWEEN", 1, soft);
-    } else if (pg == 5) {
-        draw_text_5x7(left_x + 8, page_y + 14, "CREATURES", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 30, "ATK STRIKES.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 42, "HP HOLDS THE", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 54, "LINE. EXHAUSTED", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 66, "AFTER ATTACK", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 78, "UNLESS RUSH.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 94, "SUMMON SICKNESS", 1, soft);
-        draw_text_5x7(left_x + 8, page_y + 106, "ENDS NEXT TURN.", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 18, "KEYWORDS", 1, gold);
-        draw_text_5x7(right_x + 10, page_y + 34, "RUSH - ATTACK", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 46, "  ON THE TURN", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 58, "  IT ARRIVES", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 74, "REGEN - HEAL 1", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 86, "TAUNT - FORCE", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 98, "  THE ATTACK", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 110, "SHIELD - BLOCK 1", 1, ink);
-    } else if (pg == 6) {
-        /* FULL ART PAGE 3 - deeper void egg */
-        BOOK_CIRCLE(left_x + 53, page_y + 64, 44, RGB15(18, 16, 12));
-        BOOK_CIRCLE(left_x + 53, page_y + 64, 40, RGB15(24, 22, 18));
-        /* Large open mouth / crack */
-        for (int a = 0; a < 360; a += 3) {
-            /* simple radial crack using integer approx */
-        }
-        for (int dy = -36; dy <= 36; dy++) {
-            int open = 18 + (dy * dy) / 80;
-            for (int dx = -open; dx < open + 8; dx++) {
-                int px = left_x + 58 + dx;
-                int py = page_y + 64 + dy;
-                if (px >= left_x && px < left_x + page_w && py >= page_y && py < page_y + 128)
-                    VRAM[py * SCREEN_W + px] = deep;
-            }
-        }
-        BOOK_CIRCLE(left_x + 64, page_y + 60, 18, purple);
-        BOOK_CIRCLE(left_x + 66, page_y + 58, 10, RGB15(4, 1, 14));
-        BOOK_CIRCLE(left_x + 67, page_y + 56, 4, cyan);
-        /* Debris / shards */
-        for (int i = 0; i < 12; i++) {
-            int sx = left_x + 12 + ((i * 67) % 84);
-            int sy = page_y + 18 + ((i * 43) % 100);
-            fill_rect(sx, sy, 3, 2, RGB15(22, 20, 16));
-        }
-        /* Right */
-        for (int i = 0; i < 30; i++) {
-            int sx = right_x + 8 + ((i * 51) % 90);
-            int sy = page_y + 16 + ((i * 33) % 104);
-            VRAM[sy * SCREEN_W + sx] = gold;
-        }
-        BOOK_CIRCLE(right_x + 54, page_y + 64, 26, deep);
-        BOOK_CIRCLE(right_x + 54, page_y + 64, 16, purple);
-        BOOK_CIRCLE(right_x + 54, page_y + 64, 6, cyan);
-        draw_text_5x7(right_x + 14, page_y + 108, "FROM THE SHELL", 1, gold);
-        draw_text_5x7(right_x + 22, page_y + 118, "THE VOID SINGS", 1, soft);
-    } else if (pg == 7) {
-        draw_text_5x7(left_x + 8, page_y + 14, "SPELLS AND GEAR", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 30, "FIREBOLT RAINS", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 42, "DAMAGE. HEAL", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 54, "RESTORES LIFE.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 66, "DIRECT STRIKES", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 78, "THE OPPONENT.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 94, "BLACKHOLE CLEARS", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 106, "THE ENTIRE BOARD.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 20, "CONTINUOUS SPELLS", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 34, "LINGER AND PULSE", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 46, "EACH TURN WITH", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 58, "CYAN FIREBALLS.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 78, "GEAR ATTACHES", 1, gold);
-        draw_text_5x7(right_x + 10, page_y + 90, "TO A CREATURE", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 102, "AND BOOSTS IT.", 1, ink);
-    } else if (pg == 8) {
-        draw_text_5x7(left_x + 8, page_y + 14, "SECRETS", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 30, "SECRETS WAIT", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 42, "FACE DOWN. THEY", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 54, "TRIGGER ON THE", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 66, "EVENTS THEY", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 78, "WERE SET FOR.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 96, "FIVE SECRET", 1, soft);
-        draw_text_5x7(left_x + 8, page_y + 108, "SLOTS EXIST.", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 20, "THE BOARD", 1, gold);
-        draw_text_5x7(right_x + 10, page_y + 36, "ENEMY SECRETS", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 48, "SIT ABOVE THEIR", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 60, "CREATURE LINE.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 76, "YOURS REST BELOW", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 88, "YOUR OWN LINE.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 108, "SEVEN CREATURE", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 118, "ZONES EACH.", 1, soft);
-    } else if (pg == 9) {
-        draw_text_5x7(left_x + 8, page_y + 14, "END OF VOLUME", 1, gold);
-        draw_text_5x7(left_x + 8, page_y + 30, "FURTHER PAGES", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 42, "AWAIT IN OTHER", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 54, "TOMES. THIS", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 66, "CODEX HAS SHOWN", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 78, "THE FIRST TEN", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 90, "LEAVES ONLY.", 1, ink);
-        draw_text_5x7(left_x + 8, page_y + 108, "CLOSE WITH B.", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 24, "EXPLORE MORE", 1, accent);
-        draw_text_5x7(right_x + 10, page_y + 40, "BOOKCASES WITH", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 52, "L AND R ON THE", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 64, "SHELF VIEW.", 1, ink);
-        draw_text_5x7(right_x + 10, page_y + 84, "EACH CASE HOLDS", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 96, "ONE HUNDRED", 1, soft);
-        draw_text_5x7(right_x + 10, page_y + 108, "UNIQUE TOMES.", 1, soft);
     }
     #undef BOOK_CIRCLE
 }
-
 
 static void draw_open_book(void) {
     uint16_t bg = RGB15(2, 1, 0);
