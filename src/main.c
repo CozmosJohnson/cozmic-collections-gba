@@ -3147,63 +3147,29 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             draw_two_digits_board(x + 1, y + h - 7, card->atk, RGB15(31, 24, 6));
             draw_two_digits_board(x + w - 10, y + h - 7, card->hp, RGB15(20, 20, 24));
         } else if (card->kind == CARD_TRAP) {
-            int cx = x + w / 2, cy = y + h / 2 - 1;
             if (card->spell_effect == SPELL_BLACKHOLE) {
                 draw_field_wipe_swirl(x + w / 2, y + h - 5, 3);
-            } else if (card->spell_effect == SPELL_FIREBOLT) {
-                draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(6, 31, 12));
-            } else if (card->spell_effect == SPELL_DIRECT) {
-                draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(31, 6, 6));
-            } else if (card->spell_effect == SPELL_HEAL) {
-                if (card->atk > 0) draw_simple_heart(cx - 3, cy - 3);
-                else draw_rect_outline(cx - 2, cy - 2, 5, 5, RGB15(6, 31, 12));
+            } else {
+                uint16_t tc = RGB15(28, 14, 31);
+                if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) tc = RGB15(31, 6, 6);
+                else if (card->spell_effect == SPELL_HEAL) tc = RGB15(6, 31, 12);
+                draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1), y + h - 8, "S", 1, tc);
             }
-            if (card->spell_effect != SPELL_BLACKHOLE)
-                draw_text_5x7(x + (w > 12 ? w / 2 - 3 : 1), y + h - 8, "S", 1, RGB15(28, 14, 31));
         } else if (card->kind == CARD_SPELL) {
-            int cx = x + w / 2, cy = y + h / 2 - 1;
             if (card->spell_effect == SPELL_BLACKHOLE) {
                 /* Only mark: purple swirl, center-bottom. */
                 draw_field_wipe_swirl(x + w / 2, y + h - 5, 3);
-            } else if (card->spell_effect == SPELL_HEAL) {
-                if (card->atk > 0) {
-                    /* Green heart for single-target heal */
-                    draw_simple_heart(cx - 3, cy - 3);
-                } else {
-                    /* Green hollow circle for AOE healing */
-                    int r = (w < 20) ? 4 : 5;
-                    for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
-                        int d2 = dx * dx + dy * dy;
-                        if (d2 <= r * r && d2 >= (r - 1) * (r - 1)) {
-                            int px = cx + dx, py = cy + dy;
-                            if (px >= x && px < x + w && py >= y && py < y + h)
-                                VRAM[py * SCREEN_W + px] = RGB15(6, 31, 12);
-                        }
-                    }
-                }
-            } else if (card->spell_effect == SPELL_FIREBOLT) {
-                /* Green lightning bolt for AOE damage */
-                draw_flag_icon(cx - 3, cy - 3, FLAG_RUSH, 1);
-                fill_rect(cx - 2, cy - 3, 5, 7, RGB15(6, 31, 12));
-            } else if (card->spell_effect == SPELL_DIRECT && card->card_id != 1) {
-                /* Red lightning bolt for direct damage */
-                static const int8_t bx[7] = { 2, 1, 0, 1, 0, -1, -2 };
-                for (int r = 0; r < 7; r++) {
-                    int px = cx + bx[r], py = cy - 3 + r;
-                    if (px >= x && px < x + w && py >= y && py < y + h)
-                        VRAM[py * SCREEN_W + px] = RGB15(31, 6, 6);
-                }
             } else if (card->card_id == 1) {
                 /* The Coin: blue +1 temporary mana */
                 draw_text_5x7(x + 2, y + h - 8, "+", 1, RGB15(8, 24, 31));
                 draw_digit_board(x + w / 2 - 2, y + h - 7, 1, RGB15(8, 24, 31));
-            }
-            if (card->spell_effect == SPELL_HEAL) {
+            } else if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
-            } else if (card->kind == CARD_SPELL && card->card_id != 1 && card->spell_effect != SPELL_BLACKHOLE) {
-                uint16_t sc = (card->spell_effect == SPELL_FIREBOLT) ? RGB15(6, 31, 12) : RGB15(31, 8, 8);
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, sc);
+                draw_two_digits_board(x + 1, y + h - 7, hv, RGB15(6, 31, 12));
+            } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
+                draw_two_digits_board(x + 1, y + h - 7, card->atk, RGB15(31, 6, 6));
+            } else if (card->spell_effect != SPELL_CONT) {
+                draw_two_digits_board(x + 1, y + h - 7, card->atk, RGB15(18, 26, 31));
             }
         }
         /* Continuous on the field: blue infinity, very top-left. */
@@ -10416,21 +10382,50 @@ reset_duel:
         if (duel_phase == PHASE_SUB_MENU) {
             if (sub_menu_kind == SUB_CARDS) {
                 if (card_list_view_mode != 0) {
+                    static enum ArtSide card_list_art_side = ART_FRONT;
+                    static enum DetailSide card_list_detail_side = DETAIL_DESC;
                     if (pressed & KEY_B) {
                         card_list_view_mode = 0;
+                        card_list_art_side = ART_FRONT;
+                        card_list_detail_side = DETAIL_DESC;
                         card_list_shell_drawn = 0;
                         vsync(); draw_card_list_screen();
                     } else if ((pressed & KEY_R) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         card_list_view_mode = 1;
-                        vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                        card_list_art_side = ART_FRONT;
+                        bgs_off();
+                        vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
                     } else if ((pressed & KEY_L) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         card_list_view_mode = 2;
-                        vsync(); draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, DETAIL_DESC, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                        card_list_detail_side = DETAIL_DESC;
+                        bgs_off();
+                        vsync(); draw_inspection_overlay_full(VIEW_DETAILS, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                    } else if (pressed & KEY_A) {
+                        struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
+                        bgs_off();
+                        if (card_list_view_mode == 1) {
+                            card_list_art_side = (card_list_art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
+                            vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                        } else {
+                            card_list_detail_side = (card_list_detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
+                            vsync(); draw_inspection_overlay_full(VIEW_DETAILS, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                        }
+                    } else if (pressed & (KEY_LEFT | KEY_RIGHT)) {
+                        int max_idx = CARD_CATALOG_SIZE - 2;
+                        if (pressed & KEY_RIGHT) card_list_cursor = (card_list_cursor >= max_idx) ? 0 : (card_list_cursor + 1);
+                        else card_list_cursor = (card_list_cursor <= 0) ? max_idx : (card_list_cursor - 1);
+                        struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
+                        bgs_off();
+                        if (card_list_view_mode == 1) {
+                            vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                        } else {
+                            vsync(); draw_inspection_overlay_full(VIEW_DETAILS, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                        }
                     } else {
                         vsync();
-                        if (card_list_view_mode == 1 && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
+                        if (card_list_view_mode == 1 && card_list_art_side == ART_FRONT && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
                             struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                             if (cc.card_id == 1)
                                 update_inspection_slot_only(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(4,30,31), RGB15(2,14,16));
