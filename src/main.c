@@ -6954,7 +6954,7 @@ static void draw_war_screen(void) {
             last_war_bet = war_bet_idx;
         }
     } else {
-        int need = phase_changed || (war_round != last_war_round) || (war_outcome != last_war_outcome);
+        int need = 1; /* always refresh play/result so scores never stick on 0-0 */
         if (need) {
             fill_rect(12, 30, SCREEN_W - 24, 100, bg_col);
             /* scores */
@@ -7203,8 +7203,6 @@ static void draw_slots_screen(void) {
         draw_rect_outline(rx - 2, ry - 2, 36, 36, cyan);
         draw_slot_sprite_2x(rx, ry, slot_reels[i]);
     }
-    /* Always keep wallet visible (top-right) during bet/spin/result */
-    draw_casino_wallet_right();
     if (slot_phase == 0) {
         if (last_slot_bet < 0 || last_slot_phase != 0) {
             fill_rect(20, 104, SCREEN_W - 40, 44, bg_col);
@@ -7251,6 +7249,8 @@ static void draw_slots_screen(void) {
             draw_text_5x7((SCREEN_W - 15 * 6) / 2, 138, "A SPIN   B BACK", 1, RGB15(18, 22, 31));
         }
     }
+    /* Wallet always last so nothing (wager panel / spin text) can block it */
+    draw_casino_wallet_right();
     last_slot_phase = slot_phase;
 }
 
@@ -8052,7 +8052,7 @@ static void draw_metronome(void) {
         else draw_filled_circle(cx, cy, 4, RGB15(8, 12, 16));
     }
 
-    draw_text_5x7(20, 140, "L START/STOP", 1, RGB15(18, 22, 28));
+    draw_text_5x7(20, 140, "A START/STOP", 1, RGB15(18, 22, 28));
     draw_text_5x7(140, 140, "<> BPM", 1, RGB15(18, 22, 28));
     draw_text_5x7((SCREEN_W - 6 * 6) / 2, 150, "B BACK", 1, cyan);
     metro_drawn = 1;
@@ -8319,7 +8319,8 @@ static void draw_open_book_page_numbers(void) {
     }
 }
 static void draw_book1_page_content(int left_x, int right_x, int page_w, int page_y) {
-    /* Content for book 1 (book_sel==0), pages 0..9 only. Mix of text + simple art. */
+    /* Content for book 1 (book_sel==0), pages 0..9. Dense text + art to
+     * evaluate how much 5x7 text fits on a parchment page and readability. */
     uint16_t ink = RGB15(6, 4, 2);
     uint16_t accent = RGB15(18, 10, 4);
     uint16_t gold = RGB15(28, 22, 6);
@@ -8327,104 +8328,143 @@ static void draw_book1_page_content(int left_x, int right_x, int page_w, int pag
     int pg = book_page;
     if (pg > 9) return;
     if (pg == 0) {
-        draw_text_5x7(left_x + 10, page_y + 20, "THE COZMIC CODEX", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 32, "VOLUME I", 1, accent);
-        draw_text_5x7(left_x + 10, page_y + 48, "A tome of stars,", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 58, "mana, and secrets.", 1, ink);
-        /* Simple star art on right page */
-        for (int i = 0; i < 12; i++) {
-            int sx = right_x + 20 + ((i * 17) % 70);
-            int sy = page_y + 30 + ((i * 13) % 80);
+        draw_text_5x7(left_x + 8, page_y + 12, "THE COZMIC CODEX", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 22, "VOLUME I", 1, accent);
+        draw_text_5x7(left_x + 8, page_y + 36, "A tome of stars,", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 46, "mana, and secrets.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 58, "Written for those", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 68, "who duel under", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 78, "neon skies.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 94, "Line height ~10px.", 1, soft);
+        draw_text_5x7(left_x + 8, page_y + 104, "Fits ~11 lines.", 1, soft);
+        for (int i = 0; i < 14; i++) {
+            int sx = right_x + 12 + ((i * 19) % 78);
+            int sy = page_y + 18 + ((i * 11) % 90);
             fill_rect(sx, sy, 2, 2, gold);
             if (i & 1) fill_rect(sx - 1, sy + 1, 4, 1, soft);
         }
-        draw_text_5x7(right_x + 14, page_y + 110, "Turn the page...", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 112, "Turn the page...", 1, soft);
     } else if (pg == 1) {
-        draw_text_5x7(left_x + 10, page_y + 20, "CHAPTER 1", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 32, "Of Opening Hands", 1, accent);
-        draw_text_5x7(left_x + 10, page_y + 48, "Five cards begin", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 58, "the duel. Draw with", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 68, "care; the deck is", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 78, "finite and fierce.", 1, ink);
-        /* Mini card outline art */
-        draw_rect_outline(right_x + 30, page_y + 40, 40, 52, accent);
-        fill_rect(right_x + 34, page_y + 46, 32, 20, soft);
-        draw_text_5x7(right_x + 36, page_y + 72, "CARD", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 12, "CHAPTER 1", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 22, "Of Opening Hands", 1, accent);
+        draw_text_5x7(left_x + 8, page_y + 36, "Five cards begin", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 46, "the duel. Draw with", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 56, "care; the deck is", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 66, "finite and fierce.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 80, "Mulligans cost a", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 90, "card. Keep what", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 100, "curves cleanly.", 1, ink);
+        draw_rect_outline(right_x + 26, page_y + 28, 44, 58, accent);
+        fill_rect(right_x + 30, page_y + 34, 36, 22, soft);
+        draw_text_5x7(right_x + 32, page_y + 64, "CARD", 1, gold);
+        draw_text_5x7(right_x + 18, page_y + 100, "Art test box", 1, soft);
     } else if (pg == 2) {
-        draw_text_5x7(left_x + 10, page_y + 20, "ON MANA", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 36, "Crystals grow each", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 46, "turn. Spend wisely.", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 60, "Temp mana fades", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 70, "at end of turn.", 1, ink);
-        /* Crystal diamond */
-        int cx = right_x + 52, cy = page_y + 60;
-        draw_line_15(cx, cy - 16, cx + 12, cy, gold);
-        draw_line_15(cx + 12, cy, cx, cy + 16, gold);
-        draw_line_15(cx, cy + 16, cx - 12, cy, gold);
-        draw_line_15(cx - 12, cy, cx, cy - 16, gold);
-        fill_rect(cx - 2, cy - 2, 5, 5, soft);
+        draw_text_5x7(left_x + 8, page_y + 12, "ON MANA", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 26, "Crystals grow each", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 36, "turn. Spend wisely.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 50, "Temp mana fades", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 60, "at end of turn.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 74, "Max crystals: 10.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 84, "Coins grant one", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 94, "extra this turn.", 1, ink);
+        int cx = right_x + 52, cy = page_y + 56;
+        draw_line_15(cx, cy - 18, cx + 14, cy, gold);
+        draw_line_15(cx + 14, cy, cx, cy + 18, gold);
+        draw_line_15(cx, cy + 18, cx - 14, cy, gold);
+        draw_line_15(cx - 14, cy, cx, cy - 18, gold);
+        draw_line_15(cx, cy - 10, cx + 8, cy, accent);
+        draw_line_15(cx + 8, cy, cx, cy + 10, accent);
+        draw_line_15(cx, cy + 10, cx - 8, cy, accent);
+        draw_line_15(cx - 8, cy, cx, cy - 10, accent);
+        draw_text_5x7(right_x + 18, page_y + 100, "Crystal form", 1, soft);
     } else if (pg == 3) {
-        draw_text_5x7(left_x + 10, page_y + 20, "CREATURES", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 36, "Attack. Defend.", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 46, "Rush strikes now.", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 56, "Taunt forces foes", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 66, "to answer first.", 1, ink);
-        draw_text_5x7(right_x + 14, page_y + 30, "SHIELD", 1, accent);
-        draw_text_5x7(right_x + 14, page_y + 42, "absorbs a blow", 1, ink);
-        draw_text_5x7(right_x + 14, page_y + 52, "before HP falls.", 1, ink);
-        draw_text_5x7(right_x + 14, page_y + 70, "REGEN mends", 1, accent);
-        draw_text_5x7(right_x + 14, page_y + 80, "at turn start.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 12, "CREATURES", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 26, "ATK strikes. HP", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 36, "holds the line.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 50, "Exhausted after", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 60, "attack unless", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 70, "RUSH is present.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 84, "Summon sick ends", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 94, "next turn start.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 20, "Keywords:", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 34, "RUSH - attack now", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 46, "REGEN - heal 1", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 58, "TAUNT - force hit", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 70, "SHIELD - absorb 1", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 90, "Icons stack half", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 100, "and half when 2.", 1, soft);
     } else if (pg == 4) {
-        draw_text_5x7(left_x + 10, page_y + 20, "SECRETS", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 36, "Face-down traps", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 46, "await the perfect", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 56, "moment. Reveal", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 66, "with timing.", 1, ink);
-        /* Trap diamond */
-        int tx = right_x + 50, ty = page_y + 55;
-        fill_rect(tx - 8, ty - 4, 16, 8, accent);
-        fill_rect(tx - 4, ty - 10, 8, 20, soft);
-        draw_rect_outline(tx - 10, ty - 12, 20, 24, gold);
+        draw_text_5x7(left_x + 8, page_y + 12, "SPELLS", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 26, "Firebolt rains", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 36, "damage volleys.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 50, "Heal restores", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 60, "friendly HP.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 74, "Direct hits the", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 84, "opposing life.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 98, "Blackhole clears", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 108, "the whole board.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 24, "Continuous spells", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 38, "linger and pulse", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 50, "each turn with", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 62, "cyan fireballs.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 80, "Infinity mark", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 90, "marks them.", 1, soft);
     } else if (pg == 5) {
-        draw_text_5x7(left_x + 10, page_y + 20, "SPELLS", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 36, "Firebolt rains", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 46, "damage. Heal", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 56, "mends allies.", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 70, "Direct strikes", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 80, "the hero's heart.", 1, ink);
-        draw_text_5x7(right_x + 14, page_y + 40, "BLACKHOLE", 1, accent);
-        draw_text_5x7(right_x + 14, page_y + 52, "clears the field", 1, ink);
-        draw_text_5x7(right_x + 14, page_y + 62, "of all minions.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 12, "SECRETS & GEAR", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 26, "Secrets wait face", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 36, "down. Triggers", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 46, "fire on events.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 60, "Gear attaches to", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 70, "a creature and", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 80, "boosts ATK/HP.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 94, "Gear dies with", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 104, "its host.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 30, "Trap slots: 5", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 44, "Creature slots: 7", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 64, "Gear shows gold", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 74, "plus icons on", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 84, "full art.", 1, soft);
     } else if (pg == 6) {
-        draw_text_5x7(left_x + 10, page_y + 20, "GEAR", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 36, "Equip a minion.", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 46, "Gold plus marks", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 56, "the ATK and HP", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 66, "it grants.", 1, ink);
-        /* Gear cog simple */
-        int gx = right_x + 50, gy = page_y + 60;
-        draw_rect_outline(gx - 10, gy - 10, 20, 20, gold);
-        fill_rect(gx - 4, gy - 4, 8, 8, accent);
-        fill_rect(gx - 12, gy - 2, 24, 4, soft);
-        fill_rect(gx - 2, gy - 12, 4, 24, soft);
+        draw_text_5x7(left_x + 8, page_y + 12, "THE BOARD", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 26, "Enemy secrets sit", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 36, "above their line.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 50, "Your secrets rest", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 60, "below your line.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 74, "Hand elevates the", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 84, "selected card by", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 94, "four pixels.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 24, "Focus rows:", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 38, "Hand", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 48, "Your secrets", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 58, "Your creatures", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 68, "Enemy creatures", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 78, "Enemy gear", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 96, "UP skips empty.", 1, soft);
     } else if (pg == 7) {
-        draw_text_5x7(left_x + 10, page_y + 20, "THE DUEL", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 36, "Reduce the foe", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 46, "to zero HP.", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 60, "Protect your own", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 70, "life total.", 1, ink);
-        draw_text_5x7(right_x + 14, page_y + 40, "Victory grants", 1, accent);
-        draw_text_5x7(right_x + 14, page_y + 50, "prismatic mana.", 1, ink);
-        draw_text_5x7(right_x + 14, page_y + 70, "Defeat teaches", 1, soft);
-        draw_text_5x7(right_x + 14, page_y + 80, "another path.", 1, soft);
+        draw_text_5x7(left_x + 8, page_y + 12, "COMBAT", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 26, "Ready creatures", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 36, "may attack once.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 50, "Target a taunt if", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 60, "one stands, else", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 70, "any foe or face.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 84, "Face damage cuts", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 94, "life total.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 28, "Victory grants", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 40, "prismatic mana.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 56, "Defeat teaches", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 68, "another path.", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 88, "Max display mana", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 98, "caps the wallet.", 1, soft);
     } else if (pg == 8) {
-        draw_text_5x7(left_x + 10, page_y + 20, "CASINO", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 36, "50/50. Blackjack.", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 46, "Slots. Hold'em.", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 60, "Risk mana for", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 70, "greater fortune.", 1, ink);
-        /* Coin circle */
-        int cx = right_x + 52, cy = page_y + 60;
+        draw_text_5x7(left_x + 8, page_y + 12, "CASINO", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 26, "50/50. Blackjack.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 36, "Slots. Hold'em.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 46, "War. Risk mana", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 56, "for fortune.", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 70, "Wagers: 1, 3, 5,", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 80, "10 or higher for", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 90, "War stakes.", 1, ink);
+        int cx = right_x + 52, cy = page_y + 56;
         for (int dy = -14; dy <= 14; dy++) {
             for (int dx = -14; dx <= 14; dx++) {
                 if (dx*dx + dy*dy <= 196 && dx*dx + dy*dy >= 120)
@@ -8433,16 +8473,23 @@ static void draw_book1_page_content(int left_x, int right_x, int page_w, int pag
             }
         }
         fill_rect(cx - 3, cy - 3, 6, 6, accent);
+        draw_text_5x7(right_x + 18, page_y + 100, "Coin of fate", 1, soft);
     } else if (pg == 9) {
-        draw_text_5x7(left_x + 10, page_y + 20, "END OF PREVIEW", 1, gold);
-        draw_text_5x7(left_x + 10, page_y + 36, "Further pages", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 46, "remain blank", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 56, "parchment...", 1, ink);
-        draw_text_5x7(left_x + 10, page_y + 80, "for now.", 1, soft);
-        draw_text_5x7(right_x + 14, page_y + 50, "Close the book", 1, accent);
-        draw_text_5x7(right_x + 14, page_y + 60, "with B.", 1, ink);
-        draw_text_5x7(right_x + 14, page_y + 80, "Explore cases", 1, soft);
-        draw_text_5x7(right_x + 14, page_y + 90, "with L / R.", 1, soft);
+        draw_text_5x7(left_x + 8, page_y + 12, "END OF PREVIEW", 1, gold);
+        draw_text_5x7(left_x + 8, page_y + 26, "Further pages", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 36, "remain blank", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 46, "parchment...", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 60, "Use this spread", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 70, "to judge if the", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 80, "5x7 font is too", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 90, "small to read on", 1, ink);
+        draw_text_5x7(left_x + 8, page_y + 100, "real hardware.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 30, "Close the book", 1, accent);
+        draw_text_5x7(right_x + 10, page_y + 42, "with B.", 1, ink);
+        draw_text_5x7(right_x + 10, page_y + 58, "Explore cases", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 70, "with L / R.", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 90, "Page turns are", 1, soft);
+        draw_text_5x7(right_x + 10, page_y + 100, "soft redraws.", 1, soft);
     }
 }
 
@@ -8450,12 +8497,15 @@ static void draw_open_book(void) {
     uint16_t bg = RGB15(2, 1, 0);
     uint16_t page = RGB15(27, 23, 16); /* light tan parchment */
     uint16_t spine = RGB15(10, 5, 2);
-    clear_vram_fast(bg);
     int left_x = 12, right_x = 122, page_w = 106, page_h = 128, page_y = 16;
+    /* Soft page redraw only – avoid full-screen clear to stop flash on page turn */
+    if (!book_drawn) {
+        clear_vram_fast(bg);
+        fill_rect(116, page_y, 8, page_h, spine);
+        fill_rect(118, page_y + 4, 4, page_h - 8, RGB15(6, 3, 1));
+    }
     fill_rect(left_x, page_y, page_w, page_h, page);
     fill_rect(right_x, page_y, page_w, page_h, page);
-    fill_rect(116, page_y, 8, page_h, spine);
-    fill_rect(118, page_y + 4, 4, page_h - 8, RGB15(6, 3, 1));
     /* No notebook lines – clean parchment */
     if (book_sel == 0 && book_page < 10) {
         draw_book1_page_content(left_x, right_x, page_w, page_y);
@@ -12179,23 +12229,21 @@ reset_duel:
                     bgs_off();
                     vsync(); draw_widget_menu(widget_menu_sel);
                 } else if (pressed & KEY_L) {
-                    /* Previous bookcase – brief blink */
+                    /* Previous bookcase – no blink, soft redraw */
                     if (bookcase_idx > 0) bookcase_idx--;
                     else bookcase_idx = BOOK_CASE_COUNT - 1;
                     book_global_from_cursor();
                     book_drawn = 0;
-                    book_blink_frames = 4;
-                    clear_vram_fast(RGB15(1, 1, 2));
+                    book_blink_frames = 0;
                     vsync();
                     draw_bookcase_shelf();
                 } else if (pressed & KEY_R) {
-                    /* Next bookcase – brief blink */
+                    /* Next bookcase – no blink, soft redraw */
                     if (bookcase_idx < BOOK_CASE_COUNT - 1) bookcase_idx++;
                     else bookcase_idx = 0;
                     book_global_from_cursor();
                     book_drawn = 0;
-                    book_blink_frames = 4;
-                    clear_vram_fast(RGB15(1, 1, 2));
+                    book_blink_frames = 0;
                     vsync();
                     draw_bookcase_shelf();
                 } else if (pressed & KEY_LEFT) {
@@ -12229,8 +12277,7 @@ reset_duel:
                     book_hold_l = 0;
                     book_hold_r = 0;
                     book_drawn = 0;
-                    book_blink_frames = 4;
-                    clear_vram_fast(RGB15(2, 1, 0));
+                    book_blink_frames = 0;
                     vsync();
                     draw_open_book();
                 } else {
@@ -12243,8 +12290,7 @@ reset_duel:
                     book_hold_l = 0;
                     book_hold_r = 0;
                     book_drawn = 0;
-                    book_blink_frames = 4;
-                    clear_vram_fast(RGB15(1, 1, 2));
+                    book_blink_frames = 0;
                     vsync();
                     draw_bookcase_shelf();
                 } else {
@@ -12307,7 +12353,7 @@ reset_duel:
                 prev_keys = ~REG_KEYINPUT;
                 bgs_off();
                 vsync(); draw_widget_menu(widget_menu_sel);
-            } else if (pressed & KEY_L) {
+            } else if (pressed & KEY_A) {
                 metro_running = !metro_running;
                 if (metro_running) {
                     int interval = (int)udiv_u32(3600u, (uint32_t)metro_bpm);
