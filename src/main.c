@@ -1707,6 +1707,7 @@ static int deck_view_slot = 0;     /* slot currently being edited (0..9) */
 static int deck_focus_pane = 0;    /* 0 = deck list, 1 = pool browser */
 static int deck_list_cursor = 0;   /* index into current deck (0..count-1) */
 static int deck_pool_cursor = 0;   /* pool position 0..DECK_POOL_COUNT-1 (see deck_pool_catalog_idx) */
+static int deck_builder_shell_drawn = 0;
 
 /* Default legal 40-card starter: catalog indices, incl. 2 continuous
  * spells (2003 Nebula Mend, 2000 Starburn Aura), 4 secrets, 2 gear. */
@@ -2546,7 +2547,7 @@ static void draw_card_list_screen(void) {
     }
 }
 
-/* Dark Duel Stories style two-pane deck builder */
+/* Dark Duel Stories style two-pane deck builder (in-place redraw, no flicker) */
 static void draw_deck_builder_screen(int slot, int cat_idx) {
     (void)cat_idx;
     init_deck_slots();
@@ -2554,19 +2555,28 @@ static void draw_deck_builder_screen(int slot, int cat_idx) {
     if (slot >= DECK_SLOT_COUNT) slot = DECK_SLOT_COUNT - 1;
     uint16_t bg_col = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6), dim = RGB15(14,16,20);
     uint16_t pane_hi = RGB15(4,28,31), pane_lo = RGB15(8,10,14);
-    bgs_off(); title_star_prev_valid = 0;
-    clear_vram_fast(bg_col);
-    draw_rect_outline(4, 4, SCREEN_W - 8, SCREEN_H - 8, cyan);
+    if (!deck_builder_shell_drawn) {
+        bgs_off(); title_star_prev_valid = 0;
+        clear_vram_fast(bg_col);
+        draw_rect_outline(4, 4, SCREEN_W - 8, SCREEN_H - 8, cyan);
+        draw_text_5x7(10, 8, "DECK", 1, gold);
+        draw_text_5x7(58, 8, "/10", 1, dim);
+        draw_text_5x7(108, 8, "/40", 1, dim);
+        fill_rect(120, 20, 1, 114, RGB15(2,14,16));
+        draw_text_5x7(6, 138, "L/R:SLOT  SELECT:PANE  D-PAD:BROWSE", 1, RGB15(18, 22, 28));
+        draw_text_5x7(6, 148, "A:ADD/REMOVE  B:BACK  START:USE", 1, RGB15(18, 22, 28));
+        deck_builder_shell_drawn = 1;
+    }
 
-    /* Header: slot + count + active marker */
-    draw_text_5x7(10, 8, "DECK", 1, gold);
+    /* Header dynamic fields */
+    fill_rect(38, 7, 18, 9, bg_col);
     draw_two_digits(40, 8, slot + 1, 1, cyan);
-    draw_text_5x7(58, 8, "/10", 1, dim);
+    fill_rect(88, 7, 18, 9, bg_col);
     {
         int cnt = deck_counts[slot];
         draw_two_digits(90, 8, cnt, 1, (cnt == DECK_SIZE) ? RGB15(8,31,14) : RGB15(31,20,6));
-        draw_text_5x7(108, 8, "/40", 1, dim);
     }
+    fill_rect(138, 7, 64, 9, bg_col);
     if (slot == active_deck_slot)
         draw_text_5x7(140, 8, "ACTIVE", 1, RGB15(8,31,18));
     else
@@ -2574,14 +2584,18 @@ static void draw_deck_builder_screen(int slot, int cat_idx) {
 
     /* Left pane: deck contents (up to 8 visible rows) */
     int left_x = 8, left_y = 22, row_h = 10;
+    fill_rect(left_x - 2, left_y - 1, 44, 9, bg_col);
     draw_text_5x7(left_x, left_y, (deck_focus_pane == 0) ? ">DECK" : " DECK", 1,
                   (deck_focus_pane == 0) ? pane_hi : pane_lo);
     {
         int cnt = deck_counts[slot];
         int vis = 8;
         int start = 0;
+        if (deck_list_cursor >= cnt && cnt > 0) deck_list_cursor = cnt - 1;
+        if (deck_list_cursor < 0) deck_list_cursor = 0;
         if (deck_list_cursor >= vis) start = deck_list_cursor - vis + 1;
         if (start < 0) start = 0;
+        fill_rect(left_x - 2, left_y + 11, 112, vis * row_h + 2, bg_col);
         for (int r = 0; r < vis; r++) {
             int li = start + r;
             int y = left_y + 12 + r * row_h;
@@ -2593,17 +2607,20 @@ static void draw_deck_builder_screen(int slot, int cat_idx) {
             if (selected) fill_rect(left_x - 2, y - 1, 110, 9, RGB15(1,4,8));
             char nm[16];
             catalog_short_name(deck_slots[slot][li], nm, 16);
+            nm[13] = '\0'; /* prevent overlapping mana cost */
             draw_text_5x7(left_x, y, nm, 1, selected ? RGB15(31,31,24) : RGB15(20,22,26));
             struct Card tmp;
             get_catalog_card(deck_slots[slot][li], &tmp);
-            draw_two_digits_3x5(left_x + 86, y + 1, tmp.cost, RGB15(14, 22, 28));
+            draw_two_digits_3x5(left_x + 90, y + 1, tmp.cost, RGB15(14, 22, 28));
         }
     }
 
     /* Right pane: pool browser */
     int right_x = 126;
+    fill_rect(right_x - 2, left_y - 1, 44, 9, bg_col);
     draw_text_5x7(right_x, left_y, (deck_focus_pane == 1) ? ">POOL" : " POOL", 1,
                   (deck_focus_pane == 1) ? pane_hi : pane_lo);
+    fill_rect(right_x - 2, 34, 108, 98, bg_col);
     {
         struct Card c;
         int pool_idx = deck_pool_catalog_idx(deck_pool_cursor);
@@ -2627,10 +2644,6 @@ static void draw_deck_builder_screen(int slot, int cat_idx) {
             draw_text_5x7(right_x + 64, 120, "/2", 1, dim);
         }
     }
-
-    /* Footer help */
-    draw_text_5x7(6, 138, "L/R:SLOT  SELECT:PANE  D-PAD:BROWSE", 1, RGB15(18, 22, 28));
-    draw_text_5x7(6, 148, "A:ADD/REMOVE  B:BACK  START:USE", 1, RGB15(18, 22, 28));
 }
 
 static void draw_sub_menu_stub(enum SubMenuKind kind) {
@@ -13107,6 +13120,7 @@ reset_duel:
                         init_deck_slots();
                         if (deck_pool_cursor < 0 || deck_pool_cursor >= DECK_POOL_COUNT) deck_pool_cursor = 0;
                         deck_focus_pane = 1; /* start in the pool, A adds */
+                        deck_builder_shell_drawn = 0;
                         if (deck_list_cursor >= deck_counts[deck_view_slot]) deck_list_cursor = 0;
                         vsync(); draw_deck_builder_screen(deck_view_slot, deck_pool_cursor);
                     }
