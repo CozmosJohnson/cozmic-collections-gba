@@ -112,7 +112,8 @@ const uint8_t gba_header[0xC0] = {
 #define C_W            24
 #define C_H            32
 #define C_GAP          3
-#define C_START_X      14
+/* Shifted left so board sits cleanly between mana HUD and lifepoint hearts */
+#define C_START_X      10
 #define OPP_CREATURE_Y 22
 #define PLR_CREATURE_Y 58
 
@@ -147,7 +148,7 @@ enum DuelPhase {
     PHASE_GAME_OVER = 7, PHASE_UNLOADING = 8,
     PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15, PHASE_SHOP = 16, PHASE_SHOP_PACK = 17,
     PHASE_WIDGET_MENU = 18, PHASE_WIDGET_CALC = 19, PHASE_WIDGET_STOPWATCH = 20, PHASE_WIDGET_TIMER = 21, PHASE_WIDGET_NOTEPAD = 22, PHASE_WIDGET_SLIDESHOW = 23, PHASE_WIDGET_MAGIC8 = 24, PHASE_WIDGET_BTNTEST = 25,
-    PHASE_WIDGET_GAMECONSOLE = 26, PHASE_WIDGET_GC_PLACEHOLDER = 27
+    PHASE_WIDGET_GAMECONSOLE = 26, PHASE_WIDGET_GC_PLACEHOLDER = 27, PHASE_WIDGET_HOURGLASS = 28
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -862,8 +863,8 @@ static int load_virtual_frame = 0;
 static int bgs_on = 0;
 static int bgs_clip_load_bar = 0;
 static int bgs_clip_board = 0;   /* duel: stars only drawn in the side borders */
-#define BOARD_X0 8
-#define BOARD_X1 232
+#define BOARD_X0 6
+#define BOARD_X1 230
 static int bgs_active_count = TITLE_STAR_COUNT;
 static uint16_t bgs_bg[BGS_MAX_BG];
 static int bgs_bg_count = 0;
@@ -5631,11 +5632,15 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             full_art_outer_colors(card, glow_outer, glow_inner, &outer_col, &inner_col);
             draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
             draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
-            draw_mana_coin_full_art(art_x, art_y, art_w, art_h, nm);
+            /* Force full coin base whenever cache was invalidated by another card */
+            draw_mana_coin_full_art_ex(art_x, art_y, art_w, art_h, nm, !mana_coin_base_ready);
             /* Small mana bubble, top-right, on Mana Coin full art */
             draw_mana_cost_bubble_small(art_x + art_w - 10, art_y + 10, (int)card->cost);
             return;
         }
+        /* Leaving Mana Coin (or any non-coin): invalidate so return always rebuilds */
+        mana_coin_base_ready = 0;
+        mana_coin_prev_diag = -999;
         int is_field_wipe = (card && card->active && card->spell_effect == SPELL_BLACKHOLE &&
                              (card->kind == CARD_SPELL || card->kind == CARD_TRAP));
         int is_secret = (card && card->active && card->kind == CARD_TRAP && !is_field_wipe);
@@ -6203,7 +6208,7 @@ static void draw_casino_chrome(const char *title) {
 
 /* Slots wallet: retain the same size, alignment and bright readout, but use
  * a dark face so the top-right wallet does not become a solid cyan block. */
-static __attribute__((unused)) void draw_slots_wallet_right(void) {
+static void draw_slots_wallet_right(void) {
     uint32_t v = prismatic_mana;
     if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
     char buf[12];
@@ -6973,8 +6978,8 @@ static void draw_slots_screen(void) {
         draw_rect_outline(rx - 2, ry - 2, 36, 36, RGB15(4, 30, 31));
         draw_slot_sprite_2x(rx, ry, slot_reels[i]);
     }
-    /* Always keep the right-aligned wallet current after wager/payout. */
-    draw_casino_wallet_right();
+    /* Slots uses dark wallet face so cyan chrome never covers the readout. */
+    draw_slots_wallet_right();
     if (slot_phase == 0) {
         if (last_slot_bet < 0 || last_slot_phase != 0) {
             fill_rect(20, 104, SCREEN_W - 40, 44, bg_col);
@@ -7179,7 +7184,7 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 7;
+    if (widget_menu_page == 1) return 8;
     if (widget_menu_page == 2) return 4;
     return 2;
 }
@@ -7769,7 +7774,7 @@ static void draw_button_tester_screen(uint16_t keys) {
 
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
+    static const char *const ss_labels[8] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "HOURGLASS" };
     static const char *const w_labels[4] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
@@ -10117,6 +10122,217 @@ static void best_card_tick(void) {
     if (redraw) best_card_draw();
 }
 
+/* --- Hourglass screensaver widget (1-minute sand timer) --- */
+#define HG_DURATION_FRAMES 3600  /* 60s at 60fps */
+#define HG_GRAIN_MAX 48
+static int hg_active = 0;
+static int hg_running = 0;
+static int hg_flipped = 0;       /* 0 = sand in top, 1 = sand in bottom */
+static int hg_frame = 0;
+static int hg_sand_left = HG_DURATION_FRAMES;
+static int hg_prev_pct = -1;
+struct HgGrain { int16_t x, y, vy; uint8_t life; };
+EWRAM_BSS static struct HgGrain hg_grains[HG_GRAIN_MAX];
+static uint32_t hg_seed = 0xA5A5C0DEu;
+
+static void hg_spawn_grain(void) {
+    for (int i = 0; i < HG_GRAIN_MAX; i++) {
+        if (hg_grains[i].life) continue;
+        int gx = 120 + (int)((lcg_next(&hg_seed) >> 16) % 7u) - 3;
+        hg_grains[i].x = (int16_t)gx;
+        hg_grains[i].y = (int16_t)(hg_flipped ? 118 : 78);
+        hg_grains[i].vy = 1 + (int)((lcg_next(&hg_seed) >> 16) & 1u);
+        hg_grains[i].life = 18 + (uint8_t)((lcg_next(&hg_seed) >> 16) % 10u);
+        return;
+    }
+}
+
+static void draw_hourglass_frame_static(void) {
+    uint16_t bg = RGB15(0, 0, 1);
+    uint16_t wood = RGB15(18, 10, 4);
+    uint16_t wood_hi = RGB15(26, 16, 6);
+    uint16_t glass = RGB15(10, 22, 28);
+    uint16_t glass_in = RGB15(4, 12, 16);
+    clear_vram_fast(bg);
+    /* Outer wood posts */
+    fill_rect(88, 28, 8, 104, wood);
+    fill_rect(144, 28, 8, 104, wood);
+    fill_rect(88, 28, 64, 6, wood_hi);
+    fill_rect(88, 126, 64, 6, wood);
+    /* Glass bulbs (diamond hourglass silhouette) */
+    for (int y = 0; y < 40; y++) {
+        int half = 2 + (y * 18) / 40;
+        int cx = 120;
+        fill_rect(cx - half, 36 + y, half * 2, 1, glass_in);
+        if (y == 0 || y == 39) fill_rect(cx - half, 36 + y, half * 2, 1, glass);
+        VRAM[(36 + y) * SCREEN_W + (cx - half)] = glass;
+        VRAM[(36 + y) * SCREEN_W + (cx + half - 1)] = glass;
+    }
+    for (int y = 0; y < 40; y++) {
+        int half = 2 + ((39 - y) * 18) / 40;
+        int cx = 120;
+        fill_rect(cx - half, 86 + y, half * 2, 1, glass_in);
+        if (y == 0 || y == 39) fill_rect(cx - half, 86 + y, half * 2, 1, glass);
+        VRAM[(86 + y) * SCREEN_W + (cx - half)] = glass;
+        VRAM[(86 + y) * SCREEN_W + (cx + half - 1)] = glass;
+    }
+    /* Neck */
+    fill_rect(117, 74, 6, 14, glass_in);
+    draw_rect_outline(117, 74, 6, 14, glass);
+    draw_text_5x7(72, 8, "HOURGLASS", 1, RGB15(31, 26, 6));
+    draw_text_5x7(40, 146, "A FLIP/START  B BACK", 1, RGB15(18, 22, 28));
+}
+
+static void hg_draw_sand_levels(int pct_top) {
+    /* pct_top 0..100 sand remaining in upper chamber relative to orientation */
+    uint16_t sand = RGB15(28, 22, 8);
+    uint16_t sand_d = RGB15(18, 12, 4);
+    int top_fill = pct_top;
+    int bot_fill = 100 - pct_top;
+    /* Clear interiors roughly then refill */
+    for (int y = 1; y < 39; y++) {
+        int half = 2 + (y * 18) / 40;
+        if (half > 2) half -= 1;
+        fill_rect(120 - half, 36 + y, half * 2, 1, RGB15(4, 12, 16));
+    }
+    for (int y = 1; y < 39; y++) {
+        int half = 2 + ((39 - y) * 18) / 40;
+        if (half > 2) half -= 1;
+        fill_rect(120 - half, 86 + y, half * 2, 1, RGB15(4, 12, 16));
+    }
+    /* Upper chamber sand from bottom of upper bulb upward */
+    int upper_h = (top_fill * 36) / 100;
+    for (int i = 0; i < upper_h; i++) {
+        int y = 74 - 1 - i;
+        int rel = y - 36;
+        if (rel < 1 || rel > 38) continue;
+        int half = 2 + (rel * 18) / 40;
+        if (half > 2) half -= 1;
+        fill_rect(120 - half, y, half * 2, 1, (i & 1) ? sand : sand_d);
+    }
+    /* Lower chamber sand from bottom upward */
+    int lower_h = (bot_fill * 36) / 100;
+    for (int i = 0; i < lower_h; i++) {
+        int y = 124 - 1 - i;
+        int rel = y - 86;
+        if (rel < 1 || rel > 38) continue;
+        int half = 2 + ((39 - rel) * 18) / 40;
+        if (half > 2) half -= 1;
+        fill_rect(120 - half, y, half * 2, 1, (i & 1) ? sand : sand_d);
+    }
+    /* Neck stream when running */
+    if (hg_running && top_fill > 0) {
+        fill_rect(119, 76, 2, 10, sand);
+    }
+}
+
+static void hourglass_init(void) {
+    hg_active = 1;
+    hg_running = 0;
+    hg_flipped = 0;
+    hg_frame = 0;
+    hg_sand_left = HG_DURATION_FRAMES;
+    hg_prev_pct = -1;
+    for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
+    bgs_off();
+    draw_hourglass_frame_static();
+    hg_draw_sand_levels(100);
+    draw_text_5x7(78, 138, "1:00  READY", 1, RGB15(24, 28, 31));
+}
+
+static void hourglass_restart(void) {
+    hg_running = 0;
+    hg_flipped = 0;
+    hg_frame = 0;
+    hg_sand_left = HG_DURATION_FRAMES;
+    hg_prev_pct = -1;
+    for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
+    draw_hourglass_frame_static();
+    hg_draw_sand_levels(100);
+    draw_text_5x7(78, 138, "1:00  READY", 1, RGB15(24, 28, 31));
+}
+
+static void hourglass_tick(void) {
+    if (!hg_active) return;
+    hg_frame++;
+    int pct = (hg_sand_left * 100) / HG_DURATION_FRAMES;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+
+    if (hg_running) {
+        if (hg_sand_left > 0) {
+            hg_sand_left--;
+            if ((hg_frame & 1u) == 0u) hg_spawn_grain();
+        } else {
+            hg_running = 0;
+        }
+        /* Animate falling grains */
+        for (int i = 0; i < HG_GRAIN_MAX; i++) {
+            if (!hg_grains[i].life) continue;
+            int ox = hg_grains[i].x, oy = hg_grains[i].y;
+            if (ox >= 0 && ox < SCREEN_W && oy >= 0 && oy < SCREEN_H)
+                VRAM[oy * SCREEN_W + ox] = RGB15(4, 12, 16);
+            hg_grains[i].y += hg_grains[i].vy;
+            hg_grains[i].life--;
+            int nx = hg_grains[i].x, ny = hg_grains[i].y;
+            if (hg_grains[i].life && nx >= 0 && nx < SCREEN_W && ny >= 0 && ny < SCREEN_H)
+                VRAM[ny * SCREEN_W + nx] = RGB15(31, 26, 10);
+        }
+    }
+
+    if (pct != hg_prev_pct || (hg_frame & 7u) == 0u) {
+        int draw_pct = hg_flipped ? (100 - pct) : pct;
+        /* When flipped, "top" chamber is the physical bottom until we treat orientation */
+        if (!hg_flipped)
+            hg_draw_sand_levels(pct);
+        else
+            hg_draw_sand_levels(100 - pct);
+        (void)draw_pct;
+        /* Timer readout */
+        fill_rect(70, 136, 100, 10, RGB15(0, 0, 1));
+        int secs = (hg_sand_left + 59) / 60;
+        if (secs > 60) secs = 60;
+        char tbuf[12];
+        int m = secs / 60, s = secs % 60;
+        tbuf[0] = (char)('0' + m);
+        tbuf[1] = ':';
+        tbuf[2] = (char)('0' + (s / 10));
+        tbuf[3] = (char)('0' + (s % 10));
+        tbuf[4] = '\0';
+        draw_text_5x7(78, 138, tbuf, 1, hg_running ? RGB15(31, 28, 12) : RGB15(24, 28, 31));
+        if (!hg_running && hg_sand_left <= 0)
+            draw_text_5x7(120, 138, "DONE", 1, RGB15(8, 31, 14));
+        else if (!hg_running)
+            draw_text_5x7(120, 138, "READY", 1, RGB15(18, 22, 28));
+        hg_prev_pct = pct;
+    }
+}
+
+static void hourglass_flip_start(void) {
+    /* A: if idle full, start flow; if done, flip & restart flow; if running, flip chambers */
+    if (!hg_running && hg_sand_left <= 0) {
+        hg_flipped = !hg_flipped;
+        hg_sand_left = HG_DURATION_FRAMES;
+        hg_running = 1;
+        for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
+        draw_hourglass_frame_static();
+        hg_draw_sand_levels(hg_flipped ? 0 : 100);
+        return;
+    }
+    if (!hg_running) {
+        hg_running = 1;
+        return;
+    }
+    /* Mid-run flip: swap remaining sand to the other chamber */
+    hg_flipped = !hg_flipped;
+    hg_sand_left = HG_DURATION_FRAMES - hg_sand_left;
+    if (hg_sand_left < 1) hg_sand_left = 1;
+    for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
+    draw_hourglass_frame_static();
+    hg_draw_sand_levels(hg_flipped ? (100 - (hg_sand_left * 100) / HG_DURATION_FRAMES)
+                                   : ((hg_sand_left * 100) / HG_DURATION_FRAMES));
+}
+
 static void draw_calc_overlay(void) {
     if (!calc_full_redraw) {
         draw_calc_lcd();
@@ -11134,9 +11350,33 @@ reset_duel:
                     } else if (widget_menu_sel == 6) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); best_card_init();
+                    } else if (widget_menu_sel == 7) {
+                        duel_phase = PHASE_WIDGET_HOURGLASS;
+                        vsync(); hourglass_init();
                     }
                 }
             } else vsync();
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_WIDGET_HOURGLASS) {
+            if (pressed & KEY_B) {
+                hg_active = 0;
+                duel_phase = PHASE_WIDGET_MENU;
+                widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                prev_keys = ~REG_KEYINPUT;
+                bgs_off();
+                vsync(); draw_widget_menu(widget_menu_sel);
+            } else if (pressed & KEY_A) {
+                hourglass_flip_start();
+                vsync();
+            } else if (pressed & KEY_START) {
+                /* Full restart of the hourglass */
+                hourglass_restart();
+                vsync();
+            } else {
+                vsync();
+                hourglass_tick();
+            }
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_CALC) {
