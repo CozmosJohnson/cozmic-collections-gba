@@ -3418,7 +3418,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             /* Every field wipe is dark purple on the duel field. */
             fill = RGB15(7, 1, 13);
             frame_col = RGB15(17, 4, 25);
-        } else if (card->kind == CARD_TRAP) fill = RGB15(8, 2, 14);
+        } else if (card->kind == CARD_TRAP || card->kind == CARD_NONE) fill = RGB15(8, 2, 14); /* CARD_NONE: concealed enemy secret back */
         else if (card->kind == CARD_GEAR)  fill = RGB15(12, 8, 1);
         else if (card->kind == CARD_SPELL) {
             if (card->spell_effect == SPELL_CONT) {
@@ -3440,7 +3440,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         fill_rect(x, y, w, h, fill);
         draw_rect_outline(x, y, w, h, frame_col);
 
-        if (h >= 14 && w >= 14) {
+        /* Filled secret-row slots get no black inner art box: the
+         * slot fill, frame, icon and value are the whole card. */
+        if (h >= 14 && w >= 14 && !is_trap_row_slot) {
             int art_x = x + 2, art_y = y + 2, art_w = w - 4, art_h = h - 10;
             if (art_h > 4) {
                 fill_rect(art_x, art_y, art_w, art_h,
@@ -3467,7 +3469,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             uint16_t coin_purple = RGB15(16, 5, 24);
             uint16_t coin_shim_alt = RGB15(16, 14, 24);
             fill_rect(x + 1, y + 1, w - 2, h - 2, coin_cyan);
-            if (h >= 14 && w >= 14) {
+            if (h >= 14 && w >= 14 && !is_trap_row_slot) {
                 int ax = x + 2, ay = y + 2, aw = w - 4, ah = h - 10;
                 if (ah > 4) {
                     fill_rect(ax, ay, aw, ah, RGB15(1, 10, 14));
@@ -4227,7 +4229,12 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
  * Used for monster-vs-monster attacks only; spinning fireballs
  * (animate_fireball_volley) are reserved for direct HP attacks and
  * spell/trap damage. half_thick 1 = thin cut, 2 = full cut.
- * dim fades the whole segment for the after-cut. */
+ * dim fades the whole segment for the after-cut.
+ * The cut is filled as one solid horizontal span on every row of
+ * the centre line, tapering to a point at both ends. The old
+ * version drew separate 1px diagonal lines offset by (-1,+1)
+ * steps, which left a background pixel between every pair of
+ * lines: black dots all through the coloured slash. */
 static void draw_color_slash(int x0, int y0, int x1, int y1,
                              int pal_idx, int half_thick, int dim) {
     /* bright, main, dark for each slash colour */
@@ -4242,18 +4249,33 @@ static void draw_color_slash(int x0, int y0, int x1, int y1,
         { RGB15(31,28,24), RGB15(31,18,6),  RGB15(24,8,2)   }  /* orange */
     };
     const uint16_t *pal = slash_pal[pal_idx & 7];
+    uint16_t col[3];
+    for (int i = 0; i < 3; i++) col[i] = dim ? dim_rgb15(pal[i], 1) : pal[i];
     int dx = x1 - x0, dy = y1 - y0;
-    int sdx = (dx > 0) ? 1 : ((dx < 0) ? -1 : 0);
-    int sdy = (dy > 0) ? 1 : ((dy < 0) ? -1 : 0);
-    /* Unit-ish perpendicular to the cut direction. */
-    int px = -sdy, py = sdx;
-    for (int o = -half_thick; o <= half_thick; o++) {
-        int ao = (o < 0) ? -o : o;
-        uint16_t col = (ao == 0) ? pal[0] : ((ao == 1) ? pal[1] : pal[2]);
-        if (dim) col = dim_rgb15(col, 1);
-        int inset = ao * 2;
-        draw_line_15(x0 + px * o + sdx * inset, y0 + py * o + sdy * inset,
-                     x1 + px * o - sdx * inset, y1 + py * o - sdy * inset, col);
+    int adx = (dx < 0) ? -dx : dx;
+    int ady = (dy < 0) ? -dy : dy;
+    int sx = (dx < 0) ? -1 : 1;
+    int sy = (dy < 0) ? -1 : 1;
+    int steps = (adx > ady) ? adx : ady;
+    int max_half_w = half_thick * 2;
+    int err = adx - ady;
+    int x = x0, y = y0;
+    for (int i = 0; i <= steps; i++) {
+        int end_dist = (i < steps - i) ? i : steps - i;
+        int half_w = (end_dist < max_half_w) ? end_dist : max_half_w;
+        if (y >= 0 && y < SCREEN_H) {
+            for (int h = -half_w; h <= half_w; h++) {
+                int px = x + h;
+                if (px < 0 || px >= SCREEN_W) continue;
+                int ah = (h < 0) ? -h : h;
+                VRAM[y * SCREEN_W + px] =
+                    col[(ah == 0) ? 0 : ((ah <= 2) ? 1 : 2)];
+            }
+        }
+        if (x == x1 && y == y1) break;
+        int e2 = err * 2;
+        if (e2 > -ady) { err -= ady; x += sx; }
+        if (e2 < adx)  { err += adx; y += sy; }
     }
 }
 
@@ -4561,11 +4583,40 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                 }
             }
             {
-                int ai = (sh->phase - sh->spin * age) & 7;
+                int ai = (sh->phase + sh->spin * age) & 7;
                 int hx = cx + spin_x[ai] / 4;
                 int hy = cy + spin_y[ai] / 4;
                 if (hx >= 0 && hx < SCREEN_W && hy >= 0 && hy < SCREEN_H)
                     VRAM[hy * SCREEN_W + hx] = pal[0];
+            }
+            /* Little bitty fireballs orbiting every single ball, in
+             * the ball's own colours and spinning the same way as
+             * its flame tongues (which now read as each mini's tail),
+             * so the spin is visible at a glance. Orbit radius
+             * rad+3 plus the mini's own 1px rim stays inside the
+             * cx/cy +- (rad+5) dirty box above, so each frame's
+             * restore erases them cleanly with no leftover dots. */
+            {
+                static const int8_t mini_off[3] = { 0, 3, 5 };
+                static const int8_t mini_dx[5] = { 0, 1, -1, 0, 0 };
+                static const int8_t mini_dy[5] = { 0, 0, 0, 1, -1 };
+                int mini_base = sh->phase + sh->spin * age;
+                for (int k = 0; k < 3; k++) {
+                    int ai = (mini_base + mini_off[k]) & 7;
+                    int mx = cx + (spin_x[ai] * (rad + 3)) / 4;
+                    int my = cy + (spin_y[ai] * (rad + 3)) / 4;
+                    for (int p = 0; p < 5; p++) {
+                        int px = mx + mini_dx[p];
+                        int py = my + mini_dy[p];
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = (p == 0) ? pal[0] : pal[1];
+                    }
+                    /* Flame tip on the mini's outer side. */
+                    int tip_x = mx + ((spin_x[ai] > 0) ? 1 : ((spin_x[ai] < 0) ? -1 : 0));
+                    int tip_y = my + ((spin_y[ai] > 0) ? 1 : ((spin_y[ai] < 0) ? -1 : 0));
+                    if (tip_x >= 0 && tip_x < SCREEN_W && tip_y >= 0 && tip_y < SCREEN_H)
+                        VRAM[tip_y * SCREEN_W + tip_x] = pal[2];
+                }
             }
         }
         if (REG_VCOUNT < 160) vsync();
