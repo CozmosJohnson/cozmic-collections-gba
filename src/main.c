@@ -5374,7 +5374,7 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
     uint16_t coin_shim_alt = RGB15(16, 14, 24);
     uint16_t art_bg = 0x30C8u; /* matches attached art edge color */
 
-    if (1 || force_full || !mana_coin_base_ready || art_x != mana_coin_cached_x || art_y != mana_coin_cached_y) {
+    if (force_full || !mana_coin_base_ready || art_x != mana_coin_cached_x || art_y != mana_coin_cached_y) {
         fill_rect(art_x, art_y, art_w, art_h, art_bg);
         /* Slot 3:4 custom Mana Coin art tight into the full art frame */
         for (int ry = 0; ry < art_h; ry++) {
@@ -5554,12 +5554,28 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, fa_in);
         }
         uint16_t panel_tint = is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6); /* mini art window */
-        /* Name banner */
+        /* Name banner: universal top-left box sized for long names (e.g. "EXODIA THE FORBIDDEN ONE") */
         fill_rect(art_x + 3, art_y + 3, art_w - 6, 12, panel_tint);
-        int nlen = str_len_simple(nm);
-        int tx = art_x + (art_w - nlen * 6) / 2;
-        if (tx < art_x + 14) tx = art_x + 14; /* clear of the corner type icon */
-        draw_text_5x7(tx, art_y + 5, nm, 1, gold_txt);
+        {
+            int nlen = str_len_simple(nm);
+            int max_w = art_w - 22; /* leave room for small mana bubble on top-right */
+            int step = (nlen > 0 && nlen * 6 > max_w) ? 4 : 6;
+            int tx = art_x + 5;
+            for (int i = 0; nm[i] != '\0' && (tx + 4 <= art_x + 5 + max_w); i++) {
+                const uint8_t *rows = glyph_5x7(nm[i]);
+                for (int r = 0; r < 7; r++) {
+                    uint8_t bits = rows[r];
+                    for (int c = 0; c < 5; c++) {
+                        if (!(bits & (1 << (4 - c)))) continue;
+                        int px = tx + (step == 4 ? (c * 3) / 4 : c);
+                        int py = art_y + 5 + r;
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = gold_txt;
+                    }
+                }
+                tx += step;
+            }
+        }
         /* Art window */
         fill_rect(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
                   (is_field_wipe || is_secret || is_heal || is_cont) ? panel_tint : art_bg);
@@ -5625,27 +5641,26 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             draw_gold_plus_icon(art_x + 62, by + 4, 3);
             draw_two_digits(art_x + 72, by, hp, 2, gold_txt);
         } else {
-            draw_stat_icon(art_x + 16, by + 4, 0, 1);
-            draw_two_digits(art_x + 26, by, atk, 2, RGB15(31, 24, 6));
-            draw_stat_icon(art_x + 62, by + 4, 2, 1);
-            draw_two_digits(art_x + 72, by, hp, 2, RGB15(8, 31, 18));
+            int has_flag = (card && card->active && card->kind == CARD_CREATURE && card->flags);
+            if (has_flag) {
+                draw_stat_icon(art_x + 7, by + 4, 0, 1);
+                draw_two_digits(art_x + 15, by, atk, 2, RGB15(31, 24, 6));
+                draw_flag_icon(art_x + (art_w / 2) - 4, by + 4, card->flags, 1);
+                draw_stat_icon(art_x + art_w - 43, by + 4, 2, 1);
+                draw_two_digits(art_x + art_w - 35, by, hp, 2, RGB15(8, 31, 18));
+            } else {
+                draw_stat_icon(art_x + 16, by + 4, 0, 1);
+                draw_two_digits(art_x + 26, by, atk, 2, RGB15(31, 24, 6));
+                draw_stat_icon(art_x + 62, by + 4, 2, 1);
+                draw_two_digits(art_x + 72, by, hp, 2, RGB15(8, 31, 18));
+            }
         }
         /* Monsters match the mini card: no MN / type icon at all,
          * just the small skill icon in the very top-left corner.
          * Other types keep their small type icon there (gear cog,
          * continuous infinity, secret, spell). Field wipes keep
          * only their center-bottom swirl. */
-        if (card && card->active && card->kind == CARD_CREATURE) {
-            if (card->flags) {
-                fill_rect(art_x + 2, art_y + 2, 18, 18, RGB15(1, 2, 4));
-                draw_rect_outline(art_x + 2, art_y + 2, 18, 18, badge_col);
-                draw_flag_icon(art_x + 4, art_y + 4, card->flags, 2);
-            }
-        } else if (!is_field_wipe && card && card->active) {
-            fill_rect(art_x + 2, art_y + 2, 18, 18, RGB15(1, 2, 4));
-            draw_rect_outline(art_x + 2, art_y + 2, 18, 18, badge_col);
-            draw_card_type_icon_corner(card, art_x + 5, art_y + 5, badge_col);
-        }
+        /* Top-left icons removed on full art for all card types (monster icon moved to bottom bar). */
         /* Small mana bubble in the very top-right, like the mini card */
         if (card && card->active)
             draw_mana_cost_bubble_small(art_x + art_w - 10, art_y + 10, (int)card->cost);
