@@ -3408,13 +3408,15 @@ static void draw_field_wipe_swirl(int cx, int cy, int r) {
 }
 
 /* Persistent shield oval: exact final frame of the summon animation
- * (rx 9, ry 10, same gold rim colours), so the animation settles into
- * this and every later field redraw keeps it until the shield pops. */
+ * (rx 7, ry 8, 1px gold rim, same rim colours), sized to sit inside
+ * the field card's art window instead of spilling over the whole
+ * card, so the animation settles into this and every later field
+ * redraw keeps it until the shield pops. */
 static void draw_shield_oval(int cx, int cy) {
-    const int rx = 9, ry = 10;
+    const int rx = 7, ry = 8;
     int rx2 = rx * rx, ry2 = ry * ry;
     int outer = rx2 * ry2;
-    int irx = rx - 2, iry = ry - 2;
+    int irx = rx - 1, iry = ry - 1;
     int inner = (irx * irx) * (iry * iry);
     for (int dy = -ry; dy <= ry; dy++) {
         int py = cy + dy;
@@ -3583,12 +3585,19 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                                       is_trap_row_slot ? y + h / 2 : y + h - 5, 3);
             } else if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
-                if (w >= 22 && h >= 14)
+                if (is_trap_row_slot)
+                    /* Secret slot: number on the right, icon on the
+                     * left (below), both centred in the 16px slot:
+                     * digits span x+12..x+22, y+4..y+10. */
+                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, hv, RGB15(6, 31, 12));
+                else if (w >= 22 && h >= 14)
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
                 else
                     draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, hv, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
-                if (w >= 22 && h >= 14)
+                if (is_trap_row_slot)
+                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, card->atk, RGB15(31, 6, 6));
+                else if (w >= 22 && h >= 14)
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
                 else
                     draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, card->atk, RGB15(31, 6, 6));
@@ -3607,11 +3616,20 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 draw_digit_board(x + w / 2 - 2, y + h - 7, 1, RGB15(8, 24, 31));
             } else if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
+                if (is_trap_row_slot)
+                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, hv, RGB15(6, 31, 12));
+                else
+                    draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
+                if (is_trap_row_slot)
+                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, card->atk, RGB15(31, 6, 6));
+                else
+                    draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
             } else if (card->spell_effect != SPELL_CONT) {
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(18, 26, 31));
+                if (is_trap_row_slot)
+                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, card->atk, RGB15(18, 26, 31));
+                else
+                    draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(18, 26, 31));
             }
         }
         /* Unified 5x5 effect mark: same anchor, footprint and crisp pixels
@@ -3636,11 +3654,11 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             uint16_t ic = is_heal ? RGB15(6, 31, 12) :
                           (is_damage ? RGB15(31, 6, 6) : RGB15(18, 26, 31));
             if (is_trap_row_slot) {
-                /* Larger slots get a bold 7x7 symbol, centered above the
-                 * small value field; the existing cost/keyword icons remain
-                 * separated along the top edge. */
-                int icon_x = x + (w - 7) / 2;
-                int icon_y = y + 1; /* icon y+1..7, value y+8..14 */
+                /* Secret slot: bold 7x7 icon on the left, value on
+                 * the right, both centred in the slot height:
+                 * icon x+2..x+8, y+4..y+10. */
+                int icon_x = x + 2;
+                int icon_y = y + (h - 7) / 2;
                 if (is_heal) draw_heal_effect_icon(icon_x, icon_y, ic, is_aoe);
                 else draw_damage_effect_icon(icon_x, icon_y, 7, is_aoe, ic);
             } else if (is_aoe) {
@@ -3733,10 +3751,12 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (occupied && is_creature_zone && card->kind == CARD_CREATURE &&
             (card->flags & FLAG_SHIELD) && !g_suppress_shield_oval &&
             w >= 16 && h >= 16)
-            draw_shield_oval(x + w / 2, y + h / 2);
+            draw_shield_oval(x + w / 2, y + 2 + (h - 10) / 2);
         /* Red crosshair overlay on active Taunt creatures on the board */
         if (occupied && is_creature_zone && card->kind == CARD_CREATURE && (card->flags & FLAG_TAUNT) && w >= 16 && h >= 16) {
-            int cx = x + w / 2, cy = y + h / 2;
+            /* Centred in the art window (y+2, h-10 tall), a bit
+             * above the whole-card centre. */
+            int cx = x + w / 2, cy = y + 2 + (h - 10) / 2;
             uint16_t red_ch = RGB15(31, 4, 4);
             for (int i = -6; i <= 6; i++) {
                 if (i >= -1 && i <= 1) continue;
@@ -3844,7 +3864,8 @@ static void animate_shield_shatter_dust(int cx, int cy) {
                      : (f < 11) ? RGB15(24, 19, 1) : RGB15(13, 10, 0);
         for (int i = 0; i < 20; i++) {
             int px = cx + (dx_lut[i] * (4 + f)) / 12 + (((f + i) & 1) ? 1 : 0);
-            int py = cy + (dy_lut[i] * (4 + f)) / 14 + (f * f) / 18;
+            /* Oval sits in the art window, 3px above card centre. */
+            int py = cy - 3 + (dy_lut[i] * (4 + f)) / 14 + (f * f) / 18;
             if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
                 VRAM[py * SCREEN_W + px] = col;
                 if (f < 6 && px + 1 < SCREEN_W) VRAM[py * SCREEN_W + px + 1] = RGB15(31, 27, 2);
@@ -4201,20 +4222,21 @@ static void restore_rect_from_snapshot(int x, int y, int w, int h) {
  * landed card, overshoots, then settles into the undulating oval.
  * Snapshots the landed card first so each frame restores cleanly. */
 static void animate_shield_summon_oval(int cx, int cy) {
+    cy -= 3; /* card centre -> art-window centre, where the oval lives */
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     for (int f = 0; f < 12; f++) {
         vsync();
         /* Larger restore so no spark or rim pixels remain */
         restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
-        /* Grow to a compact final size (no oversized rim that leaves lines) */
-        int rx = (f < 8) ? (3 + f) : 9;
-        int ry = (f < 8) ? (4 + f) : 10;
-        if (rx > 9) rx = 9;
-        if (ry > 10) ry = 10;
+        /* Grow to the compact final size that fits the art window */
+        int rx = 2 + f;
+        int ry = 3 + f;
+        if (rx > 7) rx = 7;
+        if (ry > 8) ry = 8;
         int rx2 = rx * rx, ry2 = ry * ry;
         int outer = rx2 * ry2;
-        int irx = rx - 2; if (irx < 1) irx = 1;
-        int iry = ry - 2; if (iry < 1) iry = 1;
+        int irx = rx - 1; if (irx < 1) irx = 1;
+        int iry = ry - 1; if (iry < 1) iry = 1;
         int inner = (irx * irx) * (iry * iry);
         for (int dy = -ry; dy <= ry; dy++) {
             int py = cy + dy;
@@ -4232,8 +4254,8 @@ static void animate_shield_summon_oval(int cx, int cy) {
         }
         /* Soft sparks only near the end, short travel so they stay inside restore */
         if (f >= 7) {
-            static const int8_t sxo[8] = { 0, 6, 9, 6, 0, -6, -9, -6 };
-            static const int8_t syo[8] = { -11, -8, 0, 8, 11, 8, 0, -8 };
+            static const int8_t sxo[8] = { 0, 5, 7, 5, 0, -5, -7, -5 };
+            static const int8_t syo[8] = { -9, -6, 0, 6, 9, 6, 0, -6 };
             int p = f - 7;
             for (int k = 0; k < 8; k++) {
                 int px = cx + sxo[k] + (sxo[k] * p) / 8;
@@ -5038,13 +5060,13 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
     int cy = (OPP_CREATURE_Y + PLR_CREATURE_Y + C_H) / 2;
     int wx = cx - CARD_W / 2;
     int wy = cy - CARD_H / 2;
-    /* One box that always covers the card, the black hole and its arms */
-    int bx = cx - 26, by = cy - 26, bw = 52, bh = 52;
     int saved_bgs = bgs_on;
     bgs_on = 0;
 
-    /* Collect ALL active cards in play across all zones (creatures, secrets, gear, continuous spells) */
-    struct SuckCard { int sx, sy, w, h, is_trap; struct Card card; uint16_t neon; };
+    /* Collect ALL active cards in play across all zones (creatures, secrets, gear, continuous spells).
+     * px/py/pw/ph is where each card was drawn last frame (pw 0 = not
+     * on screen as a moving card), so a frame only erases those rects. */
+    struct SuckCard { int sx, sy, w, h, is_trap; int px, py, pw, ph; struct Card card; uint16_t neon; };
     struct SuckCard items[ZONE_COUNT * 2 + TRAP_COUNT * 2];
     int n_items = 0;
     for (int z = 0; z < ZONE_COUNT; z++) {
@@ -5086,54 +5108,124 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
             n_items++;
         }
     }
+    for (int k = 0; k < n_items; k++) {
+        items[k].px = 0; items[k].py = 0; items[k].pw = 0; items[k].ph = 0;
+    }
+
+    /* The hole and the whole animation scale with how much it eats:
+     * a couple of cards get a small, quick hole; a full board gets a
+     * big one and a longer form / suck / collapse. */
+    int bh_r = 5 + n_items / 3;
+    if (bh_r > 12) bh_r = 12;
+    int form_frames = 12 + (n_items * 2) / 3;
+    int suck_dur = 10 + n_items / 2;
+    if (suck_dur > 18) suck_dur = 18;
+    int stagger = (n_items > 1) ? 2 : 0;
+    int shrink_frames = 6 + n_items / 3;
+    int collapse_frames = 5 + n_items / 4;
+    int pop_frames = 4;
+    /* One box that always covers the wipe card, the hole and its arms */
+    int box_half = bh_r + 13;
+    if (box_half < 20) box_half = 20;
+    int bx = cx - box_half, by = cy - box_half, bw = box_half * 2, bh = box_half * 2;
 
     /* Clean snapshot of the board BEFORE anything is drawn on it */
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
     /* Phase 1: wipe card hovers and shakes while a black hole forms on it */
-    for (int f = 0; f < 24; f++) {
+    for (int f = 0; f < form_frames; f++) {
         vsync();
-        restore_rect_from_snapshot(bx, by, bw, bh);
-        int sh = (f < 8) ? 1 : ((f < 16) ? 2 : 3);
+        restore_rect_fast(bx, by, bw, bh);
+        int sh = (f < form_frames / 3) ? 1 : ((f < (form_frames * 2) / 3) ? 2 : 3);
         int ox = ((f & 1) ? sh : -sh);
-        int oy = (((f >> 1) & 1) ? 1 : -1) * (f > 10 ? 2 : 1);
+        int oy = (((f >> 1) & 1) ? 1 : -1) * (f > form_frames / 2 ? 2 : 1);
         draw_mini_full_card_frame(wx + ox, wy + oy, CARD_W, CARD_H, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
-        draw_black_hole_fx(cx + ox, cy + oy, (f * 9) / 23, f);
+        draw_black_hole_fx(cx + ox, cy + oy, (f * bh_r) / (form_frames - 1), f);
+        /* Hold an overrun frame for one full scanout before erasing
+         * it, so scanout never catches it half-drawn. */
+        if (REG_VCOUNT < 160) vsync();
     }
 
-    /* Build the board the suck phase draws on: hover card gone, and every slot
-     * that held a card gets its normal EMPTY slot back, so the board never has gaps. */
-    restore_rect_from_snapshot(bx, by, bw, bh);
-    {
-        struct Card empty;
-        zero_card(&empty);
-        for (int k = 0; k < n_items; k++) {
-            fill_rect(items[k].sx - 1, items[k].sy - 1, items[k].w + 2, items[k].h + 2, bg_color);
-            if (items[k].is_trap)
-                draw_trap_slot_at(items[k].sx, items[k].sy, 0, &empty, bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
-            else
-                draw_creature_slot_at(items[k].sx, items[k].sy, 0, 0, &empty, bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
+    /* Build the empty-slot board the suck phase restores from, in the
+     * snapshot only: VRAM is not touched, so the board on screen
+     * never flashes empty between phases. This writes exactly what
+     * drawing each empty slot would have written. */
+    for (int k = 0; k < n_items; k++) {
+        int ex = items[k].sx, ey = items[k].sy, ew = items[k].w, eh = items[k].h;
+        for (int py = ey - 1; py <= ey + eh; py++) {
+            if (py < 0 || py >= SCREEN_H) continue;
+            for (int px = ex - 1; px <= ex + ew; px++) {
+                if (px < 0 || px >= SCREEN_W) continue;
+                float_bg_snapshot[py * SCREEN_W + px] = bg_color;
+            }
+        }
+        for (int py = ey; py < ey + eh; py++)
+            for (int px = ex; px < ex + ew; px++)
+                float_bg_snapshot[py * SCREEN_W + px] = RGB15(1, 2, 4);
+        {
+            uint16_t rim = dim_rgb15(items[k].neon, 2);
+            for (int px = ex; px < ex + ew; px++) {
+                float_bg_snapshot[ey * SCREEN_W + px] = rim;
+                float_bg_snapshot[(ey + eh - 1) * SCREEN_W + px] = rim;
+            }
+            for (int py = ey; py < ey + eh; py++) {
+                float_bg_snapshot[py * SCREEN_W + ex] = rim;
+                float_bg_snapshot[py * SCREEN_W + ex + ew - 1] = rim;
+            }
+        }
+        if (eh >= 14) {
+            const uint8_t *dash = glyph_5x7('-');
+            int tx = ex + (ew > 14 ? (ew - 11) / 2 : 1);
+            int ty = ey + (eh - 7) / 2;
+            for (int d = 0; d < 2; d++)
+                for (int r = 0; r < 7; r++)
+                    for (int c = 0; c < 5; c++)
+                        if (dash[r] & (1 << (4 - c)))
+                            float_bg_snapshot[(ty + r) * SCREEN_W + tx + d * 6 + c] = RGB15(6, 8, 12);
         }
     }
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
-    /* Phase 2: the black hole pulls every card in play into itself */
-    int suck_dur = 14;
-    int stagger = (n_items > 0) ? 2 : 0;
-    int total_suck_frames = (n_items > 0) ? ((n_items - 1) * stagger + suck_dur + 4) : 12;
+    /* Phase 2: the black hole pulls every card in play into itself.
+     * No full-screen restore and no redrawing cards that are still
+     * sitting in their slots: that was what made the cards blink,
+     * as scanout caught the erased board before they were redrawn.
+     * A frame only erases the centre box and where moving cards
+     * were last frame, then draws the moving cards (plus a waiting
+     * card only if one of those erases cut into it). */
+    int total_suck_frames = (n_items > 0) ? ((n_items - 1) * stagger + suck_dur + 4) : 8;
     for (int f = 0; f <= total_suck_frames; f++) {
+        int redraw_waiting[ZONE_COUNT * 2 + TRAP_COUNT * 2];
+        for (int k = 0; k < n_items; k++) {
+            redraw_waiting[k] =
+                (items[k].sx - 1 < bx + bw && items[k].sx + items[k].w + 1 > bx &&
+                 items[k].sy - 1 < by + bh && items[k].sy + items[k].h + 1 > by);
+            for (int j = 0; j < n_items && !redraw_waiting[k]; j++) {
+                if (items[j].pw <= 0) continue;
+                if (items[k].sx - 1 < items[j].px + items[j].pw &&
+                    items[k].sx + items[k].w + 1 > items[j].px &&
+                    items[k].sy - 1 < items[j].py + items[j].ph &&
+                    items[k].sy + items[k].h + 1 > items[j].py)
+                    redraw_waiting[k] = 1;
+            }
+        }
         vsync();
-        for (int i = 0; i < SCREEN_W * SCREEN_H; i++) VRAM[i] = float_bg_snapshot[i];
-        /* Keep the field-wipe anchor steady. The moving board cards already
-         * provide motion; shaking this foreground card made the whole field
-         * appear to flash, especially with an exhausted player board. */
-        int ox = 0;
-        int oy = 0;
+        restore_rect_fast(bx, by, bw, bh);
+        for (int k = 0; k < n_items; k++) {
+            if (items[k].pw <= 0) continue;
+            int rx = items[k].px, ry = items[k].py, rw = items[k].pw, rh = items[k].ph;
+            if (rx < 0) { rw += rx; rx = 0; }
+            if (ry < 0) { rh += ry; ry = 0; }
+            if (rx + rw > SCREEN_W) rw = SCREEN_W - rx;
+            if (ry + rh > SCREEN_H) rh = SCREEN_H - ry;
+            if (rw > 0 && rh > 0) restore_rect_fast(rx, ry, rw, rh);
+        }
         for (int k = 0; k < n_items; k++) {
             int delay = k * stagger;
             int age = f - delay;
             if (age < 0) {
-                draw_mini_full_card_frame(items[k].sx, items[k].sy, items[k].w, items[k].h, 0, 0, &items[k].card, 0, bg_color, items[k].neon, glow_outer, glow_inner);
+                if (redraw_waiting[k])
+                    draw_mini_full_card_frame(items[k].sx, items[k].sy, items[k].w, items[k].h, 0, 0, &items[k].card, items[k].is_trap ? 0 : 1, bg_color, items[k].neon, glow_outer, glow_inner);
+                items[k].pw = 0;
             } else if (age < suck_dur) {
                 int p = (age * 256) / suck_dur;
                 int ease = (p * p) >> 8;
@@ -5144,30 +5236,37 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
                 if (cur_w < 3) cur_w = 3;
                 if (cur_h < 3) cur_h = 3;
                 draw_mini_full_card_frame(cur_x, cur_y, cur_w, cur_h, 0, 0, &items[k].card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
+                items[k].px = cur_x - 1; items[k].py = cur_y - 1;
+                items[k].pw = cur_w + 2; items[k].ph = cur_h + 2;
+            } else {
+                items[k].pw = 0;
             }
         }
-        draw_mini_full_card_frame(wx + ox, wy + oy, CARD_W, CARD_H, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
-        /* Black hole on top so pulled cards vanish into it */
-        draw_black_hole_fx(cx + ox, cy + oy, 9 + ((f >> 2) & 1), f * 2);
+        /* Wipe card and hole on top so pulled cards vanish into it */
+        draw_mini_full_card_frame(wx, wy, CARD_W, CARD_H, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
+        draw_black_hole_fx(cx, cy, bh_r + ((f >> 2) & 1), f * 2);
+        if (REG_VCOUNT < 160) vsync();
     }
 
     /* Phase 3: card shrinks into the hole, the hole collapses, then pops */
-    for (int f = 0; f < 22; f++) {
+    for (int f = 0; f < shrink_frames + collapse_frames + pop_frames; f++) {
         vsync();
-        restore_rect_from_snapshot(bx, by, bw, bh);
-        if (f < 10) {
-            int sw = CARD_W - (CARD_W * f) / 10;
-            int shh = CARD_H - (CARD_H * f) / 10;
+        restore_rect_fast(bx, by, bw, bh);
+        if (f < shrink_frames) {
+            int sw = CARD_W - (CARD_W * f) / shrink_frames;
+            int shh = CARD_H - (CARD_H * f) / shrink_frames;
             if (sw < 3) sw = 3;
             if (shh < 3) shh = 3;
             draw_mini_full_card_frame(cx - sw / 2, cy - shh / 2, sw, shh, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
-            draw_black_hole_fx(cx, cy, 9, f * 3);
-        } else if (f < 18) {
-            int r = 9 - ((f - 10) * 8) / 7;
+            draw_black_hole_fx(cx, cy, bh_r, f * 3);
+        } else if (f < shrink_frames + collapse_frames) {
+            int cf = f - shrink_frames;
+            int r = bh_r - (cf * (bh_r - 1)) / collapse_frames;
+            if (r < 1) r = 1;
             draw_black_hole_fx(cx, cy, r, f * 3);
         } else {
-            int pf = f - 18;
-            int pr = 2 + pf * 4;
+            int pf = f - shrink_frames - collapse_frames;
+            int pr = 2 + pf * (2 + bh_r / 3);
             for (int a = 0; a < 8; a++) {
                 int px = cx + (bh_fx_cos[a * 2] * pr) / 16;
                 int py = cy + (bh_fx_sin[a * 2] * pr) / 16;
@@ -5175,11 +5274,12 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
                 if (px >= 0 && px < SCREEN_W - 1 && py >= 0 && py < SCREEN_H - 1)
                     fill_rect(px, py, 2, 2, pcol);
             }
-            if (pf == 0) draw_filled_circle(cx, cy, 3, RGB15(31, 24, 31));
+            if (pf == 0) draw_filled_circle(cx, cy, 2 + bh_r / 4, RGB15(31, 24, 31));
         }
+        if (REG_VCOUNT < 160) vsync();
     }
     vsync();
-    restore_rect_from_snapshot(bx, by, bw, bh);
+    restore_rect_fast(bx, by, bw, bh);
     bgs_on = saved_bgs;
 }
 
@@ -5365,7 +5465,9 @@ static int difficulty_prompt_choose(void) {
 
 static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to_y, int power) {
     /* Monster attacking a monster: one diagonal slash per point of ATK
-     * (35 ATK = 35 slashes), every slash rolling its own random colour.
+     * (35 ATK = 35 slashes), every slash rolling its own random colour,
+     * with two tiny slashes flanking it, each in its own different
+     * colour again, so every cut is a little prismatic fury of three.
      * All cuts share the same diagonal, offset a little each time so
      * they read as separate hits, never an X. Launch spacing is wide
      * and smooth for small ATK and tightens as the count grows, so 70
@@ -5398,7 +5500,7 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
     int total = launch_span + life + 2;
 
     struct SlashShot {
-        int launch, pal, off, along, half_w, half_h;
+        int launch, pal, pal2, pal3, off, along, half_w, half_h;
         uint32_t seed;
     };
     struct SlashShot shots[16];
@@ -5435,6 +5537,12 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
             if (pal == last_pal) pal = (pal + 1 + (int)((r >> 21) & 3u)) & 7;
             last_pal = pal;
             sh->pal = pal;
+            /* Tiny flankers: two more colours, both different from
+             * the main slash and from each other, rolled per slash. */
+            sh->pal2 = (pal + 1 + (int)((r >> 27) % 7u)) & 7;
+            sh->pal3 = pal;
+            while (sh->pal3 == pal || sh->pal3 == sh->pal2)
+                sh->pal3 = (sh->pal3 + 1 + (int)((r >> 6) % 3u)) & 7;
             sh->off = (int)((r >> 8) % 13u) - 6;
             sh->along = (int)((r >> 24) % 7u) - 3;
             sh->half_w = 14 + (int)((r >> 4) % 5u);
@@ -5460,6 +5568,24 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
                 int ty = sy + (int)idiv_s32((int32_t)(ey - sy) * prog, grow);
                 int half_thick = (age == 0 || age >= life - 1) ? 1 : 2;
                 int dim = (age >= life - 2) ? 1 : 0;
+                /* Tiny flankers first (main cut lands on top): half
+                 * the length, offset either side of the main slash
+                 * along its perpendicular, growing with it. They stay
+                 * inside the dirty rect sized for the main slash. */
+                {
+                    int thw = sh->half_w / 2, thh = sh->half_h / 2;
+                    int ccx = to_x + shift_x, ccy = to_y + shift_y;
+                    for (int side = -1; side <= 1; side += 2) {
+                        int ocx = ccx - dir_y * 5 * side;
+                        int ocy = ccy + 5 * side;
+                        int osx = ocx - thw, osy = ocy - dir_y * thh;
+                        int oex = ocx + thw, oey = ocy + dir_y * thh;
+                        int otx = osx + (int)idiv_s32((int32_t)(oex - osx) * prog, grow);
+                        int oty = osy + (int)idiv_s32((int32_t)(oey - osy) * prog, grow);
+                        draw_color_slash(osx, osy, otx, oty,
+                                         (side < 0) ? sh->pal2 : sh->pal3, 1, dim);
+                    }
+                }
                 draw_color_slash(sx, sy, tx, ty, sh->pal, half_thick, dim);
                 if (age < grow) {
                     for (int k = 0; k < 4; k++) {
