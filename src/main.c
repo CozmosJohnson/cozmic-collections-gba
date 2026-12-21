@@ -118,11 +118,11 @@ const uint8_t gba_header[0xC0] = {
 #define PLR_CREATURE_Y 58
 
 /* Secrets: evenly spaced and centered to the monster slots */
-#define T_W            18
-#define T_H            12
-#define T_GAP          16
+#define T_W            24
+#define T_H            16
+#define T_GAP          8
 #define T_START_X      (C_START_X + (((ZONE_COUNT * C_W + (ZONE_COUNT - 1) * C_GAP) - (TRAP_COUNT * T_W + (TRAP_COUNT - 1) * T_GAP)) / 2))
-#define OPP_TRAP_Y     8
+#define OPP_TRAP_Y     3
 #define PLR_TRAP_Y     93
 
 #define FLAG_RUSH      (1 << 0)
@@ -679,6 +679,25 @@ static void draw_damage_effect_icon(int x, int y, int size, int is_aoe, uint16_t
                 if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
                     VRAM[py * SCREEN_W + px] = color;
             }
+        }
+    }
+}
+/* Bright green plus used on the enlarged trap-row healing icon. */
+static void draw_heal_effect_icon(int x, int y, uint16_t color, int is_aoe) {
+    if (is_aoe) {
+        draw_damage_effect_icon(x, y, 7, 1, color);
+        return;
+    }
+    static const char *const plus[7] = {
+        "..###..", "..###..", "#######", "#######",
+        "#######", "..###..", "..###.."
+    };
+    for (int row = 0; row < 7; row++) {
+        for (int col = 0; col < 7; col++) {
+            if (plus[row][col] != '#') continue;
+            int px = x + col, py = y + row;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = color;
         }
     }
 }
@@ -3394,6 +3413,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         uint16_t fill;
         int is_field_wipe = (card->spell_effect == SPELL_BLACKHOLE &&
                              (card->kind == CARD_SPELL || card->kind == CARD_TRAP));
+        int is_trap_row_slot = (w == T_W && h == T_H);
         if (is_field_wipe) {
             /* Every field wipe is dark purple on the duel field. */
             fill = RGB15(7, 1, 13);
@@ -3514,12 +3534,12 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 draw_field_wipe_swirl(x + w / 2, y + h - 5, 3);
             } else if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
-                if (w >= 22 && h >= 14)
+                if (w >= 22 && h >= 14 && !is_trap_row_slot)
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
                 else
                     draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, hv, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
-                if (w >= 22 && h >= 14)
+                if (w >= 22 && h >= 14 && !is_trap_row_slot)
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
                 else
                     draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, card->atk, RGB15(31, 6, 6));
@@ -3536,9 +3556,15 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 draw_digit_board(x + w / 2 - 2, y + h - 7, 1, RGB15(8, 24, 31));
             } else if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
+                if (is_trap_row_slot)
+                    draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, hv, RGB15(6, 31, 12));
+                else
+                    draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
+                if (is_trap_row_slot)
+                    draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, card->atk, RGB15(31, 6, 6));
+                else
+                    draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
             } else if (card->spell_effect != SPELL_CONT) {
                 draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(18, 26, 31));
             }
@@ -3547,7 +3573,8 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
          * for small spells and secrets. Single-target = bolt; AOE = hollow ring. */
         if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) &&
             card->spell_effect != SPELL_BLACKHOLE && card->spell_effect != SPELL_CONT &&
-            !(card->kind == CARD_SPELL && card->card_id == 1) && w >= 14 && h >= 10) {
+            !(card->kind == CARD_SPELL && card->card_id == 1) &&
+            !(is_trap_row_slot && card->spell_effect == SPELL_NONE) && w >= 14 && h >= 10) {
             static const char *const bolt5[5] = {
                 "...#.", "..##.", ".####", "..##.", ".#..."
             };
@@ -3563,7 +3590,15 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                           card->spell_effect == SPELL_FIREBOLT);
             uint16_t ic = is_heal ? RGB15(6, 31, 12) :
                           (is_damage ? RGB15(31, 6, 6) : RGB15(18, 26, 31));
-            if (is_aoe) {
+            if (is_trap_row_slot) {
+                /* Larger slots get a bold 7x7 symbol, centered above the
+                 * small value field; the existing cost/keyword icons remain
+                 * separated along the top edge. */
+                int icon_x = x + (w - 7) / 2;
+                int icon_y = y + 2;
+                if (is_heal) draw_heal_effect_icon(icon_x, icon_y, ic, is_aoe);
+                else draw_damage_effect_icon(icon_x, icon_y, 7, is_aoe, ic);
+            } else if (is_aoe) {
                 /* Hollow 5x5 ring; keep the center transparent. */
                 static const char *const ring5[5] = {
                     ".###.", "#...#", "#...#", "#...#", ".###."
@@ -3587,7 +3622,8 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         }
         /* Continuous cards use the same icon language and bottom-center
          * value placement as the other mini spells. Infinity stays at the
-         * upper-left, with the red/green bolt or hollow AOE ring beside it.
+         * upper-left; the red/green bolt or hollow AOE ring sits down at
+         * the bottom, immediately left of the effect number.
          * On the field's secret row, show only the centered infinity mark. */
         if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && w >= 14 && h >= 10) {
             int on_secret_row = (y == PLR_TRAP_Y || y == OPP_TRAP_Y);
@@ -3607,15 +3643,19 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 uint16_t ec = healing ? RGB15(6, 31, 12) : RGB15(31, 6, 6);
                 draw_blue_infinity_icon(x + 2, y + 2, 1);
                 const char *const *effect_icon = aoe ? ring5 : bolt5;
+                /* Effect number stays centered along the lower edge (its
+                 * single digit spans x+(w-9)/2+2 .. +6, top at y+h-8).
+                 * Put the 5x5 bolt/ring immediately left of that digit,
+                 * with a 1px gap, vertically centered on the digit. */
+                int icon_x = x + (w - 9) / 2 - 4;
+                int icon_y = y + h - 7;
                 for (int iy = 0; iy < 5; iy++) for (int ix = 0; ix < 5; ix++) {
                     if (effect_icon[iy][ix] == '#') {
-                        int px = x + w - 13 + ix, py = y + 2 + iy;
+                        int px = icon_x + ix, py = icon_y + iy;
                         if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
                             VRAM[py * SCREEN_W + px] = ec;
                     }
                 }
-                /* Match ordinary spell cards: number centered along the
-                 * lower edge rather than tucked under the upper-right icon. */
                 draw_two_digits_board(x + (w - 9) / 2, y + h - 7, amount, ec);
             }
         }
@@ -3625,43 +3665,10 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         if (h >= 14)
             draw_text_5x7(x + (w > 14 ? (w - 11) / 2 : 1), y + (h - 7) / 2, "--", 1, RGB15(6, 8, 12));
     }
-        /* Undulating yellow oval energy field — ONLY on the field
-         * after summoning, never in hand / gallery / pack / float.
-         * Phase advances with the frame counter; the duel loop
-         * redraws shielded slots each phase so it visibly breathes:
-         * wide, tall, wide, tall... with a highlight sweeping round. */
-        if (occupied && is_creature_zone && card->kind == CARD_CREATURE && (card->flags & FLAG_SHIELD) && w >= 16 && h >= 16) {
-            /* Compact soft oval — intentionally smaller so ATK/HP digits stay fully visible */
-            static const int8_t und[4] = { 0, 1, 0, -1 };
-            int phase = (int)((g_coin_anim_frame >> 3) & 3u);
-            int flex = und[phase];
-            int cx = x + w / 2, cy = y + h / 2 - 1;
-            int rx = (w / 2) - 6 + (flex > 0 ? 1 : 0);
-            int ry = (h / 2) - 7 - (flex < 0 ? 1 : 0);
-            if (rx < 4) rx = 4;
-            if (ry < 4) ry = 4;
-            uint16_t y_rim = RGB15(31, 27, 2);
-            uint16_t y_hi  = RGB15(31, 31, 18);
-            int rx2 = rx * rx, ry2 = ry * ry;
-            int outer = rx2 * ry2;
-            /* 1px rim keeps the oval light and away from the stat digits */
-            int inner_rx = rx - 1; if (inner_rx < 1) inner_rx = 1;
-            int inner_ry = ry - 1; if (inner_ry < 1) inner_ry = 1;
-            int inner = (inner_rx * inner_rx) * (inner_ry * inner_ry);
-            for (int dy = -ry; dy <= ry; dy++) {
-                int py = cy + dy;
-                if (py < 0 || py >= SCREEN_H) continue;
-                for (int dx = -rx; dx <= rx; dx++) {
-                    int px = cx + dx;
-                    if (px < 0 || px >= SCREEN_W) continue;
-                    int d2 = dx * dx * ry2 + dy * dy * rx2;
-                    if (d2 <= outer && d2 >= inner) {
-                        int ang = (dx * 3 + dy * 2 + phase * 5);
-                        VRAM[py * SCREEN_W + px] = ((ang & 15) < 4) ? y_hi : y_rim;
-                    }
-                }
-            }
-        }
+        /* Shield status is shown by the stable gold shield keyword icon.
+         * Do not animate a full-card pulse here: repeated redraws of many
+         * shielded slots can tear the direct Mode 3 framebuffer and make
+         * HUD digits and card borders appear to blink. */
         /* Red crosshair overlay on active Taunt creatures on the board */
         if (occupied && is_creature_zone && card->kind == CARD_CREATURE && (card->flags & FLAG_TAUNT) && w >= 16 && h >= 16) {
             int cx = x + w / 2, cy = y + h / 2;
@@ -6085,21 +6092,36 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
     uint16_t art_bg = 0x30C8u; /* matches attached art edge color */
 
     if (force_full || !mana_coin_base_ready || art_x != mana_coin_cached_x || art_y != mana_coin_cached_y) {
-        fill_rect(art_x, art_y, art_w, art_h, art_bg);
-        /* Slot 3:4 custom Mana Coin art tight into the full art frame */
-        for (int ry = 0; ry < art_h; ry++) {
-            int py = art_y + ry;
-            if (py < 0 || py >= SCREEN_H) continue;
-            int sy = (ry * MANA_COIN_ART_H) / art_h;
-            if (sy >= MANA_COIN_ART_H) sy = MANA_COIN_ART_H - 1;
-            volatile uint16_t *dst = &VRAM[py * SCREEN_W + art_x];
-            const uint16_t *srow = &k_mana_coin_art[sy * MANA_COIN_ART_W];
-            for (int rx = 0; rx < art_w; rx++) {
-                int px = art_x + rx;
-                if (px < 0 || px >= SCREEN_W) continue;
-                int sx = (rx * MANA_COIN_ART_W) / art_w;
-                if (sx >= MANA_COIN_ART_W) sx = MANA_COIN_ART_W - 1;
-                dst[rx] = srow[sx];
+        if (art_w == MANA_COIN_ART_W && art_h == MANA_COIN_ART_H &&
+            (art_x & 1) == 0 && art_x >= 0 && art_y >= 0 &&
+            art_x + art_w <= SCREEN_W && art_y + art_h <= SCREEN_H) {
+            /* Exact-size art: straight row copy, two pixels per write.
+             * The scaled path below divides per pixel, and division here
+             * is a software loop, so rebuilding the coin used to stall
+             * for a visible chunk of a second. */
+            for (int ry = 0; ry < art_h; ry++) {
+                volatile uint32_t *dst = (volatile uint32_t *)&VRAM[(art_y + ry) * SCREEN_W + art_x];
+                const uint16_t *srow = &k_mana_coin_art[ry * MANA_COIN_ART_W];
+                for (int rx = 0; rx < art_w; rx += 2)
+                    dst[rx >> 1] = (uint32_t)srow[rx] | ((uint32_t)srow[rx + 1] << 16);
+            }
+        } else {
+            fill_rect(art_x, art_y, art_w, art_h, art_bg);
+            /* Slot 3:4 custom Mana Coin art tight into the full art frame */
+            for (int ry = 0; ry < art_h; ry++) {
+                int py = art_y + ry;
+                if (py < 0 || py >= SCREEN_H) continue;
+                int sy = (ry * MANA_COIN_ART_H) / art_h;
+                if (sy >= MANA_COIN_ART_H) sy = MANA_COIN_ART_H - 1;
+                volatile uint16_t *dst = &VRAM[py * SCREEN_W + art_x];
+                const uint16_t *srow = &k_mana_coin_art[sy * MANA_COIN_ART_W];
+                for (int rx = 0; rx < art_w; rx++) {
+                    int px = art_x + rx;
+                    if (px < 0 || px >= SCREEN_W) continue;
+                    int sx = (rx * MANA_COIN_ART_W) / art_w;
+                    if (sx >= MANA_COIN_ART_W) sx = MANA_COIN_ART_W - 1;
+                    dst[rx] = srow[sx];
+                }
             }
         }
         (void)coin_cyan; (void)coin_dark; (void)coin_rim; (void)art_bg; (void)nm; (void)coin_cyan_hi;
@@ -6108,10 +6130,26 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
 
         /* Cache static base pixels in EWRAM so animation never redraws the whole card */
         if (art_w == FA_W && art_h == FA_H) {
-            for (int ry = 0; ry < FA_H; ry++) {
-                const volatile uint16_t *src = &VRAM[(art_y + ry) * SCREEN_W + art_x];
-                uint16_t *dst = &mana_coin_base[ry * FA_W];
-                for (int rx = 0; rx < FA_W; rx++) dst[rx] = src[rx];
+            if (art_w == MANA_COIN_ART_W && art_h == MANA_COIN_ART_H) {
+                /* Same pixels as on screen (art + purple border), copied
+                 * from ROM instead of reading VRAM back. */
+                for (int ry = 0; ry < FA_H; ry++) {
+                    const uint16_t *src = &k_mana_coin_art[ry * MANA_COIN_ART_W];
+                    uint16_t *dst = &mana_coin_base[ry * FA_W];
+                    for (int rx = 0; rx < FA_W; rx++) dst[rx] = src[rx];
+                    dst[0] = coin_purple;
+                    dst[FA_W - 1] = coin_purple;
+                }
+                for (int rx = 0; rx < FA_W; rx++) {
+                    mana_coin_base[rx] = coin_purple;
+                    mana_coin_base[(FA_H - 1) * FA_W + rx] = coin_purple;
+                }
+            } else {
+                for (int ry = 0; ry < FA_H; ry++) {
+                    const volatile uint16_t *src = &VRAM[(art_y + ry) * SCREEN_W + art_x];
+                    uint16_t *dst = &mana_coin_base[ry * FA_W];
+                    for (int rx = 0; rx < FA_W; rx++) dst[rx] = src[rx];
+                }
             }
             mana_coin_base_ready = 1;
             mana_coin_cached_x = art_x;
@@ -6434,16 +6472,25 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
     }
     (void)focus_row; (void)slot_index;
 }
-static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
+/* inplace: repaint over the inspection page already on screen instead of
+ * clearing first, so flipping to the next card never blinks.
+ * clear_interior (details only): 0 = same detail side, content boxes
+ * repaint themselves; 1 = desc/stats flip, clear the panel interior;
+ * 2 = coming from full art, paint the whole panel shell. */
+static void draw_inspection_card_body_ex(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner, int inplace, int clear_interior) {
     uint16_t panel_bg = RGB15(1,2,4), gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
     if (mode == VIEW_FULL_ART) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
         if (art_side == ART_FRONT) {
-            uint16_t fa_bg, fa_rim, fa_in;
-            full_art_frame_colors(card, &fa_bg, &fa_rim, &fa_in);
-            fill_rect(art_x, art_y, art_w, art_h, fa_bg);
-            draw_rect_outline(art_x, art_y, art_w, art_h, fa_rim);
-            draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, fa_in);
+            if (!inplace) {
+                uint16_t fa_bg, fa_rim, fa_in;
+                full_art_frame_colors(card, &fa_bg, &fa_rim, &fa_in);
+                fill_rect(art_x, art_y, art_w, art_h, fa_bg);
+                draw_rect_outline(art_x, art_y, art_w, art_h, fa_rim);
+                draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, fa_in);
+            }
+            /* In place, the slot painter below fills the whole card face
+             * (frame, banner, art window, stats bar / coin art) itself. */
             mana_coin_base_ready = 0;
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer, glow_inner);
         } else {
@@ -6451,12 +6498,21 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
         }
     } else {
         int px = 8, py = 6, pw = SCREEN_W - 16, ph = 148;
-        fill_rect(6, 4, SCREEN_W - 12, 152, bg_color);
-        fill_rect(px, py, pw, ph, panel_bg);
-        /* Match the L-button details panel to the gold double frame on the R-button card. */
-        draw_rect_outline(px, py, pw, ph, RGB15(24, 18, 4));
-        draw_rect_outline(px + 2, py + 2, pw - 4, ph - 4, RGB15(31, 27, 10));
-        draw_rect_outline(px + 4, py + 4, pw - 8, ph - 8, RGB15(12, 8, 2));
+        if (!inplace) fill_rect(6, 4, SCREEN_W - 12, 152, bg_color);
+        if (inplace && clear_interior == 2) {
+            /* Full-art outer frame peeks out above/below the panel. */
+            fill_rect(6, 4, SCREEN_W - 12, 2, bg_color);
+            fill_rect(6, 154, SCREEN_W - 12, 2, bg_color);
+        }
+        if (!inplace || clear_interior == 2) {
+            fill_rect(px, py, pw, ph, panel_bg);
+            /* Match the L-button details panel to the gold double frame on the R-button card. */
+            draw_rect_outline(px, py, pw, ph, RGB15(24, 18, 4));
+            draw_rect_outline(px + 2, py + 2, pw - 4, ph - 4, RGB15(31, 27, 10));
+            draw_rect_outline(px + 4, py + 4, pw - 8, ph - 8, RGB15(12, 8, 2));
+        } else if (clear_interior == 1) {
+            fill_rect(px + 5, py + 5, pw - 10, ph - 10, panel_bg);
+        }
         if (detail_side == DETAIL_STATS) {
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer, glow_inner);
         } else {
@@ -6472,6 +6528,37 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
         }
     }
     (void)bar_color; (void)glow_inner;
+}
+static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
+    draw_inspection_card_body_ex(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner, 0, 0);
+}
+/* Collection inspection page-to-page repaint: no full-screen clear, so
+ * next/prev card, front/back flip and desc/stats flip never blink.
+ * prev_view_mode uses the collection encoding: 1 = full art, 2 = details. */
+static void draw_inspection_overlay_inplace(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int prev_view_mode, enum ArtSide prev_art_side, enum DetailSide prev_detail_side, const struct Card *card) {
+    bgs_off();
+    if (mode == VIEW_FULL_ART) {
+        /* Next card while the back is showing: the back is identical for
+         * every card, so there is literally nothing to repaint. */
+        if (prev_view_mode == 1 && prev_art_side == ART_BACK && art_side == ART_BACK) return;
+        if (prev_view_mode == 2) {
+            /* Erase only the details panel sticking out past the card. */
+            fill_rect(6, 4, 56, 152, RGB15(0, 0, 1));
+            fill_rect(178, 4, 56, 152, RGB15(0, 0, 1));
+        }
+        if (art_side == ART_BACK) {
+            /* Front slot painter draws its own outer frame; the back does not. */
+            draw_rect_outline(FA_X - 2, FA_Y - 2, FA_W + 4, FA_H + 4, RGB15(4, 30, 31));
+            draw_rect_outline(FA_X - 1, FA_Y - 1, FA_W + 2, FA_H + 2, RGB15(2, 14, 16));
+        }
+        draw_inspection_card_body_ex(mode, art_side, detail_side, FOCUS_HAND, 0, card,
+                                     RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16), 1, 0);
+    } else {
+        int clear_interior = (prev_view_mode == 1) ? 2
+                           : ((prev_detail_side != detail_side) ? 1 : 0);
+        draw_inspection_card_body_ex(mode, art_side, detail_side, FOCUS_HAND, 0, card,
+                                     RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16), 1, clear_interior);
+    }
 }
 static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, uint16_t glow_outer) {
     (void)mode; (void)bar_color; (void)glow_outer; /* tab bar removed */
@@ -10191,6 +10278,7 @@ static int ss_cam_pitch_acc = 0;
 static void ss_cam_reset(void) {
     ss_cam_yaw = 0; ss_cam_pitch = 0;
     ss_cam_yaw_acc = 0; ss_cam_pitch_acc = 0;
+    bgs_init_tables(); /* reciprocal table shared with the starfield */
 }
 static void ss_cam_update(int keys) {
     int yaw_dir = (keys & KEY_RIGHT) ? 1 : ((keys & KEY_LEFT) ? -1 : 0);
@@ -10216,18 +10304,42 @@ static void ss_cam_update(int keys) {
 /* Rotate a world point into view space and project it.
  * Returns 1 when the point is in front of the camera. */
 static int ss_cam_project(int x, int y, int z, int *out_sx, int *out_sy, int *out_rz) {
-    int syaw = fp_sin[ss_cam_yaw & 63];
-    int cyaw = fp_sin[(ss_cam_yaw + 16) & 63];
-    int sp = fp_sin[(ss_cam_pitch + 64) & 63];
-    int cp = fp_sin[(ss_cam_pitch + 80) & 63];
-    int vx = (x * cyaw - z * syaw) / 127;
-    int vz1 = (x * syaw + z * cyaw) / 127;
-    int vy = (y * cp + vz1 * sp) / 127;
-    int vz = (-y * sp + vz1 * cp) / 127;
+    int vx, vz1, vy, vz;
+    if (ss_cam_yaw == 0) {
+        vx = x; vz1 = z;
+    } else {
+        int syaw = fp_sin[ss_cam_yaw & 63];
+        int cyaw = fp_sin[(ss_cam_yaw + 16) & 63];
+        vx = (x * cyaw - z * syaw) / 127;
+        vz1 = (x * syaw + z * cyaw) / 127;
+    }
+    if (ss_cam_pitch == 0) {
+        vy = y; vz = vz1;
+    } else {
+        int sp = fp_sin[(ss_cam_pitch + 64) & 63];
+        int cp = fp_sin[(ss_cam_pitch + 80) & 63];
+        vy = (y * cp + vz1 * sp) / 127;
+        vz = (-y * sp + vz1 * cp) / 127;
+    }
     *out_rz = vz;
     if (vz < 20) { *out_sx = -1; *out_sy = -1; return 0; }
-    *out_sx = (SCREEN_W / 2) + (vx * 110) / vz;
-    *out_sy = (SCREEN_H / 2) + (vy * 110) / vz;
+    if (vz <= BGS_Z_MAX) {
+        /* No per-flake division: bgs_recip[vz] is ceil((90<<16)/vz), so
+         * (|v| * recip) >> 16 is |v|*90/vz and *11/9 rescales the focal
+         * length 90 -> 110. Within a pixel of the exact divide, and
+         * division here is a 32-step software loop, which is what made
+         * snow and mana rain lag (2 divides x 176 flakes a frame). */
+        uint32_t recip = bgs_recip[vz];
+        int ax = (vx < 0) ? -vx : vx;
+        int ay = (vy < 0) ? -vy : vy;
+        int ox = ((int)(((uint32_t)ax * recip) >> 16) * 11 + 4) / 9;
+        int oy = ((int)(((uint32_t)ay * recip) >> 16) * 11 + 4) / 9;
+        *out_sx = (SCREEN_W / 2) + ((vx < 0) ? -ox : ox);
+        *out_sy = (SCREEN_H / 2) + ((vy < 0) ? -oy : oy);
+    } else {
+        *out_sx = (SCREEN_W / 2) + (vx * 110) / vz;
+        *out_sy = (SCREEN_H / 2) + (vy * 110) / vz;
+    }
     return 1;
 }
 /* Inverse of ss_cam_project's rotation: place a point that is at
@@ -10980,6 +11092,18 @@ static void snow_init(void) {
     }
 }
 
+/* Direct 1x1 / 2x2 plot: fill_rect's clipping and pair logic cost more
+ * than the pixels. Callers guarantee x is on screen and y + sz fits. */
+static void snow_plot(int x, int y, int sz, uint16_t col) {
+    int idx = y * SCREEN_W + x;
+    VRAM[idx] = col;
+    if (sz == 2) {
+        if (x < SCREEN_W - 1) VRAM[idx + 1] = col;
+        VRAM[idx + SCREEN_W] = col;
+        if (x < SCREEN_W - 1) VRAM[idx + SCREEN_W + 1] = col;
+    }
+}
+
 static void snow_tick(void) {
     if (!snow_active) return;
     snow_frame++;
@@ -10990,7 +11114,7 @@ static void snow_tick(void) {
         sf->y += sf->speed; /* gravity is world-down, whatever the camera does */
         if (((snow_frame + (uint32_t)i) & 7u) == 0u) sf->x += ((i & 1) ? 1 : -1);
         if (sf->y > 270) { /* fell past the world: re-enter in view */
-            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
             snow_respawn(sf, &seed, 1);
             snow_prev_sx[i] = -1; snow_prev_sy[i] = -1;
             continue;
@@ -10998,26 +11122,26 @@ static void snow_tick(void) {
         int sx, sy, rz;
         if (!ss_cam_project(sf->x, sf->y, sf->z, &sx, &sy, &rz) ||
             sx < 0 || sx >= SCREEN_W || sy < 0) {
-            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
             snow_prev_sx[i] = -1; snow_prev_sy[i] = -1;
             continue;
         }
         if (sy >= SCREEN_H + 18) {
-            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
             snow_respawn(sf, &seed, 1);
             snow_prev_sx[i] = -1; snow_prev_sy[i] = -1;
             continue;
         }
         int sz = (rz < 90) ? 2 : 1;
         if (sy + sz > SCREEN_H) {
-            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
             snow_prev_sx[i] = -1; snow_prev_sy[i] = -1; snow_prev_sz[i] = (uint8_t)sz;
             continue;
         }
         if (px == sx && py == sy && psz == sz) continue;
-        if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+        if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
         uint16_t col = (rz < 90) ? RGB15(31, 31, 31) : ((rz < 170) ? RGB15(21, 22, 26) : RGB15(12, 13, 18));
-        fill_rect(sx, sy, sz, sz, col);
+        snow_plot(sx, sy, sz, col);
         snow_prev_sx[i] = (int16_t)sx;
         snow_prev_sy[i] = (int16_t)sy;
         snow_prev_sz[i] = (uint8_t)sz;
@@ -11032,6 +11156,8 @@ static int16_t mana_rain_prev_sx[MANA_RAIN_COUNT];
 static int16_t mana_rain_prev_sy[MANA_RAIN_COUNT];
 static uint8_t mana_rain_prev_sz[MANA_RAIN_COUNT];
 static uint32_t mana_rain_frame = 0;
+static uint16_t mana_pal_dim[8][3]; /* [hue][far, mid, near], built once */
+static int mana_pal_ready = 0;
 
 static void mana_rain_init(void) {
     mana_rain_active = 1;
@@ -11056,6 +11182,14 @@ static void mana_rain_tick(void) {
     };
     if (!mana_rain_active) return;
     mana_rain_frame++;
+    if (!mana_pal_ready) {
+        for (int i = 0; i < 8; i++) {
+            mana_pal_dim[i][0] = scale_rgb15_pct(prism_pal[i], 45u);
+            mana_pal_dim[i][1] = scale_rgb15_pct(prism_pal[i], 72u);
+            mana_pal_dim[i][2] = prism_pal[i];
+        }
+        mana_pal_ready = 1;
+    }
     static uint32_t seed = 0x4A1AB22u;
     for (int i = 0; i < MANA_RAIN_COUNT; i++) {
         int px = mana_rain_prev_sx[i], py = mana_rain_prev_sy[i], psz = mana_rain_prev_sz[i];
@@ -11063,7 +11197,7 @@ static void mana_rain_tick(void) {
         sf->y += sf->speed;
         if (((mana_rain_frame + (uint32_t)i) & 7u) == 0u) sf->x += ((i & 1) ? 1 : -1);
         if (sf->y > 270) {
-            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
             snow_respawn(sf, &seed, 1);
             mana_rain_prev_sx[i] = -1; mana_rain_prev_sy[i] = -1;
             continue;
@@ -11071,33 +11205,32 @@ static void mana_rain_tick(void) {
         int sx, sy, rz;
         if (!ss_cam_project(sf->x, sf->y, sf->z, &sx, &sy, &rz) ||
             sx < 0 || sx >= SCREEN_W || sy < 0) {
-            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
             mana_rain_prev_sx[i] = -1; mana_rain_prev_sy[i] = -1;
             continue;
         }
         if (sy >= SCREEN_H + 18) {
-            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
             snow_respawn(sf, &seed, 1);
             mana_rain_prev_sx[i] = -1; mana_rain_prev_sy[i] = -1;
             continue;
         }
         int sz = (rz < 90) ? 2 : 1;
         if (sy + sz > SCREEN_H) {
-            if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
+            if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
             mana_rain_prev_sx[i] = -1; mana_rain_prev_sy[i] = -1; mana_rain_prev_sz[i] = (uint8_t)sz;
             continue;
         }
+        int tier = (rz < 90) ? 2 : ((rz < 170) ? 1 : 0);
+        uint16_t col = mana_pal_dim[(i + (int)(mana_rain_frame >> 3)) & 7][tier];
         if (px == sx && py == sy && psz == sz) {
-            /* Still repaint: the prismatic colour cycles in place. */
-            uint16_t base0 = prism_pal[(i + (int)(mana_rain_frame >> 3)) & 7];
-            uint16_t col0 = (rz < 90) ? base0 : ((rz < 170) ? scale_rgb15_pct(base0, 72u) : scale_rgb15_pct(base0, 45u));
-            fill_rect(sx, sy, sz, sz, col0);
+            /* Colour cycles every 8 frames; repaint in place only then,
+             * not every frame. */
+            if ((mana_rain_frame & 7u) == 0u) snow_plot(sx, sy, sz, col);
             continue;
         }
-        if (px >= 0 && py >= 0) fill_rect(px, py, psz, psz, RGB15(0, 0, 0));
-        uint16_t base = prism_pal[(i + (int)(mana_rain_frame >> 3)) & 7];
-        uint16_t col = (rz < 90) ? base : ((rz < 170) ? scale_rgb15_pct(base, 72u) : scale_rgb15_pct(base, 45u));
-        fill_rect(sx, sy, sz, sz, col);
+        if (px >= 0 && py >= 0) snow_plot(px, py, psz, RGB15(0, 0, 0));
+        snow_plot(sx, sy, sz, col);
         mana_rain_prev_sx[i] = (int16_t)sx;
         mana_rain_prev_sy[i] = (int16_t)sy;
         mana_rain_prev_sz[i] = (uint8_t)sz;
@@ -11396,215 +11529,497 @@ static void best_card_tick(void) {
     if (redraw) best_card_draw();
 }
 
-/* --- Hourglass screensaver widget (1-minute sand timer) --- */
-#define HG_DURATION_FRAMES 3600  /* 60s at 60fps */
-#define HG_GRAIN_MAX 48
+/* --- Hourglass widget: crystal frame, prismatic sand ---
+ * A starts the flow, A again flips the whole glass upside down (and
+ * again, and again), R cycles the runtime 30 SEC -> 60 SEC -> 60 MIN.
+ * Sand left is always measured in the physical top chamber, so a flip
+ * swaps remaining <-> elapsed exactly like a real hourglass. */
+#define HG_CY 76
+#define HG_TOP_Y 25
+#define HG_NECK_TOP 72
+#define HG_NECK_BOT 80
+#define HG_BOT_Y 127
+#define HG_FLIP_FRAMES 24
+#define HG_GRAIN_MAX 40
+#define HG_BG RGB15(0, 0, 2)
+#define HG_GLASS_IN RGB15(2, 6, 12)
+static const int hg_durations[3] = { 30 * 60, 60 * 60, 60 * 60 * 60 };
 static int hg_active = 0;
 static int hg_running = 0;
-static int hg_flipped = 0;       /* 0 = sand in top, 1 = sand in bottom */
+static int hg_flipping = 0;
+static int hg_flip_frame = 0;
+static int hg_orientation = 0;   /* 0 = cyan gem on top, 1 = magenta on top */
+static int hg_duration_idx = 0;  /* 0 = 30 SEC, 1 = 60 SEC, 2 = 60 MIN */
+static int hg_sand_left = 30 * 60;
 static int hg_frame = 0;
-static int hg_sand_left = HG_DURATION_FRAMES;
 static int hg_prev_pct = -1;
-struct HgGrain { int16_t x, y, vy; uint8_t life; };
+static int hg_prev_secs = -1;
+struct HgGrain { int16_t x, y, vy; uint8_t life, hue; };
 EWRAM_BSS static struct HgGrain hg_grains[HG_GRAIN_MAX];
 static uint32_t hg_seed = 0xA5A5C0DEu;
+/* Prismatic palette: [hue][dark, mid, bright] */
+static const uint16_t hg_pal[8][3] = {
+    { RGB15(15,4,6),  RGB15(23,6,9),   RGB15(31,8,12) },
+    { RGB15(15,9,2),  RGB15(23,13,3),  RGB15(31,18,4) },
+    { RGB15(15,14,3), RGB15(23,21,4),  RGB15(31,28,6) },
+    { RGB15(5,15,7),  RGB15(7,23,10),  RGB15(10,31,14) },
+    { RGB15(2,14,15), RGB15(3,21,23),  RGB15(4,28,31) },
+    { RGB15(5,8,15),  RGB15(7,12,23),  RGB15(10,16,31) },
+    { RGB15(12,5,15), RGB15(18,7,23),  RGB15(24,10,31) },
+    { RGB15(15,5,14), RGB15(23,7,21),  RGB15(31,10,28) }
+};
 
+static int hg_duration(void) { return hg_durations[hg_duration_idx]; }
+static int hg_pct_top(void) {
+    int pct = (hg_sand_left * 100) / hg_duration();
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return pct;
+}
+/* Vertical squash around the neck, for the flip animation. */
+static int hg_map_y(int y, int scale) {
+    if (scale >= 100) return y;
+    return HG_CY + ((y - HG_CY) * scale) / 100;
+}
+static void hg_fill(int x, int y, int w, int h, uint16_t col, int scale) {
+    if (scale >= 100) { fill_rect(x, y, w, h, col); return; }
+    int dy = hg_map_y(y, scale);
+    int dy2 = hg_map_y(y + h, scale);
+    if (dy2 <= dy) dy2 = dy + 1;
+    fill_rect(x, dy, w, dy2 - dy, col);
+}
+static void hg_px(int x, int y, uint16_t col, int scale) {
+    int dy = hg_map_y(y, scale);
+    if (x >= 0 && x < SCREEN_W && dy >= 0 && dy < SCREEN_H)
+        VRAM[dy * SCREEN_W + x] = col;
+}
+/* Glass half-width by distance from the neck: narrow throat, fat belly,
+ * slightly rounded outer end. */
+static int hg_half(int d) {
+    static const int8_t pts[9] = { 4, 10, 17, 23, 28, 32, 35, 36, 33 };
+    if (d <= 0) return 4;
+    if (d >= 48) return 33;
+    int idx = d / 6, frac = d % 6;
+    return pts[idx] + ((pts[idx + 1] - pts[idx]) * frac) / 6;
+}
+static int hg_glass_half_y(int y) {
+    if (y <= HG_NECK_TOP) return hg_half(HG_NECK_TOP - y);
+    return hg_half(y - HG_NECK_BOT);
+}
+static void hg_draw_centered(int y, const char *text, uint16_t col) {
+    draw_text_5x7((SCREEN_W - str_len_simple(text) * 6) / 2, y, text, 1, col);
+}
+static void hg_append(char *buf, int *pos, const char *text) {
+    while (*text) buf[(*pos)++] = *text++;
+}
+static void hg_append_num(char *buf, int *pos, int v) {
+    if (v >= 10) buf[(*pos)++] = (char)('0' + v / 10);
+    buf[(*pos)++] = (char)('0' + v % 10);
+}
+static void hg_append_num2(char *buf, int *pos, int v) {
+    buf[(*pos)++] = (char)('0' + (v / 10) % 10);
+    buf[(*pos)++] = (char)('0' + v % 10);
+}
+static void hg_draw_status(void) {
+    char buf[28];
+    int p = 0;
+    hg_append(buf, &p, (hg_duration_idx == 0) ? "30 SEC" :
+                       (hg_duration_idx == 1) ? "60 SEC" : "60 MIN");
+    hg_append(buf, &p, "  ");
+    if (hg_flipping) {
+        hg_append(buf, &p, "FLIP");
+    } else if (hg_running) {
+        int secs = (hg_sand_left + 59) / 60;
+        if (hg_duration_idx == 2) {
+            hg_append_num2(buf, &p, secs / 60);
+            hg_append(buf, &p, ".");
+            hg_append_num2(buf, &p, secs % 60);
+        } else {
+            hg_append_num(buf, &p, secs);
+        }
+        hg_append(buf, &p, " LEFT");
+    } else if (hg_sand_left <= 0) {
+        hg_append(buf, &p, "DONE");
+    } else {
+        hg_append(buf, &p, "READY");
+    }
+    buf[p] = ' ';
+    fill_rect(45, 141, 150, 10, HG_BG);
+    hg_draw_centered(142, buf, hg_running ? RGB15(31, 28, 12) : RGB15(24, 28, 31));
+    hg_prev_secs = (hg_sand_left + 59) / 60;
+}
+
+static void hg_draw_background(void) {
+    clear_vram_fast(HG_BG);
+    for (int i = 0; i < 80; i++) {
+        int x = (i * 53 + 17) % SCREEN_W;
+        int y = (i * 37 + 11) % SCREEN_H;
+        if (x > 56 && x < 184 && y > 8 && y < 142) continue;
+        VRAM[y * SCREEN_W + x] = hg_pal[i & 7][0];
+        if ((i % 9) == 0) {
+            if (x > 0) VRAM[y * SCREEN_W + x - 1] = hg_pal[i & 7][1];
+            if (x < SCREEN_W - 1) VRAM[y * SCREEN_W + x + 1] = hg_pal[i & 7][1];
+            if (y > 0) VRAM[(y - 1) * SCREEN_W + x] = hg_pal[i & 7][1];
+            if (y < SCREEN_H - 1) VRAM[(y + 1) * SCREEN_W + x] = hg_pal[i & 7][1];
+        }
+    }
+    hg_draw_centered(3, "HOURGLASS", RGB15(31, 26, 6));
+    hg_draw_centered(151, "A START/FLIP  R TIME  B BACK", RGB15(18, 22, 28));
+}
+
+static void hg_draw_sand_row(int y, int x0, int x1, int shade, int scale) {
+    for (int x = x0; x <= x1; x += 6) {
+        int w = x1 - x + 1;
+        if (w > 6) w = 6;
+        int hue = ((x / 6) + (y / 4) + (hg_frame / 10)) & 7;
+        hg_fill(x, y, w, 1, hg_pal[hue][shade], scale);
+    }
+    for (int x = x0 + ((y * 7 + hg_frame) & 7); x <= x1; x += 11)
+        if (((x * 13 + y * 7 + hg_frame) & 15) == 0)
+            hg_px(x, y, 0x7FFF, scale);
+}
+
+static void hg_draw_sand(int pct_top, int scale) {
+    int last_dy = -999;
+    /* Clear both chamber interiors (edges and highlights stay). */
+    for (int y = HG_TOP_Y; y <= HG_BOT_Y; y++) {
+        int dy = hg_map_y(y, scale);
+        if (dy == last_dy) continue;
+        last_dy = dy;
+        int half = hg_glass_half_y(y);
+        hg_fill(120 - half + 2, y, half * 2 - 4, 1, HG_GLASS_IN, scale);
+    }
+    /* Upper sand: fills down to the throat, funnel dip in the surface. */
+    int h_top = (pct_top * 43) / 100;
+    last_dy = -999;
+    for (int i = 0; i < h_top; i++) {
+        int y = (HG_NECK_TOP - 1) - i;
+        int dy = hg_map_y(y, scale);
+        if (dy == last_dy) continue;
+        last_dy = dy;
+        int half = hg_glass_half_y(y);
+        int shade = (i > h_top - 4) ? 2 : ((i > h_top / 2) ? 1 : 0);
+        hg_draw_sand_row(y, 120 - half + 2, 120 + half - 3, shade, scale);
+    }
+    if (h_top > 3) {
+        for (int d = 0; d < 3; d++) {
+            int w = 7 - d * 2;
+            hg_fill(120 - w / 2, HG_NECK_TOP - h_top + d, w, 1, HG_GLASS_IN, scale);
+        }
+    }
+    /* Lower sand: a cone pile growing up from the floor. */
+    int h_bot = ((100 - pct_top) * 43) / 100;
+    last_dy = -999;
+    for (int r = 0; r < h_bot; r++) {
+        int y = (HG_BOT_Y - 1) - r;
+        int dy = hg_map_y(y, scale);
+        if (dy == last_dy) continue;
+        last_dy = dy;
+        int max_half = hg_glass_half_y(y) - 2;
+        int pile_half = 6 + h_bot - r;
+        if (pile_half > max_half) pile_half = max_half;
+        int shade = (r > h_bot - 4) ? 2 : ((r > h_bot / 3) ? 1 : 0);
+        hg_draw_sand_row(y, 120 - pile_half, 120 + pile_half - 1, shade, scale);
+    }
+    /* Sand plug in the throat while any remains up top. */
+    if (pct_top > 0)
+        hg_fill(118, HG_NECK_TOP, 4, HG_NECK_BOT - HG_NECK_TOP,
+                hg_pal[(hg_frame / 6) & 7][1], scale);
+}
+
+static void hg_draw_highlights(int scale) {
+    for (int y = HG_TOP_Y + 3; y <= HG_BOT_Y - 3; y++) {
+        if (y > HG_NECK_TOP - 2 && y < HG_NECK_BOT + 2) continue;
+        int half = hg_glass_half_y(y);
+        if ((y & 3) != 0) hg_px(120 - half + 3, y, RGB15(24, 31, 31), scale);
+        if ((y & 1) == 0) hg_px(120 + half - 4, y, RGB15(16, 10, 26), scale);
+    }
+}
+
+static void hg_draw_stream(int pct_top) {
+    if (pct_top <= 0) return;
+    int pile_top = HG_BOT_Y - ((100 - pct_top) * 43) / 100;
+    for (int y = HG_NECK_TOP + 2; y < pile_top; y++) {
+        if (((y + hg_frame) & 3) == 0) continue;
+        uint16_t col = hg_pal[((y / 4) + (hg_frame / 4)) & 7][2];
+        VRAM[y * SCREEN_W + 119] = col;
+        VRAM[y * SCREEN_W + 120] = col;
+    }
+    /* Splash where the stream lands. */
+    for (int dx = -3; dx <= 3; dx++) {
+        if (((dx + hg_frame) & 1) == 0) continue;
+        int y = pile_top - 1 - ((dx < 0) ? -dx : dx) / 2;
+        if (y > HG_NECK_BOT)
+            VRAM[y * SCREEN_W + 120 + dx] = hg_pal[(hg_frame / 4) & 7][2];
+    }
+}
+
+static void hg_draw_diamond(int cx, int cy, int r, uint16_t col, uint16_t hi, int scale) {
+    for (int dy = -r; dy <= r; dy++) {
+        int ady = (dy < 0) ? -dy : dy;
+        int w = r - ady;
+        hg_fill(cx - w, cy + dy, w * 2 + 1, 1, (ady < r / 2) ? hi : col, scale);
+    }
+    hg_px(cx, cy, 0x7FFF, scale);
+}
+
+static void hg_draw_cap(int top, int flipped_visual, int scale) {
+    int y0 = top ? 14 : 128;
+    for (int row = 0; row < 11; row++) {
+        int y = y0 + row;
+        int inset;
+        if (top) inset = (row < 3) ? (3 - row) : ((row > 8) ? (row - 8) : 0);
+        else     inset = (row < 2) ? (2 - row) : ((row > 7) ? (row - 7) : 0);
+        int x0 = 70 + inset, x1 = 169 - inset;
+        int shade = (row >= 4 && row <= 6) ? 2 : 1;
+        for (int x = x0; x <= x1; x += 8) {
+            int w = x1 - x + 1;
+            if (w > 8) w = 8;
+            int hue = ((x / 10) + (top ? 0 : 4) + (flipped_visual ? 4 : 0)) & 7;
+            hg_fill(x, y, w, 1, hg_pal[hue][shade], scale);
+        }
+    }
+    /* Gold trim on the inner edge, bright facet line on the outer edge. */
+    hg_fill(72, top ? 24 : 128, 96, 1, RGB15(31, 26, 6), scale);
+    hg_fill(76, top ? 14 : 138, 88, 1, RGB15(28, 31, 31), scale);
+    /* Centre gem: cyan upright, magenta once flipped (and vice versa). */
+    int magenta = flipped_visual ^ (top ? 0 : 1);
+    hg_draw_diamond(120, top ? 19 : 133, 5,
+                    magenta ? hg_pal[7][1] : hg_pal[4][1],
+                    magenta ? hg_pal[7][2] : hg_pal[4][2], scale);
+    hg_draw_diamond(82, top ? 19 : 133, 3, hg_pal[6][1], hg_pal[6][2], scale);
+    hg_draw_diamond(158, top ? 19 : 133, 3, hg_pal[5][1], hg_pal[5][2], scale);
+}
+
+static void hg_draw_pillars(int flipped_visual, int scale) {
+    for (int side = 0; side < 2; side++) {
+        int x = side ? 158 : 74;
+        /* Faceted crystal column. */
+        hg_fill(x,     24, 2, 104, RGB15(8, 4, 16), scale);
+        hg_fill(x + 2, 24, 2, 104, RGB15(4, 18, 24), scale);
+        hg_fill(x + 4, 24, 1, 104, RGB15(24, 31, 31), scale);
+        hg_fill(x + 5, 24, 2, 104, RGB15(14, 6, 24), scale);
+        hg_fill(x + 7, 24, 2, 104, RGB15(5, 3, 12), scale);
+        for (int y = 28; y <= 124; y += 4)
+            hg_px(x + (side ? (7 - ((y / 4) & 7)) : ((y / 4) & 7)), y,
+                  RGB15(28, 31, 31), scale);
+        /* Collars top, middle, bottom. */
+        hg_fill(x - 2, 24, 13, 5, hg_pal[side ? 6 : 4][1], scale);
+        hg_fill(x - 2, 72, 13, 8, hg_pal[side ? 4 : 6][1], scale);
+        hg_fill(x - 2, 123, 13, 5, hg_pal[side ? 6 : 4][1], scale);
+        hg_fill(x - 2, 72, 13, 1, RGB15(31, 26, 6), scale);
+        hg_fill(x - 2, 79, 13, 1, RGB15(31, 26, 6), scale);
+        /* Gems: big one at the neck, small ones along the column.
+         * Left/right swap when the glass is upside down. */
+        int magenta = side ^ flipped_visual;
+        hg_draw_diamond(x + 4, HG_CY, 6,
+                        magenta ? hg_pal[7][1] : hg_pal[4][1],
+                        magenta ? hg_pal[7][2] : hg_pal[4][2], scale);
+        hg_draw_diamond(x + 4, 44, 3, hg_pal[2][1], hg_pal[2][2], scale);
+        hg_draw_diamond(x + 4, 108, 3, hg_pal[3][1], hg_pal[3][2], scale);
+        /* Crystal claws reaching in to hold the glass. */
+        int claw_x = side ? 146 : 82;
+        for (int r = 0; r < 5; r++) {
+            hg_fill(claw_x + (side ? r : 0), 29 + r, 12 - r, 1, hg_pal[4][1], scale);
+            hg_fill(claw_x + (side ? r : 0), 123 - r, 12 - r, 1, hg_pal[6][1], scale);
+        }
+        hg_px(side ? 146 : 93, 31, RGB15(31, 26, 6), scale);
+        hg_px(side ? 146 : 93, 121, RGB15(31, 26, 6), scale);
+        /* Corner spikes. */
+        for (int i = 0; i < 10; i++) {
+            int sx = side ? (166 + i) : (70 - i);
+            hg_fill(sx, 18 - i / 2, 4, 1, hg_pal[4][2], scale);
+            hg_fill(sx, 134 + i / 2, 4, 1, hg_pal[7][2], scale);
+        }
+    }
+}
+
+static void hg_draw_body(int scale, int pct_top, int flipped_visual) {
+    /* Prismatic glow behind the glass. */
+    int last_dy = -999;
+    for (int y = 20; y <= 132; y++) {
+        int dy = hg_map_y(y, scale);
+        if (dy == last_dy) continue;
+        last_dy = dy;
+        int dist = (y < HG_CY) ? (HG_CY - y) : (y - HG_CY);
+        int half = 56 - (dist * 3) / 4;
+        uint16_t col = (dist < 28) ? RGB15(5, 2, 11) :
+                       (dist < 44) ? RGB15(3, 1, 8) : RGB15(1, 0, 5);
+        hg_fill(120 - half, y, half * 2, 1, col, scale);
+    }
+    /* Glass silhouette. */
+    last_dy = -999;
+    for (int y = HG_TOP_Y; y <= HG_BOT_Y; y++) {
+        int dy = hg_map_y(y, scale);
+        if (dy == last_dy) continue;
+        last_dy = dy;
+        int half = hg_glass_half_y(y);
+        hg_fill(120 - half + 1, y, half * 2 - 2, 1, HG_GLASS_IN, scale);
+        hg_px(120 - half, y, RGB15(18, 30, 31), scale);
+        hg_px(120 - half + 1, y, RGB15(8, 18, 22), scale);
+        hg_px(120 + half - 1, y, RGB15(20, 12, 31), scale);
+        hg_px(120 + half - 2, y, RGB15(10, 6, 20), scale);
+    }
+    hg_draw_sand(pct_top, scale);
+    hg_draw_highlights(scale);
+    hg_draw_pillars(flipped_visual, scale);
+    hg_draw_cap(1, flipped_visual, scale);
+    hg_draw_cap(0, flipped_visual, scale);
+    /* Gold collar ring around the throat. */
+    for (int dx = -7; dx <= 7; dx++) {
+        int adx = (dx < 0) ? -dx : dx;
+        hg_px(120 + dx, HG_CY - (7 - adx), RGB15(31, 26, 6), scale);
+        hg_px(120 + dx, HG_CY + (7 - adx), RGB15(31, 26, 6), scale);
+    }
+    if (scale < 25) {
+        /* Edge-on mid-flip: one bright crystal flash. */
+        fill_rect(68, HG_CY - 1, 104, 2, RGB15(28, 31, 31));
+        fill_rect(84, HG_CY, 72, 1, 0x7FFF);
+        for (int i = 0; i < 12; i++) {
+            int x = 72 + ((i * 37 + hg_frame * 13) % 96);
+            int y = HG_CY - 6 + ((i * 17 + hg_frame * 7) % 13);
+            VRAM[y * SCREEN_W + x] = hg_pal[i & 7][2];
+        }
+    }
+}
+
+static void hg_draw_scene(int scale, int pct_top, int flipped_visual, int full) {
+    if (full) hg_draw_background();
+    else fill_rect(56, 10, 128, 131, HG_BG);
+    hg_draw_body(scale, pct_top, flipped_visual);
+    hg_draw_status();
+}
+
+static void hg_clear_grains(void) {
+    for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
+}
 static void hg_spawn_grain(void) {
     for (int i = 0; i < HG_GRAIN_MAX; i++) {
         if (hg_grains[i].life) continue;
-        int gx = 120 + (int)((lcg_next(&hg_seed) >> 16) % 7u) - 3;
-        hg_grains[i].x = (int16_t)gx;
-        hg_grains[i].y = (int16_t)(hg_flipped ? 118 : 78);
-        hg_grains[i].vy = 1 + (int)((lcg_next(&hg_seed) >> 16) & 1u);
-        hg_grains[i].life = 18 + (uint8_t)((lcg_next(&hg_seed) >> 16) % 10u);
+        uint32_t r = lcg_next(&hg_seed) >> 16;
+        hg_grains[i].x = (int16_t)(119 + (r & 1u));
+        hg_grains[i].y = HG_NECK_BOT;
+        hg_grains[i].vy = (int16_t)(1 + ((r >> 1) & 1u));
+        hg_grains[i].life = 60;
+        hg_grains[i].hue = (uint8_t)((r >> 2) & 7u);
         return;
     }
 }
-
-static void draw_hourglass_frame_static(void) {
-    uint16_t bg = RGB15(0, 0, 1);
-    uint16_t wood = RGB15(18, 10, 4);
-    uint16_t wood_hi = RGB15(26, 16, 6);
-    uint16_t glass = RGB15(10, 22, 28);
-    uint16_t glass_in = RGB15(4, 12, 16);
-    clear_vram_fast(bg);
-    /* Outer wood posts */
-    fill_rect(88, 28, 8, 104, wood);
-    fill_rect(144, 28, 8, 104, wood);
-    fill_rect(88, 28, 64, 6, wood_hi);
-    fill_rect(88, 126, 64, 6, wood);
-    /* Glass bulbs (diamond hourglass silhouette) */
-    for (int y = 0; y < 40; y++) {
-        int half = 2 + (y * 18) / 40;
-        int cx = 120;
-        fill_rect(cx - half, 36 + y, half * 2, 1, glass_in);
-        if (y == 0 || y == 39) fill_rect(cx - half, 36 + y, half * 2, 1, glass);
-        VRAM[(36 + y) * SCREEN_W + (cx - half)] = glass;
-        VRAM[(36 + y) * SCREEN_W + (cx + half - 1)] = glass;
-    }
-    for (int y = 0; y < 40; y++) {
-        int half = 2 + ((39 - y) * 18) / 40;
-        int cx = 120;
-        fill_rect(cx - half, 86 + y, half * 2, 1, glass_in);
-        if (y == 0 || y == 39) fill_rect(cx - half, 86 + y, half * 2, 1, glass);
-        VRAM[(86 + y) * SCREEN_W + (cx - half)] = glass;
-        VRAM[(86 + y) * SCREEN_W + (cx + half - 1)] = glass;
-    }
-    /* Neck */
-    fill_rect(117, 74, 6, 14, glass_in);
-    draw_rect_outline(117, 74, 6, 14, glass);
-    draw_text_5x7(72, 8, "HOURGLASS", 1, RGB15(31, 26, 6));
-    draw_text_5x7(40, 146, "A FLIP/START  B BACK", 1, RGB15(18, 22, 28));
+static void hg_reset(void) {
+    hg_running = 0;
+    hg_flipping = 0;
+    hg_flip_frame = 0;
+    hg_orientation = 0;
+    hg_frame = 0;
+    hg_sand_left = hg_duration();
+    hg_prev_pct = -1;
+    hg_prev_secs = -1;
+    hg_clear_grains();
+    hg_draw_scene(100, 100, 0, 1);
+    hg_prev_pct = 100;
 }
-
-static void hg_draw_sand_levels(int pct_top) {
-    /* pct_top 0..100 sand remaining in upper chamber relative to orientation */
-    uint16_t sand = RGB15(28, 22, 8);
-    uint16_t sand_d = RGB15(18, 12, 4);
-    int top_fill = pct_top;
-    int bot_fill = 100 - pct_top;
-    /* Clear interiors roughly then refill */
-    for (int y = 1; y < 39; y++) {
-        int half = 2 + (y * 18) / 40;
-        if (half > 2) half -= 1;
-        fill_rect(120 - half, 36 + y, half * 2, 1, RGB15(4, 12, 16));
-    }
-    for (int y = 1; y < 39; y++) {
-        int half = 2 + ((39 - y) * 18) / 40;
-        if (half > 2) half -= 1;
-        fill_rect(120 - half, 86 + y, half * 2, 1, RGB15(4, 12, 16));
-    }
-    /* Upper chamber sand from bottom of upper bulb upward */
-    int upper_h = (top_fill * 36) / 100;
-    for (int i = 0; i < upper_h; i++) {
-        int y = 74 - 1 - i;
-        int rel = y - 36;
-        if (rel < 1 || rel > 38) continue;
-        int half = 2 + (rel * 18) / 40;
-        if (half > 2) half -= 1;
-        fill_rect(120 - half, y, half * 2, 1, (i & 1) ? sand : sand_d);
-    }
-    /* Lower chamber sand from bottom upward */
-    int lower_h = (bot_fill * 36) / 100;
-    for (int i = 0; i < lower_h; i++) {
-        int y = 124 - 1 - i;
-        int rel = y - 86;
-        if (rel < 1 || rel > 38) continue;
-        int half = 2 + ((39 - rel) * 18) / 40;
-        if (half > 2) half -= 1;
-        fill_rect(120 - half, y, half * 2, 1, (i & 1) ? sand : sand_d);
-    }
-    /* Neck stream when running */
-    if (hg_running && top_fill > 0) {
-        fill_rect(119, 76, 2, 10, sand);
-    }
-}
-
 static void hourglass_init(void) {
     hg_active = 1;
-    hg_running = 0;
-    hg_flipped = 0;
-    hg_frame = 0;
-    hg_sand_left = HG_DURATION_FRAMES;
-    hg_prev_pct = -1;
-    for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
     bgs_off();
-    draw_hourglass_frame_static();
-    hg_draw_sand_levels(100);
-    draw_text_5x7(78, 138, "1:00  READY", 1, RGB15(24, 28, 31));
+    hg_reset();
 }
-
-static void hourglass_restart(void) {
+static void hourglass_restart(void) { hg_reset(); }
+static void hourglass_cycle_duration(void) {
+    hg_duration_idx = (hg_duration_idx + 1) % 3;
+    hg_reset();
+}
+/* A: start the flow, then flip it upside down, then flip it back... */
+static void hourglass_press_a(void) {
+    if (hg_flipping) return;
+    if (!hg_running && hg_sand_left > 0) {
+        hg_running = 1;
+        hg_draw_status();
+        return;
+    }
+    hg_flipping = 1;
+    hg_flip_frame = 0;
     hg_running = 0;
-    hg_flipped = 0;
-    hg_frame = 0;
-    hg_sand_left = HG_DURATION_FRAMES;
-    hg_prev_pct = -1;
-    for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
-    draw_hourglass_frame_static();
-    hg_draw_sand_levels(100);
-    draw_text_5x7(78, 138, "1:00  READY", 1, RGB15(24, 28, 31));
+    hg_clear_grains();
+    hg_draw_status();
 }
 
 static void hourglass_tick(void) {
     if (!hg_active) return;
     hg_frame++;
-    int pct = (hg_sand_left * 100) / HG_DURATION_FRAMES;
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
+
+    if (hg_flipping) {
+        hg_flip_frame++;
+        if (hg_flip_frame >= HG_FLIP_FRAMES) {
+            hg_flipping = 0;
+            hg_orientation ^= 1;
+            hg_sand_left = hg_duration() - hg_sand_left;
+            if (hg_sand_left < 0) hg_sand_left = 0;
+            hg_running = (hg_sand_left > 0);
+            hg_clear_grains();
+            hg_draw_scene(100, hg_pct_top(), hg_orientation, 1);
+            hg_prev_pct = hg_pct_top();
+            return;
+        }
+        int half = HG_FLIP_FRAMES / 2;
+        int scale = (hg_flip_frame <= half)
+                  ? 100 - (hg_flip_frame * 100) / half
+                  : ((hg_flip_frame - half) * 100) / half;
+        int after = (hg_flip_frame > half);
+        int pct = hg_pct_top();
+        if (after) pct = 100 - pct;
+        hg_draw_scene(scale, pct, hg_orientation ^ after, 0);
+        return;
+    }
 
     if (hg_running) {
         if (hg_sand_left > 0) {
             hg_sand_left--;
-            if ((hg_frame & 1u) == 0u) hg_spawn_grain();
-        } else {
-            hg_running = 0;
+            if (hg_sand_left == 0) {
+                hg_running = 0;
+                hg_prev_pct = -1;
+                hg_clear_grains();
+            } else if ((hg_frame & 1) == 0) {
+                hg_spawn_grain();
+            }
         }
-        /* Animate falling grains */
+        int pct = hg_pct_top();
+        int pile_top = HG_BOT_Y - ((100 - pct) * 43) / 100;
+        int sand_dirty = (pct != hg_prev_pct) || ((hg_frame & 7) == 0);
         for (int i = 0; i < HG_GRAIN_MAX; i++) {
             if (!hg_grains[i].life) continue;
             int ox = hg_grains[i].x, oy = hg_grains[i].y;
-            if (ox >= 0 && ox < SCREEN_W && oy >= 0 && oy < SCREEN_H)
-                VRAM[oy * SCREEN_W + ox] = RGB15(4, 12, 16);
-            hg_grains[i].y += hg_grains[i].vy;
+            if (!sand_dirty && oy >= 0 && oy < SCREEN_H) {
+                VRAM[oy * SCREEN_W + ox] = HG_GLASS_IN;
+                VRAM[oy * SCREEN_W + ox + 1] = HG_GLASS_IN;
+            }
+            hg_grains[i].y = (int16_t)(hg_grains[i].y + hg_grains[i].vy);
             hg_grains[i].life--;
-            int nx = hg_grains[i].x, ny = hg_grains[i].y;
-            if (hg_grains[i].life && nx >= 0 && nx < SCREEN_W && ny >= 0 && ny < SCREEN_H)
-                VRAM[ny * SCREEN_W + nx] = RGB15(31, 26, 10);
+            if (hg_grains[i].y >= pile_top - 1) hg_grains[i].life = 0;
         }
-    }
-
-    if (pct != hg_prev_pct || (hg_frame & 7u) == 0u) {
-        int draw_pct = hg_flipped ? (100 - pct) : pct;
-        /* When flipped, "top" chamber is the physical bottom until we treat orientation */
-        if (!hg_flipped)
-            hg_draw_sand_levels(pct);
-        else
-            hg_draw_sand_levels(100 - pct);
-        (void)draw_pct;
-        /* Timer readout */
-        fill_rect(70, 136, 100, 10, RGB15(0, 0, 1));
+        if (sand_dirty) {
+            hg_draw_sand(pct, 100);
+            hg_draw_highlights(100);
+            hg_prev_pct = pct;
+        }
+        if (hg_running) hg_draw_stream(pct);
+        for (int i = 0; i < HG_GRAIN_MAX; i++) {
+            if (!hg_grains[i].life) continue;
+            int gx = hg_grains[i].x, gy = hg_grains[i].y;
+            if (gy < 0 || gy >= SCREEN_H) continue;
+            uint16_t col = hg_pal[(hg_grains[i].hue + (hg_frame / 6)) & 7][2];
+            VRAM[gy * SCREEN_W + gx] = col;
+            VRAM[gy * SCREEN_W + gx + 1] = col;
+        }
         int secs = (hg_sand_left + 59) / 60;
-        if (secs > 60) secs = 60;
-        char tbuf[12];
-        int m = secs / 60, s = secs % 60;
-        tbuf[0] = (char)('0' + m);
-        tbuf[1] = ':';
-        tbuf[2] = (char)('0' + (s / 10));
-        tbuf[3] = (char)('0' + (s % 10));
-        tbuf[4] = '\0';
-        draw_text_5x7(78, 138, tbuf, 1, hg_running ? RGB15(31, 28, 12) : RGB15(24, 28, 31));
-        if (!hg_running && hg_sand_left <= 0)
-            draw_text_5x7(120, 138, "DONE", 1, RGB15(8, 31, 14));
-        else if (!hg_running)
-            draw_text_5x7(120, 138, "READY", 1, RGB15(18, 22, 28));
-        hg_prev_pct = pct;
+        if (secs != hg_prev_secs || !hg_running) hg_draw_status();
+        return;
     }
-}
 
-static void hourglass_flip_start(void) {
-    /* A: if idle full, start flow; if done, flip & restart flow; if running, flip chambers */
-    if (!hg_running && hg_sand_left <= 0) {
-        hg_flipped = !hg_flipped;
-        hg_sand_left = HG_DURATION_FRAMES;
-        hg_running = 1;
-        for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
-        draw_hourglass_frame_static();
-        hg_draw_sand_levels(hg_flipped ? 0 : 100);
-        return;
+    /* Idle: slow prismatic shimmer in the settled sand. */
+    if ((hg_frame & 15) == 0) {
+        hg_draw_sand(hg_pct_top(), 100);
+        hg_draw_highlights(100);
     }
-    if (!hg_running) {
-        hg_running = 1;
-        return;
-    }
-    /* Mid-run flip: swap remaining sand to the other chamber */
-    hg_flipped = !hg_flipped;
-    hg_sand_left = HG_DURATION_FRAMES - hg_sand_left;
-    if (hg_sand_left < 1) hg_sand_left = 1;
-    for (int i = 0; i < HG_GRAIN_MAX; i++) hg_grains[i].life = 0;
-    draw_hourglass_frame_static();
-    hg_draw_sand_levels(hg_flipped ? (100 - (hg_sand_left * 100) / HG_DURATION_FRAMES)
-                                   : ((hg_sand_left * 100) / HG_DURATION_FRAMES));
 }
 
 static void draw_calc_overlay(void) {
@@ -12003,6 +12418,9 @@ reset_duel:
                         card_list_shell_drawn = 0;
                         vsync(); draw_card_list_screen();
                     } else if ((pressed & KEY_R) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
+                        int prev_mode = card_list_view_mode;
+                        enum ArtSide prev_art = card_list_art_side;
+                        enum DetailSide prev_detail = card_list_detail_side;
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         if (card_list_view_mode == 1) {
                             card_list_art_side = (card_list_art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
@@ -12012,9 +12430,11 @@ reset_duel:
                         }
                         mana_coin_base_ready = 0;
                         mana_coin_prev_diag = -999;
-                        bgs_off();
-                        vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                        vsync(); draw_inspection_overlay_inplace(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, prev_mode, prev_art, prev_detail, &cc);
                     } else if ((pressed & KEY_L) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
+                        int prev_mode = card_list_view_mode;
+                        enum ArtSide prev_art = card_list_art_side;
+                        enum DetailSide prev_detail = card_list_detail_side;
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         if (card_list_view_mode == 2) {
                             card_list_detail_side = (card_list_detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
@@ -12022,32 +12442,35 @@ reset_duel:
                             card_list_view_mode = 2;
                             card_list_detail_side = DETAIL_DESC;
                         }
-                        bgs_off();
-                        vsync(); draw_inspection_overlay_full(VIEW_DETAILS, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                        vsync(); draw_inspection_overlay_inplace(VIEW_DETAILS, card_list_art_side, card_list_detail_side, prev_mode, prev_art, prev_detail, &cc);
                     } else if (pressed & KEY_A) {
+                        int prev_mode = card_list_view_mode;
+                        enum ArtSide prev_art = card_list_art_side;
+                        enum DetailSide prev_detail = card_list_detail_side;
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
-                        bgs_off();
                         if (card_list_view_mode == 1) {
                             card_list_art_side = (card_list_art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
                             mana_coin_base_ready = 0;
                             mana_coin_prev_diag = -999;
-                            vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                            vsync(); draw_inspection_overlay_inplace(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, prev_mode, prev_art, prev_detail, &cc);
                         } else {
                             card_list_detail_side = (card_list_detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
-                            vsync(); draw_inspection_overlay_full(VIEW_DETAILS, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                            vsync(); draw_inspection_overlay_inplace(VIEW_DETAILS, card_list_art_side, card_list_detail_side, prev_mode, prev_art, prev_detail, &cc);
                         }
                     } else if (pressed & (KEY_UP | KEY_DOWN)) {
+                        int prev_mode = card_list_view_mode;
+                        enum ArtSide prev_art = card_list_art_side;
+                        enum DetailSide prev_detail = card_list_detail_side;
                         int max_idx = CARD_CATALOG_SIZE - 2;
                         if (pressed & KEY_DOWN) card_list_cursor = (card_list_cursor >= max_idx) ? 0 : (card_list_cursor + 1);
                         else card_list_cursor = (card_list_cursor <= 0) ? max_idx : (card_list_cursor - 1);
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
-                        bgs_off();
                         if (card_list_view_mode == 1) {
                             mana_coin_base_ready = 0;
                             mana_coin_prev_diag = -999;
-                            vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                            vsync(); draw_inspection_overlay_inplace(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, prev_mode, prev_art, prev_detail, &cc);
                         } else {
-                            vsync(); draw_inspection_overlay_full(VIEW_DETAILS, card_list_art_side, card_list_detail_side, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                            vsync(); draw_inspection_overlay_inplace(VIEW_DETAILS, card_list_art_side, card_list_detail_side, prev_mode, prev_art, prev_detail, &cc);
                         }
                     } else {
                         vsync();
@@ -12762,12 +13185,12 @@ reset_duel:
                 bgs_off();
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & KEY_A) {
-                hourglass_flip_start();
-                vsync();
+                vsync(); hourglass_press_a();
+            } else if (pressed & KEY_R) {
+                vsync(); hourglass_cycle_duration();
             } else if (pressed & KEY_START) {
                 /* Full restart of the hourglass */
-                hourglass_restart();
-                vsync();
+                vsync(); hourglass_restart();
             } else {
                 vsync();
                 hourglass_tick();
@@ -13860,14 +14283,8 @@ reset_duel:
                     if (focus_row != prev_focus_row || plr_trap_sel != prev_plr_trap_sel) { int was_a = (prev_focus_row == FOCUS_PLR_TRAP && t == prev_plr_trap_sel), now_a = (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel);
                     if (was_a != now_a) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), PLR_TRAP_Y, now_a, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
                 }
-                if ((g_coin_anim_frame & 7u) == 0u) {
-                    for (int z = 0; z < ZONE_COUNT; z++) {
-                        if (opp_cre[z].active && (opp_cre[z].flags & FLAG_SHIELD))
-                            draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), OPP_CREATURE_Y, (focus_row == FOCUS_OPP_CREATURE && z == opp_cre_sel), 0, &opp_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                        if (plr_cre[z].active && (plr_cre[z].flags & FLAG_SHIELD))
-                            draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && z == plr_cre_sel), (armed_cre_idx == z), &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                    }
-                }
+                /* Shielded cards are no longer periodically repainted; their
+                 * static shield icon remains visible without causing frame tearing. */
                 for (int i = 0; i < hand_count; i++) {
                     int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel), now_sel = (focus_row == FOCUS_HAND && i == hand_sel);
                     if (lift[i] != prev_lift[i] || was_sel != now_sel) {
