@@ -70,7 +70,9 @@ const uint8_t gba_header[0xC0] = {
 #define OPENING_HAND         5
 #define MAX_HAND             8
 #define MAX_NORMAL_HAND      7
-#define DECK_SIZE            40
+#define DECK_SIZE            100   /* player deck capacity */
+#define DECK_MIN             40    /* fewest cards a deck needs to be used in a duel */
+#define AI_DECK_SIZE         40
 #define MAX_COPIES_PER_CARD  2
 #define POOL_SIZE            100
 #define ZONE_COUNT           7
@@ -256,7 +258,7 @@ static const char *card_type_badge(const struct Card *card);
 static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, int armed, const struct Card *card,
                                       int is_creature_zone, uint16_t bg_color, uint16_t zone_neon, uint16_t glow_outer, uint16_t glow_inner);
 static __attribute__((unused)) void draw_card_gallery_screen(int idx);
-static void draw_deck_builder_screen(int slot, int cat_idx);
+static void draw_deck_builder_screen(int slot);
 static void get_catalog_card(int idx, struct Card *out);
 static void pack_generate_cards(struct Card out[5], uint32_t *seed);
 static void restore_rect_from_snapshot(int x, int y, int w, int h);
@@ -1556,8 +1558,6 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 
 #define CARD_CATALOG_SIZE 2005
 #define DECK_SLOT_COUNT   10
-#define DECK_POOL_SIZE    100  /* first 100 balanced cards in the deck builder pool */
-#define DECK_POOL_COUNT   104  /* pool positions: catalog 1..99 plus continuous 2000..2004 */
 
 /* ========================================================================
  * BOOSTER PACK RARITY SYSTEM (bones for up to 10,000 future cards)
@@ -1697,21 +1697,23 @@ static const char *const cat_suffixes[10] = {
     "HAWK", "WOLF", "LYNX", "BEAR", "WYRM"
 };
 
-/* 10 save slots: each holds up to 40 catalog indices (1..99 or 2000..2004) */
+/* 10 save slots: each holds up to DECK_SIZE catalog indices (1..CARD_CATALOG_SIZE-1) */
 EWRAM_BSS static uint16_t deck_slots[DECK_SLOT_COUNT][DECK_SIZE];
 EWRAM_BSS static uint8_t deck_counts[DECK_SLOT_COUNT];
 static int active_deck_slot = 0;   /* which slot is used when a duel starts */
 static int deck_slots_inited = 0;
 static __attribute__((unused)) int gallery_idx = 0;
 static int deck_view_slot = 0;     /* slot currently being edited (0..9) */
-static int deck_focus_pane = 0;    /* 0 = deck list, 1 = pool browser */
-static int deck_list_cursor = 0;   /* index into current deck (0..count-1) */
-static int deck_pool_cursor = 0;   /* pool position 0..DECK_POOL_COUNT-1 (see deck_pool_catalog_idx) */
+static int deck_focus_pane = 0;    /* 0 = deck list, 1 = unlocked card list */
+static int deck_list_cursor = 0;   /* row in the deck list (one row per unique card) */
+static int deck_pool_cursor = 0;   /* row in the unlocked card list */
+static int deck_sort_mode = 0;     /* see card_sort_labels */
+static int deck_hold_frames = 0;
 static int deck_builder_shell_drawn = 0;
 
 /* Default legal 40-card starter: catalog indices, incl. 2 continuous
  * spells (2003 Nebula Mend, 2000 Starburn Aura), 4 secrets, 2 gear. */
-static const uint16_t k_starter_indices[DECK_SIZE] = {
+static const uint16_t k_starter_indices[DECK_MIN] = {
     1, 2, 3, 4, 5, 6, 11, 12, 13, 14,
     15, 16, 21, 22, 23, 24, 25, 31, 32, 33,
     34, 35, 41, 42, 43, 51, 52, 61, 71, 81,
@@ -1724,11 +1726,11 @@ static void init_deck_slots(void) {
         deck_counts[s] = 0;
         for (int i = 0; i < DECK_SIZE; i++) deck_slots[s][i] = 0;
     }
-    /* Slot 0 starts as the legal starter deck (40/40) so duels work out of the box */
-    for (int i = 0; i < DECK_SIZE; i++) {
+    /* Slot 0 starts as the 40-card starter deck so duels work out of the box */
+    for (int i = 0; i < DECK_MIN; i++) {
         deck_slots[0][i] = k_starter_indices[i];
     }
-    deck_counts[0] = DECK_SIZE;
+    deck_counts[0] = DECK_MIN;
     active_deck_slot = 0;
     deck_view_slot = 0;
     deck_slots_inited = 1;
@@ -1900,14 +1902,6 @@ static void get_catalog_card(int idx, struct Card *out) {
     out->cost = compute_balanced_mana_cost(out);
 }
 
-/* Pool position -> catalog index: 0..98 = catalog 1..99,
- * 99..103 = continuous spells 2000..2004, so they can be browsed
- * and added in the deck builder like any other card. */
-static int deck_pool_catalog_idx(int pos) {
-    if (pos < 0) pos = 0;
-    if (pos >= DECK_POOL_COUNT) pos = DECK_POOL_COUNT - 1;
-    return (pos < 99) ? pos + 1 : 2000 + (pos - 99);
-}
 static int deck_count_copies(int slot, int cat_idx) {
     int n = 0;
     int lim = deck_counts[slot];
@@ -1916,32 +1910,10 @@ static int deck_count_copies(int slot, int cat_idx) {
     return n;
 }
 
-static int deck_try_add(int slot, int cat_idx) {
-    if (slot < 0 || slot >= DECK_SLOT_COUNT) return 0;
-    if (deck_counts[slot] >= DECK_SIZE) return 0;
-    if (!((cat_idx >= 1 && cat_idx < DECK_POOL_SIZE) ||
-          (cat_idx >= 2000 && cat_idx <= 2004))) return 0; /* no Mana Coin in decks */
-    if (deck_count_copies(slot, cat_idx) >= MAX_COPIES_PER_CARD) return 0;
-    deck_slots[slot][deck_counts[slot]] = cat_idx;
-    deck_counts[slot]++;
-    return 1;
-}
-
-static int deck_try_remove_at(int slot, int list_idx) {
-    if (slot < 0 || slot >= DECK_SLOT_COUNT) return 0;
-    if (list_idx < 0 || list_idx >= deck_counts[slot]) return 0;
-    for (int i = list_idx; i < deck_counts[slot] - 1; i++)
-        deck_slots[slot][i] = deck_slots[slot][i + 1];
-    deck_counts[slot]--;
-    if (deck_list_cursor >= deck_counts[slot] && deck_list_cursor > 0)
-        deck_list_cursor = deck_counts[slot] - 1;
-    return 1;
-}
-
 static __attribute__((unused)) void deck_fill_starter(int slot) {
     if (slot < 0 || slot >= DECK_SLOT_COUNT) return;
-    for (int i = 0; i < DECK_SIZE; i++) deck_slots[slot][i] = k_starter_indices[i];
-    deck_counts[slot] = DECK_SIZE;
+    for (int i = 0; i < DECK_MIN; i++) deck_slots[slot][i] = k_starter_indices[i];
+    deck_counts[slot] = DECK_MIN;
 }
 
 static __attribute__((unused)) void deck_clear(int slot) {
@@ -1950,9 +1922,7 @@ static __attribute__((unused)) void deck_clear(int slot) {
     deck_list_cursor = 0;
 }
 
-static void catalog_short_name(int idx, char *buf, int buflen) {
-    if (buflen < 2) { if (buflen > 0) buf[0] = 0; return; }
-    static const char *const k_card_names[CARD_CATALOG_SIZE] = {
+static const char *const k_card_names[CARD_CATALOG_SIZE] = {
         "MANA COIN", "BABY MIMIC", "ONION MIMIC", "BONSAI MIMIC", "EGG MIMIC",
         "CHEST MIMIC", "PLANET MIMIC", "PUMPKIN MIMIC", "ROOMBA MIMIC", "PITBULL MIMIC",
         "DRONE MIMIC", "CRATE MIMIC", "BARREL MIMIC", "COFFIN MIMIC", "STATUE MIMIC",
@@ -2354,7 +2324,10 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
         "MAG FAIRY", "TOX FAIRY", "RAD FAIRY", "FOG FAIRY", "OIL FAIRY",
         "DAWN SONG", "LIFE WAVE", "ELF RUNE", "DRUID SEAL", "HOVERBOARD",
         "NECRO TOTEM", "LIFE FOUNTAIN", "POISON FOG", "LIFE WARD", "DEMONIC DEAL"
-    };
+};
+
+static void catalog_short_name(int idx, char *buf, int buflen) {
+    if (buflen < 2) { if (buflen > 0) buf[0] = 0; return; }
     if (idx < 0 || idx >= CARD_CATALOG_SIZE) idx = 0;
     const char *src_name = k_card_names[idx];
     int i = 0;
@@ -2422,12 +2395,11 @@ static __attribute__((unused)) int card_inv_spend(int idx, int amount) {
 }
 
 static int card_list_cursor = 0;
-static int card_list_sort = 0; /* 0:ABC, 1:MON ATK, 2:HP, 3:SPELLS, 4:HEALS, 5:SECRETS */
-EWRAM_BSS static int card_list_order[CARD_CATALOG_SIZE];
+static int card_list_sort = 0; /* see card_sort_labels */
+EWRAM_BSS static uint16_t card_list_order[CARD_CATALOG_SIZE];
 static int card_list_order_ready = 0;
 static int card_list_hold_frames = 0;
 static int card_list_hold_dir = 0;
-static int card_list_last_sort = -1;
 static int card_list_shell_drawn = 0;
 static int card_list_view_mode = 0; /* 0=list, 1=full art (R), 2=description (L) */
 
@@ -2451,55 +2423,153 @@ static int card_sort_type(const struct Card *c) {
     }
     return CTYPE_UNKNOWN;
 }
-static int card_name_less(int a, int b) {
-    char x[16], y[16]; catalog_short_name(a, x, 16); catalog_short_name(b, y, 16);
-    int i = 0; while (x[i] && y[i] && x[i] == y[i]) i++;
-    return (unsigned char)x[i] < (unsigned char)y[i];
+/* ---- Card sorting (shared by the Card Index and the Deck Builder) ---- */
+#define SORT_MODE_COUNT  8
+#define SORTABLE_COUNT   (CARD_CATALOG_SIZE - 1)   /* every card except Mana Coin */
+enum { SORT_ABC = 0, SORT_COST, SORT_ATK, SORT_HP, SORT_SPELL, SORT_HEAL, SORT_SECRET, SORT_GEAR };
+static const char *const card_sort_labels[SORT_MODE_COUNT] = {
+    "SORT ABC", "SORT COST", "SORT ATK", "SORT HP", "SORT SPELL", "SORT HEAL", "SORT SECRET", "SORT GEAR"
+};
+EWRAM_BSS static uint16_t card_name_order[CARD_CATALOG_SIZE]; /* card ids, A to Z */
+EWRAM_BSS static uint16_t card_name_rank[CARD_CATALOG_SIZE];  /* id -> A-Z position */
+EWRAM_BSS static uint16_t card_sort_scratch[CARD_CATALOG_SIZE];
+EWRAM_BSS static uint8_t card_sort_keys[CARD_CATALOG_SIZE];
+static int card_name_order_ready = 0;
+
+static int card_name_cmp(int a, int b) {
+    const char *x = k_card_names[a], *y = k_card_names[b];
+    while (*x && *x == *y) { x++; y++; }
+    return (int)(unsigned char)*x - (int)(unsigned char)*y;
 }
-static __attribute__((unused)) int card_list_compare(int a, int b, int mode) {
-    if (mode == 0) return card_name_less(a, b);
-    struct Card ca, cb;
-    get_catalog_card(a, &ca);
-    get_catalog_card(b, &cb);
-    int ta = card_sort_type(&ca), tb = card_sort_type(&cb);
-    if (mode == 1) { /* Monster ATK: monsters first, highest ATK first */
-        int ma = (ta == CTYPE_MONSTER), mb = (tb == CTYPE_MONSTER);
-        if (ma != mb) return ma > mb;
-        if (ma && ca.atk != cb.atk) return ca.atk > cb.atk;
-        return card_name_less(a, b);
+/* A-Z merge sort, done once and reused by every sort mode */
+static void card_name_order_build(void) {
+    if (card_name_order_ready) return;
+    uint16_t *src = card_name_order, *dst = card_sort_scratch;
+    for (int i = 0; i < SORTABLE_COUNT; i++) src[i] = (uint16_t)(i + 1);
+    for (int width = 1; width < SORTABLE_COUNT; width <<= 1) {
+        for (int lo = 0; lo < SORTABLE_COUNT; lo += width << 1) {
+            int mid = lo + width, hi = lo + (width << 1);
+            if (mid > SORTABLE_COUNT) mid = SORTABLE_COUNT;
+            if (hi > SORTABLE_COUNT) hi = SORTABLE_COUNT;
+            int l = lo, r = mid;
+            for (int out = lo; out < hi; out++) {
+                if (l < mid && (r >= hi || card_name_cmp(src[l], src[r]) <= 0)) dst[out] = src[l++];
+                else dst[out] = src[r++];
+            }
+        }
+        uint16_t *tmp = src; src = dst; dst = tmp;
     }
-    if (mode == 2) { /* HP: highest HP first */
-        if (ca.hp != cb.hp) return ca.hp > cb.hp;
-        return card_name_less(a, b);
+    if (src != card_name_order)
+        for (int i = 0; i < SORTABLE_COUNT; i++) card_name_order[i] = src[i];
+    for (int i = 0; i < SORTABLE_COUNT; i++) card_name_rank[card_name_order[i]] = (uint16_t)i;
+    card_name_order_ready = 1;
+}
+/* Lower key lists first; equal keys stay in A-Z order */
+static int card_sort_key(int idx, int mode) {
+    if (mode == SORT_ABC) return 0;
+    struct Card c;
+    get_catalog_card(idx, &c);
+    int type = card_sort_type(&c);
+    switch (mode) {
+        case SORT_COST:   return c.cost;                                        /* cheapest first */
+        case SORT_ATK:    return (type == CTYPE_MONSTER) ? 100 - c.atk : 200;   /* strongest first */
+        case SORT_HP:     return (type == CTYPE_MONSTER) ? 100 - c.hp : 200;
+        case SORT_SPELL:  return (type == CTYPE_SPELL) ? 0 : 1;
+        case SORT_HEAL:   return (type == CTYPE_HEAL) ? 0 : 1;
+        case SORT_SECRET: return (type == CTYPE_SECRET) ? 0 : 1;
+        case SORT_GEAR:   return (type == CTYPE_WEAPON) ? 0 : 1;
+        default:          return 0;
     }
-    if (mode == 3) { /* Spells (non-heal) first */
-        int sa = (ta == CTYPE_SPELL), sb = (tb == CTYPE_SPELL);
-        if (sa != sb) return sa > sb;
-        return card_name_less(a, b);
+}
+/* Write all SORTABLE_COUNT card ids into out[] in the requested order */
+static void card_sort_all(int mode, uint16_t *out) {
+    uint16_t start[256];
+    card_name_order_build();
+    for (int k = 0; k < 256; k++) start[k] = 0;
+    for (int i = 0; i < SORTABLE_COUNT; i++) {
+        int id = card_name_order[i];
+        card_sort_keys[id] = (uint8_t)card_sort_key(id, mode);
+        start[card_sort_keys[id]]++;
     }
-    if (mode == 4) { /* Heals first */
-        int ha = (ta == CTYPE_HEAL), hb = (tb == CTYPE_HEAL);
-        if (ha != hb) return ha > hb;
-        if (ha && ca.hp != cb.hp) return ca.hp > cb.hp;
-        return card_name_less(a, b);
+    int total = 0;
+    for (int k = 0; k < 256; k++) { int n = start[k]; start[k] = (uint16_t)total; total += n; }
+    for (int i = 0; i < SORTABLE_COUNT; i++) {
+        int id = card_name_order[i];
+        out[start[card_sort_keys[id]]++] = (uint16_t)id;
     }
-    if (mode == 5) { /* Secrets first */
-        int xa = (ta == CTYPE_SECRET), xb = (tb == CTYPE_SECRET);
-        if (xa != xb) return xa > xb;
-        return card_name_less(a, b);
-    }
-    return card_name_less(a, b);
 }
 static void card_list_build_order(void) {
     if (card_list_order_ready) return;
-    int out = 0;
-    for (int i = 0; i < CARD_CATALOG_SIZE; i++) {
-        if (i == 0) continue; /* hide Mana Coin from Cards menu */
-        card_list_order[out++] = i;
-    }
-    card_list_order[out] = 0;
-    card_list_last_sort = 0;
+    card_sort_all(card_list_sort, card_list_order);
+    card_list_order[SORTABLE_COUNT] = 0;
     card_list_order_ready = 1;
+}
+
+/* ---- Deck Builder lists ---- */
+EWRAM_BSS static uint16_t deck_pool_view[CARD_CATALOG_SIZE]; /* unlocked cards, sorted */
+static int deck_pool_count = 0;
+
+static void deck_build_pool_view(void) {
+    card_sort_all(deck_sort_mode, deck_pool_view);
+    int n = 0;
+    for (int i = 0; i < SORTABLE_COUNT; i++)
+        if (card_inv_count(deck_pool_view[i]) > 0) deck_pool_view[n++] = deck_pool_view[i];
+    deck_pool_count = n;
+}
+/* Keep a saved deck in the current sort order (copies end up side by side) */
+static void deck_apply_sort(int slot) {
+    uint32_t key[DECK_SIZE];
+    int cnt = deck_counts[slot];
+    card_name_order_build();
+    for (int i = 0; i < cnt; i++) {
+        int id = deck_slots[slot][i];
+        uint32_t k = ((uint32_t)card_sort_key(id, deck_sort_mode) << 16) | card_name_rank[id];
+        int j = i;
+        while (j > 0 && key[j - 1] > k) {
+            key[j] = key[j - 1];
+            deck_slots[slot][j] = deck_slots[slot][j - 1];
+            j--;
+        }
+        key[j] = k;
+        deck_slots[slot][j] = (uint16_t)id;
+    }
+}
+/* The deck list shows one row per unique card */
+static int deck_row_count(int slot) {
+    int rows = 0;
+    for (int i = 0; i < deck_counts[slot]; i++)
+        if (i == 0 || deck_slots[slot][i] != deck_slots[slot][i - 1]) rows++;
+    return rows;
+}
+static int deck_row_start(int slot, int row) {
+    for (int i = 0; i < deck_counts[slot]; i++)
+        if (i == 0 || deck_slots[slot][i] != deck_slots[slot][i - 1]) {
+            if (row == 0) return i;
+            row--;
+        }
+    return -1;
+}
+static int deck_try_add(int slot, int cat_idx) {
+    if (slot < 0 || slot >= DECK_SLOT_COUNT) return 0;
+    if (deck_counts[slot] >= DECK_SIZE) return 0;
+    if (cat_idx < 1 || cat_idx >= CARD_CATALOG_SIZE) return 0; /* no Mana Coin in decks */
+    int copies = deck_count_copies(slot, cat_idx);
+    if (copies >= MAX_COPIES_PER_CARD || copies >= (int)card_inv_count(cat_idx)) return 0;
+    deck_slots[slot][deck_counts[slot]] = (uint16_t)cat_idx;
+    deck_counts[slot]++;
+    deck_apply_sort(slot);
+    return 1;
+}
+static int deck_try_remove_row(int slot, int row) {
+    if (slot < 0 || slot >= DECK_SLOT_COUNT) return 0;
+    int at = deck_row_start(slot, row);
+    if (at < 0) return 0;
+    for (int i = at; i < deck_counts[slot] - 1; i++)
+        deck_slots[slot][i] = deck_slots[slot][i + 1];
+    deck_counts[slot]--;
+    int rows = deck_row_count(slot);
+    if (deck_list_cursor >= rows) deck_list_cursor = (rows > 0) ? rows - 1 : 0;
+    return 1;
 }
 static void draw_card_list_screen(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
@@ -2509,14 +2579,13 @@ static void draw_card_list_screen(void) {
         draw_rect_outline(4, 4, 232, 152, cyan);
         draw_text_5x7(10, 8, "CARD INDEX", 1, gold);
         draw_text_5x7(204, 20, "/10000", 1, RGB15(15,18,22));
-        draw_text_5x7(10, 140, "R:ART L:DESC", 1, RGB15(15,19,24));
+        draw_text_5x7(10, 140, "R ART  L DESC  SELECT SORT", 1, RGB15(15,19,24));
         draw_text_5x7(10, 148, "B BACK", 1, cyan);
         card_list_shell_drawn = 1;
     }
     /* Update sort mode label & cursor counter only (zero screen blink) */
-    static const char *const sort_labels[6] = { "SORT:ABC", "SORT:ATK", "SORT:HP", "SORT:SPL", "SORT:HEAL", "SORT:SEC" };
     fill_rect(10, 19, 70, 9, bg);
-    draw_text_5x7(10, 20, sort_labels[card_list_sort % 6], 1, cyan);
+    draw_text_5x7(10, 20, card_sort_labels[card_list_sort], 1, cyan);
     fill_rect(164, 19, 39, 9, bg);
     int v = card_list_cursor + 1, rev[6], n = 0;
     do { rev[n++] = v % 10; v /= 10; } while (v && n < 6);
@@ -2547,101 +2616,98 @@ static void draw_card_list_screen(void) {
     }
 }
 
-/* Dark Duel Stories style two-pane deck builder (in-place redraw, no flicker) */
-static void draw_deck_builder_screen(int slot, int cat_idx) {
-    (void)cat_idx;
+/* Text-only number, 0..9999 */
+static int draw_number(int x, int y, int val, uint16_t color) {
+    char rev[5], out[6];
+    int n = 0, p = 0;
+    do { rev[n++] = (char)('0' + val % 10); val /= 10; } while (val && n < 4);
+    while (n) out[p++] = rev[--n];
+    out[p] = '\0';
+    draw_text_5x7(x, y, out, 1, color);
+    return x + p * 6;
+}
+
+#define DB_ROWS    11
+#define DB_ROW_H   10
+#define DB_LIST_Y  26
+#define DB_PANE_W  116
+
+/* One list row: name, stat (cost, or ATK/HP when sorting by it), copy count */
+static void draw_deck_row(int x, int y, int id, int copies, int selected) {
+    char nm[16];
+    struct Card c;
+    catalog_short_name(id, nm, 16);
+    get_catalog_card(id, &c);
+    int stat = (deck_sort_mode == SORT_ATK) ? c.atk : (deck_sort_mode == SORT_HP) ? c.hp : c.cost;
+    draw_text_5x7(x + 2, y, nm, 1, selected ? RGB15(31,31,24) : RGB15(20,22,26));
+    draw_two_digits_3x5(x + 96, y + 1, stat, RGB15(14,22,28));
+    if (copies > 0)
+        draw_number(x + 109, y, copies, (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,12,8) : RGB15(4,30,31));
+}
+
+/* Two-list deck builder: deck on the left, unlocked cards on the right */
+static void draw_deck_builder_screen(int slot) {
     init_deck_slots();
     if (slot < 0) slot = 0;
     if (slot >= DECK_SLOT_COUNT) slot = DECK_SLOT_COUNT - 1;
     uint16_t bg_col = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6), dim = RGB15(14,16,20);
-    uint16_t pane_hi = RGB15(4,28,31), pane_lo = RGB15(8,10,14);
+    uint16_t pane_hi = RGB15(4,28,31), pane_lo = RGB15(8,10,14), hint = RGB15(18,22,28);
     if (!deck_builder_shell_drawn) {
         bgs_off(); title_star_prev_valid = 0;
         clear_vram_fast(bg_col);
-        draw_rect_outline(4, 4, SCREEN_W - 8, SCREEN_H - 8, cyan);
-        draw_text_5x7(10, 8, "DECK", 1, gold);
-        draw_text_5x7(58, 8, "/10", 1, dim);
-        draw_text_5x7(108, 8, "/40", 1, dim);
-        fill_rect(120, 20, 1, 114, RGB15(2,14,16));
-        draw_text_5x7(6, 138, "L/R:SLOT  SELECT:PANE  D-PAD:BROWSE", 1, RGB15(18, 22, 28));
-        draw_text_5x7(6, 148, "A:ADD/REMOVE  B:BACK  START:USE", 1, RGB15(18, 22, 28));
+        fill_rect(119, 14, 1, 122, RGB15(2,14,16));
+        fill_rect(0, 137, SCREEN_W, 1, RGB15(2,14,16));
+        draw_text_5x7(3, 141, "A ADD/REMOVE  SELECT SORT  B BACK", 1, hint);
+        draw_text_5x7(3, 151, "LEFT/RIGHT LIST  L/R DECK  START USE", 1, hint);
         deck_builder_shell_drawn = 1;
     }
 
-    /* Header dynamic fields */
-    fill_rect(38, 7, 18, 9, bg_col);
-    draw_two_digits(40, 8, slot + 1, 1, cyan);
-    fill_rect(88, 7, 18, 9, bg_col);
+    /* Header: deck number, size, status, sort mode */
+    int cnt = deck_counts[slot];
+    fill_rect(0, 0, SCREEN_W, 12, bg_col);
+    draw_text_5x7(3, 3, "DECK", 1, gold);
+    draw_number(33, 3, slot + 1, cyan);
     {
-        int cnt = deck_counts[slot];
-        draw_two_digits(90, 8, cnt, 1, (cnt == DECK_SIZE) ? RGB15(8,31,14) : RGB15(31,20,6));
+        int x = draw_number(54, 3, cnt, (cnt >= DECK_MIN) ? RGB15(8,31,14) : RGB15(31,20,6));
+        draw_text_5x7(x, 3, "/100", 1, dim);
     }
-    fill_rect(138, 7, 64, 9, bg_col);
-    if (slot == active_deck_slot)
-        draw_text_5x7(140, 8, "ACTIVE", 1, RGB15(8,31,18));
-    else
-        draw_text_5x7(140, 8, "START=SET", 1, dim);
+    if (cnt < DECK_MIN) draw_text_5x7(102, 3, "NEED 40", 1, RGB15(31,20,6));
+    else if (slot == active_deck_slot) draw_text_5x7(102, 3, "ACTIVE", 1, RGB15(8,31,18));
+    else draw_text_5x7(102, 3, "START=USE", 1, dim);
+    draw_text_5x7(171, 3, card_sort_labels[deck_sort_mode], 1, cyan);
 
-    /* Left pane: deck contents (up to 8 visible rows) */
-    int left_x = 8, left_y = 22, row_h = 10;
-    fill_rect(left_x - 2, left_y - 1, 44, 9, bg_col);
-    draw_text_5x7(left_x, left_y, (deck_focus_pane == 0) ? ">DECK" : " DECK", 1,
+    fill_rect(0, 14, 119, 10, bg_col);
+    fill_rect(121, 14, 119, 10, bg_col);
+    draw_text_5x7(2, 15, (deck_focus_pane == 0) ? ">DECK" : " DECK", 1,
                   (deck_focus_pane == 0) ? pane_hi : pane_lo);
-    {
-        int cnt = deck_counts[slot];
-        int vis = 8;
-        int start = 0;
-        if (deck_list_cursor >= cnt && cnt > 0) deck_list_cursor = cnt - 1;
-        if (deck_list_cursor < 0) deck_list_cursor = 0;
-        if (deck_list_cursor >= vis) start = deck_list_cursor - vis + 1;
-        if (start < 0) start = 0;
-        fill_rect(left_x - 2, left_y + 11, 112, vis * row_h + 2, bg_col);
-        for (int r = 0; r < vis; r++) {
-            int li = start + r;
-            int y = left_y + 12 + r * row_h;
-            if (li >= cnt) {
-                draw_text_5x7(left_x, y, "--", 1, RGB15(6,8,10));
-                continue;
-            }
-            int selected = (deck_focus_pane == 0 && li == deck_list_cursor);
-            if (selected) fill_rect(left_x - 2, y - 1, 110, 9, RGB15(1,4,8));
-            char nm[16];
-            catalog_short_name(deck_slots[slot][li], nm, 16);
-            nm[13] = '\0'; /* prevent overlapping mana cost */
-            draw_text_5x7(left_x, y, nm, 1, selected ? RGB15(31,31,24) : RGB15(20,22,26));
-            struct Card tmp;
-            get_catalog_card(deck_slots[slot][li], &tmp);
-            draw_two_digits_3x5(left_x + 90, y + 1, tmp.cost, RGB15(14, 22, 28));
-        }
-    }
-
-    /* Right pane: pool browser */
-    int right_x = 126;
-    fill_rect(right_x - 2, left_y - 1, 44, 9, bg_col);
-    draw_text_5x7(right_x, left_y, (deck_focus_pane == 1) ? ">POOL" : " POOL", 1,
+    draw_text_5x7(123, 15, (deck_focus_pane == 1) ? ">CARDS" : " CARDS", 1,
                   (deck_focus_pane == 1) ? pane_hi : pane_lo);
-    fill_rect(right_x - 2, 34, 108, 98, bg_col);
-    {
-        struct Card c;
-        int pool_idx = deck_pool_catalog_idx(deck_pool_cursor);
-        get_catalog_card(pool_idx, &c);
-        draw_mini_full_card_frame(right_x + 8, 36, 36, 44, 1, 0, &c,
-                                  0, bg_col, cyan, cyan, cyan);
-        char nm[16];
-        catalog_short_name(pool_idx, nm, 16);
-        draw_text_5x7(right_x, 84, nm, 1, RGB15(31,31,24));
-        draw_text_5x7(right_x, 96, card_type_badge(&c), 1, card_neon_color(c.kind, cyan));
-        draw_text_5x7(right_x + 40, 96, "C", 1, RGB15(14, 22, 28));
-        draw_two_digits_3x5(right_x + 48, 96, c.cost, RGB15(18, 26, 31));
-        draw_stat_icon(right_x, 108, 0, 1);
-        draw_two_digits(right_x + 12, 108, c.atk, 1, RGB15(31,24,6));
-        draw_stat_icon(right_x + 36, 108, 2, 1);
-        draw_two_digits(right_x + 48, 108, c.hp, 1, RGB15(31,24,6));
-        {
-            int copies = deck_count_copies(slot, pool_idx);
-            draw_text_5x7(right_x, 120, "IN DECK", 1, dim);
-            draw_two_digits(right_x + 48, 120, copies, 1, (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,8,8) : cyan);
-            draw_text_5x7(right_x + 64, 120, "/2", 1, dim);
+    draw_number(171, 15, deck_pool_count, dim);
+
+    for (int pane = 0; pane < 2; pane++) {
+        int x = pane ? 122 : 1;
+        int total = pane ? deck_pool_count : deck_row_count(slot);
+        int *cursor = pane ? &deck_pool_cursor : &deck_list_cursor;
+        if (*cursor >= total) *cursor = total - 1;
+        if (*cursor < 0) *cursor = 0;
+        int first = *cursor - DB_ROWS / 2;
+        if (first > total - DB_ROWS) first = total - DB_ROWS;
+        if (first < 0) first = 0;
+        for (int r = 0; r < DB_ROWS; r++) {
+            int li = first + r, y = DB_LIST_Y + r * DB_ROW_H;
+            int selected = (deck_focus_pane == pane && li == *cursor && li < total);
+            fill_rect(x, y - 1, DB_PANE_W, DB_ROW_H - 1, selected ? RGB15(2,8,14) : bg_col);
+            if (li >= total) continue;
+            int id, copies;
+            if (pane) {
+                id = deck_pool_view[li];
+                copies = deck_count_copies(slot, id);
+            } else {
+                int at = deck_row_start(slot, li);
+                id = deck_slots[slot][at];
+                copies = deck_count_copies(slot, id);
+            }
+            draw_deck_row(x, y, id, copies, selected);
         }
     }
 }
@@ -3533,7 +3599,8 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         *line1 = "UNKNOWN CARD"; *line2 = "NO EFFECT";
     }
 }
-static void shuffle_deck_40(struct Card deck[DECK_SIZE], uint32_t *seed) {
+static int g_plr_deck_count = DECK_MIN; /* size of the player's deck this duel */
+static void shuffle_deck(struct Card *deck, int count, uint32_t *seed) {
     /* Mix hardware timer + vcount + keyinput + frame entropy before every shuffle */
     uint32_t ent = ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u)
                  ^ ((uint32_t)REG_KEYINPUT * 1103515245u) ^ (g_coin_anim_frame * 0x85EBCA6Bu);
@@ -3542,20 +3609,20 @@ static void shuffle_deck_40(struct Card deck[DECK_SIZE], uint32_t *seed) {
     /* Multi-pass Fisher-Yates so the opening hand is never the static table order */
     for (int pass = 0; pass < 4; pass++) {
         *seed ^= ((uint32_t)REG_TM0CNT_L * 2246822519u) ^ ((uint32_t)pass * 0x9E3779B9u);
-        for (int i = DECK_SIZE - 1; i > 0; i--) {
+        for (int i = count - 1; i > 0; i--) {
             uint32_t r = lcg_next(seed);
             int j = (int)umod_u32(r ^ (r >> 11) ^ (r >> 17), (uint32_t)(i + 1));
             struct Card tmp; copy_card(&tmp, &deck[i]); copy_card(&deck[i], &deck[j]); copy_card(&deck[j], &tmp);
         }
     }
 }
-static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Card ai_deck_pool[DECK_SIZE], uint32_t *seed) {
+static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Card ai_deck_pool[AI_DECK_SIZE], uint32_t *seed) {
     /* Balanced 40-card starter decks, each with 2 continuous spells */
     /* Field order must match struct Card: active, kind, card_id, atk, hp,
      * origin_hand, exhausted, flags, gear_slot, spell_effect, cost, foil.
      * (These tables were written cost-first, which zeroed every flag,
      * made creatures/gear free and turned spell effects into 255.) */
-    static const struct Card plr_starter[DECK_SIZE] = {
+    static const struct Card plr_starter[DECK_MIN] = {
         { 1, CARD_CREATURE, 10, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 10, 1, 1, -1, 0, FLAG_REGEN, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 21, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
@@ -3597,7 +3664,7 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_CREATURE, 7, 2, 3, -1, 0, FLAG_REGEN, -1, 0, 3, 0 },
         { 1, CARD_CREATURE, 4, 3, 2, -1, 0, FLAG_RUSH, -1, 0, 3, 0 }
     };
-    static const struct Card ai_starter[DECK_SIZE] = {
+    static const struct Card ai_starter[AI_DECK_SIZE] = {
         { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 101, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
@@ -3639,35 +3706,37 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_SPELL, 113, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
         { 1, CARD_SPELL, 116, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 }
     };
-    for (int i = 0; i < DECK_SIZE; i++) {
+    for (int i = 0; i < AI_DECK_SIZE; i++) {
         copy_card(&ai_deck_pool[i], &ai_starter[i]);
         ai_deck_pool[i].cost = compute_balanced_mana_cost(&ai_deck_pool[i]);
     }
-    /* Prefer the player's ACTIVE saved deck (must be exactly 40 cards) */
+    /* Prefer the player's ACTIVE saved deck (DECK_MIN..DECK_SIZE cards) */
     init_deck_slots();
     if (active_deck_slot >= 0 && active_deck_slot < DECK_SLOT_COUNT &&
-        deck_counts[active_deck_slot] == DECK_SIZE) {
-        for (int i = 0; i < DECK_SIZE; i++) {
+        deck_counts[active_deck_slot] >= DECK_MIN && deck_counts[active_deck_slot] <= DECK_SIZE) {
+        g_plr_deck_count = deck_counts[active_deck_slot];
+        for (int i = 0; i < g_plr_deck_count; i++) {
             get_catalog_card((int)deck_slots[active_deck_slot][i], &plr_deck[i]);
             card_set_origin_hand(&plr_deck[i], -1);
             plr_deck[i].exhausted = 0;
             plr_deck[i].gear_slot = -1;
         }
     } else {
-        for (int i = 0; i < DECK_SIZE; i++) {
+        g_plr_deck_count = DECK_MIN;
+        for (int i = 0; i < DECK_MIN; i++) {
             copy_card(&plr_deck[i], &plr_starter[i]);
             plr_deck[i].cost = compute_balanced_mana_cost(&plr_deck[i]);
         }
     }
-    shuffle_deck_40(plr_deck, seed);
-    shuffle_deck_40(ai_deck_pool, seed);
+    shuffle_deck(plr_deck, g_plr_deck_count, seed);
+    shuffle_deck(ai_deck_pool, AI_DECK_SIZE, seed);
 }
 static int hand_has_coin(const struct Card hand[MAX_HAND], int hand_count) {
     for (int i = 0; i < hand_count; i++) if (hand[i].active && hand[i].card_id == 1) return 1;
     return 0;
 }
 static int draw_one_from_deck(struct Card deck[DECK_SIZE], int *deck_pos, struct Card hand[MAX_HAND], int *hand_count, int *gy_count) {
-    if (*deck_pos >= DECK_SIZE) return 0;
+    if (*deck_pos >= g_plr_deck_count) return 0;
     int max_allowed = hand_has_coin(hand, *hand_count) ? MAX_HAND : MAX_NORMAL_HAND;
     if (*hand_count >= max_allowed) { (*deck_pos)++; (*gy_count)++; return 0; }
     copy_card(&hand[*hand_count], &deck[*deck_pos]);
@@ -3675,7 +3744,7 @@ static int draw_one_from_deck(struct Card deck[DECK_SIZE], int *deck_pos, struct
     (*deck_pos)++; (*hand_count)++; return 1;
 }
 static void init_starter_cards(struct Card plr_deck[DECK_SIZE], int *plr_deck_pos, struct Card hand[MAX_HAND], int *hand_count, int *plr_gy,
-                               struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT],
+                               struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT],
                                struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT], uint32_t *rng_seed) {
     build_legal_40_card_decks(plr_deck, ai_deck, rng_seed);
     g_plr_fatigue = 0;
@@ -6112,7 +6181,7 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
     }
 }
 
-static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT],
+static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT],
                          struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT], int *plr_hp, int *ai_hp, int *plr_gy, int *ai_gy,
                          uint16_t bg_color, uint16_t creature_col, uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
     /* Fatigue: an empty AI deck no longer reshuffles itself forever.
@@ -6124,7 +6193,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
     /* Limit AI to at most 1 creature, 1 spell, 1 gear, and 1 secret per turn. */
     int ai_played_cre = 0, ai_played_spell = 0, ai_played_gear = 0, ai_played_trap = 0;
     for (int ai_plays = 0; ai_plays < 4; ai_plays++) {
-    if (*ai_deck_pos >= DECK_SIZE) {
+    if (*ai_deck_pos >= AI_DECK_SIZE) {
         ai_fatigue++;
         *ai_hp -= ai_fatigue; if (*ai_hp < 0) *ai_hp = 0;
         draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -6138,7 +6207,7 @@ static void ai_take_turn(struct Card ai_deck[DECK_SIZE], int *ai_deck_pos, struc
          * are too expensive or temporarily lack a target while a playable
          * card is farther down the deck. Unchosen cards stay in the deck. */
         int found = -1, best_cost = -1;
-        for (int look = 0; (*ai_deck_pos + look) < DECK_SIZE; look++) {
+        for (int look = 0; (*ai_deck_pos + look) < AI_DECK_SIZE; look++) {
             struct Card trial;
             copy_card(&trial, &ai_deck[*ai_deck_pos + look]);
             if ((int)trial.cost > available_mana(g_ai_mana, g_ai_temp_mana)) continue;
@@ -12916,7 +12985,8 @@ reset_duel:
     int plr_first_turn_skip_draw = (first_turn_phase == PHASE_PLR_TURN) ? 1 : 0;
 
     int hand_count = 0, plr_deck_pos = 0, ai_deck_pos = 0;
-    struct Card plr_deck[DECK_SIZE], hand[MAX_HAND], ai_deck[DECK_SIZE];
+    EWRAM_BSS static struct Card plr_deck[DECK_SIZE]; /* 100 cards: kept off the small stack */
+    struct Card hand[MAX_HAND], ai_deck[AI_DECK_SIZE];
     struct Card plr_cre[ZONE_COUNT], plr_trap[TRAP_COUNT], opp_cre[ZONE_COUNT], opp_trap[TRAP_COUNT];
     init_starter_cards(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy, ai_deck, &ai_deck_pos, plr_cre, plr_trap, opp_cre, opp_trap, &rng_seed);
     if (skip_title) {
@@ -13118,11 +13188,12 @@ reset_duel:
                     duel_phase = PHASE_SUB_MENU;
                     if (sub_menu_kind == SUB_DECK) {
                         init_deck_slots();
-                        if (deck_pool_cursor < 0 || deck_pool_cursor >= DECK_POOL_COUNT) deck_pool_cursor = 0;
-                        deck_focus_pane = 1; /* start in the pool, A adds */
+                        deck_focus_pane = 1; /* start on the card list, A adds */
                         deck_builder_shell_drawn = 0;
-                        if (deck_list_cursor >= deck_counts[deck_view_slot]) deck_list_cursor = 0;
-                        vsync(); draw_deck_builder_screen(deck_view_slot, deck_pool_cursor);
+                        deck_hold_frames = 0;
+                        deck_build_pool_view();
+                        deck_apply_sort(deck_view_slot);
+                        vsync(); draw_deck_builder_screen(deck_view_slot);
                     }
                     else if (sub_menu_kind == SUB_CARDS) { card_list_cursor = 0; card_list_sort = 0; card_list_order_ready = 0; card_list_hold_frames = 0; card_list_shell_drawn = 0; card_list_view_mode = 0; vsync(); draw_card_list_screen(); }
                     else { vsync(); draw_sub_menu_stub(sub_menu_kind); }
@@ -13247,8 +13318,9 @@ reset_duel:
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else {
                     if (pressed & KEY_SELECT) {
-                        card_list_sort = (card_list_sort + 1) % 6;
+                        card_list_sort = (card_list_sort + 1) % SORT_MODE_COUNT;
                         card_list_order_ready = 0;
+                        card_list_cursor = 0;
                         card_list_hold_frames = 0;
                         vsync(); draw_card_list_screen();
                     } else if ((pressed & KEY_R) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
@@ -13297,48 +13369,50 @@ reset_duel:
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else {
                     int redraw = 0;
-                    if (pressed & KEY_L) {
-                        deck_view_slot = (deck_view_slot + DECK_SLOT_COUNT - 1) % DECK_SLOT_COUNT;
+                    if (pressed & (KEY_L | KEY_R)) {
+                        deck_view_slot = (deck_view_slot + ((pressed & KEY_R) ? 1 : DECK_SLOT_COUNT - 1)) % DECK_SLOT_COUNT;
                         deck_list_cursor = 0; redraw = 1;
-                    } else if (pressed & KEY_R) {
-                        deck_view_slot = (deck_view_slot + 1) % DECK_SLOT_COUNT;
-                        deck_list_cursor = 0; redraw = 1;
+                        deck_apply_sort(deck_view_slot);
                     } else if (pressed & KEY_SELECT) {
-                        deck_focus_pane ^= 1; redraw = 1;
+                        deck_sort_mode = (deck_sort_mode + 1) % SORT_MODE_COUNT;
+                        deck_build_pool_view();
+                        deck_apply_sort(deck_view_slot);
+                        deck_list_cursor = 0; deck_pool_cursor = 0; redraw = 1;
                     } else if (pressed & KEY_START) {
-                        /* Only a full legal 40 can become the duel deck. */
-                        if (deck_counts[deck_view_slot] == DECK_SIZE) active_deck_slot = deck_view_slot;
+                        /* A deck needs at least DECK_MIN cards to be the duel deck */
+                        if (deck_counts[deck_view_slot] >= DECK_MIN) active_deck_slot = deck_view_slot;
                         redraw = 1;
-                    } else if (deck_focus_pane == 1) {
-                        /* Pool pane: U/D +-1, dpad L/R -+10, A adds (max 2 copies). */
-                        int delta = 0;
-                        if (pressed & KEY_UP) delta = -1;
-                        else if (pressed & KEY_DOWN) delta = 1;
-                        else if (pressed & KEY_LEFT) delta = -10;
-                        else if (pressed & KEY_RIGHT) delta = 10;
-                        if (delta != 0) {
-                            deck_pool_cursor += delta;
-                            if (deck_pool_cursor < 0) deck_pool_cursor += DECK_POOL_COUNT;
-                            if (deck_pool_cursor >= DECK_POOL_COUNT) deck_pool_cursor -= DECK_POOL_COUNT;
-                            redraw = 1;
-                        } else if (pressed & KEY_A) {
-                            deck_try_add(deck_view_slot, deck_pool_catalog_idx(deck_pool_cursor));
-                            redraw = 1;
+                    } else if (pressed & KEY_LEFT) {
+                        deck_focus_pane = 0; redraw = 1;
+                    } else if (pressed & KEY_RIGHT) {
+                        deck_focus_pane = 1; redraw = 1;
+                    } else if (pressed & KEY_A) {
+                        if (deck_focus_pane == 0) redraw = deck_try_remove_row(deck_view_slot, deck_list_cursor);
+                        else if (deck_pool_count > 0) redraw = deck_try_add(deck_view_slot, deck_pool_view[deck_pool_cursor]);
+                    } else if (keys & (KEY_UP | KEY_DOWN)) {
+                        /* Tap moves one row; holding scrolls and speeds up */
+                        int dir = (keys & KEY_DOWN) ? 1 : -1, step = 0;
+                        int tapped = (pressed & (KEY_UP | KEY_DOWN)) != 0;
+                        if (tapped) { deck_hold_frames = 0; step = 1; }
+                        else if (++deck_hold_frames >= 14) {
+                            if (deck_hold_frames >= 60) step = 1 + (deck_hold_frames - 60) / 8;
+                            else if ((deck_hold_frames & 3) == 0) step = 1;
+                            if (step > 25) step = 25;
+                        }
+                        if (step > 0) {
+                            int *cursor = deck_focus_pane ? &deck_pool_cursor : &deck_list_cursor;
+                            int total = deck_focus_pane ? deck_pool_count : deck_row_count(deck_view_slot);
+                            if (total > 0) {
+                                *cursor += dir * step;
+                                if (*cursor < 0) *cursor = tapped ? total - 1 : 0;
+                                if (*cursor >= total) *cursor = tapped ? 0 : total - 1;
+                                redraw = 1;
+                            }
                         }
                     } else {
-                        /* Deck pane: U/D picks a card, A removes it. */
-                        if (pressed & KEY_UP) {
-                            if (deck_list_cursor > 0) deck_list_cursor--;
-                            redraw = 1;
-                        } else if (pressed & KEY_DOWN) {
-                            if (deck_list_cursor + 1 < deck_counts[deck_view_slot]) deck_list_cursor++;
-                            redraw = 1;
-                        } else if (pressed & KEY_A) {
-                            deck_try_remove_at(deck_view_slot, deck_list_cursor);
-                            redraw = 1;
-                        }
+                        deck_hold_frames = 0;
                     }
-                    if (redraw) { vsync(); draw_deck_builder_screen(deck_view_slot, deck_pool_cursor); }
+                    if (redraw) { vsync(); draw_deck_builder_screen(deck_view_slot); }
                     else vsync();
                 }
             } else if (pressed & KEY_B) {
@@ -14561,7 +14635,7 @@ reset_duel:
             tick_continuous_spells(plr_trap, plr_cre, opp_cre, opp_trap, &ai_gy, &plr_hp, &ai_hp, PLR_TRAP_Y, PLR_CREATURE_Y, OPP_CREATURE_Y);
             hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
             if (plr_first_turn_skip_draw) plr_first_turn_skip_draw = 0;
-            else if (plr_deck_pos >= DECK_SIZE) { g_plr_fatigue++; plr_hp -= g_plr_fatigue; if (plr_hp < 0) plr_hp = 0; }
+            else if (plr_deck_pos >= g_plr_deck_count) { g_plr_fatigue++; plr_hp -= g_plr_fatigue; if (plr_hp < 0) plr_hp = 0; }
             else draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
             if (hand_count > 0) { focus_row = FOCUS_HAND; hand_sel = 0; mem_hand_sel = 0; }
             for (int i = 0; i < MAX_HAND; i++) { lift[i] = (i < hand_count && focus_row == FOCUS_HAND && i == hand_sel) ? ELEVATE_PX : 0; prev_lift[i] = lift[i]; }
