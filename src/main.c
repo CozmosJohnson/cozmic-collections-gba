@@ -148,7 +148,7 @@ enum DuelPhase {
     PHASE_GAME_OVER = 7, PHASE_UNLOADING = 8,
     PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15, PHASE_SHOP = 16, PHASE_SHOP_PACK = 17,
     PHASE_WIDGET_MENU = 18, PHASE_WIDGET_CALC = 19, PHASE_WIDGET_STOPWATCH = 20, PHASE_WIDGET_TIMER = 21, PHASE_WIDGET_NOTEPAD = 22, PHASE_WIDGET_SLIDESHOW = 23, PHASE_WIDGET_MAGIC8 = 24, PHASE_WIDGET_BTNTEST = 25,
-    PHASE_WIDGET_GAMECONSOLE = 26, PHASE_WIDGET_GC_PLACEHOLDER = 27, PHASE_WIDGET_HOURGLASS = 28, PHASE_WIDGET_BOOKCASE = 29
+    PHASE_WIDGET_GAMECONSOLE = 26, PHASE_WIDGET_GC_PLACEHOLDER = 27, PHASE_WIDGET_HOURGLASS = 28, PHASE_WIDGET_BOOKCASE = 29, PHASE_WIDGET_METRONOME = 30
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -7259,7 +7259,7 @@ static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
     if (widget_menu_page == 1) return 7;
-    if (widget_menu_page == 2) return 6;
+    if (widget_menu_page == 2) return 7;
     return 2;
 }
 /* What the widget menu last painted, so navigation can repaint only
@@ -7847,11 +7847,114 @@ static void draw_button_tester_screen(uint16_t keys) {
 }
 
 
-/* === WIDGET: BOOKCASE (20 cases x 100 tall books = 2000 books, 500 blank pages) === */
+/* === WIDGET: METRONOME === */
+static int metro_bpm = 120;
+static int metro_running = 0;
+static int metro_tick_acc = 0;   /* frames until next beat */
+static int metro_flash = 0;      /* frames remaining of visual flash */
+static int metro_drawn = 0;
+static int metro_beat_count = 0;
+
+static void metro_calc_interval(void) {
+    /* frames per beat at ~60 fps: 3600 / bpm */
+    if (metro_bpm < 30) metro_bpm = 30;
+    if (metro_bpm > 300) metro_bpm = 300;
+}
+
+static void draw_metronome(void) {
+    uint16_t bg = RGB15(0, 0, 1);
+    uint16_t cyan = RGB15(4, 30, 31);
+    uint16_t gold = RGB15(31, 26, 6);
+    uint16_t dim = RGB15(2, 10, 14);
+    clear_vram_fast(bg);
+    draw_rect_outline(16, 10, SCREEN_W - 32, SCREEN_H - 20, cyan);
+    draw_text_5x7((SCREEN_W - 9 * 6) / 2, 18, "METRONOME", 1, gold);
+
+    /* Big BPM number */
+    {
+        char buf[8];
+        int v = metro_bpm;
+        int p = 0;
+        if (v >= 100) { buf[p++] = (char)('0' + v / 100); v %= 100; buf[p++] = (char)('0' + v / 10); buf[p++] = (char)('0' + v % 10); }
+        else if (v >= 10) { buf[p++] = (char)('0' + v / 10); buf[p++] = (char)('0' + v % 10); }
+        else { buf[p++] = (char)('0' + v); }
+        buf[p] = 0;
+        int tw = p * 12 - 2;
+        draw_text_5x7((SCREEN_W - tw) / 2, 48, buf, 2, RGB15(31, 31, 28));
+        draw_text_5x7((SCREEN_W - 3 * 6) / 2, 70, "BPM", 1, cyan);
+    }
+
+    /* Status */
+    if (metro_running) {
+        draw_text_5x7((SCREEN_W - 7 * 6) / 2, 90, "RUNNING", 1, RGB15(6, 31, 12));
+    } else {
+        draw_text_5x7((SCREEN_W - 8 * 6) / 2, 90, "STOPPED", 1, RGB15(31, 10, 8));
+    }
+
+    /* Visual beat indicator (circle that flashes) */
+    {
+        int cx = SCREEN_W / 2, cy = 118;
+        int r = metro_flash > 0 ? 14 : 10;
+        uint16_t col = metro_flash > 0 ? RGB15(31, 28, 8) : dim;
+        draw_filled_circle(cx, cy, r, col);
+        if (metro_flash > 0) draw_filled_circle(cx, cy, 6, RGB15(31, 31, 24));
+        else draw_filled_circle(cx, cy, 4, RGB15(8, 12, 16));
+    }
+
+    draw_text_5x7(20, 140, "L START/STOP", 1, RGB15(18, 22, 28));
+    draw_text_5x7(140, 140, "<> BPM", 1, RGB15(18, 22, 28));
+    draw_text_5x7((SCREEN_W - 6 * 6) / 2, 150, "B BACK", 1, cyan);
+    metro_drawn = 1;
+}
+
+static void metro_tick(void) {
+    if (!metro_running) {
+        if (metro_flash > 0) {
+            metro_flash--;
+            if (metro_flash == 0 || (metro_flash & 1) == 0) {
+                /* light update of indicator only */
+                int cx = SCREEN_W / 2, cy = 118;
+                uint16_t dim = RGB15(2, 10, 14);
+                fill_rect(cx - 16, cy - 16, 32, 32, RGB15(0, 0, 1));
+                draw_filled_circle(cx, cy, 10, dim);
+                draw_filled_circle(cx, cy, 4, RGB15(8, 12, 16));
+            }
+        }
+        return;
+    }
+    metro_tick_acc--;
+    if (metro_tick_acc <= 0) {
+        /* beat */
+        metro_beat_count++;
+        metro_flash = 8;
+        /* interval = 3600 / bpm  (approx frames at 60Hz) */
+        int interval = (int)udiv_u32(3600u, (uint32_t)metro_bpm);
+        if (interval < 4) interval = 4;
+        metro_tick_acc = interval;
+        /* flash redraw */
+        {
+            int cx = SCREEN_W / 2, cy = 118;
+            fill_rect(cx - 16, cy - 16, 32, 32, RGB15(0, 0, 1));
+            draw_filled_circle(cx, cy, 14, RGB15(31, 28, 8));
+            draw_filled_circle(cx, cy, 6, RGB15(31, 31, 24));
+        }
+    } else if (metro_flash > 0) {
+        metro_flash--;
+        if (metro_flash == 0) {
+            int cx = SCREEN_W / 2, cy = 118;
+            uint16_t dim = RGB15(2, 10, 14);
+            fill_rect(cx - 16, cy - 16, 32, 32, RGB15(0, 0, 1));
+            draw_filled_circle(cx, cy, 10, dim);
+            draw_filled_circle(cx, cy, 4, RGB15(8, 12, 16));
+        }
+    }
+}
+
+/* === WIDGET: BOOKCASE (20 cases x 100 tall books = 2000 books, 1000 blank pages) === */
 static int bookcase_mode = 0; /* 0 = shelf view, 1 = open book */
 static int bookcase_idx = 0;  /* 0..19 */
 static int book_sel = 0;      /* 0..1999 global */
-static int book_page = 0;     /* 0..499 */
+static int book_page = 0;     /* 0..999 */
 static int book_cursor_x = 0; /* 0..19 */
 static int book_cursor_y = 0; /* 0..4 */
 static int book_drawn = 0;
@@ -7867,10 +7970,10 @@ static int book_hold_r = 0;   /* frames holding R/RIGHT while reading */
 #define BOOK_H            22
 #define BOOK_GAPX         2
 #define BOOK_GAPY         2
-#define BOOK_ORIGIN_X     12
+#define BOOK_ORIGIN_X     20
 #define BOOK_ORIGIN_Y     28
-#define BOOK_PAGES        500
-#define BOOK_HOLD_FRAMES  120  /* ~2s at 60fps before rapid page turn */
+#define BOOK_PAGES        1000
+#define BOOK_HOLD_FRAMES  40   /* ~0.67s at 60fps before rapid page turn */
 
 static uint16_t book_spine_color(int global_idx) {
     /* Fun deterministic prismatic-ish palette from book index */
@@ -7903,6 +8006,33 @@ static void book_global_from_cursor(void) {
     if (local < 0) local = 0;
     if (local >= BOOKS_PER_CASE) local = BOOKS_PER_CASE - 1;
     book_sel = bookcase_idx * BOOKS_PER_CASE + local;
+}
+static void book_redraw_selection(int old_x, int old_y, int new_x, int new_y) {
+    /* Repaint only the two books whose selection state changed – no full clear, no blink */
+    uint16_t gold = RGB15(31, 26, 6);
+    for (int pass = 0; pass < 2; pass++) {
+        int c = (pass == 0) ? old_x : new_x;
+        int r = (pass == 0) ? old_y : new_y;
+        if (c < 0 || r < 0) continue;
+        int local = r * BOOK_COLS + c;
+        int gidx = bookcase_idx * BOOKS_PER_CASE + local;
+        int bx = BOOK_ORIGIN_X + c * (BOOK_W + BOOK_GAPX);
+        int by = BOOK_ORIGIN_Y + r * (BOOK_H + BOOK_GAPY);
+        uint16_t col = book_spine_color(gidx);
+        int selected = (c == new_x && r == new_y);
+        /* clear possible old outline margin */
+        fill_rect(bx - 1, by - 1, BOOK_W + 2, BOOK_H + 2, RGB15(1, 1, 2));
+        fill_rect(bx, by, BOOK_W, BOOK_H, col);
+        fill_rect(bx + 1, by + 1, BOOK_W - 2, 1, scale_rgb15_pct(col, 140u));
+        fill_rect(bx + 1, by + BOOK_H - 2, BOOK_W - 2, 1, dim_rgb15(col, 1));
+        if (selected) {
+            draw_rect_outline(bx - 1, by - 1, BOOK_W + 2, BOOK_H + 2, gold);
+            draw_rect_outline(bx, by, BOOK_W, BOOK_H, RGB15(31, 31, 20));
+        } else {
+            draw_rect_outline(bx, by, BOOK_W, BOOK_H, dim_rgb15(col, 1));
+        }
+        fill_rect(bx + BOOK_W - 2, by + 2, 1, BOOK_H - 4, RGB15(28, 26, 22));
+    }
 }
 
 static __attribute__((unused)) void draw_book_number(int x, int y, int n, uint16_t col) {
@@ -7981,25 +8111,13 @@ static void draw_bookcase_shelf(void) {
     book_drawn = 1;
 }
 
-static void draw_open_book(void) {
-    uint16_t bg = RGB15(2, 1, 0);
+static void draw_open_book_page_numbers(void) {
     uint16_t page = RGB15(28, 26, 20);
-    uint16_t page_shadow = RGB15(20, 18, 14);
-    uint16_t spine = RGB15(10, 5, 2);
     uint16_t ink = RGB15(4, 3, 2);
-    uint16_t cyan = RGB15(4, 30, 31);
-    clear_vram_fast(bg);
-    int left_x = 12, right_x = 122, page_w = 106, page_h = 128, page_y = 16;
-    fill_rect(left_x, page_y, page_w, page_h, page);
-    fill_rect(right_x, page_y, page_w, page_h, page);
-    fill_rect(116, page_y, 8, page_h, spine);
-    fill_rect(118, page_y + 4, 4, page_h - 8, RGB15(6, 3, 1));
-    /* Faint ruled lines – blank pages */
-    for (int i = 0; i < 14; i++) {
-        int ly = page_y + 14 + i * 8;
-        fill_rect(left_x + 10, ly, page_w - 20, 1, page_shadow);
-        fill_rect(right_x + 10, ly, page_w - 20, 1, page_shadow);
-    }
+    int left_x = 12, right_x = 122, page_y = 16;
+    /* Erase previous header area only (no full-screen clear = no blink) */
+    fill_rect(left_x + 6, page_y + 2, 96, 12, page);
+    fill_rect(right_x + 6, page_y + 2, 96, 12, page);
     {
         char buf[28];
         int bn = book_sel + 1;
@@ -8007,10 +8125,8 @@ static void draw_open_book(void) {
         int p = 0;
         buf[p++]='B'; buf[p++]='O'; buf[p++]='O'; buf[p++]='K'; buf[p++]=' ';
         if (bn >= 1000) {
-            buf[p++]=(char)('0'+(bn/1000));
-            bn %= 1000;
-            buf[p++]=(char)('0'+(bn/100));
-            bn %= 100;
+            buf[p++]=(char)('0'+(bn/1000)); bn %= 1000;
+            buf[p++]=(char)('0'+(bn/100)); bn %= 100;
             buf[p++]=(char)('0'+(bn/10));
             buf[p++]=(char)('0'+(bn%10));
         } else if (bn >= 100) {
@@ -8026,19 +8142,48 @@ static void draw_open_book(void) {
 
         p = 0;
         buf[p++]='P'; buf[p++]='A'; buf[p++]='G'; buf[p++]='E'; buf[p++]=' ';
-        if (pg >= 100) { buf[p++]=(char)('0'+pg/100); pg%=100; buf[p++]=(char)('0'+pg/10); buf[p++]=(char)('0'+pg%10); }
-        else if (pg >= 10) { buf[p++]=(char)('0'+pg/10); buf[p++]=(char)('0'+pg%10); }
-        else { buf[p++]=(char)('0'+pg); }
-        buf[p++]='/'; buf[p++]='5'; buf[p++]='0'; buf[p++]='0'; buf[p]=0;
+        if (pg >= 1000) {
+            buf[p++]=(char)('0'+pg/1000); pg%=1000;
+            buf[p++]=(char)('0'+pg/100); pg%=100;
+            buf[p++]=(char)('0'+pg/10); buf[p++]=(char)('0'+pg%10);
+        } else if (pg >= 100) {
+            buf[p++]=(char)('0'+pg/100); pg%=100;
+            buf[p++]=(char)('0'+pg/10); buf[p++]=(char)('0'+pg%10);
+        } else if (pg >= 10) {
+            buf[p++]=(char)('0'+pg/10); buf[p++]=(char)('0'+pg%10);
+        } else {
+            buf[p++]=(char)('0'+pg);
+        }
+        buf[p++]='/'; buf[p++]='1'; buf[p++]='0'; buf[p++]='0'; buf[p++]='0'; buf[p]=0;
         draw_text_5x7(right_x + 8, page_y + 4, buf, 1, ink);
     }
+}
+static void draw_open_book(void) {
+    uint16_t bg = RGB15(2, 1, 0);
+    uint16_t page = RGB15(28, 26, 20);
+    uint16_t page_shadow = RGB15(20, 18, 14);
+    uint16_t spine = RGB15(10, 5, 2);
+    uint16_t cyan = RGB15(4, 30, 31);
+    clear_vram_fast(bg);
+    int left_x = 12, right_x = 122, page_w = 106, page_h = 128, page_y = 16;
+    fill_rect(left_x, page_y, page_w, page_h, page);
+    fill_rect(right_x, page_y, page_w, page_h, page);
+    fill_rect(116, page_y, 8, page_h, spine);
+    fill_rect(118, page_y + 4, 4, page_h - 8, RGB15(6, 3, 1));
+    /* Faint ruled lines – blank pages */
+    for (int i = 0; i < 14; i++) {
+        int ly = page_y + 14 + i * 8;
+        fill_rect(left_x + 10, ly, page_w - 20, 1, page_shadow);
+        fill_rect(right_x + 10, ly, page_w - 20, 1, page_shadow);
+    }
+    draw_open_book_page_numbers();
     book_drawn = 1;
 }
 
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
     static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
-    static const char *const w_labels[6] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE" };
+    static const char *const w_labels[7] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
@@ -11596,6 +11741,16 @@ reset_duel:
                         book_drawn = 0;
                         prev_keys = ~REG_KEYINPUT;
                         vsync(); draw_bookcase_shelf();
+                    } else if (widget_menu_sel == 6) {
+                        duel_phase = PHASE_WIDGET_METRONOME;
+                        metro_bpm = 120;
+                        metro_running = 0;
+                        metro_tick_acc = 0;
+                        metro_flash = 0;
+                        metro_drawn = 0;
+                        metro_beat_count = 0;
+                        prev_keys = ~REG_KEYINPUT;
+                        vsync(); draw_metronome();
                     }
                 } else {
                     widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -11678,25 +11833,29 @@ reset_duel:
                     book_drawn = 0;
                     vsync(); draw_bookcase_shelf();
                 } else if (pressed & KEY_LEFT) {
+                    int ox = book_cursor_x, oy = book_cursor_y;
                     if (book_cursor_x > 0) book_cursor_x--;
                     else book_cursor_x = BOOK_COLS - 1;
                     book_global_from_cursor();
-                    vsync(); draw_bookcase_shelf();
+                    vsync(); book_redraw_selection(ox, oy, book_cursor_x, book_cursor_y);
                 } else if (pressed & KEY_RIGHT) {
+                    int ox = book_cursor_x, oy = book_cursor_y;
                     if (book_cursor_x < BOOK_COLS - 1) book_cursor_x++;
                     else book_cursor_x = 0;
                     book_global_from_cursor();
-                    vsync(); draw_bookcase_shelf();
+                    vsync(); book_redraw_selection(ox, oy, book_cursor_x, book_cursor_y);
                 } else if (pressed & KEY_UP) {
+                    int ox = book_cursor_x, oy = book_cursor_y;
                     if (book_cursor_y > 0) book_cursor_y--;
                     else book_cursor_y = BOOK_ROWS - 1;
                     book_global_from_cursor();
-                    vsync(); draw_bookcase_shelf();
+                    vsync(); book_redraw_selection(ox, oy, book_cursor_x, book_cursor_y);
                 } else if (pressed & KEY_DOWN) {
+                    int ox = book_cursor_x, oy = book_cursor_y;
                     if (book_cursor_y < BOOK_ROWS - 1) book_cursor_y++;
                     else book_cursor_y = 0;
                     book_global_from_cursor();
-                    vsync(); draw_bookcase_shelf();
+                    vsync(); book_redraw_selection(ox, oy, book_cursor_x, book_cursor_y);
                 } else if (pressed & (KEY_A | KEY_START)) {
                     book_global_from_cursor();
                     bookcase_mode = 1;
@@ -11730,7 +11889,7 @@ reset_duel:
                             page_changed = 1;
                         } else if (book_hold_l >= BOOK_HOLD_FRAMES) {
                             /* held ~2s+: rapid turn (every 3 frames) */
-                            if ((book_hold_l % 3) == 0) {
+                            if ((book_hold_l % 2) == 0) {
                                 if (book_page > 0) book_page--;
                                 else book_page = BOOK_PAGES - 1;
                                 page_changed = 1;
@@ -11744,7 +11903,7 @@ reset_duel:
                             else book_page = 0;
                             page_changed = 1;
                         } else if (book_hold_r >= BOOK_HOLD_FRAMES) {
-                            if ((book_hold_r % 3) == 0) {
+                            if ((book_hold_r % 2) == 0) {
                                 if (book_page < BOOK_PAGES - 1) book_page++;
                                 else book_page = 0;
                                 page_changed = 1;
@@ -11755,12 +11914,58 @@ reset_duel:
                         book_hold_r = 0;
                     }
                     if (page_changed) {
-                        vsync(); draw_open_book();
+                        vsync();
+                        if (book_drawn) draw_open_book_page_numbers();
+                        else draw_open_book();
                     } else {
                         vsync();
                         if (!book_drawn) draw_open_book();
                     }
                 }
+            }
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_WIDGET_METRONOME) {
+            if (pressed & KEY_B) {
+                metro_running = 0;
+                duel_phase = PHASE_WIDGET_MENU;
+                widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                prev_keys = ~REG_KEYINPUT;
+                bgs_off();
+                vsync(); draw_widget_menu(widget_menu_sel);
+            } else if (pressed & KEY_L) {
+                metro_running = !metro_running;
+                if (metro_running) {
+                    int interval = (int)udiv_u32(3600u, (uint32_t)metro_bpm);
+                    if (interval < 4) interval = 4;
+                    metro_tick_acc = interval;
+                    metro_flash = 8;
+                } else {
+                    metro_flash = 0;
+                }
+                vsync(); draw_metronome();
+            } else if (pressed & KEY_LEFT) {
+                if (metro_bpm > 30) metro_bpm--;
+                metro_calc_interval();
+                if (metro_running) {
+                    int interval = (int)udiv_u32(3600u, (uint32_t)metro_bpm);
+                    if (interval < 4) interval = 4;
+                    metro_tick_acc = interval;
+                }
+                vsync(); draw_metronome();
+            } else if (pressed & KEY_RIGHT) {
+                if (metro_bpm < 300) metro_bpm++;
+                metro_calc_interval();
+                if (metro_running) {
+                    int interval = (int)udiv_u32(3600u, (uint32_t)metro_bpm);
+                    if (interval < 4) interval = 4;
+                    metro_tick_acc = interval;
+                }
+                vsync(); draw_metronome();
+            } else {
+                vsync();
+                metro_tick();
+                if (!metro_drawn) draw_metronome();
             }
             prev_keys = keys; continue;
         }
