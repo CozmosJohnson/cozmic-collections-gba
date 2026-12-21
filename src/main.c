@@ -3428,9 +3428,43 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 }
             }
         }
-        /* Continuous on the field: blue infinity, centered on card. */
-        if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && w >= 14 && h >= 10)
-            draw_blue_infinity_icon(x + (w - 9) / 2, y + (h - 5) / 2, 1);
+        /* Continuous spells: show only the infinity mark on the field.
+         * In hand/gallery views, pair it with a compact effect icon and value:
+         * red = damage, green = healing; hollow ring = AOE, bolt = single target.
+         * No labels or effect text are ever drawn in the secret row. */
+        if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && w >= 14 && h >= 10) {
+            int on_secret_row = (y == PLR_TRAP_Y || y == OPP_TRAP_Y);
+            if (on_secret_row) {
+                draw_blue_infinity_icon(x + (w - 9) / 2, y + (h - 5) / 2, 1);
+            } else {
+                int sub = card->flags;
+                int healing = (sub == 1 || sub == 3);
+                int aoe = (sub == 2 || sub == 3);
+                int amount = (sub == 1) ? 2 : 1;
+                uint16_t ec = healing ? RGB15(5, 31, 10) : RGB15(31, 5, 5);
+                draw_blue_infinity_icon(x + 2, y + 2, 1);
+                /* 5x5 hollow ring for AOE, compact bolt for single target. */
+                if (aoe) {
+                    for (int iy = 0; iy < 5; iy++) for (int ix = 0; ix < 5; ix++) {
+                        if (iy == 0 || iy == 4 || ix == 0 || ix == 4) {
+                            int px = x + w - 13 + ix, py = y + 2 + iy;
+                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                VRAM[py * SCREEN_W + px] = ec;
+                        }
+                    }
+                } else {
+                    static const char *const bolt[5] = { "..#..", ".##..", "####.", "..##.", "..#.." };
+                    for (int iy = 0; iy < 5; iy++) for (int ix = 0; ix < 5; ix++) {
+                        if (bolt[iy][ix] == '#') {
+                            int px = x + w - 13 + ix, py = y + 2 + iy;
+                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                VRAM[py * SCREEN_W + px] = ec;
+                        }
+                    }
+                }
+                draw_digit_board(x + w - 7, y + 8, amount, ec);
+            }
+        }
     } else {
         fill_rect(x, y, w, h, RGB15(1, 2, 4));
         draw_rect_outline(x, y, w, h, dim_rgb15(zone_neon, 2));
@@ -4781,9 +4815,11 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
     for (int f = 0; f <= total_suck_frames; f++) {
         vsync();
         for (int i = 0; i < SCREEN_W * SCREEN_H; i++) VRAM[i] = float_bg_snapshot[i];
-        int sh = 2 + ((f & 1) ? 1 : 0);
-        int ox = ((f & 1) ? sh : -sh);
-        int oy = (((f >> 1) & 1) ? 1 : -1);
+        /* Keep the field-wipe anchor steady. The moving board cards already
+         * provide motion; shaking this foreground card made the whole field
+         * appear to flash, especially with an exhausted player board. */
+        int ox = 0;
+        int oy = 0;
         for (int k = 0; k < n_items; k++) {
             int delay = k * stagger;
             int age = f - delay;
@@ -4880,11 +4916,13 @@ static void draw_attack_prompt(int sel, int can_attack, int can_pick_target) {
         int oy = by + 16 + i * 13;
         int is_sel = (i == sel);
         int is_disabled = ((i == 0 || i == 1) && !can_attack) || (i == 1 && !can_pick_target);
-        uint16_t row_bg = is_sel ? RGB15(4,16,20) : box_bg;
+        /* Disabled attack choices stay visibly grey and never receive the
+         * active cyan selection treatment. */
+        uint16_t row_bg = (is_sel && !is_disabled) ? RGB15(4,16,20) : box_bg;
         uint16_t fg = is_disabled ? RGB15(9,10,12) : (is_sel ? RGB15(31,31,24) : RGB15(20,24,28));
         fill_rect(bx + 8, oy - 2, bw - 16, 11, row_bg);
-        if (is_sel) draw_rect_outline(bx + 8, oy - 2, bw - 16, 11, is_disabled ? RGB15(8,10,12) : rim);
-        if (is_sel) {
+        if (is_sel && !is_disabled) draw_rect_outline(bx + 8, oy - 2, bw - 16, 11, rim);
+        if (is_sel && !is_disabled) {
             /* Small right-pointing cursor triangle (no '>' glyph in the 5x7 font). */
             for (int r = 0; r < 7; r++) {
                 int wdt = (r < 4) ? (r + 1) : (7 - r);
@@ -4934,11 +4972,9 @@ static int attack_prompt_choose(int can_attack, int can_pick_target) {
 }
 
 /* ---- Difficulty prompt: shown when DUEL is pressed on the main menu ----
- * Easy starts the normal duel (fade to D20, then duel as before). Medium,
- * Hard and Nightmare are shown locked for now: they get their own AI and
- * duels later, and pressing A on one flashes SOON instead of silently
- * starting the Easy duel. g_duel_difficulty is where that later work
- * reads which difficulty was picked. */
+ * Easy and Medium currently enter the same battle implementation. The
+ * selected enum is retained in g_duel_difficulty so their AI policies can
+ * be developed independently without changing the battle entry flow. */
 enum DuelDifficulty {
     DIFF_EASY = 0, DIFF_MEDIUM = 1, DIFF_HARD = 2, DIFF_NIGHTMARE = 3
 };
@@ -4968,7 +5004,7 @@ static void draw_difficulty_prompt(int sel, int soon_flash) {
     for (int i = 0; i < 4; i++) {
         int oy = by + 18 + i * 13;
         int is_sel = (i == sel);
-        int locked = (i != DIFF_EASY);
+        int locked = (i >= DIFF_HARD);
         uint16_t fg = is_sel ? cols[i] : dim_cols[i];
         fill_rect(bx + 8, oy, bw - 16, 11, is_sel ? row_bgs[i] : box_bg);
         if (is_sel) draw_rect_outline(bx + 8, oy, bw - 16, 11, cols[i]);
@@ -4987,15 +5023,15 @@ static void draw_difficulty_prompt(int sel, int soon_flash) {
             fill_rect(lx + 2, oy + 7, 2, 2, is_sel ? row_bgs[i] : box_bg);
         }
     }
-    if (sel == DIFF_EASY)
+    if (sel <= DIFF_MEDIUM)
         draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
     else
         draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 10, "SOON  B BACK", 1,
                       soon_flash ? RGB15(31,20,8) : RGB15(20,16,8));
 }
 
-/* Modal mid-screen prompt. Returns the difficulty picked (only Easy can
- * be picked for now), or -1 on B. The menu under the prompt is
+/* Modal mid-screen prompt. Returns Easy or Medium, or -1 on B.
+ * Hard and Nightmare remain locked. The menu under the prompt is
  * snapshotted and restored exactly; only the prompt rect is copied, not
  * the whole screen. The A press that opened it is already in modal_prev,
  * so it cannot also confirm Easy. */
@@ -5032,7 +5068,7 @@ static int difficulty_prompt_choose(void) {
                                        DIFF_PROMPT_W + 2, DIFF_PROMPT_H + 2);
             return -1;
         } else if (mpressed & (KEY_A | KEY_START)) {
-            if (sel != DIFF_EASY) {
+            if (sel >= DIFF_HARD) {
                 soon_flash = 14;
                 draw_difficulty_prompt(sel, 1);
                 continue;
