@@ -156,7 +156,8 @@ enum CardKind { CARD_NONE = 0, CARD_CREATURE = 1, CARD_TRAP = 2, CARD_GEAR = 3, 
 enum SpellEffect { SPELL_NONE = 0, SPELL_FIREBOLT = 1, SPELL_HEAL = 2, SPELL_DIRECT = 3, SPELL_BLACKHOLE = 4, SPELL_CONT = 5 };
 
 struct Card {
-    uint8_t active, kind, card_id;
+    uint8_t active, kind;
+    uint16_t card_id;              /* full catalog index + 1 (coin = 1); supports unique names 0..2004 */
     int8_t atk, hp, origin_hand;   /* Hearthstone: ATK + HP only (no DEF) */
     uint8_t exhausted, flags;
     int8_t gear_slot;
@@ -1584,7 +1585,7 @@ static void get_catalog_card(int idx, struct Card *out) {
     if (idx < 0) idx = 0;
     if (idx >= CARD_CATALOG_SIZE) idx = CARD_CATALOG_SIZE - 1;
     out->active = 1;
-    out->card_id = (uint8_t)(((idx) % 250) + 1);
+    out->card_id = (uint16_t)(idx + 1); /* unique: catalog idx N -> card_id N+1 (coin stays 1) */
     out->origin_hand = -1;
     out->gear_slot = -1;
     out->foil = 0;
@@ -1593,6 +1594,7 @@ static void get_catalog_card(int idx, struct Card *out) {
         out->kind = CARD_SPELL;
         out->spell_effect = SPELL_DIRECT;
         out->atk = 0; out->hp = 0; out->cost = 0;
+        out->card_id = 1;
         return;
     }
 
@@ -1600,7 +1602,7 @@ static void get_catalog_card(int idx, struct Card *out) {
     if (idx >= 2000 && idx <= 2004) {
         out->kind = CARD_SPELL;
         out->spell_effect = SPELL_CONT;
-        out->card_id = (uint8_t)(246 + (idx - 2000)); /* 246..250 */
+        out->card_id = (uint16_t)idx; /* keep full index for naming */
         out->flags = (uint8_t)(idx - 2000);           /* 0..4 sub-effect selector */
         switch (idx - 2000) {
             case 0: out->atk = 1; out->hp = 0; out->cost = 2; break; /* STARFORGE: +1 HP enemy dmg on enemy turn */
@@ -1666,9 +1668,11 @@ static void get_catalog_card(int idx, struct Card *out) {
         return;
     }
 
-    /* Generous space Mimic creatures (~75% of catalog) */
+    /* Themed creatures across the full catalog (Mimics → Goblins → Fairies →
+     * Elves → Dwarves → Bugs → Dinos → Beasts/Fish/Bandits). Stats scale with
+     * band; flags appear regularly so every region feels distinct. */
     out->kind = CARD_CREATURE;
-    int band = (idx / 20) % 8;
+    int band = (idx / 20) % 10;
     int atk = 1, hp = 1;
     uint8_t flags = 0;
     if (band == 0) { atk = 1; hp = 1; flags = (idx % 3 == 0) ? FLAG_RUSH : 0; }
@@ -1677,10 +1681,15 @@ static void get_catalog_card(int idx, struct Card *out) {
     else if (band == 3) { atk = 3; hp = 2; flags = (idx % 2 == 0) ? FLAG_RUSH : FLAG_SHIELD; }
     else if (band == 4) { atk = 3; hp = 4; flags = FLAG_TAUNT | ((idx % 3 == 0) ? FLAG_REGEN : 0); }
     else if (band == 5) { atk = 4; hp = 5; flags = FLAG_SHIELD | ((idx % 4 == 0) ? FLAG_TAUNT : 0); }
-    else if (band == 6) { atk = 6; hp = 6; flags = FLAG_TAUNT | ((idx % 3 == 0) ? FLAG_RUSH : 0); }
-    else { atk = 5; hp = 9; flags = FLAG_TAUNT | FLAG_REGEN; }
-    out->atk = (int8_t)atk;
-    out->hp = (int8_t)hp;
+    else if (band == 6) { atk = 5; hp = 4; flags = FLAG_RUSH | ((idx % 3 == 0) ? FLAG_SHIELD : 0); }
+    else if (band == 7) { atk = 6; hp = 6; flags = FLAG_TAUNT | ((idx % 3 == 0) ? FLAG_RUSH : 0); }
+    else if (band == 8) { atk = 4; hp = 7; flags = FLAG_REGEN | FLAG_TAUNT; }
+    else { atk = 7; hp = 8; flags = FLAG_SHIELD | FLAG_TAUNT | ((idx % 5 == 0) ? FLAG_REGEN : 0); }
+    /* Mild theme scaling so later catalog blocks feel stronger on average */
+    if (idx >= 1000) { if (atk < 8) atk++; if (hp < 10) hp++; }
+    if (idx >= 1500) { if (atk < 9) atk++; }
+    out->atk = clamp_stat_35(atk);
+    out->hp = clamp_stat_35(hp);
     out->flags = flags;
     out->cost = compute_balanced_mana_cost(out);
 }
@@ -1755,34 +1764,106 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
         int slot_mod = idx % 20;
         int group = idx / 20;
         if (slot_mod == 17 || slot_mod == 18) {
-            static const char *const sec_names[5] = {
-                "ZAP TRAP", "FLAME TRAP", "VOID TRAP", "MEND TRAP", "LIFE TRAP"
+            /* Unique secret / trap names across the catalog */
+            static const char *const sec_pre[40] = {
+                "ZAP", "FLAME", "VOID", "MEND", "LIFE", "SHADOW", "THORN", "FROST",
+                "SPIKE", "TOXIN", "MIRROR", "GRIP", "BLAST", "WARD", "HEX", "SNARE",
+                "ROOT", "VENOM", "FLASH", "SILENCE", "BIND", "CURSE", "NOVA", "ECHO",
+                "IRON", "JADE", "RUBY", "ONYX", "STORM", "DUSK", "LUNAR", "SOLAR",
+                "GOBLIN", "FAIRY", "ELF", "DWARF", "BUG", "DINO", "BEAST", "FISH"
             };
-            src_name = sec_names[group % 5];
+            static const char *const sec_suf[8] = {
+                "TRAP", "SNARE", "WARD", "HEX", "GLYPH", "SEAL", "RUNE", "MARK"
+            };
+            const char *pre = sec_pre[(idx / 2) % 40];
+            const char *suf = sec_suf[group % 8];
+            int p = 0;
+            for (int i = 0; pre[i] && p < 8; i++) tmp[p++] = pre[i];
+            tmp[p++] = ' ';
+            for (int i = 0; suf[i] && p < 15; i++) tmp[p++] = suf[i];
+            tmp[p] = 0;
+            src_name = tmp;
         } else if (slot_mod == 15 || slot_mod == 16) {
-            static const char *const sp_names[10] = {
-                "STAR BOLT", "SOLAR FLARE", "NOVA BLAST", "VOID RIFT", "STAR MEND",
-                "LIFE SURGE", "COMET LANCE", "PYRO WAVE", "BLACK HOLE", "AETHER HEAL"
+            /* Spells: direct, firebolt, wipe, heal, party heal — unique names */
+            static const char *const sp_pre[48] = {
+                "STAR", "SOLAR", "NOVA", "VOID", "COMET", "PYRO", "AETHER", "LIFE",
+                "FROST", "STORM", "SHADOW", "HOLY", "CHAOS", "ARCANE", "NATURE", "BLOOD",
+                "GOBLIN", "FAIRY", "ELF", "DWARF", "BUG", "DINO", "BEAST", "FISH",
+                "BANDIT", "THIEF", "RANGER", "MAGE", "CLERIC", "WARRIOR", "ROGUE", "KNIGHT",
+                "EMBER", "CRYO", "VOLT", "FLUX", "MAGMA", "GALE", "ONYX", "RUBY",
+                "TITAN", "ECHO", "OMEN", "APEX", "NEBULA", "QUASAR", "LUNAR", "DUSK"
+            };
+            static const char *const sp_suf[12] = {
+                "BOLT", "FLARE", "BLAST", "RIFT", "LANCE", "WAVE", "SURGE", "MEND",
+                "HEAL", "BURST", "STRIKE", "PULSE"
             };
             int sm = (idx / 15) % 5;
-            src_name = sp_names[sm * 2 + (slot_mod - 15)];
+            const char *pre = sp_pre[(idx + sm) % 48];
+            const char *suf = (sm == 2) ? "HOLE" : sp_suf[(idx + slot_mod) % 12];
+            if (sm == 2) { /* field wipe */
+                static const char *const wipe_names[10] = {
+                    "BLACK HOLE", "VOID RIFT", "NOVA WIPE", "CATACLYSM", "ANNIHILATE",
+                    "WORLD END", "STAR FALL", "CHAOS STORM", "RIFT TEAR", "OMEGA BLAST"
+                };
+                src_name = wipe_names[group % 10];
+            } else {
+                int p = 0;
+                for (int i = 0; pre[i] && p < 8; i++) tmp[p++] = pre[i];
+                tmp[p++] = ' ';
+                for (int i = 0; suf[i] && p < 15; i++) tmp[p++] = suf[i];
+                tmp[p] = 0;
+                src_name = tmp;
+            }
         } else if (slot_mod == 19) {
-            static const char *const gear_names[4] = {
-                "HULL ARMOR", "ION CLAW", "WARP COIL", "SHIELD RIG"
+            /* Gear / weapons — unique across groups */
+            static const char *const gear_pre[32] = {
+                "HULL", "ION", "WARP", "SHIELD", "IRON", "JADE", "RUBY", "ONYX",
+                "GOBLIN", "FAIRY", "ELF", "DWARF", "BUG", "DINO", "BEAST", "FISH",
+                "BANDIT", "THIEF", "RANGER", "MAGE", "EMBER", "FROST", "STORM", "VOID",
+                "TITAN", "ECHO", "MAGMA", "GALE", "SOLAR", "LUNAR", "NOVA", "DUSK"
             };
-            src_name = gear_names[group % 4];
+            static const char *const gear_suf[10] = {
+                "ARMOR", "CLAW", "COIL", "RIG", "BLADE", "AXE", "BOW", "STAFF", "RING", "CORE"
+            };
+            const char *pre = gear_pre[group % 32];
+            const char *suf = gear_suf[(idx / 3) % 10];
+            int p = 0;
+            for (int i = 0; pre[i] && p < 8; i++) tmp[p++] = pre[i];
+            tmp[p++] = ' ';
+            for (int i = 0; suf[i] && p < 15; i++) tmp[p++] = suf[i];
+            tmp[p] = 0;
+            src_name = tmp;
         } else {
-            static const char *const mimic_pre[32] = {
+            /* Creatures: themed by catalog range for variety & uniqueness */
+            static const char *const theme_suf[8] = {
+                "MIMIC", "GOBLIN", "FAIRY", "ELF", "DWARF", "BUG", "DINO", "BEAST"
+            };
+            static const char *const extra_suf[4] = { "FISH", "BANDIT", "WOLF", "DRAKE" };
+            static const char *const pre_a[40] = {
                 "COSMIC", "CRATER", "ORBIT", "COMET", "QUASAR", "LOCKER", "CARGO", "BEACON",
                 "METEOR", "SOLAR", "NEBULA", "DRIFT", "ROVER", "POD", "TURRET", "VOID",
                 "ASTRO", "LUNAR", "NOVA", "DUSK", "VOLT", "PYRO", "CRYO", "FLUX",
-                "IRON", "JADE", "ONYX", "RUBY", "TITAN", "ECHO", "MAGMA", "GALE"
+                "IRON", "JADE", "ONYX", "RUBY", "TITAN", "ECHO", "MAGMA", "GALE",
+                "EMBER", "FROST", "STORM", "SHADOW", "HOLY", "CHAOS", "ARCANE", "NATURE"
             };
-            const char *pre = mimic_pre[idx % 32];
+            static const char *const pre_b[40] = {
+                "SNEAKY", "GRUBBY", "CLEVER", "FIERCE", "TINY", "HUGE", "ANCIENT", "YOUNG",
+                "WILD", "TAMED", "DARK", "BRIGHT", "SWIFT", "SLOW", "TOUGH", "FRAIL",
+                "GOLDEN", "SILVER", "BRONZE", "CRIMSON", "AZURE", "EMERALD", "VIOLET", "AMBER",
+                "MOSS", "DUST", "ASH", "BONE", "SCALE", "FANG", "CLAW", "WING",
+                "HORN", "TAIL", "EYE", "TOOTH", "SHELL", "HIDE", "FUR", "FEATHER"
+            };
+            int theme = (idx / 250) % 8; /* 0 Mimic, 1 Goblin, 2 Fairy, 3 Elf, 4 Dwarf, 5 Bug, 6 Dino, 7 Beast */
+            if (idx >= 1800) theme = 7;
+            const char *suf = theme_suf[theme];
+            if (idx >= 1400 && idx < 1600) suf = extra_suf[0]; /* Fish band */
+            else if (idx >= 1600 && idx < 1700) suf = extra_suf[1]; /* Bandit */
+            else if (idx >= 1700 && idx < 1800) suf = extra_suf[2]; /* Wolf */
+            else if (idx >= 1900 && idx < 2000) suf = extra_suf[3]; /* Drake */
+            const char *pre = (idx & 1) ? pre_b[(idx / 2) % 40] : pre_a[(idx / 3) % 40];
             int p = 0;
-            for (int i = 0; pre[i] && p < 9; i++) tmp[p++] = pre[i];
+            for (int i = 0; pre[i] && p < 8; i++) tmp[p++] = pre[i];
             tmp[p++] = ' ';
-            const char *suf = "MIMIC";
             for (int i = 0; suf[i] && p < 15; i++) tmp[p++] = suf[i];
             tmp[p] = 0;
             src_name = tmp;
@@ -2797,13 +2878,16 @@ static const char *card_type_badge(const struct Card *card) {
 static const char *card_name(const struct Card *card) {
     if (!card || !card->active) return "EMPTY";
     static char namebuf[16];
-    int idx = (int)card->card_id - 1;
-    if (idx < 0) idx = 0;
-    if (idx == 0) return "MANA COIN";
+    if (card->card_id == 1 && card->kind == CARD_SPELL && card->atk == 0 && card->hp == 0)
+        return "MANA COIN";
     if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && card->flags < 5) {
         catalog_short_name(2000 + card->flags, namebuf, 16);
         return namebuf;
     }
+    /* card_id == catalog_idx + 1 for normal cards; cont uses full idx */
+    int idx = (int)card->card_id;
+    if (idx >= 1) idx -= 1;
+    if (idx < 0) idx = 0;
     catalog_short_name(idx, namebuf, 16);
     return namebuf;
 }
@@ -3522,12 +3606,12 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
 static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_color) {
     static const struct Card *last_card = (const struct Card *)-1;
     static uint8_t last_active = 255;
-    static uint8_t last_id = 255;
+    static uint16_t last_id = 0xFFFF;
     /* Name bar shortened ~10% so it no longer collides with bottom HP */
     const int bw = 140, bh = 11;
     const int bx = (SCREEN_W - bw) / 2, by = 148;
     uint8_t act = (card && card->active) ? 1 : 0;
-    uint8_t cid = act ? card->card_id : 0;
+    uint16_t cid = act ? card->card_id : 0;
     if (card == last_card && act == last_active && cid == last_id) return;
     last_card = card; last_active = act; last_id = cid;
     fill_rect(bx - 2, by, bw + 4, bh, bg_color);
