@@ -3354,7 +3354,34 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         /* Top-left duel field icons for AOE damage / heal / direct spells & secrets */
         if ((card->kind == CARD_SPELL || card->kind == CARD_TRAP) && w >= 14 && h >= 10) {
             if (card->spell_effect == SPELL_FIREBOLT) {
-                draw_filled_circle(x + 4, y + 4, 2, RGB15(31, 6, 6));
+                /* Hollow red circle (ring) */
+                uint16_t rc = RGB15(31, 6, 6);
+                int cx = x + 4, cy = y + 4;
+                for (int dy = -2; dy <= 2; dy++) {
+                    for (int dx = -2; dx <= 2; dx++) {
+                        int d2 = dx * dx + dy * dy;
+                        if (d2 >= 2 && d2 <= 5) {
+                            int px = cx + dx, py = cy + dy;
+                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                VRAM[py * SCREEN_W + px] = rc;
+                        }
+                    }
+                }
+            } else if (card->spell_effect == SPELL_DIRECT && card->card_id != 1) {
+                /* Small 5x5 red bolt */
+                static const char *const bolt5[5] = {
+                    "...#.", "..##.", ".####", "..##.", ".#..."
+                };
+                uint16_t rc = RGB15(31, 6, 6);
+                for (int br = 0; br < 5; br++) {
+                    for (int bc = 0; bc < 5; bc++) {
+                        if (bolt5[br][bc] == '#') {
+                            int px = x + 2 + bc, py = y + 2 + br;
+                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                VRAM[py * SCREEN_W + px] = rc;
+                        }
+                    }
+                }
             } else if (card->spell_effect == SPELL_HEAL) {
                 if (card->atk == 0) draw_filled_circle(x + 4, y + 4, 2, RGB15(6, 31, 12));
             }
@@ -4531,6 +4558,60 @@ static void restore_center_board(const struct Card opp_cre[ZONE_COUNT], const st
         draw_trap_slot_at(tx, PLR_TRAP_Y, 0, &plr_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
     }
 }
+/* ---- Field wipe confirmation prompt: NO / YES ---- */
+#define WIPE_PROMPT_W 112
+#define WIPE_PROMPT_H 52
+#define WIPE_PROMPT_X ((SCREEN_W - WIPE_PROMPT_W) / 2)
+#define WIPE_PROMPT_Y ((SCREEN_H - WIPE_PROMPT_H) / 2)
+
+static void draw_fieldwipe_prompt(int sel) {
+    static const char *opts[2] = { "NO", "YES" };
+    uint16_t box_bg = RGB15(1,2,4), rim = RGB15(17,4,25);
+    int bx = WIPE_PROMPT_X, by = WIPE_PROMPT_Y, bw = WIPE_PROMPT_W, bh = WIPE_PROMPT_H;
+    fill_rect(bx, by, bw, bh, box_bg);
+    draw_rect_outline(bx, by, bw, bh, rim);
+    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(9,2,14));
+    draw_text_5x7(bx + (bw - 11 * 6) / 2, by + 6, "FIELD WIPE?", 1, RGB15(31,26,6));
+    for (int i = 0; i < 2; i++) {
+        int ow = 38, oh = 13;
+        int ox = bx + (i == 0 ? 12 : bw - 12 - ow);
+        int oy = by + 20;
+        int is_sel = (i == sel);
+        uint16_t row_bg = is_sel ? (i == 1 ? RGB15(12,2,4) : RGB15(4,16,20)) : box_bg;
+        uint16_t fg = is_sel ? RGB15(31,31,24) : RGB15(20,24,28);
+        fill_rect(ox, oy, ow, oh, row_bg);
+        if (is_sel) draw_rect_outline(ox, oy, ow, oh, (i == 1) ? RGB15(31,8,12) : RGB15(4,30,31));
+        int len = (i == 0) ? 2 : 3;
+        draw_text_5x7(ox + (ow - len * 6) / 2, oy + 3, opts[i], 1, fg);
+    }
+    draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 11, "A OK  B BACK", 1, RGB15(18,22,31));
+}
+
+/* Returns 1 for YES, 0 for NO / cancel. */
+static int fieldwipe_prompt_confirm(void) {
+    int sel = 0; /* default to NO */
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    vsync();
+    draw_fieldwipe_prompt(sel);
+    uint16_t modal_prev = ~REG_KEYINPUT;
+    while (1) {
+        vsync();
+        uint16_t mkeys = ~REG_KEYINPUT;
+        uint16_t mpressed = mkeys & ~modal_prev;
+        modal_prev = mkeys;
+        if (mpressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
+            sel = 1 - sel;
+            draw_fieldwipe_prompt(sel);
+        } else if (mpressed & KEY_B) {
+            restore_rect_from_snapshot(WIPE_PROMPT_X - 1, WIPE_PROMPT_Y - 1, WIPE_PROMPT_W + 2, WIPE_PROMPT_H + 2);
+            return 0;
+        } else if (mpressed & KEY_A) {
+            restore_rect_from_snapshot(WIPE_PROMPT_X - 1, WIPE_PROMPT_Y - 1, WIPE_PROMPT_W + 2, WIPE_PROMPT_H + 2);
+            return (sel == 1) ? 1 : 0;
+        }
+    }
+}
+
 /* ---- Attack prompt: DIRECT (whole ready board) or PICK TARGET (one monster) ---- */
 #define ATK_PROMPT_W 108
 #define ATK_PROMPT_H 65
@@ -12756,8 +12837,7 @@ reset_duel:
                     start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
                     apply_regen_to_side(plr_cre);
                     hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
-                    /* Player goes first: draw 1 card for turn 1 (6th card) */
-                    draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
+                    /* Player goes first: skip turn-1 draw so opening hand stays 5 cards */
                 } else {
                     start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
                     apply_regen_to_side(opp_cre);
@@ -13056,7 +13136,7 @@ reset_duel:
                             healed_all = 1;
                         }
                         else if (played.spell_effect == SPELL_DIRECT) { /* damage applied after float anim */ }
-                        else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE) { for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } for (int t = 0; t < TRAP_COUNT; t++) { if (plr_trap[t].active) send_trap_to_graveyard(plr_trap, t, &plr_gy); if (opp_trap[t].active) send_trap_to_graveyard(opp_trap, t, &ai_gy); } }
+                        else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE) { if (!fieldwipe_prompt_confirm()) { prev_keys = keys; continue; } for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } for (int t = 0; t < TRAP_COUNT; t++) { if (plr_trap[t].active) send_trap_to_graveyard(plr_trap, t, &plr_gy); if (opp_trap[t].active) send_trap_to_graveyard(opp_trap, t, &ai_gy); } }
                         /* The Coin: grant +1 temporary mana instead of a normal effect */
                         if (played.card_id == 0 || played.card_id == 1 || (played.cost == 0 && played.atk == 0 && played.spell_effect == SPELL_DIRECT)) {
                             /* The Coin: +1 mana this turn only */
