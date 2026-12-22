@@ -2371,21 +2371,44 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
     draw_text_5x7(20, 132, "L/R CARD  U/D +10  B BACK", 1, RGB15(18,22,31));
 }
 
-/* Text-only 10,000-slot card index. Only the first 100 catalog entries
- * are defined today; remaining positions are intentionally reserved. */
-/* Card inventory currency system: store up to 9999x of each card */
+/* Card collection / discovery: a card is revealed only once it is
+ * owned. The starter deck's cards start owned (exactly the copies in
+ * k_starter_indices); every other catalog card starts at 0 and stays
+ * hidden as ??????? in the Card Index, absent from the Deck Builder
+ * pool, until a booster pack pull adds the first copy. Discovery is
+ * derived from the owned count, so no extra EWRAM table is needed. */
 #define CARD_INV_MAX 9999
 EWRAM_BSS static uint16_t card_inventory[CARD_CATALOG_SIZE];
 static int card_inventory_inited = 0;
 static void card_inv_init(void) {
     if (card_inventory_inited) return;
-    for (int i = 0; i < CARD_CATALOG_SIZE; i++) card_inventory[i] = 9999;
+    for (int i = 0; i < CARD_CATALOG_SIZE; i++) card_inventory[i] = 0;
+    for (int i = 0; i < DECK_MIN; i++)
+        card_inventory[k_starter_indices[i]]++;
     card_inventory_inited = 1;
 }
 static uint16_t card_inv_count(int idx) {
     card_inv_init();
     if (idx < 0 || idx >= CARD_CATALOG_SIZE) return 0;
     return card_inventory[idx];
+}
+static int card_is_discovered(int idx) {
+    return card_inv_count(idx) > 0;
+}
+/* Name for collection screens: real name once revealed, ???????
+ * (seven question marks) while the card has never been pulled. */
+static void card_display_name(int idx, char *buf, int buflen) {
+    if (buflen <= 0) return;
+    if (card_is_discovered(idx)) {
+        catalog_short_name(idx, buf, buflen);
+        return;
+    }
+    {
+        const char *hidden = "???????";
+        int i = 0;
+        while (hidden[i] && i < buflen - 1) { buf[i] = hidden[i]; i++; }
+        buf[i] = '\0';
+    }
 }
 static __attribute__((unused)) void card_inv_add(int idx, int amount) {
     card_inv_init();
@@ -2684,9 +2707,14 @@ static void draw_card_list_screen(void) {
         int selected = (pos == card_list_cursor);
         if (selected) fill_rect(8, y - 1, 224, 12, RGB15(2,10,16));
         char line[16];
-        if (pos < (CARD_CATALOG_SIZE - 1)) catalog_short_name(card_list_order[pos], line, 16);
-        else { line[0]='?';line[1]='?';line[2]='?';line[3]='?';line[4]='?';line[5]='?';line[6]='?';line[7]=0; }
-        draw_text_5x7(12, y, line, 1, selected ? gold : RGB15(20,23,27));
+        int discovered = 0;
+        if (pos < (CARD_CATALOG_SIZE - 1)) {
+            discovered = card_is_discovered(card_list_order[pos]);
+            card_display_name(card_list_order[pos], line, 16);
+        } else { line[0]='?';line[1]='?';line[2]='?';line[3]='?';line[4]='?';line[5]='?';line[6]='?';line[7]=0; }
+        draw_text_5x7(12, y, line, 1, discovered
+            ? (selected ? gold : RGB15(20,23,27))
+            : (selected ? RGB15(24,24,18) : RGB15(13,15,19)));
         if (pos < (CARD_CATALOG_SIZE - 1)) {
             uint16_t cnt = card_inv_count(card_list_order[pos]);
             char qbuf[8]; int qp = 0;
@@ -2696,7 +2724,7 @@ static void draw_card_list_screen(void) {
             while (qv > 0 && qn < 5) { qrev[qn++] = qv % 10; qv /= 10; }
             while (qn > 0) qbuf[qp++] = (char)('0' + qrev[--qn]);
             qbuf[qp] = 0;
-            draw_text_5x7(190, y, qbuf, 1, selected ? cyan : RGB15(14,20,24));
+            draw_text_5x7(190, y, qbuf, 1, cnt ? (selected ? cyan : RGB15(14,20,24)) : RGB15(10,12,16));
         }
     }
 }
@@ -2721,11 +2749,17 @@ static int draw_number(int x, int y, int val, uint16_t color) {
 static void draw_deck_row(int x, int y, int id, int copies, int selected) {
     char nm[16];
     struct Card c;
-    catalog_short_name(id, nm, 16);
+    int discovered = card_is_discovered(id);
+    card_display_name(id, nm, 16);
     get_catalog_card(id, &c);
     int stat = (deck_sort_mode == SORT_ATK) ? c.atk : (deck_sort_mode == SORT_HP) ? c.hp : c.cost;
-    draw_text_5x7(x + 2, y, nm, 1, selected ? RGB15(31,31,24) : RGB15(20,22,26));
-    draw_two_digits_3x5(x + 96, y + 1, stat, RGB15(14,22,28));
+    draw_text_5x7(x + 2, y, nm, 1, discovered
+        ? (selected ? RGB15(31,31,24) : RGB15(20,22,26))
+        : (selected ? RGB15(24,24,18) : RGB15(13,15,19)));
+    if (discovered)
+        draw_two_digits_3x5(x + 96, y + 1, stat, RGB15(14,22,28));
+    else
+        draw_text_5x7(x + 98, y, "?", 1, RGB15(13,15,19));
     if (copies > 0)
         draw_number(x + 109, y, copies, (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,12,8) : RGB15(4,30,31));
 }
@@ -7927,11 +7961,23 @@ static void pack_draw_placeholder(int i) {
 /* One list card plus its rarity label. Selected card sits raised with
  * a gold frame; only this slot's rect is repainted, so moving the
  * cursor never flashes the whole list. */
-static void pack_draw_list_card(int i, const struct Card *card, int rarity, int selected) {
+/* Flashing NEW above a card pulled for the first time. Only the
+ * label rect is repainted when the flash toggles, never the card. */
+static void pack_draw_new_label(int i, int selected, int on) {
+    int x = pack_slot_x(i);
+    int y = (selected ? PACK_ROW_Y - 4 : PACK_ROW_Y) - 11;
+    fill_rect(x + 8, y - 1, 22, 9, RGB15(0, 0, 0));
+    if (on)
+        draw_text_5x7(x + (PACK_CARD_W - 18) / 2, y, "NEW", 1, RGB15(31, 24, 6));
+}
+static void pack_draw_list_card(int i, const struct Card *card, int rarity, int selected,
+                                int is_new, int flash_on) {
     int x = pack_slot_x(i);
     int y = PACK_ROW_Y - (selected ? 4 : 0);
     const char *rn = pack_rarity_short(rarity);
-    fill_rect(x - 2, PACK_ROW_Y - 6, PACK_CARD_W + 4, PACK_CARD_H + 18, RGB15(0, 0, 0));
+    /* Clear tall enough to erase the NEW label in both the raised
+     * (selected) and resting positions. */
+    fill_rect(x - 2, PACK_ROW_Y - 16, PACK_CARD_W + 4, PACK_CARD_H + 28, RGB15(0, 0, 0));
     draw_mini_full_card_frame(x, y, PACK_CARD_W, PACK_CARD_H, selected, 0, card,
                               0, RGB15(0, 0, 0),
                               card_neon_color(card->kind, RGB15(4, 30, 31)),
@@ -7940,6 +7986,7 @@ static void pack_draw_list_card(int i, const struct Card *card, int rarity, int 
         draw_rect_outline(x - 2, y - 2, PACK_CARD_W + 4, PACK_CARD_H + 4, RGB15(31, 24, 6));
     draw_text_5x7(x + (PACK_CARD_W - str_len_simple(rn) * 6) / 2,
                   PACK_ROW_Y + PACK_CARD_H + 3, rn, 1, pack_rarity_color(rarity));
+    if (is_new) pack_draw_new_label(i, selected, flash_on);
 }
 static void pack_draw_list_footer(const struct Card *card, int idx, int rarity, int packs_left) {
     char buf[40];
@@ -7973,11 +8020,12 @@ static void pack_draw_list_footer(const struct Card *card, int idx, int rarity, 
     }
 }
 static void pack_draw_list(const struct Card revealed[PACK_SIZE], const int idx[PACK_SIZE],
-                           const int rarity[PACK_SIZE], int sel, int packs_left,
-                           int pack_no, int pack_total) {
+                           const int rarity[PACK_SIZE], const int is_new[PACK_SIZE],
+                           int sel, int packs_left, int pack_no, int pack_total,
+                           int flash_on) {
     pack_draw_header(pack_no, pack_total);
     for (int i = 0; i < PACK_SIZE; i++)
-        pack_draw_list_card(i, &revealed[i], rarity[i], i == sel);
+        pack_draw_list_card(i, &revealed[i], rarity[i], i == sel, is_new[i], flash_on);
     pack_draw_list_footer(&revealed[sel], idx[sel], rarity[sel], packs_left);
 }
 /* Pack mid-tear: the strip left of the tear point has ripped free and
@@ -8023,8 +8071,8 @@ static int pack_skip_pressed(uint16_t *prev) {
 }
 
 static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[PACK_SIZE],
-                          const int rarity[PACK_SIZE], int pack_no, int pack_total,
-                          int packs_left) {
+                          const int rarity[PACK_SIZE], const int is_new[PACK_SIZE],
+                          int pack_no, int pack_total, int packs_left) {
     static const uint16_t spark_cols[4] = {
         RGB15(31, 31, 31), RGB15(31, 28, 8), RGB15(4, 30, 31), RGB15(31, 14, 28)
     };
@@ -8077,24 +8125,57 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
     }
     /* 4. Card backs rise out of the pack while the empty pack sinks
      * away underneath them. Stack first, pack body over its bottom,
-     * so the cards read as coming out of the mouth. */
-    for (int f = 0; f < 14; f++) {
-        vsync();
-        if (pack_skip_pressed(&anim_prev)) goto browse;
-        int rise = (f < 10) ? f : 10;
-        int stack_y = PACK_ROW_Y + 12 - rise - ((f > 10) ? (f - 10) / 2 : 0);
-        int pack_cy = pcy + f * 3;
-        fill_rect(56, 20, 128, 132, RGB15(0, 0, 0));
-        for (int j = 0; j < PACK_SIZE; j++)
-            draw_card_back_mini(pcx - PACK_CARD_W / 2 + j * 3 - 6,
-                                stack_y + j * 2 - 4, PACK_CARD_W, PACK_CARD_H);
-        draw_shop_booster_pack(pcx, pack_cy, 1);
-        fill_rect(pcx - 24, pack_cy - 27, 48, 2, RGB15(31, 28, 8));
-        for (int s = 0; s < 5; s++) {
-            int sx = pcx - 20 + ((s * 11 + f * 7) % 41);
-            int sy = pack_cy - 30 - ((s * 5 + f * 3) % 12);
-            if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 20 && sy < SCREEN_H - 12)
-                VRAM[sy * SCREEN_W + sx] = spark_cols[(f + s) & 3];
+     * so the cards read as coming out of the mouth.
+     * Flicker fix: never blank the whole 128x132 stage rect. Mode 3
+     * writes go straight to the scanned-out framebuffer, so that
+     * erase plus five card backs and the pack ran past VBlank and
+     * scanout caught the black rectangle every frame while the pack
+     * slid down. Paint the new stack/pack directly over the old
+     * frame and erase only what the new frame no longer covers: the
+     * torn halves/rays on the first frame, then the old pack top
+     * (flaps and the mouth strip above the new body, gold line
+     * included) and last frame's sparkles. The old stack's exposed
+     * bottom strip needs no erase: the sinking pack body is wider
+     * than the stack and paints over it. */
+    {
+        int prev_pack_cy = pcy;
+        int prev_spark_x[5] = { 0, 0, 0, 0, 0 };
+        int prev_spark_y[5] = { 0, 0, 0, 0, 0 };
+        int have_prev_spark = 0;
+        for (int f = 0; f < 14; f++) {
+            vsync();
+            if (pack_skip_pressed(&anim_prev)) goto browse;
+            int rise = (f < 10) ? f : 10;
+            int stack_y = PACK_ROW_Y + 12 - rise - ((f > 10) ? (f - 10) / 2 : 0);
+            int pack_cy = pcy + f * 3;
+            if (f == 0) {
+                /* Torn strip halves and light rays left by stage 3 */
+                fill_rect(pcx - 42, 20, 84, 30, RGB15(0, 0, 0));
+            } else {
+                fill_rect(pcx - 28, prev_pack_cy - 35, 56, 11, RGB15(0, 0, 0));
+                if (have_prev_spark) {
+                    for (int s = 0; s < 5; s++) {
+                        int sx = prev_spark_x[s], sy = prev_spark_y[s];
+                        if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 20 && sy < SCREEN_H - 12)
+                            VRAM[sy * SCREEN_W + sx] = RGB15(0, 0, 0);
+                    }
+                }
+            }
+            for (int j = 0; j < PACK_SIZE; j++)
+                draw_card_back_mini(pcx - PACK_CARD_W / 2 + j * 3 - 6,
+                                    stack_y + j * 2 - 4, PACK_CARD_W, PACK_CARD_H);
+            draw_shop_booster_pack(pcx, pack_cy, 1);
+            fill_rect(pcx - 24, pack_cy - 27, 48, 2, RGB15(31, 28, 8));
+            for (int s = 0; s < 5; s++) {
+                int sx = pcx - 20 + ((s * 11 + f * 7) % 41);
+                int sy = pack_cy - 30 - ((s * 5 + f * 3) % 12);
+                prev_spark_x[s] = sx;
+                prev_spark_y[s] = sy;
+                if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 20 && sy < SCREEN_H - 12)
+                    VRAM[sy * SCREEN_W + sx] = spark_cols[(f + s) & 3];
+            }
+            prev_pack_cy = pack_cy;
+            have_prev_spark = 1;
         }
     }
     /* 5. Cards fly out of the stack, one by one, into the list slots. */
@@ -8182,6 +8263,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
             draw_text_5x7(tx + (PACK_CARD_W - str_len_simple(rn) * 6) / 2,
                           PACK_ROW_Y + PACK_CARD_H + 3, rn, 1, pack_rarity_color(rarity[i]));
         }
+        if (is_new[i]) pack_draw_new_label(i, 0, 1);
         if (rarity[i] >= RARITY_EPIC) {
             int burst = (rarity[i] == RARITY_PRISMATIC) ? 12 : 7;
             for (int sf = 0; sf < burst; sf++) {
@@ -8201,6 +8283,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                         continue;
                     VRAM[sy * SCREEN_W + sx] = spark_cols[(sf + s) & 3];
                 }
+                if (is_new[i]) pack_draw_new_label(i, 0, ((sf >> 2) & 1) == 0);
             }
             fill_rect(tx - 4, PACK_ROW_Y - 4, PACK_CARD_W + 8, PACK_CARD_H + 8, RGB15(0, 0, 0));
             draw_mini_full_card_frame(tx, PACK_ROW_Y, PACK_CARD_W, PACK_CARD_H, 0, 0,
@@ -8212,6 +8295,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                 draw_text_5x7(tx + (PACK_CARD_W - str_len_simple(rn) * 6) / 2,
                               PACK_ROW_Y + PACK_CARD_H + 3, rn, 1, pack_rarity_color(rarity[i]));
             }
+            if (is_new[i]) pack_draw_new_label(i, 0, 1);
         } else {
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
@@ -8224,18 +8308,30 @@ browse:
      * prev starts from the keys held right now, so a held B can never
      * skip through the whole queue. */
     vsync();
-    pack_draw_list(revealed, idx, rarity, sel, packs_left, pack_no, pack_total);
+    pack_draw_list(revealed, idx, rarity, is_new, sel, packs_left, pack_no, pack_total, 1);
     {
         uint16_t prev = ~REG_KEYINPUT;
         int idle = 0;
+        int browse_frame = 0;
+        int new_flash_on = 1;
         while (1) {
             uint16_t keys, pressed;
             vsync();
             idle++;
+            browse_frame++;
+            if (view == 0) {
+                int flash = ((browse_frame >> 4) & 1) == 0;
+                if (flash != new_flash_on) {
+                    new_flash_on = flash;
+                    for (int i = 0; i < PACK_SIZE; i++)
+                        if (is_new[i]) pack_draw_new_label(i, i == sel, new_flash_on);
+                }
+            }
             if (view == 0 && (idle & 3) == 0) {
                 for (int i = 0; i < PACK_SIZE; i++)
                     if (card_is_foil(&revealed[i]))
-                        pack_draw_list_card(i, &revealed[i], rarity[i], i == sel);
+                        pack_draw_list_card(i, &revealed[i], rarity[i], i == sel,
+                                            is_new[i], new_flash_on);
             }
             keys = ~REG_KEYINPUT;
             pressed = keys & ~prev;
@@ -8246,8 +8342,10 @@ browse:
                     int old = sel;
                     sel = (sel + dir + PACK_SIZE) % PACK_SIZE;
                     if (sel != old) {
-                        pack_draw_list_card(old, &revealed[old], rarity[old], 0);
-                        pack_draw_list_card(sel, &revealed[sel], rarity[sel], 1);
+                        pack_draw_list_card(old, &revealed[old], rarity[old], 0,
+                                            is_new[old], new_flash_on);
+                        pack_draw_list_card(sel, &revealed[sel], rarity[sel], 1,
+                                            is_new[sel], new_flash_on);
                         pack_draw_list_footer(&revealed[sel], idx[sel], rarity[sel], packs_left);
                     }
                     idle = 0;
@@ -8273,7 +8371,7 @@ browse:
                     view = 0;
                     art_side = ART_FRONT;
                     detail_side = DETAIL_DESC;
-                    pack_draw_list(revealed, idx, rarity, sel, packs_left, pack_no, pack_total);
+                    pack_draw_list(revealed, idx, rarity, is_new, sel, packs_left, pack_no, pack_total, new_flash_on);
                 } else if (pressed & (KEY_LEFT | KEY_RIGHT)) {
                     int dir = (pressed & KEY_RIGHT) ? 1 : -1;
                     sel = (sel + dir + PACK_SIZE) % PACK_SIZE;
@@ -8337,10 +8435,19 @@ static void animate_shop_pack_open(int mult) {
                       ^ ((uint32_t)pack_no * 97u);
         pack_generate_cards(revealed, revealed_idx, revealed_rarity, &seed);
         shop_pack_seed = seed ^ (seed >> 16) ^ 0x9E3779B9u;
-        for (int i = 0; i < PACK_SIZE; i++)
-            card_inv_add(revealed_idx[i], 1);
-        pack_open_one(revealed, revealed_idx, revealed_rarity,
-                      pack_no, mult, mult - pack_no);
+        {
+            int revealed_new[PACK_SIZE];
+            for (int i = 0; i < PACK_SIZE; i++) {
+                /* First pull ever (starter cards start owned, so
+                 * they never count as new); checked before adding,
+                 * in pack order, so a repeat in a later queued pack
+                 * is not new again. */
+                revealed_new[i] = !card_is_discovered(revealed_idx[i]);
+                card_inv_add(revealed_idx[i], 1);
+            }
+            pack_open_one(revealed, revealed_idx, revealed_rarity, revealed_new,
+                          pack_no, mult, mult - pack_no);
+        }
     }
 }
 
@@ -14136,8 +14243,17 @@ reset_duel:
                         enum ArtSide prev_art = card_list_art_side;
                         enum DetailSide prev_detail = card_list_detail_side;
                         int max_idx = CARD_CATALOG_SIZE - 2;
-                        if (pressed & KEY_DOWN) card_list_cursor = (card_list_cursor >= max_idx) ? 0 : (card_list_cursor + 1);
-                        else card_list_cursor = (card_list_cursor <= 0) ? max_idx : (card_list_cursor - 1);
+                        int dir = (pressed & KEY_DOWN) ? 1 : -1;
+                        int next = card_list_cursor;
+                        /* Undiscovered cards stay ???????: inspection
+                         * browsing only lands on revealed cards. */
+                        for (int tries = 0; tries < CARD_CATALOG_SIZE - 1; tries++) {
+                            next += dir;
+                            if (next > max_idx) next = 0;
+                            if (next < 0) next = max_idx;
+                            if (card_is_discovered(card_list_order[next])) break;
+                        }
+                        card_list_cursor = next;
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         if (card_list_view_mode == 1) {
                             mana_coin_base_ready = 0;
@@ -14167,11 +14283,13 @@ reset_duel:
                         card_list_cursor = 0;
                         card_list_hold_frames = 0;
                         vsync(); draw_card_list_screen();
-                    } else if ((pressed & KEY_R) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
+                    } else if ((pressed & KEY_R) && card_list_cursor < (CARD_CATALOG_SIZE - 1)
+                               && card_is_discovered(card_list_order[card_list_cursor])) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         card_list_view_mode = 1;
                         vsync(); draw_inspection_overlay_full(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
-                    } else if ((pressed & KEY_L) && card_list_cursor < (CARD_CATALOG_SIZE - 1)) {
+                    } else if ((pressed & KEY_L) && card_list_cursor < (CARD_CATALOG_SIZE - 1)
+                               && card_is_discovered(card_list_order[card_list_cursor])) {
                         struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                         card_list_view_mode = 2;
                         vsync(); draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, DETAIL_DESC, FOCUS_HAND, 0, &cc, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
@@ -14307,7 +14425,7 @@ reset_duel:
                     } else if (pressed & KEY_R) {
                         /* R shows full art (R again there shows the description) */
                         int cat = deck_selected_cat(deck_view_slot);
-                        if (cat >= 0) {
+                        if (cat >= 0 && card_is_discovered(cat)) {
                             struct Card ic; get_catalog_card(cat, &ic);
                             deck_insp_mode = 1; deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
                             vsync();
