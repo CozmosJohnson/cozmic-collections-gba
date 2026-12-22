@@ -2491,8 +2491,14 @@ static __attribute__((unused)) int card_inv_spend(int idx, int amount) {
 
 static int card_list_cursor = 0;
 static int card_list_sort = 0; /* see card_sort_labels */
+/* Shared EWRAM storage for the Card Index order and the Deck Builder
+ * pool view (deck_pool_view, aliased below): the two screens are never
+ * active at the same time, the Card Index order is rebuilt on entry
+ * (card_list_order_ready is reset there) and the pool view is rebuilt
+ * on Deck Builder entry, so one 20 KB array serves both. */
 EWRAM_BSS static uint16_t card_list_order[CARD_CATALOG_SIZE];
 static int card_list_order_ready = 0;
+static int deck_pool_count = 0;
 static int card_list_hold_frames = 0;
 static int card_list_hold_dir = 0;
 static int card_list_shell_drawn = 0;
@@ -2526,9 +2532,16 @@ static const char *const card_sort_labels[SORT_MODE_COUNT] = {
     "SORT ABC", "SORT COST", "SORT ATK", "SORT HP", "SORT SPELL", "SORT HEAL", "SORT SECRET", "SORT GEAR"
 };
 EWRAM_BSS static uint16_t card_name_order[CARD_CATALOG_SIZE]; /* card ids, A to Z */
-EWRAM_BSS static uint16_t card_name_rank[CARD_CATALOG_SIZE];  /* id -> A-Z position */
-EWRAM_BSS static uint16_t card_sort_scratch[CARD_CATALOG_SIZE];
-EWRAM_BSS static uint8_t card_sort_keys[CARD_CATALOG_SIZE];
+/* EWRAM budget: the merge-sort scratch and the per-card sort keys are
+ * transient (only live inside the sort calls below), and sorting only
+ * runs on the Card Index / Deck Builder screens, where
+ * float_bg_snapshot holds no live image (both screens fully redraw and
+ * the snapshot is re-taken before every later use). They therefore
+ * share the snapshot buffer instead of owning 30 KB of EWRAM. The
+ * id -> A-Z rank table is likewise rebuilt into the same scratch in
+ * deck_apply_sort() instead of owning another 20 KB. */
+#define card_sort_scratch float_bg_snapshot
+#define card_sort_keys ((uint8_t *)(void *)float_bg_snapshot)
 static int card_name_order_ready = 0;
 
 static int card_name_cmp(int a, int b) {
@@ -2556,7 +2569,6 @@ static void card_name_order_build(void) {
     }
     if (src != card_name_order)
         for (int i = 0; i < SORTABLE_COUNT; i++) card_name_order[i] = src[i];
-    for (int i = 0; i < SORTABLE_COUNT; i++) card_name_rank[card_name_order[i]] = (uint16_t)i;
     card_name_order_ready = 1;
 }
 /* Lower key lists first; equal keys stay in A-Z order */
@@ -2595,16 +2607,18 @@ static void card_sort_all(int mode, uint16_t *out) {
 }
 static void card_list_build_order(void) {
     if (card_list_order_ready) return;
+    deck_pool_count = 0; /* shared storage: pool view no longer valid */
     card_sort_all(card_list_sort, card_list_order);
     card_list_order[SORTABLE_COUNT] = 0;
     card_list_order_ready = 1;
 }
 
 /* ---- Deck Builder lists ---- */
-EWRAM_BSS static uint16_t deck_pool_view[CARD_CATALOG_SIZE]; /* unlocked cards, sorted */
-static int deck_pool_count = 0;
+/* Unlocked cards, sorted. Shares card_list_order storage (see above). */
+#define deck_pool_view card_list_order
 
 static void deck_build_pool_view(void) {
+    card_list_order_ready = 0; /* shared storage: list order no longer valid */
     card_sort_all(deck_sort_mode, deck_pool_view);
     int n = 0;
     for (int i = 0; i < SORTABLE_COUNT; i++)
@@ -2616,9 +2630,15 @@ static void deck_apply_sort(int slot) {
     uint32_t key[DECK_SIZE];
     int cnt = deck_counts[slot];
     card_name_order_build();
+    /* id -> A-Z rank, rebuilt in shared snapshot scratch (see above):
+     * float_bg_snapshot holds no live image in the Deck Builder. */
+    uint16_t *name_rank = float_bg_snapshot;
+    name_rank[0] = 0;
+    for (int i = 0; i < SORTABLE_COUNT; i++) name_rank[card_name_order[i]] = (uint16_t)i;
     for (int i = 0; i < cnt; i++) {
         int id = deck_slots[slot][i];
-        uint32_t k = ((uint32_t)card_sort_key(id, deck_sort_mode) << 16) | card_name_rank[id];
+        uint32_t k = ((uint32_t)card_sort_key(id, deck_sort_mode) << 16) |
+                     ((id >= 0 && id < CARD_CATALOG_SIZE) ? name_rank[id] : 0u);
         int j = i;
         while (j > 0 && key[j - 1] > k) {
             key[j] = key[j - 1];
@@ -12055,15 +12075,19 @@ static int best_card_cache_side = -1;
 static int best_card_cache_sel = -1;
 static int best_card_prev_col0 = -1;
 static int best_card_prev_col1 = -1;
-/* One 88x116 RGB555 image: fits comfortably in EWRAM and is reused for both
- * faces as the cosine sign changes, avoiding a second 20KB buffer. */
+/* One 88x116 RGB555 image, reused for both faces as the cosine sign
+ * changes. EWRAM budget: it shares float_bg_snapshot instead of owning
+ * 20 KB. Best Cards is a standalone slideshow screen (cache validity
+ * is reset in best_card_init, leaving it fully redraws the widget
+ * menu, and the snapshot is re-taken before every later use), so the
+ * snapshot holds no live image while this cache is in use. */
 #define BEST_CARD_COUNT 10
 #define BEST_CARD_BG RGB15(0, 0, 2)
 #define BEST_CARD_W 88
 #define BEST_CARD_H 116
 #define BEST_CARD_X ((SCREEN_W - BEST_CARD_W) / 2)
 #define BEST_CARD_Y 20
-EWRAM_BSS static uint16_t best_card_cache[BEST_CARD_W * BEST_CARD_H];
+#define best_card_cache float_bg_snapshot
 static const uint8_t best_card_ids[BEST_CARD_COUNT] = { 91, 93, 92, 83, 97, 96, 86, 85, 15, 0 };
 
 static void best_card_render_source(const struct Card *c, int show_back) {
