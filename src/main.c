@@ -173,7 +173,7 @@ struct Card {
     uint16_t card_id;              /* full catalog index + 1 (coin = 1); supports unique names 0..2004 */
     int8_t atk, hp, origin_hand;   /* origin_hand high nibble; summon-turn attacks low bits */
     uint8_t exhausted, flags;
-    int8_t gear_slot;
+    int8_t gear_slot;              /* legacy link, always -1: gear goes to the graveyard on equip */
     uint8_t spell_effect;
     uint8_t cost;                  /* mana cost 0..10 */
     /* Compact card metadata byte: bit 0 = PRISMATIC foil; bits 1-2 = Rush level;
@@ -4467,17 +4467,6 @@ static int pick_aligned_creature(const struct Card slots[ZONE_COUNT], int target
     }
     return best_idx;
 }
-/* Gear target: closest ally that does not already carry gear, so a second
- * gear can never stack on (and orphan) the first. */
-static int pick_aligned_ungeared_creature(const struct Card slots[ZONE_COUNT], int target_x, int memory_idx) {
-    int best_idx = -1, best_score = 999999;
-    for (int i = 0; i < ZONE_COUNT; i++) {
-        if (!slots[i].active || slots[i].gear_slot >= 0) continue;
-        int score = abs_i(creature_center_x(i) - target_x) * 4 + ((memory_idx >= 0) ? abs_i(i - memory_idx) * 3 : 0);
-        if (score < best_score) { best_score = score; best_idx = i; }
-    }
-    return best_idx;
-}
 /* Closest monster that is available to attack (active and not exhausted). */
 static int pick_aligned_ready_creature(const struct Card slots[ZONE_COUNT], int target_x, int memory_idx) {
     int best_idx = -1, best_score = 999999;
@@ -4598,9 +4587,12 @@ static void send_trap_to_graveyard(struct Card traps[TRAP_COUNT], int slot, int 
     if (slot < 0 || slot >= TRAP_COUNT || !traps[slot].active) return;
     zero_card(&traps[slot]); card_set_origin_hand(&traps[slot], -1); traps[slot].gear_slot = -1; (*gy_count)++;
 }
+/* Gear already went to the graveyard when it was equipped and its
+ * stats stayed on the monster, so a dying monster sends only itself
+ * to the graveyard, never a secret-row card with it. */
 static void destroy_creature_and_gear(struct Card cre[ZONE_COUNT], int cre_slot, struct Card traps[TRAP_COUNT], int *gy_count) {
+    (void)traps;
     if (cre_slot < 0 || cre_slot >= ZONE_COUNT || !cre[cre_slot].active) return;
-    if (cre[cre_slot].gear_slot >= 0) send_trap_to_graveyard(traps, cre[cre_slot].gear_slot, gy_count);
     zero_card(&cre[cre_slot]); card_set_origin_hand(&cre[cre_slot], -1); cre[cre_slot].gear_slot = -1; (*gy_count)++;
 }
 /* Apply damage to a creature, popping Divine Shield instead of taking it.
@@ -4829,7 +4821,7 @@ static int pick_aligned_trap(const struct Card slots[TRAP_COUNT], int target_x, 
     return best_idx;
 }
 /* Enemy secrets stay secret: only public cards in the enemy trap row
- * (gear) can ever receive focus. Returns -1 if only secrets / empty. */
+ * (continuous spells) can receive focus. Returns -1 if only secrets / empty. */
 static int pick_aligned_public_trap(const struct Card slots[TRAP_COUNT], int target_x, int memory_idx) {
     int best_idx = -1, best_score = 999999;
     for (int i = 0; i < TRAP_COUNT; i++) {
@@ -5028,7 +5020,7 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         }
         else { *line1 = "CREATURE UNIT"; *line2 = "FIGHTS IN LANE"; }
     } else if (card->kind == CARD_GEAR) {
-        *line1 = "GEAR ATTACH"; *line2 = "BUFFS ONE ALLY";
+        *line1 = "GEAR EQUIP"; *line2 = "PICK ONE MONSTER";
     } else if (card->kind == CARD_TRAP) {
         if (card->spell_effect == SPELL_DIRECT) { *line1 = "HP ZAP TRAP"; *line2 = "ZAPS ATTACKER"; }
         else if (card->spell_effect == SPELL_FIREBOLT) { *line1 = "FIRE TRAP"; *line2 = "BURNS ALL FOES"; }
@@ -6011,7 +6003,7 @@ static void draw_creature_slot_at(int x, int y, int selected, int armed, const s
 static void draw_trap_slot_at(int tx, int ty, int selected, const struct Card *card, uint16_t bg_color, uint16_t trap_col, uint16_t occ_fill, uint16_t glow_outer, uint16_t glow_inner) {
     (void)occ_fill;
     /* Only enemy SECRET/TRAP cards are concealed. Enemy continuous spells
-     * and gear use the exact same face-up mini-card renderer as player cards. */
+     * use the exact same face-up mini-card renderer as player cards. */
     if (ty == OPP_TRAP_Y && card && card->active && card->kind == CARD_TRAP) {
         struct Card hidden;
         copy_card(&hidden, card);
@@ -7339,7 +7331,7 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
     int saved_bgs = bgs_on;
     bgs_on = 0;
 
-    /* Collect ALL active cards in play across all zones (creatures, secrets, gear, continuous spells).
+    /* Collect ALL active cards in play across all zones (creatures, secrets, continuous spells).
      * px/py/pw/ph is where each card was drawn last frame (pw 0 = not
      * on screen as a moving card), so a frame only erases those rects. */
     struct SuckCard { int sx, sy, w, h, is_trap; int px, py, pw, ph; struct Card card; uint16_t neon; };
@@ -7675,8 +7667,7 @@ static int attack_prompt_choose(int can_attack, int can_pick_target) {
 /* ---- Gear equip prompt: banner over the hand row while the player
  * picks which of their monsters the selected gear goes on. The board
  * under the banner is snapshotted by the caller and restored exactly.
- * mode: 0 = pick a monster, 1 = no monster, 2 = secret row full,
- *       3 = not enough mana. ---- */
+ * mode: 0 = pick a monster, 1 = no monster, 2 = not enough mana. ---- */
 #define GEAR_PROMPT_X 28
 #define GEAR_PROMPT_Y 110
 #define GEAR_PROMPT_W 184
@@ -7720,8 +7711,6 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
         gear_banner_append(line1, &p, monster_name);
     } else if (mode == 1) {
         gear_banner_append(line1, &p, "NO MONSTER TO EQUIP");
-    } else if (mode == 2) {
-        gear_banner_append(line1, &p, "NO ROOM FOR GEAR");
     } else {
         gear_banner_append(line1, &p, "NOT ENOUGH MANA");
     }
@@ -7732,7 +7721,7 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
     gear_banner_append(line2, &p, "/");
     gear_banner_append_bonus(line2, &p, gear ? (int)gear->hp : 0);
     if (mode == 0)
-        line3 = (monster && monster->gear_slot >= 0) ? "A REPLACE  B CANCEL" : "A EQUIP    B CANCEL";
+        line3 = "A EQUIP    B CANCEL";
     else
         line3 = "A / B OK";
     fill_rect(bx, by, bw, bh, RGB15(1, 2, 4));
@@ -8242,8 +8231,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             if ((int)trial.cost > available_mana(g_ai_mana, g_ai_temp_mana)) continue;
             if ((int)trial.cost <= best_cost) continue;
             if (trial.kind == CARD_CREATURE && (ai_played_cre || pick_center_outward_creature_slot(opp_cre) < 0)) continue;
-            if (trial.kind == CARD_GEAR && (ai_played_gear || pick_aligned_ungeared_creature(opp_cre, SCREEN_W / 2, -1) < 0 ||
-                                            pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0)) continue;
+            if (trial.kind == CARD_GEAR && (ai_played_gear || pick_aligned_creature(opp_cre, SCREEN_W / 2, -1) < 0)) continue;
             if (trial.kind == CARD_TRAP && (ai_played_trap || pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0)) continue;
             if (trial.kind == CARD_SPELL && (ai_played_spell || !can_play_spell(&trial, opp_cre, plr_cre))) continue;
             if (trial.kind == CARD_SPELL && trial.spell_effect == SPELL_CONT &&
@@ -8309,24 +8297,23 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             wait_frames(10);
         } else (*ai_gy)++;
     } else if (c.kind == CARD_GEAR) {
-        int ally = pick_aligned_ungeared_creature(opp_cre, SCREEN_W / 2, -1);
-        int tslot = (ally >= 0) ? pick_corresponding_open_trap_slot(opp_trap, creature_center_x(ally)) : -1;
-        if (ally >= 0 && tslot >= 0) {
-            c.active = 1; c.exhausted = 0; c.gear_slot = (int8_t)ally;
-            int ax = C_START_X + ally * (C_W + C_GAP), tx = T_START_X + tslot * (T_W + T_GAP);
-            animate_card_float(opp_start_x, opp_start_y, ax, OPP_CREATURE_Y, C_W, C_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 28);
-            opp_cre[ally].gear_slot = (int8_t)tslot; opp_cre[ally].atk = clamp_stat_35(opp_cre[ally].atk + c.atk); opp_cre[ally].hp = clamp_stat_35(opp_cre[ally].hp + c.hp);
+        /* Same rule as the player: the stats stay on the monster and
+         * the gear card goes straight to the graveyard. */
+        int ally = pick_aligned_creature(opp_cre, SCREEN_W / 2, -1);
+        if (ally >= 0) {
+            c.active = 1; c.exhausted = 0; c.gear_slot = -1;
+            int ax = C_START_X + ally * (C_W + C_GAP);
+            animate_card_float(opp_start_x, opp_start_y, ax, OPP_CREATURE_Y, C_W, C_H, &c, 0, bg_color, RGB15(31, 22, 4), glow_outer, glow_inner, 28);
+            opp_cre[ally].gear_slot = -1;
+            opp_cre[ally].atk = clamp_stat_35((int)opp_cre[ally].atk + (int)c.atk);
+            opp_cre[ally].hp = clamp_stat_35((int)opp_cre[ally].hp + (int)c.hp);
+            if (opp_cre[ally].hp < 1) opp_cre[ally].hp = 1;
+            (*ai_gy)++;
             vsync();
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
             draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
-            wait_frames(12);
-            animate_card_float(ax, OPP_CREATURE_Y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, trap_col, glow_outer, glow_inner, 24);
-            copy_card(&opp_trap[tslot], &c);
-            vsync();
-            draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
-            draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
             bgs_draw_current();
-            wait_frames(8);
+            wait_frames(12);
         } else (*ai_gy)++;
     } else if (c.kind == CARD_SPELL && c.spell_effect == SPELL_CONT) {
         /* Continuous: stays on the field in the trap row, like the player's. */
@@ -9614,10 +9601,10 @@ static void draw_description_panel(const struct Card *card) {
             if (card->atk <= 0 && card->hp <= 0)
                 gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), "NO BONUS");
             gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), ".");
-            plain[plain_n++] = "PUT THIS ON ONE OF YOUR";
-            plain[plain_n++] = "CREATURES. IT GETS";
+            plain[plain_n++] = "PICK ONE OF YOUR";
+            plain[plain_n++] = "MONSTERS. IT KEEPS";
             plain[plain_n++] = gear_line;
-            plain[plain_n++] = "WHILE IT WEARS THE GEAR.";
+            plain[plain_n++] = "GEAR GOES TO GRAVEYARD.";
         } else if (card->kind == CARD_TRAP) {
             plain[plain_n++] = "SET IT FACE DOWN. IT";
             plain[plain_n++] = "TRIGGERS WHEN AN ENEMY";
@@ -18632,21 +18619,15 @@ reset_duel:
                         }
                     } else if (played.kind == CARD_GEAR) {
                         /* Selecting a gear always asks which monster it
-                         * goes on, even with only one monster out. A
-                         * monster that already carries gear can be picked
-                         * to replace it (old gear goes to the graveyard),
-                         * which also works when the secret row is full. */
-                        int open_tslot = pick_corresponding_open_trap_slot(plr_trap, src_x);
-                        int any_monster = 0, any_valid = 0;
-                        for (int z = 0; z < ZONE_COUNT; z++) {
-                            if (!plr_cre[z].active) continue;
-                            any_monster = 1;
-                            if (plr_cre[z].gear_slot >= 0 || open_tslot >= 0) any_valid = 1;
-                        }
+                         * goes on, even with only one monster out. Any
+                         * monster can be picked, geared or not, and a
+                         * full secret row never blocks it: on equip the
+                         * gear card goes straight to the graveyard and
+                         * only its +ATK / +HP stay on that monster. */
+                        int any_monster = (count_active_creatures(plr_cre) > 0);
                         int ally = -1;
-                        if (available_mana(plr_mana, plr_temp_mana) < (int)played.cost || !any_valid) {
-                            int mode = (available_mana(plr_mana, plr_temp_mana) < (int)played.cost) ? 3
-                                     : (any_monster ? 2 : 1);
+                        if (available_mana(plr_mana, plr_temp_mana) < (int)played.cost || !any_monster) {
+                            int mode = (available_mana(plr_mana, plr_temp_mana) < (int)played.cost) ? 2 : 1;
                             for (int ry = GEAR_PROMPT_Y; ry < GEAR_PROMPT_Y + GEAR_PROMPT_H; ry++)
                                 for (int rx = GEAR_PROMPT_X; rx < GEAR_PROMPT_X + GEAR_PROMPT_W; rx++)
                                     float_bg_snapshot[ry * SCREEN_W + rx] = VRAM[ry * SCREEN_W + rx];
@@ -18665,15 +18646,7 @@ reset_duel:
                             restore_rect_from_snapshot(GEAR_PROMPT_X, GEAR_PROMPT_Y, GEAR_PROMPT_W, GEAR_PROMPT_H);
                             bgs_draw_current();
                         } else {
-                            int pick = pick_aligned_ungeared_creature(plr_cre, src_x, mem_plr_cre_sel);
-                            if (pick < 0 || (plr_cre[pick].gear_slot < 0 && open_tslot < 0))
-                                pick = pick_aligned_creature(plr_cre, src_x, mem_plr_cre_sel);
-                            if (pick < 0 || !plr_cre[pick].active ||
-                                (plr_cre[pick].gear_slot < 0 && open_tslot < 0)) {
-                                pick = -1;
-                                for (int z = 0; z < ZONE_COUNT; z++)
-                                    if (plr_cre[z].active && (plr_cre[z].gear_slot >= 0 || open_tslot >= 0)) { pick = z; break; }
-                            }
+                            int pick = pick_aligned_creature(plr_cre, src_x, mem_plr_cre_sel);
                             if (pick < 0) {
                                 ally = -1;
                             } else {
@@ -18706,8 +18679,7 @@ reset_duel:
                                         int next = pick;
                                         for (int st = 0; st < ZONE_COUNT; st++) {
                                             cand = (cand + dir + ZONE_COUNT) % ZONE_COUNT;
-                                            if (plr_cre[cand].active &&
-                                                (plr_cre[cand].gear_slot >= 0 || open_tslot >= 0)) {
+                                            if (plr_cre[cand].active) {
                                                 next = cand;
                                                 break;
                                             }
@@ -18727,8 +18699,7 @@ reset_duel:
                                         ally = -1;
                                         break;
                                     } else if (gpr & KEY_A) {
-                                        if (pick >= 0 && pick < ZONE_COUNT && plr_cre[pick].active &&
-                                            (plr_cre[pick].gear_slot >= 0 || open_tslot >= 0)) {
+                                        if (pick >= 0 && pick < ZONE_COUNT && plr_cre[pick].active) {
                                             ally = pick;
                                             break;
                                         }
@@ -18745,32 +18716,21 @@ reset_duel:
                             }
                         }
                         if (ally >= 0 && ally < ZONE_COUNT && plr_cre[ally].active) {
-                            int old_slot = (int)plr_cre[ally].gear_slot;
-                            int slot = -1;
-                            int new_atk = (int)plr_cre[ally].atk + (int)played.atk;
-                            int new_hp = (int)plr_cre[ally].hp + (int)played.hp;
-                            if (old_slot >= 0 && old_slot < TRAP_COUNT &&
-                                plr_trap[old_slot].active && plr_trap[old_slot].kind == CARD_GEAR) {
-                                /* Replace: swap the bonuses, old gear to graveyard. */
-                                slot = old_slot;
-                                new_atk -= (int)plr_trap[slot].atk;
-                                new_hp -= (int)plr_trap[slot].hp;
-                                plr_gy++;
-                            } else {
-                                slot = pick_corresponding_open_trap_slot(plr_trap, creature_center_x(ally));
-                            }
-                            if (slot >= 0) {
-                                card_set_origin_hand(&played, hand_sel); played.exhausted = 0; played.gear_slot = (int8_t)ally;
-                                anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
-                                gear_tap_ally = ally;
-                                copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost);
-                                plr_cre[ally].gear_slot = (int8_t)slot;
-                                plr_cre[ally].atk = clamp_stat_35(new_atk);
-                                plr_cre[ally].hp = clamp_stat_35(new_hp);
-                                if (plr_cre[ally].hp < 1) plr_cre[ally].hp = 1;
-                                plr_cre_sel = mem_plr_cre_sel = ally;
-                                plr_trap_sel = mem_plr_trap_sel = slot; touched_trap = slot; touched_plr = ally; placed = 1;
-                            }
+                            /* Equip: the stats stay on the picked monster
+                             * for good (gear stacks), the gear card itself
+                             * goes straight to the graveyard. It never
+                             * takes a secret-row slot. */
+                            card_set_origin_hand(&played, hand_sel); played.exhausted = 0; played.gear_slot = -1;
+                            anim_tx = C_START_X + ally * (C_W + C_GAP); anim_ty = PLR_CREATURE_Y; anim_w = C_W; anim_h = C_H; anim_is_cre = 0; anim_neon = RGB15(31, 22, 4);
+                            gear_tap_ally = ally;
+                            try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost);
+                            plr_cre[ally].gear_slot = -1;
+                            plr_cre[ally].atk = clamp_stat_35((int)plr_cre[ally].atk + (int)played.atk);
+                            plr_cre[ally].hp = clamp_stat_35((int)plr_cre[ally].hp + (int)played.hp);
+                            if (plr_cre[ally].hp < 1) plr_cre[ally].hp = 1;
+                            plr_gy++;
+                            plr_cre_sel = mem_plr_cre_sel = ally;
+                            touched_plr = ally; placed = 1;
                         }
                     } else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_CONT && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         int slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
@@ -18865,7 +18825,8 @@ reset_duel:
                             animate_card_float(start_card_x, start_card_y, ax, PLR_CREATURE_Y, C_W, C_H, &played, 0, bg_color, anim_neon, glow_outer, glow_inner, 26);
                             vsync(); draw_creature_slot_at(ax, PLR_CREATURE_Y, 1, 0, &plr_cre[gear_tap_ally], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             wait_frames(16);
-                            animate_card_float(ax, PLR_CREATURE_Y, anim_tx, anim_ty, anim_w, anim_h, &played, 0, bg_color, anim_neon, glow_outer, glow_inner, 22);
+                            /* Gear card is in the graveyard now: no
+                             * second flight, only the added stats stay. */
                         } else if (!(played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE)) {
                             animate_card_float(start_card_x, start_card_y, anim_tx, anim_ty, anim_w, anim_h, &played, anim_is_cre, bg_color, anim_neon, glow_outer, glow_inner, 30);
                         }
@@ -19061,9 +19022,10 @@ reset_duel:
                 int idx;
                 /* UP skips empty rows all the way to the enemy field, so enemy
                  * units are reachable (and L/R-inspectable) even with nothing
-                 * of your own in play. With no secret/gear of yours in play,
+                 * of your own in play. With no secret of yours in play,
                  * UP from hand lands on the closest monster that can attack.
-                 * Enemy secrets are never a focus target; enemy gear is. */
+                 * Enemy secrets are never a focus target; enemy
+                 * continuous spells are. */
                 if (focus_row == FOCUS_HAND) {
                     if ((idx = pick_aligned_trap(plr_trap, cur_x, mem_plr_trap_sel)) >= 0) { plr_trap_sel = mem_plr_trap_sel = idx; focus_row = FOCUS_PLR_TRAP; }
                     else if ((idx = pick_aligned_ready_creature(plr_cre, cur_x, mem_plr_cre_sel)) >= 0) { plr_cre_sel = mem_plr_cre_sel = idx; focus_row = FOCUS_PLR_CREATURE; }
