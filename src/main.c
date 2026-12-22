@@ -275,6 +275,9 @@ static void animate_shield_shatter_dust(int cx, int cy);
 static void draw_color_slash(int x0, int y0, int x1, int y1, int pal_idx, int half_thick, int dim);
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power);
 
+/* Defined here, above its first use in tick_continuous_spells(). */
+EWRAM_BSS static uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
+
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
     if (den == 0) return 0;
     uint32_t q = 0, r = 0;
@@ -3180,6 +3183,7 @@ static __attribute__((unused)) void animate_coin_to_second_player(int player_is_
 }
 
 static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
+    (void)seed;
     const int menu_fade_frames = 120, dice_fade_frames = 60;
     title_star_prev_valid = 0;
     REG_BLDCNT = 0x00E4u;
@@ -4265,8 +4269,6 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         }
     (void)glow_inner;
 }
-
-EWRAM_BSS static uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
 
 /* Green mist power-up with lots of particles that rise and fade off */
 static void animate_regen_green_mist(int cx, int cy) {
@@ -6986,7 +6988,7 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
     (void)coin_cyan_hi; (void)coin_shim_alt;
     mana_coin_prev_diag = diag_pos;
 }
-static void draw_mana_coin_full_art(int art_x, int art_y, int art_w, int art_h, const char *nm) {
+static __attribute__((unused)) void draw_mana_coin_full_art(int art_x, int art_y, int art_w, int art_h, const char *nm) {
     draw_mana_coin_full_art_ex(art_x, art_y, art_w, art_h, nm, 0);
 }
 /* Refined mana cost bubble: soft shadow, bright rim, shaded blue body,
@@ -7721,7 +7723,7 @@ static void draw_casino_chrome(const char *title) {
 }
 
 /* Slots wallet: identical to blackjack / Hold'em cyan prismatic wallet. */
-static void draw_slots_wallet_right(void) {
+static __attribute__((unused)) void draw_slots_wallet_right(void) {
     draw_casino_wallet_right();
 }
 #define CASINO_OPT_COUNT 5
@@ -8311,8 +8313,8 @@ static int war_rank(uint8_t c) {
 static void draw_war_screen(void) {
     static int last_war_phase = -1;
     static int last_war_bet = -1;
-    static int last_war_round = -1;
-    static int last_war_outcome = -1;
+    static int last_war_round __attribute__((unused)) = -1;
+    static int last_war_outcome __attribute__((unused)) = -1;
     uint16_t bg_col = RGB15(0, 0, 0), cyan = RGB15(4, 30, 31), gold = RGB15(31, 26, 6);
     if (casino_game_force_redraw) {
         last_war_phase = -1; last_war_bet = -1; last_war_round = -1; last_war_outcome = -1;
@@ -9569,7 +9571,7 @@ static uint16_t book_spine_color(int global_idx) {
     return RGB15((int)r, (int)g, (int)b);
 }
 
-static void book_local_from_global(void) {
+static __attribute__((unused)) void book_local_from_global(void) {
     int local = book_sel - bookcase_idx * BOOKS_PER_CASE;
     if (local < 0) local = 0;
     if (local >= BOOKS_PER_CASE) local = BOOKS_PER_CASE - 1;
