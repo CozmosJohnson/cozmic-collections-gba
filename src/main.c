@@ -511,6 +511,9 @@ static void animate_regen_green_mist_multi(const int *cxs, const int *cys, int c
 static void animate_shield_shatter_dust(int cx, int cy);
 static void draw_color_slash(int x0, int y0, int x1, int y1, int pal_idx, int half_thick, int dim);
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power);
+/* Set only around a prismatic card flying from the player's hand to a
+ * field slot, so animate_card_float leaves a fairy-dust trail. */
+static int g_float_fairy_dust = 0;
 
 /* Defined here, above its first use in tick_continuous_spells(). */
 EWRAM_BSS static __attribute__((aligned(4))) uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
@@ -4256,6 +4259,23 @@ static int pick_leftmost_taunt_creature(const struct Card slots[ZONE_COUNT]) {
     for (int i = 0; i < ZONE_COUNT; i++) if (slots[i].active && (slots[i].flags & FLAG_TAUNT)) return i;
     return -1;
 }
+/* Easy AI: one uniformly random legal attack target. Taunts are the
+ * only legal monster targets while one is up; otherwise every active
+ * monster plus face (-1) is in the pool. */
+static int pick_random_attack_target(const struct Card slots[ZONE_COUNT]) {
+    int legal[ZONE_COUNT + 1]; int n = 0;
+    int has_taunt = (pick_leftmost_taunt_creature(slots) >= 0);
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        if (!slots[i].active) continue;
+        if (has_taunt && !(slots[i].flags & FLAG_TAUNT)) continue;
+        legal[n++] = i;
+    }
+    if (!has_taunt) legal[n++] = -1;
+    if (n <= 0) return -1;
+    static uint32_t easy_atk_seed = 0xEA51A77Cu;
+    easy_atk_seed ^= (uint32_t)REG_VCOUNT * 2654435761u;
+    return legal[(int)umod_u32(lcg_next(&easy_atk_seed), (uint32_t)n)];
+}
 /* PICK TARGET landing spot: closest taunt if any taunt is up, else leftmost enemy. */
 static int pick_prompt_target_start(const struct Card slots[ZONE_COUNT], int src_idx) {
     if (pick_leftmost_taunt_creature(slots) >= 0) return pick_taunt_or_nearest_creature(slots, src_idx);
@@ -5142,6 +5162,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
          * (including those exact field sizes while flying/wiping). */
         int is_field_card = (is_creature_zone ||
                              (w == C_W && h == C_H) || is_trap_row_slot);
+        int is_coin = (card->card_id == 1);
+        int is_prismatic_frame = (card_is_foil(card) || is_coin) && !is_field_wipe;
+        int is_prismatic = card_is_foil(card) && !is_coin && !is_field_wipe;
         if (is_field_wipe) {
             /* Every field wipe is dark purple on the duel field. */
             fill = RGB15(7, 1, 13);
@@ -5176,25 +5199,12 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 fill_rect(art_x, art_y, art_w, art_h,
                           is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6));
                 draw_rect_outline(art_x, art_y, art_w, art_h,
-                                  is_field_wipe ? RGB15(13, 3, 20) : dim_rgb15(frame_col, 1));
+                                  is_field_wipe ? RGB15(13, 3, 20)
+                                  : is_prismatic_frame ? RGB15(12, 5, 20)
+                                  : dim_rgb15(frame_col, 1));
                 /* Images removed from small/mini cards. */
             }
         }
-
-        /* Continuous flags pick the sub-effect, they are not a keyword. */
-        if (card->flags && h >= 16 &&
-            !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT))
-            /* Secret-row cards: icon centred now the cost corner is
-             * gone. Monsters keep their top-left icon exactly as-is. */
-            draw_flag_icon(is_trap_row_slot ? x + (w - 7) / 2 : x + 1,
-                           y + 1, card->flags, 1);
-
-        if (card->kind != CARD_NONE && !is_field_card && h >= 16 && w >= 18)
-            /* Cost: hand / gallery / pack only. Never on a card that is
-             * on the field (monster, secret, gear or continuous):
-             * there it is irrelevant visual noise.
-             * CARD_NONE is used only for a concealed enemy secret back. */
-            draw_digit_board(x + w - 6, y + 1, (int)card->cost, RGB15(18, 26, 31));
 
         /* The Coin: refined teal-cyan body, purple outer frame, smooth diagonal shimmer */
         if (card->card_id == 1 && w >= 12 && h >= 12) {
@@ -5231,32 +5241,80 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             /* Thin purple outer frame */
             draw_rect_outline(x, y, w, h, coin_purple);
         }
-        /* Holographic / PRISMATIC foil treatment */
-        if ((card_is_foil(card) || (card && card->card_id == 1)) && w >= 12 && h >= 12) {
+        /* Holographic / PRISMATIC foil treatment, cleaned up: the
+         * rainbow frame is the outermost 2px and nothing else is
+         * allowed to punch through it. Sparkles are small pluses
+         * kept wholly inside the art window (clear of the frame,
+         * the corner icon/cost plates and the stat strip), seeded
+         * by card only so the pattern rides with the card instead
+         * of jumping around while it flies or flips. */
+        if (is_prismatic_frame && w >= 12 && h >= 12) {
             static const uint16_t foil_shim[8] = {
-                RGB15(31,31,28), RGB15(20,31,31), RGB15(28,18,31), RGB15(31,12,24),
-                RGB15(31,28,8), RGB15(12,31,20), RGB15(8,20,31), RGB15(31,20,12)
+                RGB15(20,31,31), RGB15(28,18,31), RGB15(31,12,24),
+                RGB15(31,28,8), RGB15(12,31,20), RGB15(8,20,31),
+                RGB15(31,20,12), RGB15(18,31,20)
             };
-            /* Sparkles are STATIC per card + slot: a frame-based phase
-             * moved them on every repaint (field frames blinked whenever
-             * the cursor or board redrew) and the % operators were 30
-             * software divisions per card. Hash + multiply-shift instead:
-             * identical pixels every redraw, zero division. */
-            uint32_t seed = ((uint32_t)(card ? card->card_id : 0) * 2654435761u)
-                          ^ (uint32_t)(x * 40503 + y * 65599);
-            int ax = x + 1, ay = y + 1, aw = w - 2, ah = h - 2;
-            for (int i = 0; i < 10; i++) {
-                uint32_t s = seed + (uint32_t)i * 2246822519u;
-                s ^= s >> 13; s *= 3266489917u; s ^= s >> 16;
-                int sx = ax + (int)(((s >> 16) * (uint32_t)(aw > 1 ? aw : 1)) >> 16);
-                int sy = ay + (int)((((s >> 4) & 0xFFFFu) * (uint32_t)(ah > 1 ? ah : 1)) >> 16);
-                if (sx >= x && sx < x + w && sy >= y && sy < y + h)
-                    VRAM[sy * SCREEN_W + sx] = foil_shim[(s >> 24) & 7u];
+            if (!is_trap_row_slot && w >= 22 && h >= 24) {
+                uint32_t seed = ((uint32_t)card->card_id * 2654435761u)
+                              ^ (uint32_t)(w * 40503 + h * 65599);
+                int count = (w >= 34) ? 8 : 5;
+                for (int i = 0; i < count; i++) {
+                    uint32_t t = seed + (uint32_t)i * 2246822519u;
+                    t ^= t >> 13; t *= 3266489917u; t ^= t >> 16;
+                    int sx = x + 4 + (int)(((t >> 16) * (uint32_t)(w - 8)) >> 16);
+                    int sy = y + 11 + (int)((((t >> 4) & 0xFFFFu) * (uint32_t)(h - 21)) >> 16);
+                    uint16_t col = foil_shim[(t >> 24) & 7u];
+                    VRAM[sy * SCREEN_W + sx] = RGB15(31, 31, 28);
+                    VRAM[sy * SCREEN_W + (sx - 1)] = dim_rgb15(col, 1);
+                    VRAM[sy * SCREEN_W + (sx + 1)] = dim_rgb15(col, 1);
+                    VRAM[(sy - 1) * SCREEN_W + sx] = dim_rgb15(col, 1);
+                    VRAM[(sy + 1) * SCREEN_W + sx] = dim_rgb15(col, 1);
+                }
             }
-            /* Diagonal gradient frame (field wipes stay dark purple).
-             * Inside the card rect so the selected/armed outer outline
-             * at x-1 stays visible. */
-            if (!is_field_wipe) draw_prismatic_frame(x, y, w, h, 2);
+            draw_prismatic_frame(x, y, w, h, 2);
+        }
+        if (is_prismatic && w >= 22 && h >= 14) {
+            /* Clean stat strip inside the frame: bottom numbers sit
+             * on flat card fill, never over sparkles or the frame. */
+            int has_bottom_stats =
+                (card->kind == CARD_CREATURE || card->kind == CARD_GEAR) ||
+                (!is_trap_row_slot &&
+                 (card->kind == CARD_SPELL || card->kind == CARD_TRAP) &&
+                 card->spell_effect != SPELL_BLACKHOLE);
+            if (has_bottom_stats)
+                fill_rect(x + 1, is_trap_row_slot ? y + h - 8 : y + h - 9,
+                          w - 2, is_trap_row_slot ? 7 : 8, fill);
+        }
+        /* Ability icon and mana cost, inset inside the prismatic
+         * frame on flat art-colour plates. Non-prismatic cards keep
+         * their exact old corner positions. Continuous flags pick
+         * the sub-effect, they are not a keyword. */
+        if (card->flags && h >= 16 &&
+            !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) {
+            int icon_x = is_trap_row_slot ? x + (w - 7) / 2
+                                          : x + (is_prismatic ? 2 : 1);
+            int icon_y = y + (is_prismatic ? 2 : 1);
+            if (is_prismatic && !is_trap_row_slot)
+                fill_rect(x + 2, y + 2, 7, 7, RGB15(2, 3, 6));
+            draw_flag_icon(icon_x, icon_y, card->flags, 1);
+        }
+        if (card->kind != CARD_NONE && !is_field_card && h >= 16 && w >= 18 && !is_coin) {
+            /* Cost: hand / gallery / pack only, never on the field. */
+            if (is_prismatic) {
+                fill_rect(x + w - 9, y + 2, 7, 7, RGB15(2, 3, 6));
+                draw_digit_board(x + w - 7, y + 2, (int)card->cost, RGB15(18, 26, 31));
+            } else {
+                draw_digit_board(x + w - 6, y + 1, (int)card->cost, RGB15(18, 26, 31));
+            }
+        }
+        if (is_prismatic && !is_trap_row_slot && w >= 22 && h >= 16 &&
+            (card->kind == CARD_SPELL || card->kind == CARD_TRAP) &&
+            card->spell_effect != SPELL_BLACKHOLE) {
+            /* Flat plate under the top-left effect / infinity mark. */
+            if (card->spell_effect == SPELL_CONT)
+                fill_rect(x + 2, y + 2, 9, 5, RGB15(2, 3, 6));
+            else if (!card->flags)
+                fill_rect(x + 2, y + 2, 5, 5, RGB15(2, 3, 6));
         }
 
         /* ATK / HP in 9px fields: ATK spans x+1..x+9, HP spans
@@ -5265,13 +5323,13 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
          * Narrower than w=22 is a pack-flip frame: skip the numbers
          * until the card is wide enough to hold them. */
         if ((card->kind == CARD_CREATURE || is_creature_zone) && w >= 22 && h >= 14) {
-            draw_two_digits_board(x + 1, y + h - 7, card->atk,
+            draw_two_digits_board(x + (is_prismatic ? 2 : 1), y + h - 7, card->atk,
                                   card->exhausted ? tapped_rim : RGB15(31, 24, 6));
-            draw_two_digits_board(x + w - 10, y + h - 7, card->hp,
+            draw_two_digits_board(x + w - (is_prismatic ? 11 : 10), y + h - 7, card->hp,
                                   card->exhausted ? tapped_rim : RGB15(31, 24, 6));
         } else if (card->kind == CARD_GEAR && w >= 22 && h >= 14) {
-            draw_two_digits_board(x + 1, y + h - 7, card->atk, RGB15(31, 24, 6));
-            draw_two_digits_board(x + w - 10, y + h - 7, card->hp, RGB15(20, 20, 24));
+            draw_two_digits_board(x + (is_prismatic ? 2 : 1), y + h - 7, card->atk, RGB15(31, 24, 6));
+            draw_two_digits_board(x + w - (is_prismatic ? 11 : 10), y + h - 7, card->hp, RGB15(20, 20, 24));
         } else if (card->kind == CARD_TRAP) {
             if (card->spell_effect == SPELL_BLACKHOLE) {
                 /* Field: swirl dead-centre, no cost/value to share with. */
@@ -5283,14 +5341,14 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                     /* Secret slot: number on the right, icon on the
                      * left (below), both centred in the 16px slot:
                      * digits span x+12..x+22, y+4..y+10. */
-                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, hv, RGB15(6, 31, 12));
+                    draw_two_digits_board(x + w - (is_prismatic ? 12 : 11), y + h / 2 - 3, hv, RGB15(6, 31, 12));
                 else if (w >= 22 && h >= 14)
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
                 else
                     draw_two_digits_3x5(x + (w - 7) / 2, y + h - 6, hv, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
                 if (is_trap_row_slot)
-                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, card->atk, RGB15(31, 6, 6));
+                    draw_two_digits_board(x + w - (is_prismatic ? 12 : 11), y + h / 2 - 3, card->atk, RGB15(31, 6, 6));
                 else if (w >= 22 && h >= 14)
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
                 else
@@ -5311,17 +5369,17 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             } else if (card->spell_effect == SPELL_HEAL) {
                 int hv = card->hp > 0 ? card->hp : (card->atk > 0 ? card->atk : 2);
                 if (is_trap_row_slot)
-                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, hv, RGB15(6, 31, 12));
+                    draw_two_digits_board(x + w - (is_prismatic ? 12 : 11), y + h / 2 - 3, hv, RGB15(6, 31, 12));
                 else
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, hv, RGB15(6, 31, 12));
             } else if (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT) {
                 if (is_trap_row_slot)
-                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, card->atk, RGB15(31, 6, 6));
+                    draw_two_digits_board(x + w - (is_prismatic ? 12 : 11), y + h / 2 - 3, card->atk, RGB15(31, 6, 6));
                 else
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(31, 6, 6));
             } else if (card->spell_effect != SPELL_CONT) {
                 if (is_trap_row_slot)
-                    draw_two_digits_board(x + w - 11, y + h / 2 - 3, card->atk, RGB15(18, 26, 31));
+                    draw_two_digits_board(x + w - (is_prismatic ? 12 : 11), y + h / 2 - 3, card->atk, RGB15(18, 26, 31));
                 else
                     draw_two_digits_board(x + (w - 9) / 2, y + h - 7, card->atk, RGB15(18, 26, 31));
             }
@@ -5402,7 +5460,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             uint16_t ec = healing ? RGB15(6, 31, 12) : RGB15(31, 6, 6);
             if (is_trap_row_slot) {
                 const char *const *effect_icon = aoe ? ring5 : bolt5;
-                draw_blue_infinity_icon(x + 1, y + (h - 5) / 2, 1);
+                draw_blue_infinity_icon(x + (is_prismatic ? 2 : 1), y + (h - 5) / 2, 1);
                 for (int iy = 0; iy < 5; iy++) for (int ix = 0; ix < 5; ix++) {
                     if (effect_icon[iy][ix] == '#') {
                         int px = x + 11 + ix, py = y + (h - 5) / 2 + iy;
@@ -6062,6 +6120,45 @@ static void erase_ai_thought_bubble(uint16_t bg_color) {
     (void)bg_color;
 }
 
+/* Fairy-dust wake for a prismatic card flying hand -> field slot. */
+struct DustMote { int x, y, vx, age, life, hue; };
+static void dust_erase_motes(struct DustMote *motes) {
+    for (int i = 0; i < 72; i++) {
+        struct DustMote *m = &motes[i];
+        if (m->age >= m->life) continue;
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+            int ex = m->x + dx, ey = m->y + dy;
+            if (ex >= 0 && ex < SCREEN_W && ey >= 0 && ey < SCREEN_H)
+                VRAM[ey * SCREEN_W + ex] = float_bg_snapshot[ey * SCREEN_W + ex];
+        }
+    }
+}
+static void dust_age_and_draw_motes(struct DustMote *motes) {
+    static const uint16_t dust_cols[8] = {
+        RGB15(31, 18, 28), RGB15(18, 31, 31), RGB15(31, 30, 14), RGB15(18, 31, 20),
+        RGB15(24, 16, 31), RGB15(31, 22, 16), RGB15(14, 24, 31), RGB15(31, 31, 31)
+    };
+    for (int i = 0; i < 72; i++) {
+        struct DustMote *m = &motes[i];
+        if (m->age >= m->life) continue;
+        m->age++;
+        if ((m->age & 1) == 0) m->y++;
+        if ((m->age % 3) == 0) m->x += m->vx;
+        if (m->age >= m->life) continue;
+        if (m->x < 1 || m->x >= SCREEN_W - 1 || m->y < 1 || m->y >= SCREEN_H - 1) continue;
+        uint16_t col = dust_cols[(m->hue + (m->age >> 3)) & 7];
+        if (m->age * 2 < m->life) {
+            VRAM[m->y * SCREEN_W + m->x] = RGB15(31, 31, 31);
+            VRAM[m->y * SCREEN_W + (m->x - 1)] = col;
+            VRAM[m->y * SCREEN_W + (m->x + 1)] = col;
+            VRAM[(m->y - 1) * SCREEN_W + m->x] = col;
+            VRAM[(m->y + 1) * SCREEN_W + m->x] = col;
+        } else {
+            VRAM[m->y * SCREEN_W + m->x] = dim_rgb15(col, 1);
+        }
+    }
+}
+
 /* Smooth float animation with snapshot-based erase so NO afterimages ever remain */
 static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone,
@@ -6073,6 +6170,13 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
     int px = -999, py = -999;
     int saved_bgs = bgs_on;
     bgs_on = 0;
+    int dust = g_float_fairy_dust && card_is_foil(card);
+    struct DustMote motes[72];
+    for (int i = 0; i < 72; i++) { motes[i].age = 999; motes[i].life = 0; }
+    int mote_next = 0;
+    static uint32_t dust_seed = 0xFA12D057u;
+    dust_seed ^= (uint32_t)REG_VCOUNT * 2654435761u;
+    int prev_cx = sx, prev_cy = sy;
 
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
@@ -6088,8 +6192,39 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
         int nx = cx - pad, ny = cy - pad;
         vsync();
         if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
+        if (dust) {
+            dust_erase_motes(motes);
+            /* Shed fresh motes off the trailing edge / lower rim. */
+            int vel_x = cx - prev_cx, vel_y = cy - prev_cy;
+            for (int k = 0; k < 3; k++) {
+                uint32_t r = lcg_next(&dust_seed);
+                struct DustMote *m = &motes[mote_next];
+                mote_next = (mote_next + 1) % 72;
+                m->x = cx + 2 + (int)umod_u32(r >> 8, (uint32_t)(w > 4 ? w - 4 : 1)) - vel_x * 2;
+                m->y = cy + h - 3 - (int)umod_u32(r >> 20, 6u) - vel_y * 2;
+                m->vx = (int)(r & 3u) - 1;
+                if (m->vx > 1) m->vx = 1;
+                m->age = 0;
+                m->life = 13 + (int)umod_u32(r >> 26, 9u);
+                m->hue = (int)((r >> 4) & 7u);
+            }
+            dust_age_and_draw_motes(motes);
+        }
         draw_mini_full_card_frame(cx, cy, w, h, 1, 0, card, 0, bg_color, zone_neon, glow_outer, glow_inner); (void)is_creature_zone;
+        prev_cx = cx; prev_cy = cy;
         px = nx; py = ny;
+    }
+    if (dust) {
+        /* Landing settle: card rests in its slot while the wake
+         * twinkles out around it, then everything is restored. */
+        for (int f = 0; f < 10; f++) {
+            vsync();
+            if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
+            dust_erase_motes(motes);
+            dust_age_and_draw_motes(motes);
+            draw_mini_full_card_frame(tx, ty, w, h, 1, 0, card, 0, bg_color, zone_neon, glow_outer, glow_inner);
+        }
+        dust_erase_motes(motes);
     }
     /* Always restore final float rect from snapshot so spells/gear never leave a neon frame.
      * Callers that need the card visible redraw the real board slot immediately after. */
@@ -6510,17 +6645,80 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
     return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power);
 }
 
+/* Prismatic monster attack: the continuous-damage effect verbatim --
+ * charge orb swelling at the attacker, then the spinning coloured
+ * beam with crackling lightning spiralling along it. */
+static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, int power, int pal_seed) {
+    if (power <= 0) return;
+    int saved_bgs = bgs_on;
+    bgs_on = 0;
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    int rx = (from_x < to_x ? from_x : to_x) - 12;
+    int ry = (from_y < to_y ? from_y : to_y) - 12;
+    int rw = (from_x > to_x ? from_x - to_x : to_x - from_x) + 25;
+    int rh = (from_y > to_y ? from_y - to_y : to_y - from_y) + 25;
+    if (rx < 0) { rw += rx; rx = 0; }
+    if (ry < 0) { rh += ry; ry = 0; }
+    if (rx + rw > SCREEN_W) rw = SCREEN_W - rx;
+    if (ry + rh > SCREEN_H) rh = SCREEN_H - ry;
+    for (int f = 0; f < 14; f++) {
+        vsync();
+        restore_rect_from_snapshot(rx, ry, rw, rh);
+        draw_prismatic_charge_orb(from_x, from_y, (f * 3) / 2);
+    }
+    for (int f = 0; f < 5; f += 2) {
+        vsync();
+        restore_rect_from_snapshot(rx, ry, rw, rh);
+        int spin_ox = ((f % 4) - 1);
+        int spin_oy = (((f + 1) % 4) - 1);
+        draw_color_slash(from_x + spin_ox, from_y + spin_oy,
+                         to_x - spin_ox, to_y - spin_oy,
+                         (f + pal_seed) & 7, 0, f >= 4);
+        int segs = 5;
+        int px0 = from_x, py0 = from_y;
+        for (int sg = 1; sg <= segs; sg++) {
+            int nx = from_x + ((to_x - from_x) * sg) / segs + (sg < segs ? (((f * 7 + sg * 13 + pal_seed * 3) & 7) - 3) : 0);
+            int ny = from_y + ((to_y - from_y) * sg) / segs + (sg < segs ? (((f * 5 + sg * 11 + pal_seed) & 7) - 3) : 0);
+            draw_line_15(px0, py0, nx, ny, RGB15(31, 31, 24));
+            px0 = nx; py0 = ny;
+        }
+        if (REG_VCOUNT < 160) vsync();
+    }
+    vsync();
+    restore_rect_from_snapshot(rx, ry, rw, rh);
+    bgs_on = saved_bgs;
+}
+
 static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_ys,
-                                           const int *src_powers, int n_src,
+                                           const int *src_powers, const int *src_prismatic, int n_src,
                                            int is_ai_hp_target,
                                            int old_hp, int new_hp, int power, uint16_t bg_color) {
     /* Match HUD heart positions exactly — never draw a second heart style */
     int hx = 208, hy = is_ai_hp_target ? 3 : 150;
-    /* Direct attack: spinning fireballs, reserved for hitting HP.
-     * Volley size = ATK / spell power exactly, even on overkill
-     * (power is passed in, not derived from old_hp - new_hp). */
-    const uint16_t *fpal = animate_fireball_volley_multi(from_xs, from_ys, src_powers, n_src,
-                                                         hx + 4, hy + 3, power);
+    /* Direct attack: prismatic monsters fire the continuous-damage
+     * beam; everyone else volleys spinning fireballs. Volley size =
+     * ATK / spell power exactly, even on overkill (power is passed
+     * in, not derived from old_hp - new_hp). */
+    int fxs[ZONE_COUNT], fys[ZONE_COUNT], fps[ZONE_COUNT];
+    int n_fire = 0, fire_power = 0, n_beam = 0;
+    for (int i = 0; i < n_src && i < ZONE_COUNT; i++) {
+        if (src_prismatic && src_prismatic[i]) {
+            animate_prismatic_beam(from_xs[i], from_ys[i], hx + 4, hy + 3, src_powers[i], i * 2);
+            n_beam++;
+        } else {
+            fxs[n_fire] = from_xs[i]; fys[n_fire] = from_ys[i]; fps[n_fire] = src_powers[i];
+            fire_power += src_powers[i];
+            n_fire++;
+        }
+    }
+    const uint16_t *fpal = (n_fire > 0)
+        ? animate_fireball_volley_multi(fxs, fys, fps, n_fire, hx + 4, hy + 3, fire_power)
+        : 0;
+    static const uint16_t prismatic_exp_cols[4] = {
+        RGB15(31, 31, 28), RGB15(31, 12, 28), RGB15(8, 20, 31), RGB15(20, 10, 31)
+    };
+    if (!fpal && n_beam > 0) fpal = prismatic_exp_cols;
+    (void)power;
     int saved_bgs = bgs_on;
     bgs_on = 0;
 
@@ -6586,10 +6784,10 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
 }
 
 static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
-                                     int old_hp, int new_hp, int power, uint16_t bg_color) {
-    int xs[1], ys[1], ps[1];
-    xs[0] = from_x; ys[0] = from_y; ps[0] = power;
-    animate_direct_hp_attack_multi(xs, ys, ps, 1, is_ai_hp_target, old_hp, new_hp, power, bg_color);
+                                     int old_hp, int new_hp, int power, uint16_t bg_color, int is_prismatic) {
+    int xs[1], ys[1], ps[1], pr[1];
+    xs[0] = from_x; ys[0] = from_y; ps[0] = power; pr[0] = is_prismatic;
+    animate_direct_hp_attack_multi(xs, ys, ps, pr, 1, is_ai_hp_target, old_hp, new_hp, power, bg_color);
 }
 
 static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int new_mana, int max_mana, uint16_t bg_color) {
@@ -7569,11 +7767,19 @@ static void player_creature_attack_target(int atk_idx, int target,
     vsync();
     draw_creature_slot_at(C_START_X + atk_idx * (C_W + C_GAP), PLR_CREATURE_Y, 1, 1, &plr_cre[atk_idx], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
     draw_creature_slot_at(C_START_X + target * (C_W + C_GAP), OPP_CREATURE_Y, 1, 0, &opp_cre[target], bg_color, creature_col, cre_occ_fill, glow_outer, glow_inner);
-    animate_creature_attack_hit(creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2,
-                                creature_center_x(target), OPP_CREATURE_Y + C_H / 2, atk_dmg);
-    /* Simultaneous trade: the defender slashes back with its own ATK. */
-    animate_creature_attack_hit(creature_center_x(target), OPP_CREATURE_Y + C_H / 2,
-                                creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2, def_dmg);
+    if (card_is_foil(&plr_cre[atk_idx]))
+        animate_prismatic_beam(creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2,
+                               creature_center_x(target), OPP_CREATURE_Y + C_H / 2, atk_dmg, atk_idx);
+    else
+        animate_creature_attack_hit(creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2,
+                                    creature_center_x(target), OPP_CREATURE_Y + C_H / 2, atk_dmg);
+    /* Simultaneous trade: the defender hits back with its own ATK. */
+    if (card_is_foil(&opp_cre[target]))
+        animate_prismatic_beam(creature_center_x(target), OPP_CREATURE_Y + C_H / 2,
+                               creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2, def_dmg, target + 3);
+    else
+        animate_creature_attack_hit(creature_center_x(target), OPP_CREATURE_Y + C_H / 2,
+                                    creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2, def_dmg);
     if (damage_creature_shield(&opp_cre[target], atk_dmg))
         animate_shield_shatter_dust(creature_center_x(target), OPP_CREATURE_Y + C_H / 2);
     if (damage_creature_shield(&plr_cre[atk_idx], def_dmg))
@@ -7605,7 +7811,7 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
     /* First resolve any attackers blocked by taunt, then fire ALL remaining
      * ready monsters simultaneously at the enemy HP ("block out the sun"). */
     for (int attack_pass = 0; attack_pass < 3 && *ai_hp > 0; attack_pass++) {
-    int xs[ZONE_COUNT], ys[ZONE_COUNT], powers[ZONE_COUNT];
+    int xs[ZONE_COUNT], ys[ZONE_COUNT], powers[ZONE_COUNT], prismatic[ZONE_COUNT];
     int n_atk = 0, total_dmg = 0;
     for (int z = 0; z < ZONE_COUNT; z++) {
         if (*ai_hp <= 0) break;
@@ -7627,6 +7833,7 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
             xs[n_atk] = creature_center_x(z);
             ys[n_atk] = PLR_CREATURE_Y + C_H / 2;
             powers[n_atk] = plr_cre[z].atk;
+            prismatic[n_atk] = card_is_foil(&plr_cre[z]);
             total_dmg += plr_cre[z].atk;
             n_atk++;
             rec_add(&g_records.attacks_made, 1);
@@ -7644,7 +7851,7 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
         rec_face_damage(total_dmg < old_hp ? total_dmg : old_hp);
         *ai_hp -= total_dmg;
         if (*ai_hp < 0) *ai_hp = 0;
-        animate_direct_hp_attack_multi(xs, ys, powers, n_atk, 1, old_hp, *ai_hp, total_dmg, bg_color);
+        animate_direct_hp_attack_multi(xs, ys, powers, prismatic, n_atk, 1, old_hp, *ai_hp, total_dmg, bg_color);
         vsync();
         draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
         for (int z = 0; z < ZONE_COUNT; z++) {
@@ -7873,7 +8080,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             int old = *plr_hp;
             rec_damage_taken(c.atk < old ? c.atk : old);
             *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
-            animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, c.atk, bg_color);
+            animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, c.atk, bg_color, 0);
         } else if (c.spell_effect == SPELL_FIREBOLT) {
             int t_cre = pick_taunt_or_aligned_creature(plr_cre, SCREEN_W / 2, -1);
             if (t_cre >= 0) {
@@ -7946,7 +8153,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                 int old = *plr_hp;
                 rec_damage_taken(opp_cre[i].atk < old ? opp_cre[i].atk : old);
                 *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
-                animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color);
+                animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color, card_is_foil(&opp_cre[i]));
                 vsync();
                 draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                 draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -7966,7 +8173,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                 for (int tz = 0; tz < ZONE_COUNT; tz++) if (opp_cre[tz].active) total_ai_atk += opp_cre[tz].atk;
                 int target = -1;
                 if (g_duel_difficulty == DIFF_EASY) {
-                    target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
+                    target = pick_random_attack_target(plr_cre);
                 } else if (g_duel_difficulty == DIFF_MEDIUM) {
                     target = has_taunt ? pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1) : -1;
                 } else if (g_duel_difficulty == DIFF_HARD) {
@@ -7988,12 +8195,22 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                 if (target >= 0 && plr_cre[target].active) {
                     int px = C_START_X + target * (C_W + C_GAP);
                     /* Diagonal slashes in, defender's diagonal slashes back. */
-                    animate_creature_attack_hit(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
-                                                creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
-                                                opp_cre[i].atk);
-                    animate_creature_attack_hit(creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
-                                                ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
-                                                plr_cre[target].atk);
+                    if (card_is_foil(&opp_cre[i]))
+                        animate_prismatic_beam(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
+                                               creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
+                                               opp_cre[i].atk, i);
+                    else
+                        animate_creature_attack_hit(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
+                                                    creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
+                                                    opp_cre[i].atk);
+                    if (card_is_foil(&plr_cre[target]))
+                        animate_prismatic_beam(creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
+                                               ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
+                                               plr_cre[target].atk, target + 3);
+                    else
+                        animate_creature_attack_hit(creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
+                                                    ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
+                                                    plr_cre[target].atk);
                     {
                         int atk_dmg = opp_cre[i].atk, def_dmg = plr_cre[target].atk;
                         if (damage_creature_shield(&plr_cre[target], atk_dmg))
@@ -8020,7 +8237,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                     int old = *plr_hp;
                     rec_damage_taken(opp_cre[i].atk < old ? opp_cre[i].atk : old);
                     *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
-                    animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color);
+                    animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color, card_is_foil(&opp_cre[i]));
                     vsync();
                     draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                     draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -9500,12 +9717,12 @@ static void pack_draw_list_footer(const struct Card *card, int idx, int rarity, 
     if (packs_left > 0) {
         p = 0;
         buf[0] = '\0';
-        pack_append(buf, &p, "B NEXT PACK  ");
+        pack_append(buf, &p, "A NEXT PACK  ");
         pack_append_int(buf, &p, packs_left);
         pack_append(buf, &p, " LEFT");
         pack_draw_centered(142, buf, RGB15(31, 26, 6));
     } else {
-        pack_draw_centered(142, "B BACK TO SHOP", RGB15(31, 26, 6));
+        pack_draw_centered(142, "A BACK TO SHOP", RGB15(31, 26, 6));
     }
 }
 static void pack_draw_list(const struct Card revealed[PACK_SIZE], const int idx[PACK_SIZE],
@@ -10297,22 +10514,20 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
     }
 
 browse:
-    /* 7. Browse the 5-card list and inspect with L / R. B opens the
+    /* 7. Browse the 5-card list and inspect with L / R. A opens the
      * next pack in the queue, or returns to the shop if none is left.
-     * prev starts from the keys held right now, so a held B can never
+     * prev starts from the keys held right now, so a held A can never
      * skip through the whole queue. */
     vsync();
     pack_dust_reset();
     pack_draw_list(revealed, idx, rarity, is_new, sel, packs_left, pack_no, pack_total, 1);
     {
         uint16_t prev = ~REG_KEYINPUT;
-        int idle = 0;
         int browse_frame = 0;
         int new_flash_on = 1;
         while (1) {
             uint16_t keys, pressed;
             vsync();
-            idle++;
             browse_frame++;
             if (view == 0) {
                 int flash = ((browse_frame >> 4) & 1) == 0;
@@ -10321,12 +10536,6 @@ browse:
                     for (int i = 0; i < PACK_SIZE; i++)
                         if (is_new[i]) pack_draw_new_label(i, i == sel, new_flash_on);
                 }
-            }
-            if (view == 0 && (idle & 3) == 0) {
-                for (int i = 0; i < PACK_SIZE; i++)
-                    if (card_is_foil(&revealed[i]))
-                        pack_draw_list_card(i, &revealed[i], rarity[i], i == sel,
-                                            is_new[i], new_flash_on);
             }
             keys = ~REG_KEYINPUT;
             pressed = keys & ~prev;
@@ -10343,7 +10552,6 @@ browse:
                                             is_new[sel], new_flash_on);
                         pack_draw_list_footer(&revealed[sel], idx[sel], rarity[sel], packs_left);
                     }
-                    idle = 0;
                 } else if (pressed & KEY_L) {
                     view = 2;
                     detail_side = DETAIL_DESC;
@@ -10351,14 +10559,15 @@ browse:
                                                  FOCUS_HAND, 0, &revealed[sel],
                                                  RGB15(0, 0, 1), RGB15(4, 30, 31),
                                                  RGB15(4, 30, 31), RGB15(2, 14, 16));
-                } else if (pressed & (KEY_R | KEY_A)) {
+                } else if (pressed & KEY_R) {
                     view = 1;
                     art_side = ART_FRONT;
                     draw_inspection_overlay_full(VIEW_FULL_ART, art_side, detail_side,
                                                  FOCUS_HAND, 0, &revealed[sel],
                                                  RGB15(0, 0, 1), RGB15(4, 30, 31),
                                                  RGB15(4, 30, 31), RGB15(2, 14, 16));
-                } else if (pressed & KEY_B) {
+                } else if (pressed & (KEY_A | KEY_B)) {
+                    /* A: next pack, or exit to shop when none left. */
                     break;
                 }
             } else {
@@ -10399,17 +10608,8 @@ browse:
                                                         1, art_side, detail_side, &revealed[sel]);
                     }
                 } else if (pressed & KEY_A) {
-                    if (view == 1) {
-                        enum ArtSide old_art = art_side;
-                        art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
-                        draw_inspection_overlay_inplace(VIEW_FULL_ART, art_side, detail_side,
-                                                        1, old_art, detail_side, &revealed[sel]);
-                    } else {
-                        enum DetailSide old_detail = detail_side;
-                        detail_side = (detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
-                        draw_inspection_overlay_inplace(VIEW_DETAILS, art_side, detail_side,
-                                                        2, art_side, old_detail, &revealed[sel]);
-                    }
+                    /* A while viewing a card: next pack / exit. */
+                    break;
                 }
             }
         }
@@ -18050,6 +18250,12 @@ reset_duel:
                         if (hand_count > 0 && focus_row == FOCUS_HAND) lift[hand_sel] = ELEVATE_PX;
                         vsync();
                         redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
+                        /* Prismatic mini frame flying to a field slot
+                         * trails fairy dust; cast-from-hand spells don't. */
+                        g_float_fairy_dust = card_is_foil(&played) &&
+                            (played.kind == CARD_CREATURE || played.kind == CARD_GEAR ||
+                             played.kind == CARD_TRAP ||
+                             (played.kind == CARD_SPELL && played.spell_effect == SPELL_CONT));
                         if (gear_tap_ally >= 0) {
                             int ax = C_START_X + gear_tap_ally * (C_W + C_GAP);
                             animate_card_float(start_card_x, start_card_y, ax, PLR_CREATURE_Y, C_W, C_H, &played, 0, bg_color, anim_neon, glow_outer, glow_inner, 26);
@@ -18059,6 +18265,7 @@ reset_duel:
                         } else if (!(played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE)) {
                             animate_card_float(start_card_x, start_card_y, anim_tx, anim_ty, anim_w, anim_h, &played, anim_is_cre, bg_color, anim_neon, glow_outer, glow_inner, 30);
                         }
+                        g_float_fairy_dust = 0;
                         vsync();
                         if (played.kind == CARD_CREATURE && (played.flags & FLAG_SHIELD)) {
                             g_suppress_shield_oval = 1;
@@ -18144,7 +18351,7 @@ reset_duel:
                                 int old = ai_hp;
                                 rec_face_damage(played.atk < old ? played.atk : old);
                                 ai_hp -= played.atk; if (ai_hp < 0) ai_hp = 0;
-                                animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, played.atk, bg_color);
+                                animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, played.atk, bg_color, 0);
                             }
                             {
                                 /* Snapshot restore only — avoid solid black boxes between slots */
