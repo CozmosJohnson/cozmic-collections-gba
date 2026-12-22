@@ -36,6 +36,12 @@ const uint8_t gba_header[0xC0] = {
 
 #define REG_DISPCNT  (*(volatile uint16_t *)0x04000000)
 #define REG_VCOUNT   (*(volatile uint16_t *)0x04000006)
+#define REG_BG2PA    (*(volatile int16_t *)0x04000020)
+#define REG_BG2PB    (*(volatile int16_t *)0x04000022)
+#define REG_BG2PC    (*(volatile int16_t *)0x04000024)
+#define REG_BG2PD    (*(volatile int16_t *)0x04000026)
+#define REG_BG2X     (*(volatile int32_t *)0x04000028)
+#define REG_BG2Y     (*(volatile int32_t *)0x0400002C)
 #define REG_BLDCNT   (*(volatile uint16_t *)0x04000050)
 #define REG_BLDY     (*(volatile uint16_t *)0x04000054)
 #define REG_KEYINPUT (*(volatile uint16_t *)0x04000130)
@@ -599,7 +605,43 @@ static void copy_card(struct Card *dst, const struct Card *src) {
 static void bgs_tick(void);
 static void bgs_off(void);
 static uint32_t g_coin_anim_frame = 0;
-static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} g_coin_anim_frame++; bgs_tick(); }
+/* Screen shake: spell casts and beam launches nudge the whole Mode 3
+ * frame through the BG2 affine reference point. The offset is only
+ * ever written inside VBlank (from vsync), decays over its last two
+ * frames, and is always restored to exactly 0, so no screen can be
+ * left shifted. Retriggering (a beam volley) extends the shake
+ * instead of stacking it. */
+static int g_screen_shake_frames = 0;
+static int g_screen_shake_strength = 0;
+static int g_screen_shake_phase = 0;
+static int g_screen_shake_active = 0;
+static void screen_shake(int frames, int strength) {
+    if (frames <= 0 || strength <= 0) return;
+    if (strength > 3) strength = 3;
+    if (frames > g_screen_shake_frames) g_screen_shake_frames = frames;
+    if (strength > g_screen_shake_strength) g_screen_shake_strength = strength;
+}
+static void screen_shake_tick(void) {
+    static const int8_t shake_ox[8] = { 1, -1, 1, 0, -1, 1, 0, -1 };
+    static const int8_t shake_oy[8] = { 0, 1, -1, 1, 0, -1, 1, 0 };
+    if (g_screen_shake_frames <= 0) {
+        if (g_screen_shake_active) {
+            REG_BG2X = 0;
+            REG_BG2Y = 0;
+            g_screen_shake_active = 0;
+            g_screen_shake_strength = 0;
+        }
+        return;
+    }
+    int strength = g_screen_shake_strength;
+    if (g_screen_shake_frames <= 2 && strength > 1) strength--;
+    REG_BG2X = (int32_t)shake_ox[g_screen_shake_phase & 7] * strength * 256;
+    REG_BG2Y = (int32_t)shake_oy[g_screen_shake_phase & 7] * strength * 256;
+    g_screen_shake_phase++;
+    g_screen_shake_frames--;
+    g_screen_shake_active = 1;
+}
+static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 static void clear_vram_fast(uint16_t color) {
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
@@ -4660,7 +4702,7 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                 restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
                 draw_prismatic_charge_orb(trap_cx, trap_cy, (f * 3) / 2);
             }
-            for (int f = 0; f < 5; f += 2) {
+            screen_shake(4, 2); for (int f = 0; f < 5; f += 2) {
                 vsync();
                 restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
                 int spin_ox = ((f % 4) - 1);
@@ -4693,7 +4735,7 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                     restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
                     draw_prismatic_charge_orb(trap_cx, trap_cy, (f * 3) / 2);
                 }
-                for (int f = 0; f < 3; f += 2) {
+                screen_shake(4, 2); for (int f = 0; f < 3; f += 2) {
                     vsync();
                     restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
                     int spin_ox = ((f % 4) - 1);
@@ -4744,7 +4786,7 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                 restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
                 draw_prismatic_charge_orb(trap_cx, trap_cy, (f * 3) / 2);
             }
-            for (int f = 0; f < 5; f += 2) {
+            screen_shake(4, 2); for (int f = 0; f < 5; f += 2) {
                 vsync();
                 restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
                 int spin_ox = ((f % 4) - 1);
@@ -6873,14 +6915,26 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
     return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power);
 }
 
-/* Prismatic monster attack: the continuous-damage effect verbatim --
- * charge orb swelling at the attacker, then the spinning coloured
- * beam with crackling lightning spiralling along it. */
+/* Prismatic monster attack, SMG style: the charge orb swells once at
+ * the attacker, then exactly one beam fires per point of ATK (power:
+ * 12 ATK = 12 beams, 35 ATK = 35 beams), each beam the spinning
+ * coloured slash with crackling lightning spiralling along it.
+ * Beams launch one at a time, never two on the same frame, and the
+ * launch spacing tightens as ATK grows (same gap table as the
+ * fireball volley and the slash attack), so a high-ATK unit rattles
+ * its beams off faster instead of taking proportionally longer.
+ * Every shot takes the next palette colour, its own small target
+ * spread and its own lightning, plus a charge-orb muzzle flash on
+ * its launch frame, so each trigger reads as a separate shot even
+ * when the dim tail of one beam overlaps the next. Animation only:
+ * damage is still applied once by the caller, exactly as before. */
 static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, int power, int pal_seed) {
     if (power <= 0) return;
     int saved_bgs = bgs_on;
     bgs_on = 0;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    /* Dirty rect around the whole beam, clamped to the screen below,
+     * which is what makes restore_rect_fast safe to use here. */
     int rx = (from_x < to_x ? from_x : to_x) - 12;
     int ry = (from_y < to_y ? from_y : to_y) - 12;
     int rw = (from_x > to_x ? from_x - to_x : to_x - from_x) + 25;
@@ -6889,31 +6943,69 @@ static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, i
     if (ry < 0) { rh += ry; ry = 0; }
     if (rx + rw > SCREEN_W) rw = SCREEN_W - rx;
     if (ry + rh > SCREEN_H) rh = SCREEN_H - ry;
+
+    /* Frames between beam launches, as a fraction so the spacing can
+     * tighten smoothly. The 1-frame floor at the top end is what
+     * guarantees no two beams ever launch on the same frame. */
+    int gap_num, gap_den;
+    if (power <= 2)       { gap_num = 6; gap_den = 1; }
+    else if (power <= 3)  { gap_num = 5; gap_den = 1; }
+    else if (power <= 5)  { gap_num = 4; gap_den = 1; }
+    else if (power <= 8)  { gap_num = 7; gap_den = 2; }
+    else if (power <= 12) { gap_num = 3; gap_den = 1; }
+    else if (power <= 18) { gap_num = 5; gap_den = 2; }
+    else if (power <= 28) { gap_num = 2; gap_den = 1; }
+    else if (power <= 45) { gap_num = 3; gap_den = 2; }
+    else                  { gap_num = 1; gap_den = 1; }
+    /* Short pulse per beam: at low ATK a beam dies before the next
+     * one launches; at high ATK only its dim tail overlaps the next. */
+    int life = (power <= 3) ? 4 : 3;
+    int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
+    int total = launch_span + life;
+
     for (int f = 0; f < 14; f++) {
         vsync();
-        restore_rect_from_snapshot(rx, ry, rw, rh);
+        restore_rect_fast(rx, ry, rw, rh);
         draw_prismatic_charge_orb(from_x, from_y, (f * 3) / 2);
     }
-    for (int f = 0; f < 5; f += 2) {
+    for (int f = 0; f < total; f++) {
         vsync();
-        restore_rect_from_snapshot(rx, ry, rw, rh);
-        int spin_ox = ((f % 4) - 1);
-        int spin_oy = (((f + 1) % 4) - 1);
-        draw_color_slash(from_x + spin_ox, from_y + spin_oy,
-                         to_x - spin_ox, to_y - spin_oy,
-                         (f + pal_seed) & 7, 0, f >= 4);
-        int segs = 5;
-        int px0 = from_x, py0 = from_y;
-        for (int sg = 1; sg <= segs; sg++) {
-            int nx = from_x + ((to_x - from_x) * sg) / segs + (sg < segs ? (((f * 7 + sg * 13 + pal_seed * 3) & 7) - 3) : 0);
-            int ny = from_y + ((to_y - from_y) * sg) / segs + (sg < segs ? (((f * 5 + sg * 11 + pal_seed) & 7) - 3) : 0);
-            draw_line_15(px0, py0, nx, ny, RGB15(31, 31, 24));
-            px0 = nx; py0 = ny;
+        restore_rect_fast(rx, ry, rw, rh);
+        int launched = -1;
+        /* Oldest beam first, so the newest shot lands on top. Beam k
+         * launches on frame (k * gap_num) / gap_den and lives for
+         * `life` frames, so the volley is exactly `power` beams. */
+        for (int k = 0; k < power; k++) {
+            int age = f - (k * gap_num) / gap_den;
+            if (age < 0 || age >= life) continue;
+            if (age == 0) launched = k;
+            int spin_ox = ((k + age) % 4) - 1;
+            int spin_oy = ((k + age + 1) % 4) - 1;
+            int tx = to_x + ((k * 4) % 9) - 4;
+            int ty = to_y + ((k * 3) % 7) - 3;
+            draw_color_slash(from_x + spin_ox, from_y + spin_oy,
+                             tx - spin_ox, ty - spin_oy,
+                             (pal_seed + k) & 7, 0, age >= life - 1);
+            int segs = 5;
+            int px0 = from_x, py0 = from_y;
+            for (int sg = 1; sg <= segs; sg++) {
+                int nx = from_x + ((tx - from_x) * sg) / segs + (sg < segs ? (((age * 7 + k * 11 + sg * 13 + pal_seed * 3) & 7) - 3) : 0);
+                int ny = from_y + ((ty - from_y) * sg) / segs + (sg < segs ? (((age * 5 + k * 7 + sg * 11 + pal_seed) & 7) - 3) : 0);
+                draw_line_15(px0, py0, nx, ny, RGB15(31, 31, 24));
+                px0 = nx; py0 = ny;
+            }
+        }
+        /* Muzzle flash on the exact frame a beam triggers. The frame
+         * argument only rotates the orb here: 15..20 keeps it at the
+         * charged radius instead of growing with the shot count. */
+        if (launched >= 0) {
+            screen_shake(3, 2);
+            draw_prismatic_charge_orb(from_x, from_y, 15 + (launched % 6));
         }
         if (REG_VCOUNT < 160) vsync();
     }
     vsync();
-    restore_rect_from_snapshot(rx, ry, rw, rh);
+    restore_rect_fast(rx, ry, rw, rh);
     bgs_on = saved_bgs;
 }
 
@@ -7474,7 +7566,7 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
                 if (px >= 0 && px < SCREEN_W - 1 && py >= 0 && py < SCREEN_H - 1)
                     fill_rect(px, py, 2, 2, pcol);
             }
-            if (pf == 0) draw_filled_circle(cx, cy, 2 + bh_r / 4, RGB15(31, 24, 31));
+            if (pf == 0) { screen_shake(8, 3); draw_filled_circle(cx, cy, 2 + bh_r / 4, RGB15(31, 24, 31)); }
         }
         if (REG_VCOUNT < 160) vsync();
     }
@@ -8243,6 +8335,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             c.active = 1; c.exhausted = 0; c.gear_slot = -1;
             int tx = T_START_X + tslot * (T_W + T_GAP);
             animate_card_float(opp_start_x, opp_start_y, tx, OPP_TRAP_Y, T_W, T_H, &c, 0, bg_color, RGB15(6, 20, 31), glow_outer, glow_inner, 28);
+            screen_shake(6, 2);
             copy_card(&opp_trap[tslot], &c);
             vsync();
             draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[tslot], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
@@ -8264,6 +8357,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             int ttx = T_START_X + t * (T_W + T_GAP);
             draw_trap_slot_at(ttx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_col, RGB15(1,2,4), glow_outer, glow_inner);
         }
+        screen_shake(6, 2);
         if (c.spell_effect == SPELL_BLACKHOLE) {
             /* Board wipe: every card on the field, both sides. */
             animate_field_wipe_blackhole(&c, plr_cre, opp_cre, plr_trap, opp_trap, bg_color, creature_col, trap_col, glow_outer, glow_inner, -1, -1);
@@ -9348,6 +9442,211 @@ static void draw_the_atom_art_window(int ax, int ay, int aw, int ah) {
         }
     }
 }
+/* ---- Description page (L button) ------------------------------------
+ * One painter for every inspection path (duel, collection, deck and
+ * pack opening), so the page can never disagree with itself.
+ * Creatures list EVERY ability they have, one block per ability, in
+ * plain words for a player who has never seen the keyword before.
+ * The Atom (Rush 3 + Regen 3 + Taunt + Shield 3) is the worst case:
+ * 4 blocks of 2 lines fit under the name banner with room to spare.
+ * The whole content area is repainted every time, so flipping from a
+ * 4-ability card to a 1-ability card leaves no old text behind.
+ * Text is 6px per character; every line below is at most 30 chars,
+ * drawn at px+28, so it ends at x=216 inside the 224px-wide panel.
+ * (The 5x7 font has no colon glyph, so lines use a dash instead.) */
+static int desc_append_text(char *buf, int pos, int cap, const char *s) {
+    while (*s && pos < cap - 1) buf[pos++] = *s++;
+    buf[pos] = '\0';
+    return pos;
+}
+static int desc_append_num(char *buf, int pos, int cap, int v) {
+    char tmp[3];
+    int n = 0;
+    if (v < 0) v = 0;
+    if (v > 99) v = 99;
+    if (v >= 10) tmp[n++] = (char)('0' + v / 10);
+    tmp[n++] = (char)('0' + v % 10);
+    tmp[n] = '\0';
+    return desc_append_text(buf, pos, cap, tmp);
+}
+static void draw_desc_centered(int px, int pw, int y, const char *s, uint16_t col) {
+    int len = str_len_simple(s);
+    if (len * 6 <= pw - 20) draw_text_5x7(px + (pw - len * 6) / 2, y, s, 1, col);
+    else draw_text_fit(px + 10, y, s, pw - 20, col);
+}
+static void draw_desc_ability(int px, int y, uint8_t flag, uint16_t col,
+                              const char *line1, const char *line2) {
+    draw_flag_icon(px + 16, y, flag, 1); /* same icon as on the card */
+    draw_text_5x7(px + 28, y, line1, 1, col);
+    draw_text_5x7(px + 28, y + 9, line2, 1, RGB15(26, 28, 31));
+}
+static void draw_description_panel(const struct Card *card) {
+    int px = 8, py = 6, pw = SCREEN_W - 16, ph = 148;
+    uint16_t panel_bg = RGB15(1, 2, 4);
+    uint16_t gold_txt = RGB15(31, 26, 6), soft_txt = RGB15(26, 28, 31);
+    uint16_t dim_line = RGB15(7, 8, 12);
+    const char *nm = card_name(card);
+    fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26, 16, 4));
+    draw_desc_centered(px, pw, py + 11, nm, 0x7FFF);
+    fill_rect(px + 8, py + 24, pw - 16, ph - 32, panel_bg);
+    if (!card || !card->active) {
+        draw_desc_centered(px, pw, py + 44, "EMPTY SLOT", gold_txt);
+        draw_desc_centered(px, pw, py + 58, "NO CARD HERE", soft_txt);
+        return;
+    }
+    if (card->card_id == 1) { /* Mana Coin keeps its flavour text */
+        draw_desc_centered(px, pw, py + 40, "A COIN OVERFLOWING WITH", gold_txt);
+        draw_desc_centered(px, pw, py + 52, "MANA, WILL COME IN HANDY", gold_txt);
+        draw_desc_centered(px, pw, py + 64, "LATER!", gold_txt);
+        draw_desc_centered(px, pw, py + 88, "+1 MANA THIS TURN ONLY.", RGB15(8, 28, 31));
+        return;
+    }
+    if (card->kind == CARD_CREATURE) {
+        char buf[36];
+        int pos = 0;
+        int rush = card_rush_level(card);
+        int regen = card_regen_level(card);
+        int shield = card_shield_layers(card);
+        uint8_t flags[4];
+        uint16_t cols[4];
+        const char *line1[4];
+        const char *line2[4];
+        int n = 0, y = py + 44;
+        if (rush > 3) rush = 3;
+        if (regen > 3) regen = 3;
+        if (shield > 3) shield = 3;
+        buf[0] = '\0';
+        pos = desc_append_text(buf, pos, (int)sizeof(buf), "ATK ");
+        pos = desc_append_num(buf, pos, (int)sizeof(buf), card->atk);
+        pos = desc_append_text(buf, pos, (int)sizeof(buf), "   HP ");
+        pos = desc_append_num(buf, pos, (int)sizeof(buf), card->hp);
+        pos = desc_append_text(buf, pos, (int)sizeof(buf), "   COST ");
+        pos = desc_append_num(buf, pos, (int)sizeof(buf), card->cost);
+        pos = desc_append_text(buf, pos, (int)sizeof(buf), " MANA");
+        draw_desc_centered(px, pw, py + 27, buf, RGB15(31, 28, 18));
+        fill_rect(px + 16, py + 38, pw - 32, 1, dim_line);
+        if (rush > 0) {
+            flags[n] = FLAG_RUSH; cols[n] = RGB15(4, 30, 31);
+            line1[n] = (rush >= 3) ? "RUSH 3 - CAN ATTACK RIGHT AWAY"
+                     : (rush == 2) ? "RUSH 2 - CAN ATTACK RIGHT AWAY"
+                                   : "RUSH 1 - CAN ATTACK RIGHT AWAY";
+            line2[n] = (rush >= 3) ? "3 TIMES THE TURN IT IS PLAYED."
+                     : (rush == 2) ? "2 TIMES THE TURN IT IS PLAYED."
+                                   : "1 TIME THE TURN IT IS PLAYED.";
+            n++;
+        }
+        if (regen > 0) {
+            flags[n] = FLAG_REGEN; cols[n] = RGB15(6, 31, 14);
+            line1[n] = (regen >= 3) ? "REGEN 3 - HEALS ITSELF 3 HP"
+                     : (regen == 2) ? "REGEN 2 - HEALS ITSELF 2 HP"
+                                    : "REGEN 1 - HEALS ITSELF 1 HP";
+            line2[n] = "WHEN ITS OWNER'S TURN STARTS.";
+            n++;
+        }
+        if (card->flags & FLAG_TAUNT) {
+            flags[n] = FLAG_TAUNT; cols[n] = RGB15(31, 14, 4);
+            line1[n] = "TAUNT - ENEMIES MUST ATTACK IT";
+            line2[n] = "BEFORE OTHERS OR ITS OWNER.";
+            n++;
+        }
+        if (shield > 0) {
+            flags[n] = FLAG_SHIELD; cols[n] = RGB15(31, 27, 2);
+            line1[n] = (shield >= 3) ? "SHIELD 3 - BLOCKS 3 HITS"
+                     : (shield == 2) ? "SHIELD 2 - BLOCKS 2 HITS"
+                                     : "SHIELD 1 - BLOCKS 1 HIT";
+            line2[n] = "NO DAMAGE. WIPES IGNORE IT.";
+            n++;
+        }
+        if (n == 0) {
+            draw_text_5x7(px + 28, y, "NO SPECIAL ABILITIES.", 1, gold_txt);
+            draw_text_5x7(px + 28, y + 9, "IT WAITS 1 TURN, THEN CAN", 1, soft_txt);
+            draw_text_5x7(px + 28, y + 18, "ATTACK ONCE EACH TURN.", 1, soft_txt);
+            y += 28;
+        } else {
+            for (int i = 0; i < n; i++) {
+                draw_desc_ability(px, y, flags[i], cols[i], line1[i], line2[i]);
+                y += 24;
+                if (i + 1 < n) fill_rect(px + 16, y - 4, pw - 32, 1, dim_line);
+            }
+        }
+        if (n <= 3) { /* room left over: explain the numbers up top */
+            static const char *const basics[3] = {
+                "ATK = DAMAGE IT DEALS.",
+                "HP = DAMAGE IT CAN TAKE.",
+                "COST = MANA TO PLAY IT."
+            };
+            int basics_n = (n == 3) ? 2 : 3;
+            fill_rect(px + 16, y - 4, pw - 32, 1, dim_line);
+            for (int i = 0; i < basics_n; i++)
+                draw_text_5x7(px + 28, y + i * 10, basics[i], 1, RGB15(18, 22, 31));
+        }
+        return;
+    }
+    {
+        const char *d1 = "", *d2 = "";
+        const char *head;
+        const char *plain[4];
+        int plain_n = 0, y = py + 66;
+        char gear_line[36];
+        char buf[36];
+        int pos = 0;
+        card_short_desc(card, &d1, &d2);
+        head = (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)
+             ? "CONTINUOUS SPELL" : d1;
+        draw_desc_centered(px, pw, py + 27, head, gold_txt);
+        fill_rect(px + 16, py + 38, pw - 32, 1, dim_line);
+        draw_desc_centered(px, pw, py + 46, d2, soft_txt);
+        if (card->kind == CARD_GEAR) {
+            int gpos = 0;
+            gear_line[0] = '\0';
+            if (card->atk > 0) {
+                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), "+");
+                gpos = desc_append_num(gear_line, gpos, (int)sizeof(gear_line), card->atk);
+                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), " ATK");
+                if (card->hp > 0)
+                    gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), " AND ");
+            }
+            if (card->hp > 0) {
+                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), "+");
+                gpos = desc_append_num(gear_line, gpos, (int)sizeof(gear_line), card->hp);
+                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), " HP");
+            }
+            if (card->atk <= 0 && card->hp <= 0)
+                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), "NO BONUS");
+            gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), ".");
+            plain[plain_n++] = "PUT THIS ON ONE OF YOUR";
+            plain[plain_n++] = "CREATURES. IT GETS";
+            plain[plain_n++] = gear_line;
+            plain[plain_n++] = "WHILE IT WEARS THE GEAR.";
+        } else if (card->kind == CARD_TRAP) {
+            plain[plain_n++] = "SET IT FACE DOWN. IT";
+            plain[plain_n++] = "TRIGGERS WHEN AN ENEMY";
+            plain[plain_n++] = "CREATURE ATTACKS.";
+        } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT) {
+            plain[plain_n++] = "IT STAYS IN PLAY AND WORKS";
+            plain[plain_n++] = "WHEN ITS OWNER'S TURN STARTS.";
+        } else if (card->kind == CARD_SPELL) {
+            plain[plain_n++] = "CAST IT ONCE FOR ITS EFFECT,";
+            plain[plain_n++] = "THEN IT IS GONE.";
+        }
+        for (int i = 0; i < plain_n; i++) {
+            draw_text_5x7(px + 28, y, plain[i], 1, soft_txt);
+            y += 11;
+        }
+        if (card->kind == CARD_GEAR || card->kind == CARD_TRAP ||
+            card->kind == CARD_SPELL) {
+            buf[0] = '\0';
+            pos = desc_append_text(buf, pos, (int)sizeof(buf), "COST ");
+            pos = desc_append_num(buf, pos, (int)sizeof(buf), card->cost);
+            pos = desc_append_text(buf, pos, (int)sizeof(buf), " MANA TO ");
+            pos = desc_append_text(buf, pos, (int)sizeof(buf),
+                (card->kind == CARD_TRAP) ? "SET IT." :
+                (card->kind == CARD_SPELL && card->spell_effect != SPELL_CONT)
+                    ? "CAST IT." : "PLAY IT.");
+            draw_text_5x7(px + 28, y + 6, buf, 1, gold_txt);
+        }
+    }
+}
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
     uint16_t art_bg = RGB15(2,4,8), panel_bg = RGB15(1,2,4);
     uint16_t gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
@@ -9484,30 +9783,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         if (card && card->active)
             draw_mana_cost_bubble_small(art_x + art_w - 12, art_y + 12, (int)card->cost);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_DESC) {
-        int px = 8, py = 6, pw = SCREEN_W - 16;
-        const char *d1 = "", *d2 = "";
-        card_short_desc(card, &d1, &d2);
-        fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26,16,4));
-        int nlen = str_len_simple(nm);
-        draw_text_5x7(px + (pw - nlen * 6) / 2, py + 11, nm, 1, 0x7FFF);
-        fill_rect(px + 14, py + 28, pw - 28, 48, panel_bg);
-        if (card && card->active && card->card_id == 1) {
-            draw_text_5x7(px + 18, py + 34, "A COIN OVERFLOWING WITH", 1, gold_txt);
-            draw_text_5x7(px + 18, py + 46, "MANA, WILL COME IN HANDY", 1, gold_txt);
-            draw_text_5x7(px + 18, py + 58, "LATER!", 1, gold_txt);
-            draw_text_5x7(px + 18, py + 76, "+1 MANA THIS TURN ONLY.", 1, RGB15(8, 28, 31));
-        } else {
-            if (card && card->active && card->card_id == 1) {
-                draw_text_5x7(px + 18, py + 34, "A COIN OVERFLOWING WITH", 1, gold_txt);
-                draw_text_5x7(px + 18, py + 46, "MANA, WILL COME IN HANDY", 1, gold_txt);
-                draw_text_5x7(px + 18, py + 58, "LATER!", 1, gold_txt);
-                draw_text_5x7(px + 18, py + 76, "+1 MANA THIS TURN ONLY.", 1, RGB15(8, 28, 31));
-            } else {
-                draw_text_5x7(px + 18, py + 34, d1, 1, gold_txt);
-                draw_text_5x7(px + 18, py + 50, d2, 1, soft_txt);
-            }
-        }
-        if (card && card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(px + pw - 30, py + 36, card->flags, 2);
+        draw_description_panel(card);
     } else if (mode == VIEW_DETAILS && detail_side == DETAIL_STATS) {
         int px = 8, py = 6, pw = SCREEN_W - 16, max_bw = pw - 88;
         /* Header with card name */
@@ -9535,7 +9811,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
  * repaint themselves; 1 = desc/stats flip, clear the panel interior;
  * 2 = coming from full art, paint the whole panel shell. */
 static void draw_inspection_card_body_ex(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner, int inplace, int clear_interior) {
-    uint16_t panel_bg = RGB15(1,2,4), gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
+    uint16_t panel_bg = RGB15(1,2,4);
     if (mode == VIEW_FULL_ART) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
         if (art_side == ART_FRONT) {
@@ -9573,15 +9849,7 @@ static void draw_inspection_card_body_ex(enum ViewMode mode, enum ArtSide art_si
         if (detail_side == DETAIL_STATS) {
             update_inspection_slot_only(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer, glow_inner);
         } else {
-            const char *d1 = "", *d2 = "";
-            const char *nm = card_name(card);
-            card_short_desc(card, &d1, &d2);
-            fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26,16,4));
-            int nlen = str_len_simple(nm);
-            draw_text_5x7(px + (pw - nlen * 6) / 2, py + 11, nm, 1, 0x7FFF);
-            fill_rect(px + 14, py + 28, pw - 28, 48, panel_bg);
-            draw_text_5x7(px + 18, py + 34, d1, 1, gold_txt);
-            draw_text_5x7(px + 18, py + 50, d2, 1, soft_txt);
+            draw_description_panel(card);
         }
     }
     (void)bar_color; (void)glow_inner;
@@ -9699,6 +9967,95 @@ static int shop_shell_drawn = 0;
 static __attribute__((unused)) int shop_pack_frame = 0;
 static int shop_pack_mult = 1;
 
+/* Card-back logo for the booster pack: the prismatic spiral vortex
+ * from draw_prismatic_card_back, scaled to a 30x30 brown-and-gold
+ * plaque. One painter for both targets (to_ram picks the stage-4
+ * offscreen compose buffer instead of VRAM) so the sealed pack, the
+ * tearing pack and the sinking open pack can never drift apart. */
+static void booster_logo_plot(int x, int y, uint16_t col, int to_ram) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    if (to_ram) float_bg_snapshot[y * SCREEN_W + x] = col;
+    else VRAM[y * SCREEN_W + x] = col;
+}
+static void draw_booster_card_back_logo(int cx, int cy, int to_ram) {
+    static const uint16_t spiral_pal[6] = {
+        RGB15(31, 30, 18), RGB15(31, 18, 4), RGB15(29, 7, 6),
+        RGB15(4, 26, 28),  RGB15(14, 31, 18), RGB15(24, 12, 31)
+    };
+    uint16_t bg_brown = RGB15(7, 4, 2);
+    uint16_t gold_hi  = RGB15(31, 27, 10);
+    uint16_t gold_mid = RGB15(24, 18, 4);
+    uint16_t gold_dk  = RGB15(12, 8, 2);
+    int x = cx - 15, y = cy - 15;
+    for (int dy = 0; dy < 30; dy++)
+        for (int dx = 0; dx < 30; dx++)
+            booster_logo_plot(x + dx, y + dy, bg_brown, to_ram);
+    for (int i = 0; i < 30; i++) {
+        booster_logo_plot(x + i, y, gold_mid, to_ram);
+        booster_logo_plot(x + i, y + 29, gold_mid, to_ram);
+        booster_logo_plot(x, y + i, gold_mid, to_ram);
+        booster_logo_plot(x + 29, y + i, gold_mid, to_ram);
+    }
+    for (int i = 0; i < 26; i++) {
+        booster_logo_plot(x + 2 + i, y + 2, gold_hi, to_ram);
+        booster_logo_plot(x + 2 + i, y + 27, gold_hi, to_ram);
+        booster_logo_plot(x + 2, y + 2 + i, gold_hi, to_ram);
+        booster_logo_plot(x + 27, y + 2 + i, gold_hi, to_ram);
+    }
+    for (int i = 0; i < 22; i++) {
+        booster_logo_plot(x + 4 + i, y + 4, gold_dk, to_ram);
+        booster_logo_plot(x + 4 + i, y + 25, gold_dk, to_ram);
+        booster_logo_plot(x + 4, y + 4 + i, gold_dk, to_ram);
+        booster_logo_plot(x + 25, y + 4 + i, gold_dk, to_ram);
+    }
+    /* Corner flourishes */
+    {
+        static const int8_t corner_off[4][2] = { {5, 5}, {21, 5}, {5, 21}, {21, 21} };
+        for (int c = 0; c < 4; c++) {
+            int fx = x + corner_off[c][0], fy = y + corner_off[c][1];
+            for (int i = 0; i < 4; i++) {
+                booster_logo_plot(fx + i, fy, gold_hi, to_ram);
+                booster_logo_plot(fx + i, fy + 3, gold_hi, to_ram);
+                booster_logo_plot(fx, fy + i, gold_hi, to_ram);
+                booster_logo_plot(fx + 3, fy + i, gold_hi, to_ram);
+            }
+            booster_logo_plot(fx + 1, fy + 1, gold_mid, to_ram);
+            booster_logo_plot(fx + 2, fy + 2, gold_mid, to_ram);
+        }
+    }
+    /* Six-arm prismatic spiral, same quadrant approximation and
+     * palette as the full card back, radius scaled to the plaque. */
+    for (int arm = 0; arm < 6; arm++) {
+        uint16_t col = spiral_pal[arm];
+        int base_a = arm * 60;
+        for (int step = 0; step < 26; step++) {
+            int r = 1 + (step * 12) / 25;
+            int ang = (base_a + step * 8) % 360;
+            int quad = ang / 90;
+            int sub = ang % 90;
+            int dx = 0, dy = 0;
+            if (quad == 0) { dx = (r * (90 - sub)) / 90; dy = (r * sub) / 90; }
+            else if (quad == 1) { dx = -(r * sub) / 90; dy = (r * (90 - sub)) / 90; }
+            else if (quad == 2) { dx = -(r * (90 - sub)) / 90; dy = -(r * sub) / 90; }
+            else { dx = (r * sub) / 90; dy = -(r * (90 - sub)) / 90; }
+            int px = cx + dx, py = cy + dy;
+            if (px > x + 4 && px < x + 25 && py > y + 4 && py < y + 25) {
+                booster_logo_plot(px, py, col, to_ram);
+                if (step < 14) {
+                    booster_logo_plot(px + 1, py, (step < 6) ? RGB15(31, 31, 24) : col, to_ram);
+                    booster_logo_plot(px, py + 1, dim_rgb15(col, 1), to_ram);
+                }
+            }
+        }
+    }
+    /* Glowing core */
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+            booster_logo_plot(cx + dx, cy + dy,
+                              (dx == 0 && dy == 0) ? 0x7FFF : RGB15(31, 28, 12),
+                              to_ram);
+}
+
 static void draw_shop_booster_pack(int cx, int cy, int open_top) {
     /* Simple prismatic booster pack graphic */
     int pw = 52, ph = 70;
@@ -9719,8 +10076,9 @@ static void draw_shop_booster_pack(int cx, int cy, int open_top) {
     }
     /* foil stripe */
     fill_rect(px + 6, py + 18, pw - 12, 4, RGB15(18, 8, 28));
-    fill_rect(px + 6, py + 28, pw - 12, 22, RGB15(2, 4, 10));
-    draw_text_5x7(px + 10, py + 36, "x5", 1, RGB15(28, 31, 31));
+    fill_rect(px + 6, py + 24, pw - 12, 32, RGB15(2, 4, 10));
+    draw_booster_card_back_logo(px + pw / 2, py + 40, 0);
+    draw_text_5x7(px + 20, py + 59, "x5", 1, RGB15(28, 31, 31));
 }
 
 static void draw_card_back_mini(int x, int y, int w, int h) {
@@ -9975,8 +10333,9 @@ static void pack_draw_tearing(int cx, int cy, int tear_px) {
         fill_rect(px, seam, pw, ph - 10, body);
         draw_rect_outline(px, seam, pw, ph - 10, rim);
         fill_rect(px + 6, py + 18, pw - 12, 4, RGB15(18, 8, 28));
-        fill_rect(px + 6, py + 28, pw - 12, 22, RGB15(2, 4, 10));
-        draw_text_5x7(px + 10, py + 36, "x5", 1, RGB15(28, 31, 31));
+        fill_rect(px + 6, py + 24, pw - 12, 32, RGB15(2, 4, 10));
+        draw_booster_card_back_logo(px + pw / 2, py + 40, 0);
+        draw_text_5x7(px + 20, py + 59, "x5", 1, RGB15(28, 31, 31));
     }
     for (int col = 0; col < pw; col += 4) {
         int wcol = (col + 4 <= pw) ? 4 : (pw - col);
@@ -10303,8 +10662,9 @@ static void pack_ram_open_pack(int cx, int cy) {
     pack_ram_line(px, py + 8, px + 14, py, gold);
     pack_ram_line(px + pw, py + 8, px + pw - 14, py, gold);
     pack_ram_fill(px + 6, py + 18, pw - 12, 4, RGB15(18, 8, 28));
-    pack_ram_fill(px + 6, py + 28, pw - 12, 22, RGB15(2, 4, 10));
-    pack_ram_text(px + 10, py + 36, "x5", RGB15(28, 31, 31));
+    pack_ram_fill(px + 6, py + 24, pw - 12, 32, RGB15(2, 4, 10));
+    draw_booster_card_back_logo(px + pw / 2, py + 40, 1);
+    pack_ram_text(px + 20, py + 59, "x5", RGB15(28, 31, 31));
 }
 static void pack_blit_rise_stage(void) {
     for (int ry = 0; ry < PACK_RISE_H; ry++) {
@@ -10912,22 +11272,22 @@ static void draw_options_menu_overlay(int opt_sel) {
         draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 34, "A OR B OK", 1, RGB15(20, 24, 28));
         return;
     }
-    static const char *opts[5] = { "CONTROLS", "CREDITS", "+1 MANA", "RESET SAVE", "BACK" };
-    int bw = 136, bh = 102, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+    static const char *opts[4] = { "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
+    int bw = 136, bh = 88, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     if (full) {
         fill_rect(bx, by, bw, bh, box_bg);
         draw_rect_outline(bx, by, bw, bh, rim_outer);
         draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
         draw_text_5x7(bx + (bw - 7 * 6) / 2, by + 8, "OPTIONS", 1, rim_inner);
     }
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 4; i++) {
         if (!full && i != opt_sel && i != opt_prev_sel) continue;
         int oy = by + 24 + i * 14;
         int is_sel = (i == opt_sel);
-        uint16_t bg = is_sel ? (i == 3 ? RGB15(20,6,8) : (i == 2 ? RGB15(4,16,12) : RGB15(4,12,20))) : box_bg;
-        uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 3 ? RGB15(31,14,14) : (i == 2 ? RGB15(8,31,18) : RGB15(20,24,28)));
+        uint16_t bg = is_sel ? (i == 2 ? RGB15(20,6,8) : RGB15(4,12,20)) : box_bg;
+        uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 2 ? RGB15(31,14,14) : RGB15(20,24,28));
         fill_rect(bx + 10, oy - 2, bw - 20, 11, bg);
-        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 3 ? RGB15(31,10,12) : rim_outer);
+        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 2 ? RGB15(31,10,12) : rim_outer);
         const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
         draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
     }
@@ -12092,7 +12452,7 @@ static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
     if (widget_menu_page == 1) return 7;
-    if (widget_menu_page == 2) return 8;
+    if (widget_menu_page == 2) return 9;
     return 2;
 }
 /* What the widget menu last painted, so navigation can repaint only
@@ -12111,10 +12471,28 @@ static void draw_widget_menu_row(int i, int sel, const char *label,
     uint16_t cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     int y = start_y + i * row_step;
     int is_sel = (i == sel);
-    fill_rect(34, y - 2, SCREEN_W - 68, box_h, is_sel ? RGB15(2, 10, 16) : RGB15(1, 2, 4));
-    draw_rect_outline(34, y - 2, SCREEN_W - 68, box_h, is_sel ? cyan : RGB15(2, 10, 14));
-    draw_text_5x7(48, y + 1, label, 1, is_sel ? RGB15(31,31,24) : RGB15(22,26,30));
+    int is_mana = (label[0] == '+');
+    fill_rect(34, y - 2, SCREEN_W - 68, box_h,
+              is_sel ? (is_mana ? RGB15(2, 14, 8) : RGB15(2, 10, 16)) : RGB15(1, 2, 4));
+    draw_rect_outline(34, y - 2, SCREEN_W - 68, box_h,
+                      is_sel ? (is_mana ? RGB15(8,31,18) : cyan) : RGB15(2, 10, 14));
+    draw_text_5x7(48, y + 1, label, 1,
+                  is_sel ? RGB15(31,31,24) : (is_mana ? RGB15(8,31,18) : RGB15(22,26,30)));
     if (is_sel) draw_text_5x7(38, y + 1, ">", 1, gold);
+    if (is_mana) {
+        /* Current wallet balance, right-aligned in the row, so every
+         * press visibly counts up without leaving the widget menu. */
+        uint32_t v = prismatic_mana;
+        if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
+        char buf[12], rev[12];
+        int pos = 0, rn = 0;
+        if (v == 0) rev[rn++] = '0';
+        while (v > 0 && rn < 10) { rev[rn++] = (char)('0' + (v % 10u)); v /= 10u; }
+        while (rn > 0) buf[pos++] = rev[--rn];
+        buf[pos] = '\0';
+        draw_text_5x7(198 - pos * 6, y + 1, buf, 1,
+                      is_sel ? RGB15(20,31,22) : RGB15(6,24,14));
+    }
 }
 
 /* === WIDGET: MAGIC 8 BALL (165 hilarious responses) === */
@@ -13186,7 +13564,7 @@ static void draw_open_book(void) {
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
     static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
-    static const char *const w_labels[8] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS" };
+    static const char *const w_labels[9] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "+1 MANA" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
@@ -14530,13 +14908,6 @@ static void fairy_dust_tick(void) {
  * Flicker-free design: the ring and stars are painted once, then only the pixels
  * that change are touched each frame. Screen shake / punch-in use the BG2 affine
  * registers, so they cost nothing and never tear.                                */
-#define REG_BG2PA (*(volatile int16_t *)0x04000020)
-#define REG_BG2PB (*(volatile int16_t *)0x04000022)
-#define REG_BG2PC (*(volatile int16_t *)0x04000024)
-#define REG_BG2PD (*(volatile int16_t *)0x04000026)
-#define REG_BG2X  (*(volatile int32_t *)0x04000028)
-#define REG_BG2Y  (*(volatile int32_t *)0x0400002C)
-
 #define PR_CX        120
 #define PR_CY        80
 #define PR_VR        35          /* vortex radius */
@@ -14599,6 +14970,7 @@ static void pr_view(int zoom, int sx, int sy) {
        the 240x160 framebuffer and reveal stale VRAM as a ghost/reflection. The
        Stargate surge itself supplies the motion, so a stable viewport is cleaner. */
     (void)zoom; (void)sx; (void)sy;
+    g_screen_shake_frames = 0; g_screen_shake_active = 0; g_screen_shake_strength = 0;
     REG_BG2PA = 0x0100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x0100;
     REG_BG2X = 0; REG_BG2Y = 0;
 }
@@ -16344,6 +16716,8 @@ int main(void) {
     REG_WAITCNT = (uint16_t)((REG_WAITCNT & ~0x001Fu) | 0x4017u); /* 0x3 = safe SRAM timing */
     star_clock_init();
     bgs_init_tables();
+    REG_BG2PA = 0x0100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x0100;
+    REG_BG2X = 0; REG_BG2Y = 0;
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
     sfx_init();
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
@@ -17014,10 +17388,10 @@ reset_duel:
                 } else vsync();
                 prev_keys = keys; continue;
             }
-            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 4 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
-            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 3 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 3) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & (KEY_B | KEY_A | KEY_START)) {
-                if (opt_sel == 4 || (pressed & KEY_B)) {
+                if (opt_sel == 3 || (pressed & KEY_B)) {
                     opt_reset_step = 0; opt_reset_yes = 0;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
@@ -17025,10 +17399,6 @@ reset_duel:
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else if (opt_sel == 2) {
-                    if (prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
-                    vsync(); draw_options_menu_overlay(opt_sel);
-                    draw_prismatic_mana_wallet(20, 12);
-                } else if (opt_sel == 3) {
                     opt_reset_step = 1; opt_reset_yes = 0; /* default to NO */
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
@@ -17438,6 +17808,12 @@ reset_duel:
                 if (widget_menu_page == 0) {
                     widget_menu_page = (widget_menu_sel == 0) ? 1 : 2;
                     widget_menu_sel = 0; widget_menu_scroll = 0;
+                    vsync(); draw_widget_menu(widget_menu_sel);
+                } else if (widget_menu_page == 2 && widget_menu_sel == 8) {
+                    /* +1 MANA widget: stay in the menu and repaint only
+                     * this row (partial redraw), so spamming A counts
+                     * up flicker-free. */
+                    if (prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
                     vsync(); draw_widget_menu(widget_menu_sel);
                 } else if (widget_menu_page == 2) {
                     widget_menu_on_screen = 0;
@@ -18526,6 +18902,7 @@ reset_duel:
                             static const int8_t ox[8] = {0, 3, 5, 3, 0, -3, -5, -3};
                             static const int8_t oy[8] = {-5, -3, 0, 3, 5, 3, 0, -3};
                             for (int ff = 0; ff < 12; ff++) {
+                                if (ff == 0) screen_shake(6, 2);
                                 vsync();
                                 restore_rect_from_snapshot(erase_x, erase_y, erase_w, erase_h);
                                 int rad = 2 + ff;
@@ -18574,6 +18951,7 @@ reset_duel:
                         } else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_DIRECT) {
                             if (played.card_id == 0 || played.card_id == 1 || (played.cost == 0 && played.atk == 0)) {
                                 int new_m = plr_mana + plr_temp_mana;
+                                screen_shake(5, 2);
                                 animate_mana_coin_boost(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, new_m - 1, new_m, plr_max_mana, bg_color);
                             } else {
                                 int old = ai_hp;
