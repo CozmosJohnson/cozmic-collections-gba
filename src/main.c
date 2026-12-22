@@ -4280,6 +4280,26 @@ static void apply_regen_to_side(struct Card cre[ZONE_COUNT], int cre_y) {
     }
 }
 
+static void draw_prismatic_charge_orb(int cx, int cy, int frame) {
+    static const uint16_t orb_cols[6] = {
+        RGB15(31, 8, 12), RGB15(31, 24, 4), RGB15(8, 31, 14),
+        RGB15(4, 30, 31), RGB15(10, 14, 31), RGB15(31, 10, 28)
+    };
+    int r = 3 + ((frame * 4) / 30); /* grows subtly from 3 to 7 px over 0.5s */
+    draw_filled_circle(cx, cy, r - 2 > 1 ? r - 2 : 1, RGB15(31, 31, 31));
+    for (int i = 0; i < 6; i++) {
+        int a = (frame * 2 + i * 2) % 12;
+        static const int8_t dx_tbl[12] = { 0, 2, 3, 4, 3, 2, 0, -2, -3, -4, -3, -2 };
+        static const int8_t dy_tbl[12] = { -4, -3, -2, 0, 2, 3, 4, 3, 2, 0, -2, -3 };
+        int ox = (dx_tbl[a] * r) / 4;
+        int oy = (dy_tbl[a] * r) / 4;
+        int px = cx + ox, py = cy + oy;
+        uint16_t col = orb_cols[(i + (frame / 2)) % 6];
+        draw_line_15(cx, cy, px, py, col);
+        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) VRAM[py * SCREEN_W + px] = RGB15(31, 31, 31);
+    }
+}
+
 static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                                    struct Card owner_cre[ZONE_COUNT], struct Card foe_cre[ZONE_COUNT],
                                    struct Card foe_trap[TRAP_COUNT], int *foe_gy,
@@ -4298,18 +4318,23 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
             int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
             int hx = SCREEN_W - 20;
             for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-            for (int f = 0; f < 14; f++) {
+            for (int f = 0; f < 30; f++) {
                 vsync();
                 restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                int spin_ox = ((f % 4) - 1) * 2;
-                int spin_oy = (((f + 1) % 4) - 1) * 2;
-                draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, hx - spin_ox, hp_target_y - spin_oy, (f + sub) & 7, 2, f >= 11);
+                draw_prismatic_charge_orb(trap_cx, trap_cy, f);
+            }
+            for (int f = 0; f < 5; f++) {
+                vsync();
+                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                int spin_ox = ((f % 4) - 1);
+                int spin_oy = (((f + 1) % 4) - 1);
+                draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, hx - spin_ox, hp_target_y - spin_oy, (f + sub) & 7, 0, f >= 4);
                 /* crackling lightning arcs spiraling along beam */
                 int segs = 5;
                 int px0 = trap_cx, py0 = trap_cy;
                 for (int s = 1; s <= segs; s++) {
-                    int nx = trap_cx + ((hx - trap_cx) * s) / segs + (s < segs ? (((f * 7 + s * 13) & 7) - 3) * 2 : 0);
-                    int ny = trap_cy + ((hp_target_y - trap_cy) * s) / segs + (s < segs ? (((f * 5 + s * 11) & 7) - 3) * 2 : 0);
+                    int nx = trap_cx + ((hx - trap_cx) * s) / segs + (s < segs ? (((f * 7 + s * 13) & 7) - 3) : 0);
+                    int ny = trap_cy + ((hp_target_y - trap_cy) * s) / segs + (s < segs ? (((f * 5 + s * 11) & 7) - 3) : 0);
                     draw_line_15(px0, py0, nx, ny, RGB15(31, 31, 24));
                     px0 = nx; py0 = ny;
                 }
@@ -4326,17 +4351,22 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                 int tx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
                 int ty = foe_cre_y + C_H / 2;
                 for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-                for (int f = 0; f < 10; f++) {
+                for (int f = 0; f < 30; f++) {
                     vsync();
                     restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                    int spin_ox = ((f % 4) - 1) * 2;
-                    int spin_oy = (((f + 1) % 4) - 1) * 2;
-                    draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, tx - spin_ox, ty - spin_oy, (z + f) & 7, 2, f >= 8);
+                    draw_prismatic_charge_orb(trap_cx, trap_cy, f);
+                }
+                for (int f = 0; f < 3; f++) {
+                    vsync();
+                    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                    int spin_ox = ((f % 4) - 1);
+                    int spin_oy = (((f + 1) % 4) - 1);
+                    draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, tx - spin_ox, ty - spin_oy, (z + f) & 7, 0, f >= 2);
                     int segs = 4;
                     int px0 = trap_cx, py0 = trap_cy;
                     for (int s = 1; s <= segs; s++) {
-                        int nx = trap_cx + ((tx - trap_cx) * s) / segs + (s < segs ? (((f * 9 + s * 7 + z) & 7) - 3) * 2 : 0);
-                        int ny = trap_cy + ((ty - trap_cy) * s) / segs + (s < segs ? (((f * 3 + s * 13 + z) & 7) - 3) * 2 : 0);
+                        int nx = trap_cx + ((tx - trap_cx) * s) / segs + (s < segs ? (((f * 9 + s * 7 + z) & 7) - 3) : 0);
+                        int ny = trap_cy + ((ty - trap_cy) * s) / segs + (s < segs ? (((f * 3 + s * 13 + z) & 7) - 3) : 0);
                         draw_line_15(px0, py0, nx, ny, RGB15(24, 31, 31));
                         px0 = nx; py0 = ny;
                     }
@@ -4370,17 +4400,22 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
             int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
             int hx = SCREEN_W - 20;
             for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-            for (int f = 0; f < 14; f++) {
+            for (int f = 0; f < 30; f++) {
                 vsync();
                 restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                int spin_ox = ((f % 4) - 1) * 2;
-                int spin_oy = (((f + 1) % 4) - 1) * 2;
-                draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, hx - spin_ox, hp_target_y - spin_oy, (f + 5) & 7, 2, f >= 11);
+                draw_prismatic_charge_orb(trap_cx, trap_cy, f);
+            }
+            for (int f = 0; f < 5; f++) {
+                vsync();
+                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                int spin_ox = ((f % 4) - 1);
+                int spin_oy = (((f + 1) % 4) - 1);
+                draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, hx - spin_ox, hp_target_y - spin_oy, (f + 5) & 7, 0, f >= 4);
                 int segs = 5;
                 int px0 = trap_cx, py0 = trap_cy;
                 for (int s = 1; s <= segs; s++) {
-                    int nx = trap_cx + ((hx - trap_cx) * s) / segs + (s < segs ? (((f * 11 + s * 5) & 7) - 3) * 2 : 0);
-                    int ny = trap_cy + ((hp_target_y - trap_cy) * s) / segs + (s < segs ? (((f * 7 + s * 9) & 7) - 3) * 2 : 0);
+                    int nx = trap_cx + ((hx - trap_cx) * s) / segs + (s < segs ? (((f * 11 + s * 5) & 7) - 3) : 0);
+                    int ny = trap_cy + ((hp_target_y - trap_cy) * s) / segs + (s < segs ? (((f * 7 + s * 9) & 7) - 3) : 0);
                     draw_line_15(px0, py0, nx, ny, RGB15(31, 20, 31));
                     px0 = nx; py0 = ny;
                 }
@@ -5281,42 +5316,97 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
     (void)glow_inner;
 }
 
-/* Green mist power-up with lots of particles that rise and fade off */
+/* Green mist power-up with noticeable soft mist puffs & particles that rise and fade off */
 static void animate_regen_green_mist(int cx, int cy) {
+    const int rx = cx - 18, ry = cy - 22, rw = 36, rh = 44;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    static const int8_t px_off[16] = { -10,-7,-4,-1,2,5,8,10,-8,-3,1,6,-6,0,4,9 };
-    static const int8_t py_off[16] = { 10,8,12,6,11,7,9,13,2,4,1,5,-3,0,-2,3 };
-    for (int f = 0; f < 16; f++) {
+    static const int8_t px_off[20] = { -11,-8,-5,-2,1,4,7,10,-9,-4,0,5,9,-7,-1,3,8,-10,2,6 };
+    static const int8_t py_off[20] = { 12,9,14,7,13,8,10,15,4,6,3,7,2,-1,1,-2,4,0,-3,5 };
+    for (int f = 0; f < 18; f++) {
         vsync();
-        restore_rect_from_snapshot(cx - 14, cy - 18, 28, 36);
-        uint16_t col = (f < 5) ? RGB15(10, 31, 14) : ((f < 11) ? RGB15(4, 24, 8) : RGB15(1, 12, 3));
-        for (int i = 0; i < 16; i++) {
-            int px = cx + px_off[i] + (((f + i) & 1) ? 1 : -1);
-            int py = cy + py_off[i] - f;
-            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+        restore_rect_from_snapshot(rx, ry, rw, rh);
+        uint16_t hi   = (f < 6) ? RGB15(14, 31, 16) : ((f < 12) ? RGB15(8, 28, 12) : RGB15(3, 18, 6));
+        uint16_t mid  = (f < 6) ? RGB15(6, 26, 10)  : ((f < 12) ? RGB15(3, 18, 6)  : RGB15(1, 10, 3));
+        uint16_t soft = dim_rgb15(mid, 1);
+        /* Soft rising mist bands across the card */
+        for (int i = 0; i < 6; i++) {
+            int drift = ((f + i * 3) & 3) - 1;
+            int mx = cx + (i - 2) * 4 + drift;
+            int my = cy + 10 - (f * 3) / 2 - (i & 1) * 4;
+            if (mx - 1 >= rx && mx + 2 < rx + rw && my >= ry && my + 1 < ry + rh) {
+                if (mx - 1 >= 0 && mx + 2 < SCREEN_W && my >= 0 && my + 1 < SCREEN_H) {
+                    VRAM[my * SCREEN_W + mx] = soft;
+                    VRAM[my * SCREEN_W + mx + 1] = mid;
+                    if (f < 13) {
+                        VRAM[(my + 1) * SCREEN_W + mx - 1] = soft;
+                        VRAM[(my + 1) * SCREEN_W + mx] = mid;
+                        VRAM[(my + 1) * SCREEN_W + mx + 1] = soft;
+                    }
+                }
+            }
+        }
+        /* Noticeable bright green mist particles floating upward */
+        for (int i = 0; i < 20; i++) {
+            int sway = (((f + i) & 3) == 0) ? -1 : ((((f + i) & 3) == 2) ? 1 : 0);
+            int px = cx + px_off[i] + sway;
+            int py = cy + py_off[i] - ((f * 5) / 4);
+            if (px >= rx && px < rx + rw && py >= ry && py < ry + rh &&
+                px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+                uint16_t col = (i & 1) ? hi : mid;
                 VRAM[py * SCREEN_W + px] = col;
-                if (f < 10 && py + 1 < SCREEN_H) VRAM[(py + 1) * SCREEN_W + px] = dim_rgb15(col, 1);
+                if (f < 12 && px + 1 < rx + rw && px + 1 < SCREEN_W) {
+                    VRAM[py * SCREEN_W + px + 1] = soft;
+                }
+                if (f < 11 && py + 1 < ry + rh && py + 1 < SCREEN_H) {
+                    VRAM[(py + 1) * SCREEN_W + px] = soft;
+                }
             }
         }
     }
-    restore_rect_from_snapshot(cx - 14, cy - 18, 28, 36);
+    restore_rect_from_snapshot(rx, ry, rw, rh);
 }
 
-/* Puff of wind animation when a Rush card is summoned */
+/* Cyan puffs of air swooshing from all sides when a Rush card is summoned */
 static void animate_rush_wind_puff(int cx, int cy) {
+    const int rx = cx - 24, ry = cy - 26, rw = 48, rh = 52;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    for (int f = 0; f < 12; f++) {
+    static const int8_t dir_x[8] = {  1, -1,  0,  0,  1, -1,  1, -1 };
+    static const int8_t dir_y[8] = {  0,  0,  1, -1,  1,  1, -1, -1 };
+    for (int f = 0; f < 16; f++) {
         vsync();
-        restore_rect_from_snapshot(cx - 18, cy - 14, 36, 28);
-        uint16_t col = (f < 6) ? RGB15(26, 31, 31) : RGB15(12, 18, 22);
-        int span = 4 + f;
-        for (int s = -1; s <= 1; s++) {
-            int y = cy + s * 6;
-            draw_line_15(cx - span, y, cx - span / 2, y - 1, col);
-            draw_line_15(cx + span / 2, y + 1, cx + span, y, col);
+        restore_rect_from_snapshot(rx, ry, rw, rh);
+        uint16_t hi  = (f < 5) ? RGB15(18, 31, 31) : ((f < 11) ? RGB15(6, 29, 31) : RGB15(2, 18, 22));
+        uint16_t mid = (f < 6) ? RGB15(4, 28, 31)  : ((f < 11) ? RGB15(2, 20, 24) : RGB15(1, 10, 14));
+        int dist = 8 + (f * 3) / 4;
+        int trail = (f < 8) ? 4 : 3;
+        for (int d = 0; d < 8; d++) {
+            int ox = dir_x[d];
+            int oy = dir_y[d];
+            int base_d = (d < 4) ? dist : (dist * 3) / 4;
+            int px = cx + ox * base_d;
+            int py = cy + oy * base_d;
+            /* Swoosh tail leading outward from card edge */
+            int tx = cx + ox * (base_d - trail);
+            int ty = cy + oy * (base_d - trail);
+            if (px >= rx + 1 && px < rx + rw - 1 && py >= ry + 1 && py < ry + rh - 1 &&
+                tx >= rx + 1 && tx < rx + rw - 1 && ty >= ry + 1 && ty < ry + rh - 1) {
+                draw_line_15(tx, ty, px, py, mid);
+            }
+            /* Cyan puff cluster at tip */
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx * dx + dy * dy > 1) continue;
+                    int qx = px + dx;
+                    int qy = py + dy;
+                    if (qx >= rx && qx < rx + rw && qy >= ry && qy < ry + rh &&
+                        qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H) {
+                        VRAM[qy * SCREEN_W + qx] = (dx == 0 && dy == 0) ? hi : mid;
+                    }
+                }
+            }
         }
     }
-    restore_rect_from_snapshot(cx - 18, cy - 14, 36, 28);
+    restore_rect_from_snapshot(rx, ry, rw, rh);
 }
 
 /* Red angry emoji face with steaming ears, dispersing into particles */
@@ -16766,11 +16856,15 @@ reset_duel:
                                     gp_prev = gk;
                                     if (gpr & (KEY_LEFT | KEY_RIGHT)) {
                                         int dir = (gpr & KEY_RIGHT) ? 1 : -1;
+                                        int cand = pick;
                                         int next = pick;
                                         for (int st = 0; st < ZONE_COUNT; st++) {
-                                            next = (next + dir + ZONE_COUNT) % ZONE_COUNT;
-                                            if (plr_cre[next].active &&
-                                                (plr_cre[next].gear_slot >= 0 || open_tslot >= 0)) break;
+                                            cand = (cand + dir + ZONE_COUNT) % ZONE_COUNT;
+                                            if (plr_cre[cand].active &&
+                                                (plr_cre[cand].gear_slot >= 0 || open_tslot >= 0)) {
+                                                next = cand;
+                                                break;
+                                            }
                                         }
                                         if (next != pick) {
                                             int ox = C_START_X + pick * (C_W + C_GAP);
@@ -16787,8 +16881,11 @@ reset_duel:
                                         ally = -1;
                                         break;
                                     } else if (gpr & KEY_A) {
-                                        ally = pick;
-                                        break;
+                                        if (pick >= 0 && pick < ZONE_COUNT && plr_cre[pick].active &&
+                                            (plr_cre[pick].gear_slot >= 0 || open_tslot >= 0)) {
+                                            ally = pick;
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -16800,7 +16897,7 @@ reset_duel:
                             }
                             bgs_draw_current();
                         }
-                        if (ally >= 0) {
+                        if (ally >= 0 && ally < ZONE_COUNT && plr_cre[ally].active) {
                             int old_slot = (int)plr_cre[ally].gear_slot;
                             int slot = -1;
                             int new_atk = (int)plr_cre[ally].atk + (int)played.atk;
