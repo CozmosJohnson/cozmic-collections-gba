@@ -1741,7 +1741,6 @@ static void draw_main_menu_shell(void) {
     bgs_set2(bg_col, RGB15(2,1,0));
     clear_vram_fast(bg_col);
     draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, frame_col);
-    draw_text_5x7((SCREEN_W - 9 * 6 * 2) / 2, 20, "MAIN MENU", 2, frame_col);
     draw_prismatic_mana_wallet(20, 12);
 }
 
@@ -5006,8 +5005,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                           is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6));
                 draw_rect_outline(art_x, art_y, art_w, art_h,
                                   is_field_wipe ? RGB15(13, 3, 20) : dim_rgb15(frame_col, 1));
-                if (!is_field_wipe && card->card_id != 1 && art_w > 4 && art_h > 4)
-                    draw_unique_card_art(card, art_x + 1, art_y + 1, art_w - 2, art_h - 2);
+                /* Images removed from small/mini cards. */
             }
         }
 
@@ -11485,32 +11483,32 @@ static void draw_book1_page_content(int left_x, int right_x, int page_w, int pag
     if (pg == 0 || pg == 1 || pg == 3 || pg == 4 || pg == 6 || pg == 7 || pg == 9) {
         static const char *const text_pages[7][2][8] = {
             {
-                { "MANA", "COIN", "", "A SMALL", "TREASURE", "WITH A", "MIGHTY", "PURPOSE" },
-                { "THE COIN", "HOLDS A", "BURST OF", "STORED", "MANA.", "USE IT", "TO GAIN", "MORE MANA" }
+                { "CH. 1", "THE DUST", "", "OLD KAEL", "SAT BY", "A COLD", "HEARTH", "IN ASH." },
+                { "HIS LAST", "CARD LAY", "FACE UP", "ON OAK.", "NO MANA", "LEFT TO", "CAST IT", "TONIGHT." }
             },
             {
-                { "A MOMENT", "OF POWER", "THE COIN", "GIVES YOU", "ONE MORE", "MANA", "THIS", "TURN." },
-                { "MANA", "IS TEMP-", "ORARY.", "SPEND IT", "BEFORE", "THE TURN", "ENDS OR", "LOSE IT." }
+                { "THEN A", "SHIMMER", "CROSSED", "THE RIM", "OF HIS", "WORN", "COPPER", "POUCH." },
+                { "INSIDE", "WAITED", "A SINGLE", "GOLD", "DISC,", "WARM AS", "A LIVE", "EMBER." }
             },
             {
-                { "WHEN TO", "USE IT", "", "THE BEST", "MOMENT", "DEPENDS", "ON YOUR", "HAND." },
-                { "NEED ONE", "MANA", "TO PLAY", "A CARD?", "THE COIN", "CAN OPEN", "A NEW", "OPTION." }
+                { "A BOY", "NAMED", "LENN", "KNOCKED", "ON THE", "CREAKING", "OAKEN", "DOOR." },
+                { "SIR, THE", "GATE IS", "WAKING!", "LIGHTS", "SPIN", "PAST", "THE", "HILL!" }
             },
             {
-                { "PLAN", "AHEAD.", "", "COUNT", "MANA YOU", "TODAY.", "THEN ADD", "COIN." },
-                { "SAVE IT", "UNTIL IT", "MATTERS.", "EXTRA", "MANA CAN", "CHANGE A", "WHOLE", "TURN." }
+                { "KAEL", "STEPPED", "INTO", "FROST.", "SEVEN", "RUNES", "GLOWED", "BRIGHT." },
+                { "A SHADOW", "ROSE UP", "BETWEEN", "HIM AND", "THE OLD", "STONE", "RING." }
             },
             {
-                { "THE COIN", "AND TURN", "ORDER", "", "SECOND", "PLAYER", "RECEIVES", "COIN." },
-                { "IT HELPS", "BALANCE", "FIRST", "MOVE.", "USE THAT", "FLEXIBLE", "MANA TO", "RESPOND." }
+                { "HIS HAND", "SHOOK.", "HIS BEST", "SPELLS", "COST", "ONE", "TOO", "MANY." },
+                { "THE WIND", "HOWLED.", "THEN", "HE FELT", "THAT", "WARM", "GOLD", "COIN." }
             },
             {
-                { "USE WITH", "PURPOSE.", "", "DO NOT", "SPEND IT", "JUST TO", "SPEND.", "LOOK FOR" },
-                { "A CLEAR", "AN EDGE:", "A STRONG", "CREATURE", "A TIMELY", "SPELL OR", "A SAFER", "DEFENSE." }
+                { "ONE FLIP", "HIGH IN", "NIGHT.", "THE COIN", "CRACKED", "INTO", "BLUE", "SPARKS!" },
+                { "HIS DECK", "BLAZED.", "A SHIELD", "OF LIGHT", "HELD", "BACK", "THE", "DARK." }
             },
             {
-                { "A LITTLE", "SPARK", "", "THE MANA", "COIN IS", "SIMPLE.", "ITS", "COMES" },
-                { "YOUR", "CHOICE.", "WATCH", "MANA.", "READ THE", "BOARD.", "THEN USE", "COIN." }
+                { "BY DAWN", "THE RING", "FELL", "QUIET.", "LENN", "SMILED", "AT THE", "ASHES." },
+                { "A TINY", "SPARK,", "SAID", "KAEL,", "CAN", "TURN", "THE", "NIGHT." }
             }
         };
         int text_index = (pg == 0) ? 0 : (pg == 1) ? 1 : (pg == 3) ? 2 :
@@ -13432,11 +13430,9 @@ static void portal_tick(void) {
         pr_amp = 7 - ((pr_timer * 68) / 200); if (pr_amp < 3) pr_amp = 3;
         if (pr_timer == 9) pr_gem_lvl[6] = 1;
         if (pr_timer >= 20) {
-            pr_state = PR_S_OUT; pr_timer = 0; pr_R = PR_VR + 1;
-            /* Start the burst from a freshly composed gate, not the last
-               impact frame; this prevents stale lower-screen afterimages. */
-            pr_view(256, 0, 0);
-            pr_draw_scene();
+            /* Fullscreen kawoosh removed; go straight to flare/open vortex. */
+            pr_state = PR_S_FLARE; pr_timer = 0; pr_R = PR_VR; pr_pal_set = 3;
+            pr_overlay_dirty = 1;
         }
         break;
     case PR_S_OUT: {
