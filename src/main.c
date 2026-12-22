@@ -464,40 +464,7 @@ static void draw_unique_card_art(const struct Card *card, int ax, int ay, int aw
             return;
         }
     }
-    /* Deterministic unique procedural art per card_id (no duplicates across catalog) */
-    uint32_t seed = ((uint32_t)card->card_id * 2654435761u)
-                  ^ ((uint32_t)card->kind * 2246822519u)
-                  ^ ((uint32_t)card->spell_effect * 3266489917u)
-                  ^ ((uint32_t)card->flags * 668265263u)
-                  ^ 0x9E3779B9u;
-    uint16_t r_base = (uint16_t)(4 + (seed & 15u));
-    uint16_t g_base = (uint16_t)(4 + ((seed >> 4) & 15u));
-    uint16_t b_base = (uint16_t)(6 + ((seed >> 8) & 15u));
-    uint16_t bg_c = RGB15(r_base >> 1, g_base >> 1, b_base >> 1);
-    uint16_t fg_c = RGB15((r_base + 14) > 31 ? 31 : (r_base + 14),
-                          (g_base + 10) > 31 ? 31 : (g_base + 10),
-                          (b_base + 12) > 31 ? 31 : (b_base + 12));
-    uint16_t hi_c = RGB15(31, (20 + (seed & 11u)) > 31 ? 31 : (20 + (seed & 11u)),
-                          (16 + ((seed >> 5) & 15u)) > 31 ? 31 : (16 + ((seed >> 5) & 15u)));
-    int cx = aw / 2;
-    int cy = ah / 2;
-    for (int dy = 0; dy < ah; dy++) {
-        int py = ay + dy;
-        if (py < 0 || py >= SCREEN_H) continue;
-        for (int dx = 0; dx < aw; dx++) {
-            int px = ax + dx;
-            if (px < 0 || px >= SCREEN_W) continue;
-            int mx = (dx < cx) ? dx : (aw - 1 - dx);
-            uint32_t h = seed ^ (uint32_t)(mx * 73856093u) ^ (uint32_t)(dy * 19349663u);
-            h = (h * 1664525u) + 1013904223u;
-            int dist = (mx - cx / 2) * (mx - cx / 2) + (dy - cy) * (dy - cy);
-            uint16_t col = bg_c;
-            if (((h >> 24) & 31u) < (uint32_t)(dist < (aw * aw) / 6 ? 20 : 7)) {
-                col = ((h >> 20) & 3u) == 0 ? hi_c : fg_c;
-            }
-            VRAM[py * SCREEN_W + px] = col;
-        }
-    }
+    /* Procedural random image generator removed; keep art box clean for cards without custom sprites. */
 }
 
 static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, int armed, const struct Card *card,
