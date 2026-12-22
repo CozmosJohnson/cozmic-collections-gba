@@ -105,6 +105,11 @@ static int g_duel_max_hp = MAX_HP;
 #define MENU_DRAIN_ACC_MOD   2
 #define MENU_SPARK_FRAMES    6
 #define MENU_SAND_GRAINS     8
+#define MENU_BTN_W           150
+#define MENU_BTN_H           20
+#define MENU_BTN_GAP         2
+#define MENU_BTN_X           ((SCREEN_W - MENU_BTN_W) / 2)
+#define MENU_BTN_START_Y     16
 
 #define TITLE_STAR_COUNT     720
 #define DUEL_STAR_COUNT      60  /* fixed star count across the whole game */
@@ -635,8 +640,8 @@ static void screen_shake_tick(void) {
     }
     int strength = g_screen_shake_strength;
     if (g_screen_shake_frames <= 2 && strength > 1) strength--;
-    REG_BG2X = (int32_t)shake_ox[g_screen_shake_phase & 7] * strength * 256;
-    REG_BG2Y = (int32_t)shake_oy[g_screen_shake_phase & 7] * strength * 256;
+    REG_BG2X = (int32_t)shake_ox[g_screen_shake_phase & 7] * strength * 64;
+    REG_BG2Y = (int32_t)shake_oy[g_screen_shake_phase & 7] * strength * 64;
     g_screen_shake_phase++;
     g_screen_shake_frames--;
     g_screen_shake_active = 1;
@@ -1665,10 +1670,14 @@ static int title_glyph_occ(const uint8_t *rows, int c, int r) {
 #define TITLE_Y_1 26
 #define TITLE_Y_2 64
 #define PROMPT_STR "PRESS START"
-#define PROMPT_SCALE 1
+#define PROMPT_SCALE 2
 #define PROMPT_W (11 * 6 * PROMPT_SCALE - PROMPT_SCALE)
 #define PROMPT_X ((SCREEN_W - PROMPT_W) / 2)
-#define PROMPT_Y 128
+#define PROMPT_Y 127
+#define PROMPT_BOX_X 30
+#define PROMPT_BOX_Y 118
+#define PROMPT_BOX_W 180
+#define PROMPT_BOX_H 32
 
 #define TITLE_LETTERS (TITLE_LINE1_LEN + TITLE_LINE2_LEN)
 #define TITLE_PAD 4
@@ -1713,7 +1722,8 @@ static void build_title_text_mask(void) {
         int gx = TITLE_START_X_2 + i * TITLE_ADVANCE_2 + (TITLE_ADVANCE_2 - 5 * TITLE_SCALE) / 2;
         title_mask_fill_rect(gx - 4, TITLE_Y_2 - 4, 5 * TITLE_SCALE + 8, 7 * TITLE_SCALE + 8);
     }
-    title_mask_fill_rect(PROMPT_X - 4, PROMPT_Y - 4, PROMPT_W + 8, 7 * PROMPT_SCALE + 8);
+    title_mask_fill_rect(PROMPT_BOX_X - 4, PROMPT_BOX_Y - 4,
+                         PROMPT_BOX_W + 8, PROMPT_BOX_H + 8);
     title_mask_ready = 1;
 }
 static void title_letter_info(int li, int *gx, int *gy, char *ch) {
@@ -1893,6 +1903,8 @@ static void title_candy_glints(int phase, int shift) {
             title_glint_pixel(li, x, y + 1, shift, lv);
         }
 }
+static void draw_press_start_button(int phase);
+
 static void draw_title_banner_solid(void) {
     title_crystal_phase = 0;
     title_dust_next = 0;
@@ -1913,9 +1925,9 @@ static void draw_title_banner_solid(void) {
         title_candy_build_letter(li);
         title_candy_draw_letter(li, 0);
     }
-    for (int y = PROMPT_Y - 2; y < PROMPT_Y + 7 * PROMPT_SCALE + 2; y++)
-        for (int x = PROMPT_X - 2; x < PROMPT_X + PROMPT_W + 2; x++) title_solid_set(x, y);
-    draw_text_5x7(PROMPT_X, PROMPT_Y, PROMPT_STR, PROMPT_SCALE, RGB15(31, 28, 10));
+    for (int y = PROMPT_BOX_Y - 2; y < PROMPT_BOX_Y + PROMPT_BOX_H + 2; y++)
+        for (int x = PROMPT_BOX_X - 2; x < PROMPT_BOX_X + PROMPT_BOX_W + 2; x++) title_solid_set(x, y);
+    draw_press_start_button((int)(g_coin_anim_frame & 0x7FFFu));
 }
 static void title_dust_spawn_one(void) {
     uint32_t r = lcg_next(&title_dust_seed);
@@ -1971,6 +1983,7 @@ static void title_crystal_dust_tick(void) {
     title_redraw_letter++;
     if (title_redraw_letter >= TITLE_LETTERS) title_redraw_letter = 0;
     title_candy_glints(title_crystal_phase, shift);
+    draw_press_start_button((int)(g_coin_anim_frame & 0x7FFFu));
 
     for (int k = 0; k < TITLE_DUST_SPAWN; k++) title_dust_spawn_one();
     title_lit_cur ^= 1;
@@ -2214,13 +2227,143 @@ static void draw_crystal_rect_outline(int x, int y, int w, int h, int phase) {
     }
 }
 
+/*
+ * A thicker, cut-crystal frame for interactive controls.  The top/left
+ * facets catch the light; the lower/right facets are darker, just like the
+ * bevels in the title lettering.  A moving white glint gives the frame a
+ * restrained candy-glass shimmer without relying on alpha blending.
+ */
+static void draw_crystal_menu_panel(int x, int y, int w, int h, int phase,
+                                    int selected, int offset) {
+    uint16_t well = selected ? RGB15(1, 3, 12) : RGB15(0, 0, 3);
+    uint16_t inset = selected ? RGB15(2, 5, 18) : RGB15(0, 1, 7);
+    if (w < 6 || h < 6) return;
+    fill_rect(x, y, w, h, RGB15(0, 0, 1));
+    fill_rect(x + 1, y + 1, w - 2, h - 2, inset);
+    fill_rect(x + 2, y + 2, w - 4, h - 4, well);
+
+    for (int i = 0; i < w; i++) {
+        int hue = ((phase >> 3) + offset + (i >> 2)) & 31;
+        uint16_t c = title_crystal_pal[hue];
+        int xx = x + i;
+        if (xx < 0 || xx >= SCREEN_W) continue;
+        if (y >= 0 && y < SCREEN_H)
+            VRAM[y * SCREEN_W + xx] = title_whiten(c, 10);
+        if (y + 1 >= 0 && y + 1 < SCREEN_H)
+            VRAM[(y + 1) * SCREEN_W + xx] = title_darken(c, 3);
+        if (y + h - 2 >= 0 && y + h - 2 < SCREEN_H)
+            VRAM[(y + h - 2) * SCREEN_W + xx] = title_darken(c, 7);
+        if (y + h - 1 >= 0 && y + h - 1 < SCREEN_H)
+            VRAM[(y + h - 1) * SCREEN_W + xx] = title_darken(c, 13);
+    }
+    for (int i = 0; i < h; i++) {
+        int hue = ((phase >> 3) + offset + 16 + (i >> 2)) & 31;
+        uint16_t c = title_crystal_pal[hue];
+        int yy = y + i;
+        if (yy < 0 || yy >= SCREEN_H) continue;
+        if (x >= 0 && x < SCREEN_W)
+            VRAM[yy * SCREEN_W + x] = title_whiten(c, 7);
+        if (x + 1 >= 0 && x + 1 < SCREEN_W)
+            VRAM[yy * SCREEN_W + x + 1] = title_darken(c, 2);
+        if (x + w - 2 >= 0 && x + w - 2 < SCREEN_W)
+            VRAM[yy * SCREEN_W + x + w - 2] = title_darken(c, 8);
+        if (x + w - 1 >= 0 && x + w - 1 < SCREEN_W)
+            VRAM[yy * SCREEN_W + x + w - 1] = title_darken(c, 14);
+    }
+
+    /* A small travelling specular glint along the upper crystal bevel. */
+    {
+        int span = w - 12;
+        int gx = x + 6 + (span > 0 ? (int)((phase >> 1) % (uint32_t)span) : 0);
+        if (gx >= x + 3 && gx < x + w - 3 && gx >= 0 && gx < SCREEN_W &&
+            y >= 0 && y < SCREEN_H)
+            VRAM[y * SCREEN_W + gx] = RGB15(31, 31, 31);
+        if (gx + 1 < x + w - 2 && gx + 1 < SCREEN_W && y + 1 >= 0 && y + 1 < SCREEN_H)
+            VRAM[(y + 1) * SCREEN_W + gx + 1] = RGB15(23, 29, 31);
+    }
+}
+
+/*
+ * Small lettering built from the same 32-colour prismatic palette and
+ * faceted light/dark surfaces as the large title candy.  Scale 2 keeps menu
+ * labels bold and legible on the GBA while preserving the title's block form.
+ */
+static void draw_candy_text_5x7(int x, int y, const char *str, int scale,
+                                int phase, int offset, int wave) {
+    int len = 0;
+    while (str[len] != '\0') len++;
+    int advance = 6 * scale;
+    (void)advance;
+
+    /* Put the dark crystal bevel behind every glyph before painting faces. */
+    for (int i = 0; i < len; i++) {
+        const uint8_t *rows = glyph_5x7(str[i]);
+        int gy = y + (wave ? wave : 0);
+        for (int r = 0; r < 7; r++)
+            for (int c = 0; c < 5; c++) if (rows[r] & (1 << (4 - c))) {
+                int px = x + i * advance + c * scale + 1;
+                int py = gy + r * scale + 1;
+                fill_rect(px, py, scale, scale, RGB15(0, 0, 2));
+            }
+    }
+
+    for (int i = 0; i < len; i++) {
+        const uint8_t *rows = glyph_5x7(str[i]);
+        int gy = y + (wave ? wave : 0);
+        for (int r = 0; r < 7; r++)
+            for (int c = 0; c < 5; c++) if (rows[r] & (1 << (4 - c))) {
+                int px = x + i * advance + c * scale;
+                int py = gy + r * scale;
+                int hue = ((phase >> 3) + offset + i * 2 + c + (r >> 1)) & 31;
+                uint16_t base = title_crystal_pal[hue];
+                uint16_t tl = title_whiten(base, 11);
+                uint16_t tr = title_whiten(base, 5);
+                uint16_t bl = title_whiten(base, 1);
+                uint16_t br = title_darken(base, 6);
+                if (scale == 2) {
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px] = tl;
+                    if (px + 1 >= 0 && px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px + 1] = tr;
+                    if (px >= 0 && px < SCREEN_W && py + 1 >= 0 && py + 1 < SCREEN_H)
+                        VRAM[(py + 1) * SCREEN_W + px] = bl;
+                    if (px + 1 >= 0 && px + 1 < SCREEN_W && py + 1 >= 0 && py + 1 < SCREEN_H)
+                        VRAM[(py + 1) * SCREEN_W + px + 1] = br;
+                } else {
+                    fill_rect(px, py, scale, scale, title_whiten(base, 6));
+                }
+                /* Tiny sugar flashes move across the letter faces. */
+                if ((((phase >> 1) + i * 7 + c * 3 + r * 5) & 31) < 2 &&
+                    px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = RGB15(31, 31, 31);
+            }
+    }
+}
+
+static void draw_press_start_button(int phase) {
+    static const int8_t wave[8] = { 0, -1, -2, -1, 0, 1, 2, 1 };
+    draw_crystal_menu_panel(PROMPT_BOX_X, PROMPT_BOX_Y, PROMPT_BOX_W,
+                            PROMPT_BOX_H, phase, 1, 11);
+    int len = 0;
+    while (PROMPT_STR[len] != '\0') len++;
+    int text_w = len * 6 * PROMPT_SCALE - PROMPT_SCALE;
+    int tx = (SCREEN_W - text_w) / 2;
+    for (int i = 0; i < len; i++) {
+        int step = (int)(((uint32_t)(phase >> 2) + (uint32_t)(i * 2)) & 7u);
+        int dy = wave[step];
+        draw_candy_text_5x7(tx + i * 6 * PROMPT_SCALE, PROMPT_Y,
+                            (const char[]){ PROMPT_STR[i], '\0' }, PROMPT_SCALE,
+                            phase, 3 + i * 2, dy);
+    }
+}
+
 static void draw_main_menu_shell(void) {
     uint16_t bg_col = RGB15(0,0,0);
     int phase = (int)(g_coin_anim_frame & 0x7FFFu);
     title_star_prev_valid = 0;
     bgs_off(); /* starfield removed from behind the main menu */
     clear_vram_fast(bg_col);
-    draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
+    draw_crystal_menu_panel(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase, 0, 4);
     draw_prismatic_mana_wallet(20, 12);
 }
 
@@ -2256,27 +2399,18 @@ __attribute__((unused)) static void erase_menu_particles(struct MenuSparkPt spar
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining; (void)fill_val;
     static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "SHOP", "OPTIONS" };
-    int bw = 140, bh = 13, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 42;
-    int by = start_y + i * (bh + gap);
+    int bx = MENU_BTN_X;
+    int by = MENU_BTN_START_Y + i * (MENU_BTN_H + MENU_BTN_GAP);
     int is_sel = (i == selected_idx);
     int phase = (int)(g_coin_anim_frame & 0x7FFFu);
-    uint16_t row_col = ui_crystal_col(phase, i * 4);
-    uint16_t rim = is_sel ? title_whiten(row_col, 8) : title_darken(row_col, 8);
-    fill_rect(bx, by, bw, bh, is_sel ? title_darken(row_col, 3) : RGB15(0,0,0));
-    if (is_sel) {
-        draw_crystal_rect_outline(bx, by, bw, bh, phase + (i << 5));
-        draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, title_whiten(row_col, 4));
-    } else {
-        draw_rect_outline(bx, by, bw, bh, rim);
-    }
     const char *lbl = labels[i];
     int len = 0; while (lbl[len] != '\0') len++;
-    int tx = bx + (bw - len * 6) / 2;
-    if (is_sel) {
-        draw_text_5x7_crystal(tx, by + 3, lbl, 1, phase, i * 4);
-    } else {
-        draw_text_5x7(tx, by + 3, lbl, 1, title_whiten(row_col, 3));
-    }
+    int text_w = len * 6 * 2 - 2;
+    int tx = bx + (MENU_BTN_W - text_w) / 2;
+    draw_crystal_menu_panel(bx, by, MENU_BTN_W, MENU_BTN_H,
+                            phase + i * 9, is_sel, i * 4);
+    draw_candy_text_5x7(tx, by + 3, lbl, 2, phase,
+                         i * 3 + (is_sel ? 5 : 0), 0);
 }
 
 __attribute__((unused)) static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int new_w, int fill_val) {
@@ -5890,7 +6024,8 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                  * single digit spans x+(w-9)/2+2 .. +6, top at y+h-8).
                  * Put the 5x5 bolt/ring immediately left of that digit,
                  * with a 1px gap, vertically centered on the digit. */
-                int icon_x = x + (w - 9) / 2 - 4;
+                int group_x = x + (w - 11) / 2;
+                int icon_x = group_x;
                 int icon_y = y + h - 7;
                 for (int iy = 0; iy < 5; iy++) for (int ix = 0; ix < 5; ix++) {
                     if (effect_icon[iy][ix] == '#') {
@@ -5899,7 +6034,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                             VRAM[py * SCREEN_W + px] = ec;
                     }
                 }
-                draw_two_digits_board(x + (w - 9) / 2, y + h - 7, amount, ec);
+                draw_two_digits_board(group_x + 4, y + h - 7, amount, ec);
             }
         }
     } else {
@@ -16752,6 +16887,7 @@ reset_duel:
     int opt_sel = 0, cas_sel = 0, coin_bet = 0, coin_side = 0, coin_phase = 0, coin_result = 0, coin_won = 0, coin_flip_timer = 0;
     int menu_fill[MENU_BTN_COUNT] = { 0 };
     int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1, -1 };
+    (void)prev_menu_sel; (void)prev_menu_fill_w; /* crystal menu is redrawn each frame */
     int menu_fill_acc[MENU_BTN_COUNT] = { 0 }, menu_drain_acc[MENU_BTN_COUNT] = { 0 }, menu_draining[MENU_BTN_COUNT] = { 0 }, menu_spark[MENU_BTN_COUNT] = { 0 };
     struct MenuSparkPt menu_sparks[MENU_BTN_COUNT][3];
     struct SandGrain menu_sand[MENU_BTN_COUNT][MENU_SAND_GRAINS];
@@ -16961,7 +17097,8 @@ reset_duel:
                 prev_keys = keys; continue;
             }
 
-            int bw = 140, bh = 13, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 42;
+            int bx = MENU_BTN_X, bw = MENU_BTN_W, bh = MENU_BTN_H, gap = MENU_BTN_GAP;
+            int start_y = MENU_BTN_START_Y;
             for (int i = 0; i < MENU_BTN_COUNT; i++) {
                 if (menu_spark[i] > 0) menu_spark[i]--;
                 int left_cap_x = bx - 5, right_cap_x = bx + bw + 5, cap_y = start_y + i * (bh + gap) + bh / 2;
@@ -16987,8 +17124,7 @@ reset_duel:
             vsync();
             for (int i = 0; i < MENU_BTN_COUNT; i++) {
                 int fw = menu_fill_width_px(menu_fill[i]);
-                int selection_changed = (menu_sel != prev_menu_sel && (i == menu_sel || i == prev_menu_sel));
-                if (selection_changed || prev_menu_fill_w[i] < 0) draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
+                draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
                 prev_menu_fill_w[i] = fw;
             }
             prev_menu_sel = menu_sel; bgs_draw_current();
