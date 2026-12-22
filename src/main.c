@@ -257,7 +257,7 @@ static uint16_t card_neon_color(uint8_t kind, uint16_t fallback);
 static const char *card_type_badge(const struct Card *card);
 
 /* === UNIQUE CARD ART (9 custom attached sprites + procedural unique art for all cards) === */
-#define CUSTOM_ART_COUNT 9
+#define CUSTOM_ART_COUNT 10
 #define CUSTOM_ART_W 20
 #define CUSTOM_ART_H 18
 
@@ -323,24 +323,24 @@ static const uint16_t k_custom_card_art[CUSTOM_ART_COUNT][CUSTOM_ART_W * CUSTOM_
     0x214E, 0x31F4, 0x3235, 0x3238, 0x294D, 0x18A6, 0x1465, 0x1CA7, 0x1484, 0x1464, 0x0C43, 0x1485, 0x1063, 0x1886, 0x1063, 0x1463, 0x1484, 0x0821, 0x0821, 0x0420
   },
   {
-    0x4E96, 0x52B6, 0x29D1, 0x0887, 0x10EC, 0x52B7, 0x4A76, 0x190B, 0x212A, 0x2108, 0x14C9, 0x2107, 0x292C, 0x10C8, 0x14C8, 0x2508, 0x14A7, 0x18A6, 0x1CC8, 0x14C7,
-    0x4654, 0x2DD0, 0x0CA8, 0x5AF9, 0x4AD8, 0x1550, 0x3614, 0x190A, 0x216E, 0x14A8, 0x29B0, 0x18EA, 0x18EA, 0x1D09, 0x0C87, 0x1486, 0x292A, 0x2108, 0x250A, 0x14A7,
-    0x4654, 0x3E55, 0x0887, 0x356F, 0x5E56, 0x2192, 0x10EA, 0x1D51, 0x212C, 0x66B8, 0x2D6D, 0x190A, 0x14C9, 0x08CA, 0x212D, 0x3614, 0x150C, 0x4ED6, 0x2529, 0x1D0A,
-    0x3216, 0x25D3, 0x29D0, 0x192F, 0x1573, 0x14EB, 0x31D0, 0x2DB0, 0x15F5, 0x6319, 0x3967, 0x2526, 0x1DD3, 0x633A, 0x5296, 0x6738, 0x252B, 0x212D, 0x212E, 0x5EF9,
-    0x29F5, 0x4298, 0x42D9, 0x256F, 0x1950, 0x3E57, 0x52B6, 0x31F6, 0x3E37, 0x467B, 0x35F9, 0x216E, 0x252B, 0x4E77, 0x4677, 0x4E08, 0x3967, 0x4A53, 0x4A96, 0x5F19,
-    0x3A77, 0x4AB7, 0x4A96, 0x1CCA, 0x3E75, 0x3E10, 0x3E35, 0x4A76, 0x52B7, 0x1E56, 0x2A58, 0x39CB, 0x41CB, 0x3615, 0x0C87, 0x20E3, 0x1CA4, 0x20C6, 0x14A5, 0x62F6,
-    0x42B7, 0x4AB7, 0x3E97, 0x0886, 0x3215, 0x08C8, 0x52B9, 0x4676, 0x1D4C, 0x2656, 0x192B, 0x6739, 0x4AD9, 0x56B5, 0x29B1, 0x3167, 0x18A4, 0x4548, 0x4186, 0x5EF5,
-    0x3E97, 0x52B8, 0x4948, 0x14A9, 0x5694, 0x5ED7, 0x4E95, 0x4EF9, 0x431B, 0x22D9, 0x19B3, 0x18F7, 0x5B19, 0x3168, 0x3A14, 0x320B, 0x1CC4, 0x2D6A, 0x4127, 0x18A5,
-    0x46B7, 0x471A, 0x3127, 0x14A3, 0x56B4, 0x4210, 0x5EB3, 0x6F36, 0x14EC, 0x22FD, 0x19B7, 0x271E, 0x322B, 0x150C, 0x150B, 0x2A4D, 0x25AA, 0x2988, 0x4987, 0x20C5,
-    0x4676, 0x316A, 0x2D43, 0x2D68, 0x1CE4, 0x3A4E, 0x214E, 0x25F0, 0x21A9, 0x21F2, 0x254A, 0x42AB, 0x10C4, 0x2E8F, 0x2146, 0x18C2, 0x10E5, 0x2928, 0x4163, 0x4D84,
-    0x4695, 0x20C4, 0x39A9, 0x2526, 0x29A9, 0x1549, 0x156F, 0x29EA, 0x32B0, 0x2259, 0x10C7, 0x152E, 0x14C7, 0x4269, 0x2EAF, 0x3A05, 0x18C2, 0x294C, 0x4189, 0x4D8A,
-    0x24C6, 0x28C4, 0x51E0, 0x4A05, 0x41C0, 0x2124, 0x2945, 0x29A5, 0x6316, 0x3A6E, 0x3185, 0x532F, 0x5EF5, 0x4E92, 0x3732, 0x1526, 0x1D0B, 0x39F0, 0x3E52, 0x3D4B,
-    0x24A5, 0x4A92, 0x2D05, 0x1CE3, 0x4693, 0x62F2, 0x6B16, 0x190D, 0x218A, 0x4EEE, 0x1D25, 0x5A80, 0x10C7, 0x252A, 0x31CE, 0x45E8, 0x294B, 0x210A, 0x56D5, 0x20C7,
-    0x1C85, 0x4969, 0x6B37, 0x49C7, 0x52D9, 0x3E55, 0x3A34, 0x3A56, 0x35F3, 0x10C7, 0x45E0, 0x110A, 0x0C84, 0x216C, 0x3A74, 0x45C5, 0x29B0, 0x18E7, 0x2CE8, 0x3E76,
-    0x52D2, 0x492A, 0x4A99, 0x4657, 0x56B5, 0x4272, 0x2DAE, 0x460F, 0x10C8, 0x10EA, 0x62AA, 0x152C, 0x10E9, 0x39C6, 0x41A2, 0x4EB7, 0x21AE, 0x214C, 0x2129, 0x3E10,
-    0x10A6, 0x1CA5, 0x1D0B, 0x190B, 0x218E, 0x2A35, 0x156E, 0x32B5, 0x2573, 0x31EB, 0x24A5, 0x1CC8, 0x24C7, 0x3277, 0x21B0, 0x1D4D, 0x154E, 0x194D, 0x192B, 0x2949,
-    0x18E6, 0x29AE, 0x31D1, 0x1D8D, 0x216D, 0x3608, 0x4230, 0x5AD7, 0x2DD0, 0x496C, 0x1CC7, 0x42FC, 0x1595, 0x1DB5, 0x1554, 0x190F, 0x14ED, 0x35F3, 0x258E, 0x190A,
-    0x318D, 0x2D8C, 0x31CE, 0x212A, 0x3E34, 0x4235, 0x4695, 0x3EF7, 0x3297, 0x194D, 0x14C5, 0x216D, 0x1D4A, 0x298E, 0x1CE7, 0x18C6, 0x14C7, 0x1CE7, 0x1D08, 0x2528
+    0x1801, 0x1801, 0x1400, 0x1400, 0x1400, 0x1400, 0x1400, 0x1801, 0x1801, 0x1801, 0x1801, 0x1801, 0x1801, 0x1400, 0x1400, 0x1400, 0x1400, 0x1400, 0x1400, 0x1401,
+    0x1801, 0x1801, 0x1400, 0x1823, 0x1865, 0x1800, 0x1C02, 0x1C01, 0x1C22, 0x1801, 0x1C02, 0x1C02, 0x1C01, 0x1801, 0x1800, 0x1400, 0x1400, 0x1400, 0x1801, 0x1801,
+    0x1801, 0x1801, 0x1800, 0x1823, 0x1C45, 0x2424, 0x3046, 0x3424, 0x2C05, 0x2804, 0x2402, 0x1C01, 0x1C22, 0x1C00, 0x30A2, 0x2041, 0x1400, 0x1800, 0x1801, 0x1801,
+    0x1801, 0x1801, 0x1C01, 0x2043, 0x2443, 0x28C8, 0x490F, 0x5550, 0x5A78, 0x62FB, 0x5AB9, 0x494F, 0x2C24, 0x2022, 0x2442, 0x2021, 0x1800, 0x1801, 0x1801, 0x1801,
+    0x1C01, 0x1C01, 0x1800, 0x2CE9, 0x631C, 0x44CA, 0x5194, 0x5B7F, 0x73DF, 0x6FBF, 0x5F1B, 0x633E, 0x5238, 0x308A, 0x352C, 0x5298, 0x2043, 0x1800, 0x1C01, 0x1801,
+    0x1C01, 0x1C01, 0x1C01, 0x2424, 0x3D2F, 0x5DF6, 0x469B, 0x573D, 0x6FBF, 0x639F, 0x38ED, 0x3CEC, 0x3D6D, 0x3CEB, 0x4171, 0x352E, 0x2422, 0x1C01, 0x1C01, 0x1C01,
+    0x1C01, 0x1C01, 0x2424, 0x2826, 0x3868, 0x4218, 0x46DB, 0x5F5D, 0x5298, 0x45F6, 0x3489, 0x4064, 0x4027, 0x3046, 0x3046, 0x2001, 0x2443, 0x2002, 0x1C01, 0x1C01,
+    0x1C01, 0x1C01, 0x2001, 0x2423, 0x3930, 0x465A, 0x5B1B, 0x637E, 0x56B7, 0x40A9, 0x388B, 0x44AD, 0x40F0, 0x4869, 0x48AD, 0x48EF, 0x2802, 0x2001, 0x1C01, 0x1C01,
+    0x1C01, 0x1C01, 0x2443, 0x3467, 0x4593, 0x5699, 0x5B1B, 0x5B3D, 0x4E78, 0x4489, 0x4469, 0x4CAD, 0x48CD, 0x4489, 0x4150, 0x5217, 0x3CEB, 0x2443, 0x1C01, 0x1C01,
+    0x1C01, 0x1C01, 0x2023, 0x3466, 0x59B2, 0x4E37, 0x5ED9, 0x5ADB, 0x4A14, 0x5257, 0x5192, 0x510C, 0x410B, 0x352D, 0x252B, 0x4617, 0x4E58, 0x2886, 0x1C00, 0x1C01,
+    0x1C01, 0x1C01, 0x2003, 0x3488, 0x5593, 0x4DD4, 0x5678, 0x5ADA, 0x571D, 0x531D, 0x4615, 0x1CC8, 0x1443, 0x2086, 0x4616, 0x4592, 0x2C66, 0x1C02, 0x1C01, 0x1C01,
+    0x1C01, 0x1C01, 0x2043, 0x3489, 0x3D32, 0x4173, 0x5237, 0x529A, 0x4E9A, 0x2D91, 0x1001, 0x1864, 0x34EB, 0x49B4, 0x49D4, 0x554F, 0x2C67, 0x1844, 0x1C01, 0x1C01,
+    0x1C01, 0x1C01, 0x2424, 0x2423, 0x3D2E, 0x3E5A, 0x3572, 0x28CA, 0x24A8, 0x2487, 0x45B2, 0x49B4, 0x51D5, 0x4171, 0x4571, 0x4550, 0x30CA, 0x1800, 0x1C01, 0x1C01,
+    0x1C01, 0x1C01, 0x1C02, 0x2022, 0x41B2, 0x5AFD, 0x390F, 0x2CC9, 0x34EC, 0x4DB3, 0x4DB3, 0x5193, 0x4173, 0x3D94, 0x350C, 0x2064, 0x2023, 0x1C01, 0x1801, 0x1801,
+    0x1801, 0x1C01, 0x1C01, 0x1C01, 0x2864, 0x2C89, 0x48CC, 0x5952, 0x4D94, 0x3D51, 0x3D51, 0x3D52, 0x3D73, 0x390D, 0x2424, 0x2024, 0x1801, 0x1C01, 0x1801, 0x1801,
+    0x1801, 0x1801, 0x1801, 0x1C21, 0x2861, 0x2002, 0x2445, 0x34A9, 0x3467, 0x2845, 0x2845, 0x2C66, 0x30A8, 0x2043, 0x2847, 0x2445, 0x1800, 0x1801, 0x1801, 0x1801,
+    0x1801, 0x1801, 0x1801, 0x1801, 0x1802, 0x2023, 0x1C22, 0x1C22, 0x1C22, 0x1C02, 0x1C02, 0x1C02, 0x1C44, 0x1801, 0x1800, 0x1800, 0x1801, 0x1801, 0x1801, 0x1801,
+    0x1801, 0x1801, 0x1801, 0x1801, 0x1C22, 0x1C02, 0x1C01, 0x1C01, 0x1C02, 0x1C01, 0x1C01, 0x1C01, 0x1800, 0x1C01, 0x1801, 0x1801, 0x1801, 0x1801, 0x1801, 0x1801
   },
   {
     0x0C00, 0x0C00, 0x0C00, 0x1000, 0x1000, 0x1000, 0x1000, 0x1400, 0x1000, 0x1400, 0x1400, 0x1400, 0x1400, 0x1000, 0x1000, 0x1000, 0x1000, 0x0C00, 0x1000, 0x1000,
@@ -441,13 +441,33 @@ static const uint16_t k_custom_card_art[CUSTOM_ART_COUNT][CUSTOM_ART_W * CUSTOM_
     0x0000, 0x0322, 0x0140, 0x0020, 0x6340, 0x5BA1, 0x3860, 0x4E60, 0x3500, 0x1BFD, 0x13F3, 0x37C5, 0x44C0, 0x43C2, 0x7FDA, 0x0460, 0x0140, 0x0140, 0x0A01, 0x3464,
     0x0800, 0x03F8, 0x0000, 0x14C0, 0x3620, 0x01A0, 0x0A21, 0x03B0, 0x6364, 0x7320, 0x7EE0, 0x49E0, 0x1840, 0x0286, 0x10C0, 0x038E, 0x0020, 0x00C0, 0x1540, 0x0000,
     0x29A1, 0x0000, 0x09E3, 0x0000, 0x0840, 0x1100, 0x15E0, 0x1660, 0x0400, 0x0C00, 0x0220, 0x0000, 0x0020, 0x0309, 0x2600, 0x0CA0, 0x0660, 0x0000, 0x1440, 0x21A0
+  }  ,
+  {
+    0x0400, 0x0001, 0x0823, 0x1485, 0x14A8, 0x1865, 0x2444, 0x2843, 0x1020, 0x1000, 0x2060, 0x24A0, 0x0C20, 0x0400, 0x0400, 0x0400, 0x1C41, 0x1C41, 0x1043, 0x1063,
+    0x0C23, 0x0C45, 0x250E, 0x29F6, 0x1D31, 0x0C44, 0x1C62, 0x1C62, 0x2060, 0x4922, 0x5182, 0x2C80, 0x1860, 0x1041, 0x1021, 0x2C61, 0x4085, 0x3085, 0x1C42, 0x1C22,
+    0x1465, 0x1044, 0x1C88, 0x1487, 0x0C22, 0x1460, 0x24A2, 0x1861, 0x4144, 0x4DA3, 0x6643, 0x5DE2, 0x38A0, 0x2C61, 0x3862, 0x5886, 0x4868, 0x3025, 0x1803, 0x2C26,
+    0x0423, 0x0488, 0x08C9, 0x10A8, 0x10A7, 0x18A4, 0x24C2, 0x2D68, 0x35E7, 0x18C0, 0x2880, 0x6643, 0x7225, 0x60A1, 0x5444, 0x482B, 0x282D, 0x182C, 0x1C07, 0x3004,
+    0x0089, 0x0E5B, 0x0D93, 0x0CEC, 0x114E, 0x1190, 0x2A14, 0x371A, 0x222C, 0x2D62, 0x4122, 0x5562, 0x76A6, 0x7906, 0x6CAC, 0x54AF, 0x58F7, 0x611C, 0x6499, 0x3C2C,
+    0x0846, 0x09B7, 0x00CD, 0x0444, 0x0CA5, 0x10C6, 0x1DF2, 0x1E57, 0x21B3, 0x2DD1, 0x45CD, 0x65C6, 0x7A45, 0x71A9, 0x58AA, 0x60AD, 0x484D, 0x4432, 0x693D, 0x344D,
+    0x1442, 0x18CA, 0x1239, 0x090D, 0x14C8, 0x212A, 0x1DF2, 0x21B1, 0x35AF, 0x329B, 0x321B, 0x55F3, 0x6D8B, 0x6D45, 0x5445, 0x5C8B, 0x3C4A, 0x5519, 0x40D2, 0x1404,
+    0x1463, 0x18A9, 0x1175, 0x1A5C, 0x263A, 0x2573, 0x1A58, 0x1EF9, 0x1EFA, 0x12BF, 0x051D, 0x38DB, 0x6D72, 0x7A2E, 0x6CC9, 0x58AD, 0x6916, 0x54D3, 0x2426, 0x2446,
+    0x1488, 0x1510, 0x0DD9, 0x121B, 0x125C, 0x1E5C, 0x22FE, 0x2B10, 0x022F, 0x1B5C, 0x473F, 0x2C99, 0x5C52, 0x7A31, 0x7175, 0x7559, 0x70F1, 0x54A7, 0x40A6, 0x3066,
+    0x1086, 0x14AA, 0x1198, 0x15F8, 0x1DD7, 0x21D8, 0x2A9D, 0x526E, 0x4A40, 0x3E23, 0x6D49, 0x6892, 0x6CF8, 0x79D3, 0x712C, 0x60CB, 0x6531, 0x6932, 0x488A, 0x2C46,
+    0x0846, 0x0D96, 0x11B8, 0x0C88, 0x18CB, 0x3D15, 0x3998, 0x325A, 0x6EF3, 0x7628, 0x7568, 0x750D, 0x754C, 0x71A6, 0x58A3, 0x54C7, 0x54CE, 0x6CF4, 0x5869, 0x4448,
+    0x0931, 0x12DD, 0x00EB, 0x0C87, 0x18AD, 0x2956, 0x31FB, 0x31FB, 0x4996, 0x5D8E, 0x7227, 0x7645, 0x6E66, 0x6284, 0x51C4, 0x5547, 0x3864, 0x4465, 0x6505, 0x3062,
+    0x0931, 0x0E18, 0x0E5B, 0x123B, 0x163C, 0x11B9, 0x2978, 0x493A, 0x246B, 0x2443, 0x3CE2, 0x59C1, 0x6B25, 0x46E6, 0x1ECE, 0x3EA8, 0x4DA4, 0x4D62, 0x7A07, 0x48C3,
+    0x0869, 0x0448, 0x0C6B, 0x1958, 0x1DBC, 0x259A, 0x2D35, 0x4538, 0x48D3, 0x2443, 0x3061, 0x59A2, 0x6243, 0x3541, 0x32AA, 0x4AE4, 0x5202, 0x5E03, 0x5DA3, 0x2C60,
+    0x0824, 0x184A, 0x1C29, 0x2850, 0x2871, 0x41BB, 0x3DFB, 0x3157, 0x59BB, 0x65B3, 0x69C8, 0x71E3, 0x48E2, 0x2CA1, 0x3520, 0x51E0, 0x30E0, 0x34A0, 0x3480, 0x2061,
+    0x0C04, 0x2028, 0x2029, 0x242A, 0x404E, 0x38B1, 0x14AD, 0x14AB, 0x30EE, 0x65D2, 0x6DCC, 0x48A2, 0x40A2, 0x40C2, 0x3901, 0x3921, 0x4DE1, 0x4DC1, 0x4941, 0x4D61,
+    0x1403, 0x1003, 0x0C03, 0x2424, 0x2003, 0x1C45, 0x2132, 0x10CB, 0x20EC, 0x2D0E, 0x34CA, 0x34A6, 0x40A2, 0x2C81, 0x2481, 0x4922, 0x6E62, 0x7261, 0x69E2, 0x5962,
+    0x0401, 0x0400, 0x1422, 0x1C22, 0x3064, 0x1846, 0x0C66, 0x0C88, 0x10CC, 0x1976, 0x1930, 0x1CA8, 0x34A7, 0x3CA4, 0x40C1, 0x4100, 0x2C80, 0x34A1, 0x2861, 0x3060
   }
 };
 
 static void draw_unique_card_art(const struct Card *card, int ax, int ay, int aw, int ah) {
     if (!card || !card->active || aw <= 2 || ah <= 2) return;
-    if (card->card_id >= 2 && card->card_id <= 10) {
-        int idx = (int)(card->card_id - 2);
+    if ((card->card_id >= 2 && card->card_id <= 10) || card->card_id == 11001) {
+        int idx = (card->card_id == 11001) ? 9 : (int)(card->card_id - 2);
         if (idx >= 0 && idx < CUSTOM_ART_COUNT) {
             const uint16_t *spr = k_custom_card_art[idx];
             for (int dy = 0; dy < ah; dy++) {
@@ -1843,7 +1863,7 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 }
 
 
-#define CARD_CATALOG_SIZE 11000
+#define CARD_CATALOG_SIZE 11001
 #define PRISMATIC_FIRST_IDX 10000  /* idx 10000..10999 = cards 10001..11000 */
 #define DECK_SLOT_COUNT   25
 
@@ -1955,7 +1975,7 @@ static int pack_roll_band(uint32_t *seed) {
  * prismatic-only indices; their rarity roll is already the gate. */
 static int pack_pick_catalog_for_rarity(int want_rarity, uint32_t *seed) {
     if (want_rarity == RARITY_PRISMATIC) {
-        return PRISMATIC_FIRST_IDX + (int)pack_rand_below(seed, 1000u);
+        return PRISMATIC_FIRST_IDX + (int)pack_rand_below(seed, 1001u);
     }
     int base = pack_roll_band(seed) * 1000;
     for (int tries = 0; tries < 192; tries++) {
@@ -2044,12 +2064,14 @@ static enum DetailSide deck_insp_detail = DETAIL_DESC;
 
 /* Default legal 40-card starter: catalog indices, incl. 2 continuous
  * spells (2003 Nebula Mend, 2000 Starburn Aura), 4 secrets, 2 gear. */
-static const uint16_t k_starter_indices[DECK_MIN] = {
-    /* Balanced weak starter: mostly 1/1–2/2 creatures, cheap tools, 1 dmg + 1 heal continuous */
+#define STARTER_DECK_SIZE 41
+static const uint16_t k_starter_indices[STARTER_DECK_SIZE] = {
+    /* Balanced weak starter + 1 new Prismatic Atom card (41 cards total) */
     1, 1, 8, 8, 11, 11, 12, 12, 13, 13,
     14, 14, 21, 21, 22, 22, 23, 23, 24, 24,
     25, 31, 32, 33, 34, 41, 42, 15, 16, 17,
-    18, 55, 75, 76, 19, 27, 28, 2000, 2003, 65
+    18, 55, 75, 76, 19, 27, 28, 2000, 2003, 65,
+    11000
 };
 
 static void init_deck_slots(void) {
@@ -2059,10 +2081,10 @@ static void init_deck_slots(void) {
         for (int i = 0; i < DECK_SIZE; i++) deck_slots[s][i] = 0;
     }
     /* Slot 0 starts as the 40-card starter deck so duels work out of the box */
-    for (int i = 0; i < DECK_MIN; i++) {
+    for (int i = 0; i < STARTER_DECK_SIZE; i++) {
         deck_slots[0][i] = k_starter_indices[i];
     }
-    deck_counts[0] = DECK_MIN;
+    deck_counts[0] = STARTER_DECK_SIZE;
     active_deck_slot = 0;
     deck_view_slot = 0;
     deck_slots_inited = 1;
@@ -2180,6 +2202,22 @@ static void get_catalog_card(int idx, struct Card *out) {
      * type = n % 5 (200 each), first word = (n / 5) % 36,
      * middle word = (n / 5) / 36 (power tier 0..5). Names live in
      * catalog_short_name() and use the same fields. */
+    if (idx == 11000) {
+        /* Special Prismatic Atom: 15 ATK, 15 HP, 0 mana, all strongest abilities */
+        out->kind = CARD_CREATURE;
+        out->foil = CARD_META_FOIL_MASK;
+        out->atk = 15;
+        out->hp = 15;
+        out->cost = 0;
+        card_set_ability_levels(out, 3, 3, 3);
+        out->flags |= FLAG_TAUNT;
+        return;
+    }
+
+    if (idx == 11000) {
+        catalog_name_append(buf, buflen, 0, "PRISMATIC ATOM");
+        return;
+    }
     if (idx >= PRISMATIC_FIRST_IDX) {
         int n = idx - PRISMATIC_FIRST_IDX;
         int type = n % 5;          /* DRAGON ANGEL DEMON ARCHDEMON ARCHANGEL */
@@ -2362,8 +2400,8 @@ static int deck_count_copies(int slot, int cat_idx) {
 
 static __attribute__((unused)) void deck_fill_starter(int slot) {
     if (slot < 0 || slot >= DECK_SLOT_COUNT) return;
-    for (int i = 0; i < DECK_MIN; i++) deck_slots[slot][i] = k_starter_indices[i];
-    deck_counts[slot] = DECK_MIN;
+    for (int i = 0; i < STARTER_DECK_SIZE; i++) deck_slots[slot][i] = k_starter_indices[i];
+    deck_counts[slot] = STARTER_DECK_SIZE;
 }
 
 static __attribute__((unused)) void deck_clear(int slot) {
@@ -2733,7 +2771,7 @@ static int card_inventory_inited = 0;
 static void card_inv_init(void) {
     if (card_inventory_inited) return;
     for (int i = 0; i < CARD_CATALOG_SIZE; i++) card_inventory[i] = 0;
-    for (int i = 0; i < DECK_MIN; i++)
+    for (int i = 0; i < STARTER_DECK_SIZE; i++)
         card_inventory[k_starter_indices[i]]++;
     card_inventory_inited = 1;
 }
@@ -3442,7 +3480,7 @@ static void draw_card_list_screen(void) {
         clear_vram_fast(bg);
         draw_rect_outline(4, 4, 232, 152, cyan);
         draw_text_5x7(10, 8, "CARD INDEX", 1, gold);
-        draw_text_5x7(198, 20, "/10999", 1, RGB15(15,18,22));
+        draw_text_5x7(198, 20, "/11000", 1, RGB15(15,18,22));
         draw_text_5x7(10, 140, "R ART  L DESC  SELECT SORT", 1, RGB15(15,19,24));
         draw_text_5x7(10, 148, "B BACK", 1, cyan);
         card_list_shell_drawn = 1;
@@ -4983,6 +5021,38 @@ static void draw_shield_oval(int cx, int cy) {
     }
 }
 
+/* 8-bit prismatic atom sprite centered in a tiny duel card art window. */
+static void draw_prismatic_atom_mini(int ax, int ay, int aw, int ah) {
+    static const char *const atom[9] = {
+        "...#.#...",
+        "..#...#..",
+        ".#..o..#.",
+        "#..ooo..#",
+        ".#o*o*o#.",
+        "#..ooo..#",
+        ".#..o..#.",
+        "..#...#..",
+        "...#.#..."
+    };
+    int ox = ax + (aw - 9) / 2;
+    int oy = ay + (ah - 9) / 2;
+    for (int r = 0; r < 9; r++) {
+        int py = oy + r;
+        if (py < ay || py >= ay + ah || py < 0 || py >= SCREEN_H) continue;
+        for (int c = 0; c < 9; c++) {
+            char ch = atom[r][c];
+            if (ch == '.') continue;
+            int px = ox + c;
+            if (px < ax || px >= ax + aw || px < 0 || px >= SCREEN_W) continue;
+            uint16_t col;
+            if (ch == '*') col = RGB15(31, 31, 31);
+            else if (ch == 'o') col = prismatic_frame_color(r + c, 16);
+            else col = prismatic_frame_color((r * 2 + c) % 16, 16);
+            VRAM[py * SCREEN_W + px] = col;
+        }
+    }
+}
+
 /* No prismatic / foil frames — type color only for easy eye-ID */
 static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, int armed, const struct Card *card,
                                   int is_creature_zone, uint16_t bg_color, uint16_t zone_neon, uint16_t glow_outer, uint16_t glow_inner) {
@@ -4995,6 +5065,20 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 
     draw_rect_outline(x - 1, y - 1, w + 2, h + 2,
                       armed ? RGB15(31, 8, 12) : (selected ? RGB15(4, 30, 31) : bg_color));
+
+    if (occupied && card->card_id == 11001) {
+        /* Special Prismatic Atom tiny card: prismatic frame, no icons, 8-bit atom in art window */
+        fill_rect(x, y, w, h, RGB15(4, 1, 10));
+        draw_prismatic_frame(x, y, w, h, 2);
+        if (h >= 14 && w >= 14) {
+            int art_x = x + 3, art_y = y + 3, art_w = w - 6, art_h = h - 6;
+            if (art_w > 2 && art_h > 2) {
+                fill_rect(art_x, art_y, art_w, art_h, RGB15(1, 0, 4));
+                draw_prismatic_atom_mini(art_x, art_y, art_w, art_h);
+            }
+        }
+        return;
+    }
 
     if (occupied) {
         uint16_t fill;
@@ -8752,8 +8836,10 @@ static void draw_shop_screen(int sel) {
 
 /* ---- Booster pack opening ----
  * Sealed pack shakes, the top strip tears open left to right and flies
- * off, the five card backs rise out of the pack, fly one by one into
- * the 5-card list, then flip weakest-first. After that the list is
+ * off amid layered prismatic dust and lightning encircling the pack,
+ * the five card backs rise out of the pack, fly one by one into the
+ * 5-card list (middle slot last, so the stack never covers a landed
+ * card), then flip weakest-first. After that the list is
  * browsable: D-pad moves, L = info, R = full art, B = next pack in
  * the queue (or back to the shop when the queue is empty).
  * A / START skips the animation straight to the list. */
@@ -8936,6 +9022,213 @@ static void pack_draw_tearing(int cx, int cy, int tear_px) {
         VRAM[seam * SCREEN_W + tx + 2] = RGB15(31, 14, 28);
     }
 }
+/* ---- Pack opening FX: layered prismatic dust + crackling lightning ----
+ * Every FX pixel saves the pixel under it and pack_fx_erase() restores
+ * them in reverse order, so dust and lightning can cross the pack, the
+ * stack and landed cards without ever leaving a trail or a hole behind.
+ * Dust has three depth layers: dim slow twinkling motes (back), bright
+ * motes (mid), and fast white crosses with prismatic arms (front). */
+#define PACK_FX_MAX_PIXELS 640
+#define PACK_DUST_MAX 60
+EWRAM_BSS static int pack_fx_px[PACK_FX_MAX_PIXELS];
+EWRAM_BSS static int pack_fx_py[PACK_FX_MAX_PIXELS];
+EWRAM_BSS static uint16_t pack_fx_bg[PACK_FX_MAX_PIXELS];
+static int pack_fx_count = 0;
+static uint32_t pack_fx_rng = 0x9E3779B9u;
+EWRAM_BSS static int pack_dust_x[PACK_DUST_MAX];
+EWRAM_BSS static int pack_dust_y[PACK_DUST_MAX];
+EWRAM_BSS static int pack_dust_vx[PACK_DUST_MAX];
+EWRAM_BSS static int pack_dust_vy[PACK_DUST_MAX];
+EWRAM_BSS static int pack_dust_life[PACK_DUST_MAX];
+EWRAM_BSS static int pack_dust_layer[PACK_DUST_MAX];
+static int pack_dust_cursor = 0;
+
+static uint32_t pack_fx_rand(void) {
+    uint32_t s = pack_fx_rng;
+    s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+    pack_fx_rng = s ? s : 0x9E3779B9u;
+    return pack_fx_rng;
+}
+static void pack_fx_plot(int x, int y, uint16_t col) {
+    if (x < 12 || x >= SCREEN_W - 12 || y < 20 || y >= SCREEN_H - 12) return;
+    if (pack_fx_count >= PACK_FX_MAX_PIXELS) return;
+    pack_fx_px[pack_fx_count] = x;
+    pack_fx_py[pack_fx_count] = y;
+    pack_fx_bg[pack_fx_count] = VRAM[y * SCREEN_W + x];
+    pack_fx_count++;
+    VRAM[y * SCREEN_W + x] = col;
+}
+static void pack_fx_erase(void) {
+    while (pack_fx_count > 0) {
+        pack_fx_count--;
+        VRAM[pack_fx_py[pack_fx_count] * SCREEN_W + pack_fx_px[pack_fx_count]] =
+            pack_fx_bg[pack_fx_count];
+    }
+}
+static void pack_dust_reset(void) {
+    pack_fx_count = 0;
+    pack_dust_cursor = 0;
+    for (int i = 0; i < PACK_DUST_MAX; i++) pack_dust_life[i] = 0;
+    pack_fx_rng ^= (uint32_t)REG_TM0CNT_L ^ ((uint32_t)REG_VCOUNT << 16) ^
+                   prismatic_mana ^ 0xA53A9D01u;
+    if (!pack_fx_rng) pack_fx_rng = 0x9E3779B9u;
+}
+/* Emit count motes from (cx, cy); spread is the half-width of the mouth,
+ * power 1 = leak, 2 = tear/rise, 3 = burst. Layers cycle through the
+ * particle slots so every emission contains back, mid and front dust. */
+static void pack_dust_emit(int cx, int cy, int count, int spread, int power) {
+    for (int n = 0; n < count; n++) {
+        int i = pack_dust_cursor;
+        uint32_t r1, r2, r3;
+        int layer, ox, vx, vy;
+        pack_dust_cursor = (pack_dust_cursor + 1) % PACK_DUST_MAX;
+        layer = i % 3;
+        r1 = pack_fx_rand(); r2 = pack_fx_rand(); r3 = pack_fx_rand();
+        ox = (spread > 0) ? (int)(r1 % (uint32_t)(spread * 2 + 1)) - spread : 0;
+        pack_dust_layer[i] = layer;
+        pack_dust_x[i] = (cx + ox) << 4;
+        pack_dust_y[i] = (cy + (int)(r2 % 5u) - 2) << 4;
+        vx = (int)(r2 % 33u) - 16;
+        vy = -(int)(r3 % 21u);
+        if (layer == 0) {
+            vx = vx / 2; vy = vy / 2 - 8;
+            pack_dust_life[i] = 24 + (int)(r1 % 13u);
+        } else if (layer == 1) {
+            vy = vy - 14;
+            pack_dust_life[i] = 18 + (int)(r1 % 11u);
+        } else {
+            vx = vx * 3 / 2; vy = vy * 3 / 2 - 20;
+            pack_dust_life[i] = 12 + (int)(r1 % 9u);
+        }
+        pack_dust_vx[i] = vx * power / 2 + ox / 2;
+        pack_dust_vy[i] = vy * power / 2;
+    }
+}
+/* Short-lived mid/front dust shed behind a flying card. */
+static void pack_dust_emit_trail(int cx, int cy, int count, int dir) {
+    for (int n = 0; n < count; n++) {
+        int i = pack_dust_cursor;
+        uint32_t r1 = pack_fx_rand(), r2 = pack_fx_rand();
+        pack_dust_cursor = (pack_dust_cursor + 1) % PACK_DUST_MAX;
+        pack_dust_layer[i] = 1 + (n & 1);
+        pack_dust_x[i] = (cx + (int)(r1 % 13u) - 6) << 4;
+        pack_dust_y[i] = (cy + (int)(r2 % 9u) - 4) << 4;
+        pack_dust_vx[i] = -dir * (6 + (int)(r1 % 10u)) + (int)(r2 % 7u) - 3;
+        pack_dust_vy[i] = -(int)(r2 % 9u);
+        pack_dust_life[i] = 8 + (int)(r1 % 7u);
+    }
+}
+static void pack_dust_draw(void) {
+    static const uint16_t dim_cols[8] = {
+        RGB15(12, 14, 16), RGB15(2, 14, 14), RGB15(14, 4, 14), RGB15(14, 12, 3),
+        RGB15(4, 14, 8), RGB15(7, 7, 14), RGB15(14, 7, 6), RGB15(5, 10, 14)
+    };
+    static const uint16_t bright_cols[8] = {
+        RGB15(31, 31, 31), RGB15(6, 31, 31), RGB15(31, 10, 31), RGB15(31, 28, 8),
+        RGB15(10, 31, 18), RGB15(18, 16, 31), RGB15(31, 16, 12), RGB15(12, 24, 31)
+    };
+    for (int layer = 0; layer < 3; layer++) {
+        for (int i = 0; i < PACK_DUST_MAX; i++) {
+            int x, y, ci;
+            if (pack_dust_life[i] <= 0 || pack_dust_layer[i] != layer) continue;
+            pack_dust_life[i]--;
+            pack_dust_x[i] += pack_dust_vx[i];
+            pack_dust_y[i] += pack_dust_vy[i];
+            pack_dust_vy[i] += (layer == 2) ? 2 : 1;
+            pack_dust_vx[i] -= pack_dust_vx[i] / 16;
+            x = pack_dust_x[i] >> 4;
+            y = pack_dust_y[i] >> 4;
+            ci = (i + (pack_dust_life[i] >> 2)) & 7;
+            if (layer == 0) {
+                if (((pack_dust_life[i] + i) & 3) != 0)
+                    pack_fx_plot(x, y, dim_cols[ci]);
+            } else if (layer == 1) {
+                pack_fx_plot(x, y, bright_cols[ci]);
+            } else {
+                pack_fx_plot(x, y, RGB15(31, 31, 31));
+                if (pack_dust_life[i] & 1) {
+                    pack_fx_plot(x - 1, y, bright_cols[ci]);
+                    pack_fx_plot(x + 1, y, bright_cols[ci]);
+                } else {
+                    pack_fx_plot(x, y - 1, bright_cols[ci]);
+                    pack_fx_plot(x, y + 1, bright_cols[ci]);
+                }
+            }
+        }
+    }
+}
+static void pack_fx_line(int x0, int y0, int x1, int y1,
+                         uint16_t core, uint16_t glow) {
+    int dx = x1 - x0, dy = y1 - y0;
+    int sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
+    int err, step = 0;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    err = dx - dy;
+    while (1) {
+        pack_fx_plot(x0, y0, ((step % 5) < 2) ? glow : core);
+        if ((step & 3) == 0)
+            pack_fx_plot(x0 + ((dy > dx) ? 1 : 0), y0 + ((dy > dx) ? 0 : 1), glow);
+        if (x0 == x1 && y0 == y1) break;
+        {
+            int e2 = err * 2;
+            if (e2 > -dy) { err -= dy; x0 += sx; }
+            if (e2 < dx)  { err += dx; y0 += sy; }
+        }
+        step++;
+    }
+}
+/* One jagged arc: midpoint jitter perpendicular to its direction, plus
+ * an optional short fork off its middle. Regenerated every frame, so
+ * the arcs crackle instead of sitting still. */
+static void pack_lightning_arc(int x0, int y0, int x1, int y1,
+                               uint16_t glow, int branch) {
+    int px[5], py[5];
+    int dx = x1 - x0, dy = y1 - y0;
+    int adx = (dx < 0) ? -dx : dx, ady = (dy < 0) ? -dy : dy;
+    for (int s = 0; s <= 4; s++) {
+        px[s] = x0 + (dx * s) / 4;
+        py[s] = y0 + (dy * s) / 4;
+        if (s > 0 && s < 4) {
+            int jitter = (int)(pack_fx_rand() % 13u) - 6;
+            if (adx >= ady) py[s] += jitter;
+            else px[s] += jitter;
+        }
+    }
+    for (int s = 0; s < 4; s++)
+        pack_fx_line(px[s], py[s], px[s + 1], py[s + 1], RGB15(31, 31, 31), glow);
+    if (branch) {
+        int ex = px[2] + (int)(pack_fx_rand() % 17u) - 8;
+        int ey = py[2] + (int)(pack_fx_rand() % 17u) - 8;
+        if (ex == px[2]) ex += 6;
+        pack_fx_line(px[2], py[2], ex, ey, glow, RGB15(31, 31, 31));
+    }
+}
+/* Arcs between anchor points around the pack. The start anchor rotates
+ * and arcs are dealt to opposite sides, so over a few frames lightning
+ * encircles the whole pack; random dropouts make it crackle. */
+static void pack_lightning_encircle(int cx, int cy, int half_w, int half_h,
+                                    int intensity, int frame) {
+    static const int8_t anchor_x[8] = { -1, 0, 1, 1, 1, 0, -1, -1 };
+    static const int8_t anchor_y[8] = { -1, -1, -1, 0, 1, 1, 1, 0 };
+    static const uint16_t glow_cols[4] = {
+        RGB15(6, 31, 31), RGB15(31, 10, 31), RGB15(31, 28, 8), RGB15(14, 18, 31)
+    };
+    int arcs = intensity + 1;
+    int start;
+    if ((pack_fx_rand() & 3u) == 0) arcs--;
+    if (arcs < 1) arcs = 1;
+    start = (frame * 3 + (int)(pack_fx_rand() % 8u)) & 7;
+    for (int a = 0; a < arcs; a++) {
+        int i0 = (start + a * 2) & 7;
+        int i1 = (i0 + 1 + (int)(pack_fx_rand() % 2u)) & 7;
+        int x0 = cx + anchor_x[i0] * half_w + (int)(pack_fx_rand() % 7u) - 3;
+        int y0 = cy + anchor_y[i0] * half_h + (int)(pack_fx_rand() % 7u) - 3;
+        int x1 = cx + anchor_x[i1] * half_w + (int)(pack_fx_rand() % 7u) - 3;
+        int y1 = cy + anchor_y[i1] * half_h + (int)(pack_fx_rand() % 7u) - 3;
+        pack_lightning_arc(x0, y0, x1, y1, glow_cols[(frame + a) & 3], (a & 1) == 0);
+    }
+}
 static int pack_skip_pressed(uint16_t *prev) {
     uint16_t keys = ~REG_KEYINPUT;
     uint16_t pressed = keys & ~*prev;
@@ -8958,95 +9251,75 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
     title_star_prev_valid = 0;
     bgs_off();
     pack_draw_header(pack_no, pack_total);
+    pack_dust_reset();
 
     /* 1. Anticipation shake on the sealed pack. Flicker fix: the
      * pack only moves 4px sideways, so erase just the 4px strip it
      * vacates and paint the pack over its old position. Blanking
-     * the whole 64x82 stage every frame flashed black. */
+     * the whole 64x82 stage every frame flashed black. Dust leaks
+     * from the seam and the first crackles crawl around the pack. */
     {
         int prev_ox = 0;
         for (int f = 0; f < 6; f++) {
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
             int ox = (f & 1) ? 2 : -2;
+            pack_fx_erase();
             if (f > 0) {
                 if (ox > prev_ox) fill_rect(pcx + prev_ox - 26, pcy - 35, ox - prev_ox, 70, RGB15(0, 0, 0));
                 else fill_rect(pcx + ox + 26, pcy - 35, prev_ox - ox, 70, RGB15(0, 0, 0));
             }
             draw_shop_booster_pack(pcx + ox, pcy, 0);
+            pack_dust_emit(pcx + ox, pcy - 33, 2, 18, 1);
+            pack_dust_draw();
+            if (f >= 2) pack_lightning_encircle(pcx + ox, pcy, 32, 40, 1, f);
             prev_ox = ox;
         }
         /* Recenter for the tear: erase the strip the shake left. */
         vsync();
         if (pack_skip_pressed(&anim_prev)) goto browse;
+        pack_fx_erase();
         if (prev_ox > 0) fill_rect(pcx + 26, pcy - 35, prev_ox, 70, RGB15(0, 0, 0));
         else if (prev_ox < 0) fill_rect(pcx - 26 + prev_ox, pcy - 35, -prev_ox, 70, RGB15(0, 0, 0));
         draw_shop_booster_pack(pcx, pcy, 0);
+        pack_dust_emit(pcx, pcy - 33, 4, 20, 1);
+        pack_dust_draw();
+        pack_lightning_encircle(pcx, pcy, 32, 40, 2, 6);
     }
-    /* 2. Top strip tears open, left to right, spraying mana dust sparks. */
+    /* 2. Top strip tears open, left to right. Layered dust pours
+     * from the tear point and the mouth behind it while lightning
+     * encircles the pack and forks off the rip itself. */
     {
-        static const uint16_t mana_dust_cols[6] = {
-            RGB15(31, 31, 31), RGB15(6, 31, 31), RGB15(31, 10, 31),
-            RGB15(31, 28, 8),  RGB15(10, 31, 18), RGB15(16, 14, 31)
-        };
-        int prev_sx[12], prev_sy[12];
-        uint16_t prev_sc[12];
-        int have_prev = 0;
         for (int step = 0; step <= 14; step++) {
+            int tear_px;
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
-            if (have_prev) {
-                for (int sp = 0; sp < 12; sp++)
-                    VRAM[prev_sy[sp] * SCREEN_W + prev_sx[sp]] = prev_sc[sp];
-            }
+            pack_fx_erase();
             fill_rect(pcx - 26, pcy - 50, 52, 15, RGB15(0, 0, 0));
-            pack_draw_tearing(pcx, pcy, (52 * step) / 14);
-            for (int sp = 0; sp < 12; sp++) {
-                int sx = pcx - 26 + (52 * step) / 14 + ((sp * 7 + step * 3) % 15) - 7;
-                int sy = pcy - 35 + 4 - ((sp * 5 + step * 2) % 16);
-                if (sx < 12) sx = 12;
-                if (sx >= SCREEN_W - 12) sx = SCREEN_W - 13;
-                if (sy < 20) sy = 20;
-                if (sy >= SCREEN_H - 12) sy = SCREEN_H - 13;
-                prev_sx[sp] = sx; prev_sy[sp] = sy;
-                prev_sc[sp] = VRAM[sy * SCREEN_W + sx];
-                VRAM[sy * SCREEN_W + sx] = mana_dust_cols[(step + sp) % 6];
-            }
-            have_prev = 1;
-        }
-        if (have_prev) {
-            for (int sp = 0; sp < 12; sp++)
-                VRAM[prev_sy[sp] * SCREEN_W + prev_sx[sp]] = prev_sc[sp];
+            tear_px = (52 * step) / 14;
+            pack_draw_tearing(pcx, pcy, tear_px);
+            pack_dust_emit(pcx - 26 + tear_px, pcy - 27, 5, 6, 2);
+            pack_dust_emit(pcx, pcy - 30, 2, 20, 1);
+            pack_dust_draw();
+            pack_lightning_encircle(pcx, pcy, 32, 40, 2, step);
+            if (step > 0 && step < 14 && (step & 1) == 0)
+                pack_lightning_arc(pcx - 26 + tear_px, pcy - 25,
+                                   pcx + ((step & 2) ? 30 : -30), pcy - 42,
+                                   RGB15(31, 10, 31), 1);
         }
     }
-    /* 3. Torn strip halves fly off, prismatic mana dust & light rays burst from the mouth. */
+    /* 3. Torn strip halves fly off; layered prismatic dust and
+     * light rays burst from the mouth, lightning encircling the
+     * whole pack at full intensity, then settling as halves leave. */
     {
-        static const uint16_t dust_cols[6] = {
+        static const uint16_t ray_cols[6] = {
             RGB15(31, 31, 31), RGB15(4, 30, 31), RGB15(31, 8, 31),
             RGB15(31, 26, 6),  RGB15(8, 31, 18), RGB15(14, 14, 31)
         };
-        int dust_x[24], dust_y[24], dust_vx[24], dust_vy[24];
-        uint16_t dust_c[24];
-        int p_dx[24], p_dy[24];
-        uint16_t p_bg[24];
-        int have_dust = 0;
-        for (int i = 0; i < 24; i++) {
-            int ang = i - 12;
-            dust_x[i] = (pcx + (ang * 2)) << 4;
-            dust_y[i] = (pcy - 28) << 4;
-            dust_vx[i] = ang * 3 + ((i & 1) ? 4 : -4);
-            dust_vy[i] = -(22 + ((i * 11) % 24));
-            dust_c[i] = dust_cols[i % 6];
-        }
         for (int f = 0; f < 16; f++) {
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
-            if (have_dust) {
-                for (int i = 0; i < 24; i++) {
-                    if (p_dx[i] >= 12 && p_dx[i] < SCREEN_W - 12 && p_dy[i] >= 20 && p_dy[i] < SCREEN_H - 12)
-                        VRAM[p_dy[i] * SCREEN_W + p_dx[i]] = p_bg[i];
-                }
-            }
+            pack_fx_erase();
             if (f == 0) {
                 fill_rect(pcx - 28, pcy - 52, 56, 24, RGB15(0, 0, 0));
             } else if (f <= 8) {
@@ -9067,174 +9340,163 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                 draw_rect_outline(pcx + f * 2, fy, 26, 9, RGB15(31, 26, 6));
                 for (int r = 0; r < 7; r++) {
                     int rx = pcx - 21 + r * 7;
-                    draw_line_15(rx, pcy - 27, rx + (r - 3) * 4, pcy - 42 - f * 2, dust_cols[(r + f) % 6]);
+                    draw_line_15(rx, pcy - 27, rx + (r - 3) * 4, pcy - 42 - f * 2, ray_cols[(r + f) % 6]);
                 }
             }
-            for (int i = 0; i < 24; i++) {
-                dust_x[i] += dust_vx[i];
-                dust_y[i] += dust_vy[i];
-                dust_vy[i] += 2;
-                int px = dust_x[i] >> 4;
-                int py = dust_y[i] >> 4;
-                p_dx[i] = px; p_dy[i] = py;
-                if (px >= 12 && px < SCREEN_W - 12 && py >= 20 && py < SCREEN_H - 12) {
-                    p_bg[i] = VRAM[py * SCREEN_W + px];
-                    VRAM[py * SCREEN_W + px] = dust_c[(i + f) % 6];
-                } else {
-                    p_bg[i] = RGB15(0, 0, 0);
-                }
-            }
-            have_dust = 1;
-        }
-        if (have_dust) {
-            for (int i = 0; i < 24; i++) {
-                if (p_dx[i] >= 12 && p_dx[i] < SCREEN_W - 12 && p_dy[i] >= 20 && p_dy[i] < SCREEN_H - 12)
-                    VRAM[p_dy[i] * SCREEN_W + p_dx[i]] = p_bg[i];
-            }
+            pack_dust_emit(pcx, pcy - 28, (f < 4) ? 12 : ((f < 10) ? 7 : 4),
+                           22, (f < 4) ? 3 : 2);
+            pack_dust_draw();
+            pack_lightning_encircle(pcx, pcy, 34, 42, (f < 10) ? 3 : 2, f + 16);
         }
     }
     /* 4. Card backs rise out of the pack while the empty pack sinks
      * away underneath them. Stack first, pack body over its bottom,
-     * so the cards read as coming out of the mouth.
-     * Flicker fix: never blank the whole 128x132 stage rect. Mode 3
-     * writes go straight to the scanned-out framebuffer, so that
-     * erase plus five card backs and the pack ran past VBlank and
-     * scanout caught the black rectangle every frame while the pack
-     * slid down. Paint the new stack/pack directly over the old
-     * frame and erase only what the new frame no longer covers: the
-     * torn halves/rays on the first frame, then the old pack top
-     * (flaps and the mouth strip above the new body, gold line
-     * included) and last frame's sparkles. The old stack's exposed
-     * bottom strip needs no erase: the sinking pack body is wider
-     * than the stack and paints over it. */
+     * so the cards read as coming out of the mouth. Dust keeps
+     * pouring from the mouth and lightning keeps encircling the
+     * sinking pack, fading as it drops. Final stack position is
+     * exactly stage 5's, so there is no 1px jump between stages.
+     * Flicker fix: never blank the whole stage rect; paint the new
+     * stack/pack over the old frame and erase only the old pack top. */
     {
         int prev_pack_cy = pcy;
-        int prev_spark_x[5] = { 0, 0, 0, 0, 0 };
-        int prev_spark_y[5] = { 0, 0, 0, 0, 0 };
-        int have_prev_spark = 0;
         for (int f = 0; f < 14; f++) {
+            int rise, stack_y, pack_cy;
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
-            int rise = (f < 10) ? f : 10;
-            int stack_y = PACK_ROW_Y + 12 - rise - ((f > 10) ? (f - 10) / 2 : 0);
-            int pack_cy = pcy + f * 3;
+            pack_fx_erase();
+            rise = (f < 10) ? f : 10;
+            stack_y = PACK_ROW_Y + 11 - rise - ((f > 10) ? (f - 10) / 2 : 0);
+            pack_cy = pcy + f * 3;
             if (f == 0) {
                 /* Torn strip halves and light rays left by stage 3 */
                 fill_rect(pcx - 42, 20, 84, 30, RGB15(0, 0, 0));
             } else {
                 fill_rect(pcx - 28, prev_pack_cy - 35, 56, 11, RGB15(0, 0, 0));
-                if (have_prev_spark) {
-                    for (int s = 0; s < 5; s++) {
-                        int sx = prev_spark_x[s], sy = prev_spark_y[s];
-                        if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 20 && sy < SCREEN_H - 12)
-                            VRAM[sy * SCREEN_W + sx] = RGB15(0, 0, 0);
-                    }
-                }
             }
             for (int j = 0; j < PACK_SIZE; j++)
                 draw_card_back_mini(pcx - PACK_CARD_W / 2 + j * 3 - 6,
                                     stack_y + j * 2 - 4, PACK_CARD_W, PACK_CARD_H);
             draw_shop_booster_pack(pcx, pack_cy, 1);
             fill_rect(pcx - 24, pack_cy - 27, 48, 2, RGB15(31, 28, 8));
-            for (int s = 0; s < 5; s++) {
-                int sx = pcx - 20 + ((s * 11 + f * 7) % 41);
-                int sy = pack_cy - 30 - ((s * 5 + f * 3) % 12);
-                prev_spark_x[s] = sx;
-                prev_spark_y[s] = sy;
-                if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 20 && sy < SCREEN_H - 12)
-                    VRAM[sy * SCREEN_W + sx] = spark_cols[(f + s) & 3];
-            }
+            pack_dust_emit(pcx, pack_cy - 28, (f < 10) ? 5 : 2, 20, 2);
+            pack_dust_draw();
+            pack_lightning_encircle(pcx, pack_cy - 8, 34, 40, (f < 10) ? 2 : 1, f + 32);
             prev_pack_cy = pack_cy;
-            have_prev_spark = 1;
         }
     }
     /* 5. Cards fly out of the stack, one by one, into the list slots.
-     * Flicker fix: this stage used to blank a 216x120 stage rect and
-     * repaint placeholders, landed backs and the stack for every
-     * card, then restore a 58x70 rect per fly frame. Now the scene
-     * is built once (erasing only the sunk pack's remains), each
-     * later card erases just the two strips the shrinking stack
-     * exposes, the background snapshot covers only the fly region,
-     * and each fly frame restores exactly the previous card rect
-     * plus its three sparkle pixels. */
-    for (int i = 0; i < PACK_SIZE; i++) {
-        int rem = PACK_SIZE - i;
-        int start_x = pcx - PACK_CARD_W / 2 + (rem - 1) * 3 - 6;
-        int start_y = PACK_ROW_Y + (rem - 1) * 2 - 4;
-        int end_x = pack_slot_x(i), end_y = PACK_ROW_Y;
-        int arc_h = (i == 2) ? 18 : 10;
-        int prev_x = -999, prev_y = -999, prev_w = 0, prev_h = 0;
-        int prev_sx[3], prev_sy[3];
-        uint16_t prev_sc[3];
-        int have_prev_spark = 0;
-        vsync();
-        if (pack_skip_pressed(&anim_prev)) goto browse;
-        if (i == 0) {
-            /* Sunk pack remains below/behind the stack (stage 4 ends
-             * with the pack center at pcy + 39, body bottom ~150). */
-            fill_rect(pcx - 28, 80, 12, 8, RGB15(0, 0, 0));
-            fill_rect(pcx + 16, 80, 12, 8, RGB15(0, 0, 0));
-            fill_rect(pcx - 28, 88, 4, 20, RGB15(0, 0, 0));
-            fill_rect(pcx + 24, 88, 4, 20, RGB15(0, 0, 0));
-            fill_rect(pcx - 28, 108, 56, 42, RGB15(0, 0, 0));
-            for (int j = 0; j < PACK_SIZE; j++) pack_draw_placeholder(j);
-            for (int j = 0; j < rem; j++)
-                draw_card_back_mini(pcx - PACK_CARD_W / 2 + j * 3 - 6,
-                                    PACK_ROW_Y + j * 2 - 4, PACK_CARD_W, PACK_CARD_H);
-        } else {
-            /* The stack lost its top back: erase the right and
-             * bottom strips that back used to cover. Remaining backs
-             * keep their old positions, so nothing else repaints. */
-            fill_rect(start_x + PACK_CARD_W, start_y, 3, PACK_CARD_H, RGB15(0, 0, 0));
-            fill_rect(start_x, start_y + PACK_CARD_H, PACK_CARD_W + 3, 2, RGB15(0, 0, 0));
-        }
-        /* Snapshot only the region a flying card can cover. */
-        for (int ry = 28; ry < 112; ry++)
-            for (int rx = 8; rx < SCREEN_W - 8; rx++)
-                float_bg_snapshot[ry * SCREEN_W + rx] = VRAM[ry * SCREEN_W + rx];
-        for (int f = 1; f <= 11; f++) {
-            int num = f * (22 - f), den = 121;
-            int cx = (start_x + PACK_CARD_W / 2) +
-                     (int)idiv_s32((int32_t)(end_x - start_x) * num, den);
-            int cy = (start_y + PACK_CARD_H / 2) +
-                     (int)idiv_s32((int32_t)(end_y - start_y) * num, den);
-            int w = 34 + (4 * f) / 11, h = 46 + (4 * f) / 11;
-            int x, y;
-            cy -= (4 * arc_h * f * (11 - f)) / 121;
-            x = cx - w / 2;
-            y = cy - h / 2;
+     * Cleanup: the middle slot flies LAST, so the stack only ever sits
+     * over the empty middle placeholder, never over a landed card.
+     * Each departing back is removed from the stack BEFORE the fly
+     * snapshot is taken (the old code removed it at the start of the
+     * NEXT card, so a duplicate stayed behind the flying card and the
+     * final back was left sitting behind the middle card for the whole
+     * reveal). The remaining stack gets a gold outline so it reads as
+     * the pile still to come, and that outline is erased with it.
+     * Dust from the rip keeps drifting through this stage, erased and
+     * redrawn every frame, so it never leaves anything behind either. */
+    {
+        static const int fly_order[PACK_SIZE] = { 0, 1, 3, 4, 2 };
+        for (int fly = 0; fly < PACK_SIZE; fly++) {
+            int i = fly_order[fly];
+            int rem = PACK_SIZE - fly;
+            int start_x = pcx - PACK_CARD_W / 2 + (rem - 1) * 3 - 6;
+            int start_y = PACK_ROW_Y + (rem - 1) * 2 - 4;
+            int end_x = pack_slot_x(i), end_y = PACK_ROW_Y;
+            int arc_h = (i == 2) ? 18 : 12;
+            int prev_x = -999, prev_y = -999, prev_w = 0, prev_h = 0;
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
+            pack_fx_erase();
+            if (fly == 0) {
+                /* Sunk pack remains below/behind the stack (stage 4 ends
+                 * with the pack center at pcy + 39, body bottom ~150),
+                 * plus the two pack strips the remaining stack (one
+                 * back shorter than the old full stack) no longer covers. */
+                fill_rect(pcx - 28, 80, 12, 8, RGB15(0, 0, 0));
+                fill_rect(pcx + 16, 80, 12, 8, RGB15(0, 0, 0));
+                fill_rect(pcx - 28, 88, 4, 20, RGB15(0, 0, 0));
+                fill_rect(pcx + 24, 88, 4, 20, RGB15(0, 0, 0));
+                fill_rect(pcx - 28, 108, 56, 42, RGB15(0, 0, 0));
+                fill_rect(pcx + 22, 88, 2, 18, RGB15(0, 0, 0));
+                fill_rect(pcx - 24, 106, 48, 2, RGB15(0, 0, 0));
+                for (int j = 0; j < PACK_SIZE; j++) pack_draw_placeholder(j);
+                /* Remaining stack only: the departing back is never
+                 * drawn, so it cannot be left behind. */
+                for (int j = 0; j < rem - 1; j++)
+                    draw_card_back_mini(pcx - PACK_CARD_W / 2 + j * 3 - 6,
+                                        PACK_ROW_Y + j * 2 - 4, PACK_CARD_W, PACK_CARD_H);
+                draw_rect_outline(start_x - 5, start_y - 4,
+                                  PACK_CARD_W + 4, PACK_CARD_H + 4, RGB15(31, 24, 6));
+            } else if (rem > 1) {
+                /* Remove the departing back: erase its gold outline and
+                 * the right/bottom strips it exposed past the next back,
+                 * repaint the middle placeholder behind it, then redraw
+                 * the remaining stack over that in the right order. */
+                fill_rect(start_x - 2, start_y - 2, PACK_CARD_W + 4, 2, RGB15(0, 0, 0));
+                fill_rect(start_x - 2, start_y + PACK_CARD_H, PACK_CARD_W + 4, 2, RGB15(0, 0, 0));
+                fill_rect(start_x - 2, start_y, 2, PACK_CARD_H, RGB15(0, 0, 0));
+                fill_rect(start_x + PACK_CARD_W, start_y, 2, PACK_CARD_H, RGB15(0, 0, 0));
+                fill_rect(start_x + PACK_CARD_W - 3, start_y, 3, PACK_CARD_H, RGB15(0, 0, 0));
+                fill_rect(start_x, start_y + PACK_CARD_H - 2, PACK_CARD_W, 2, RGB15(0, 0, 0));
+                pack_draw_placeholder(2);
+                for (int j = 0; j < rem - 1; j++)
+                    draw_card_back_mini(pcx - PACK_CARD_W / 2 + j * 3 - 6,
+                                        PACK_ROW_Y + j * 2 - 4, PACK_CARD_W, PACK_CARD_H);
+                draw_rect_outline(start_x - 5, start_y - 4,
+                                  PACK_CARD_W + 4, PACK_CARD_H + 4, RGB15(31, 24, 6));
+            } else {
+                /* Last back leaves: erase it and its outline completely,
+                 * restore the middle placeholder and the landed cards'
+                 * outlines it overlapped. Nothing stays behind. */
+                fill_rect(start_x - 2, start_y - 2,
+                          PACK_CARD_W + 4, PACK_CARD_H + 4, RGB15(0, 0, 0));
+                pack_draw_placeholder(2);
+                for (int j = 0; j < fly; j++) {
+                    int slot = fly_order[j];
+                    draw_rect_outline(pack_slot_x(slot) - 2, PACK_ROW_Y - 2,
+                                      PACK_CARD_W + 4, PACK_CARD_H + 4,
+                                      (rarity[slot] >= RARITY_EPIC)
+                                          ? pack_rarity_color(rarity[slot])
+                                          : RGB15(4, 30, 31));
+                }
+            }
+            /* Snapshot only the region a flying card can cover. The
+             * departing back is already gone from this scene. */
+            for (int ry = 28; ry < 112; ry++)
+                for (int rx = 8; rx < SCREEN_W - 8; rx++)
+                    float_bg_snapshot[ry * SCREEN_W + rx] = VRAM[ry * SCREEN_W + rx];
+            pack_dust_draw();
+            for (int f = 1; f <= 11; f++) {
+                int num = f * (22 - f), den = 121;
+                int cx = (start_x + PACK_CARD_W / 2) +
+                         (int)idiv_s32((int32_t)(end_x - start_x) * num, den);
+                int cy = (start_y + PACK_CARD_H / 2) +
+                         (int)idiv_s32((int32_t)(end_y - start_y) * num, den);
+                int w = 34 + (4 * f) / 11, h = 46 + (4 * f) / 11;
+                int x, y;
+                cy -= (4 * arc_h * f * (11 - f)) / 121;
+                x = cx - w / 2;
+                y = cy - h / 2;
+                vsync();
+                if (pack_skip_pressed(&anim_prev)) goto browse;
+                pack_fx_erase();
+                if (prev_x > -900) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
+                pack_dust_emit_trail(cx - (end_x - start_x) / 8, cy + h / 2 - 6, 3,
+                                     (end_x >= start_x) ? 1 : -1);
+                draw_card_back_mini(x, y, w, h);
+                pack_dust_draw();
+                prev_x = x; prev_y = y; prev_w = w; prev_h = h;
+            }
+            vsync();
+            pack_fx_erase();
             if (prev_x > -900) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
-            if (have_prev_spark) {
-                for (int sp = 0; sp < 3; sp++)
-                    VRAM[prev_sy[sp] * SCREEN_W + prev_sx[sp]] = prev_sc[sp];
-            }
-            for (int sp = 0; sp < 3; sp++) {
-                int sx = cx - (end_x - start_x) / 8 - sp * 4 + ((f + sp) & 3);
-                int sy = cy + h / 2 - 4 - sp * 5;
-                if (sx < 12) sx = 12;
-                if (sx >= SCREEN_W - 12) sx = SCREEN_W - 13;
-                if (sy < 20) sy = 20;
-                if (sy >= SCREEN_H - 12) sy = SCREEN_H - 13;
-                prev_sx[sp] = sx; prev_sy[sp] = sy;
-                prev_sc[sp] = VRAM[sy * SCREEN_W + sx];
-                VRAM[sy * SCREEN_W + sx] = spark_cols[(f + sp) & 3];
-            }
-            have_prev_spark = 1;
-            draw_card_back_mini(x, y, w, h);
-            prev_x = x; prev_y = y; prev_w = w; prev_h = h;
+            draw_card_back_mini(end_x, end_y, PACK_CARD_W, PACK_CARD_H);
+            draw_rect_outline(end_x - 2, end_y - 2, PACK_CARD_W + 4, PACK_CARD_H + 4,
+                              (rarity[i] >= RARITY_EPIC) ? pack_rarity_color(rarity[i])
+                                                         : RGB15(4, 30, 31));
+            pack_dust_draw();
         }
-        vsync();
-        if (prev_x > -900) restore_rect_from_snapshot(prev_x, prev_y, prev_w, prev_h);
-        if (have_prev_spark) {
-            for (int sp = 0; sp < 3; sp++)
-                VRAM[prev_sy[sp] * SCREEN_W + prev_sx[sp]] = prev_sc[sp];
-        }
-        draw_card_back_mini(end_x, end_y, PACK_CARD_W, PACK_CARD_H);
-        draw_rect_outline(end_x - 2, end_y - 2, PACK_CARD_W + 4, PACK_CARD_H + 4,
-                          (rarity[i] >= RARITY_EPIC) ? pack_rarity_color(rarity[i])
-                                                     : RGB15(4, 30, 31));
     }
     /* 6. Flip weakest-first; epic-or-better gets a sparkle burst.
      * Flicker fix: the five backs are already on screen from stage
@@ -9244,9 +9506,29 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
      * as four thin rects, and the burst moves sparkle pixels over
      * the finished card instead of blanking and redrawing it. */
     vsync();
+    pack_fx_erase();
+    /* Clean reveal row before any card flips: wipe the strips above and
+     * below the row and every gap between slots, then redraw only the
+     * landed outlines. No stack, shadow or outline remnant can sit
+     * behind the middle card (or any card) while they reveal. */
+    fill_rect(12, 36, SCREEN_W - 24, 16, RGB15(0, 0, 0));
+    fill_rect(12, PACK_ROW_Y + PACK_CARD_H + 2, SCREEN_W - 24, 10, RGB15(0, 0, 0));
+    fill_rect(11, PACK_ROW_Y - 2, 2, PACK_CARD_H + 4, RGB15(0, 0, 0));
+    fill_rect(pack_slot_x(PACK_SIZE - 1) + PACK_CARD_W, PACK_ROW_Y - 2,
+              2, PACK_CARD_H + 4, RGB15(0, 0, 0));
+    for (int i = 0; i < PACK_SIZE - 1; i++)
+        fill_rect(pack_slot_x(i) + PACK_CARD_W, PACK_ROW_Y - 2,
+                  PACK_CARD_GAP, PACK_CARD_H + 4, RGB15(0, 0, 0));
+    for (int i = 0; i < PACK_SIZE; i++)
+        draw_rect_outline(pack_slot_x(i) - 2, PACK_ROW_Y - 2,
+                          PACK_CARD_W + 4, PACK_CARD_H + 4,
+                          (rarity[i] >= RARITY_EPIC) ? pack_rarity_color(rarity[i])
+                                                     : RGB15(4, 30, 31));
+    pack_dust_draw();
     for (int i = 0; i < PACK_SIZE; i++) {
         int tx = pack_slot_x(i);
         int prev_w = PACK_CARD_W;
+        pack_fx_erase();
         /* Landed outline from stage 5 */
         fill_rect(tx - 2, PACK_ROW_Y - 2, PACK_CARD_W + 4, 2, RGB15(0, 0, 0));
         fill_rect(tx - 2, PACK_ROW_Y + PACK_CARD_H, PACK_CARD_W + 4, 2, RGB15(0, 0, 0));
@@ -9256,6 +9538,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
             int cur_w;
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
+            pack_fx_erase();
             if (step <= 3) {
                 cur_w = PACK_CARD_W - (PACK_CARD_W * step) / 3;
                 if (cur_w < 2) cur_w = 2;
@@ -9276,8 +9559,10 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                                           card_neon_color(revealed[i].kind, RGB15(4, 30, 31)),
                                           RGB15(4, 30, 31), RGB15(4, 30, 31));
             }
+            pack_dust_draw();
             prev_w = cur_w;
         }
+        pack_fx_erase();
         draw_mini_full_card_frame(tx, PACK_ROW_Y, PACK_CARD_W, PACK_CARD_H, 0, 0,
                                   &revealed[i], 0, RGB15(0, 0, 0),
                                   card_neon_color(revealed[i].kind, RGB15(4, 30, 31)),
@@ -9288,6 +9573,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                           PACK_ROW_Y + PACK_CARD_H + 3, rn, 1, pack_rarity_color(rarity[i]));
         }
         if (is_new[i]) pack_draw_new_label(i, 0, 1);
+        pack_dust_draw();
         if (rarity[i] >= RARITY_EPIC) {
             int burst = (rarity[i] == RARITY_PRISMATIC) ? 12 : 7;
             int prev_sx[8], prev_sy[8];
@@ -9298,6 +9584,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
             for (int sf = 0; sf < burst; sf++) {
                 vsync();
                 if (pack_skip_pressed(&anim_prev)) goto browse;
+                pack_fx_erase();
                 if (have_prev) {
                     for (int sp = 0; sp < 8; sp++)
                         VRAM[prev_sy[sp] * SCREEN_W + prev_sx[sp]] = prev_sc[sp];
@@ -9313,15 +9600,20 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                 }
                 have_prev = 1;
                 if (is_new[i]) pack_draw_new_label(i, 0, ((sf >> 2) & 1) == 0);
+                pack_dust_draw();
             }
+            pack_fx_erase();
             if (have_prev) {
                 for (int sp = 0; sp < 8; sp++)
                     VRAM[prev_sy[sp] * SCREEN_W + prev_sx[sp]] = prev_sc[sp];
             }
             if (is_new[i]) pack_draw_new_label(i, 0, 1);
+            pack_dust_draw();
         } else {
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
+            pack_fx_erase();
+            pack_dust_draw();
         }
     }
 
@@ -9331,6 +9623,7 @@ browse:
      * prev starts from the keys held right now, so a held B can never
      * skip through the whole queue. */
     vsync();
+    pack_dust_reset();
     pack_draw_list(revealed, idx, rarity, is_new, sel, packs_left, pack_no, pack_total, 1);
     {
         uint16_t prev = ~REG_KEYINPUT;
