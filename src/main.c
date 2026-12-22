@@ -464,7 +464,7 @@ static const uint16_t k_custom_card_art[CUSTOM_ART_COUNT][CUSTOM_ART_W * CUSTOM_
   }
 };
 
-static void draw_unique_card_art(const struct Card *card, int ax, int ay, int aw, int ah) {
+static __attribute__((unused)) void draw_unique_card_art(const struct Card *card, int ax, int ay, int aw, int ah) {
     if (!card || !card->active || aw <= 2 || ah <= 2) return;
     if ((card->card_id >= 2 && card->card_id <= 10) || card->card_id == 11001) {
         int idx = (card->card_id == 11001) ? 9 : (int)(card->card_id - 2);
@@ -2214,10 +2214,6 @@ static void get_catalog_card(int idx, struct Card *out) {
         return;
     }
 
-    if (idx == 11000) {
-        catalog_name_append(buf, buflen, 0, "PRISMATIC ATOM");
-        return;
-    }
     if (idx >= PRISMATIC_FIRST_IDX) {
         int n = idx - PRISMATIC_FIRST_IDX;
         int type = n % 5;          /* DRAGON ANGEL DEMON ARCHDEMON ARCHANGEL */
@@ -2630,6 +2626,10 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
     if (idx <= 10) { catalog_name_append(buf, buflen, 0, k_sig_names[idx]); return; }
     if (idx >= 2000 && idx <= 2004) {
         catalog_name_append(buf, buflen, 0, k_cont_names[idx - 2000]);
+        return;
+    }
+    if (idx == 11000) {
+        catalog_name_append(buf, buflen, 0, "PRISMATIC ATOM");
         return;
     }
     if (idx >= PRISMATIC_FIRST_IDX) {
