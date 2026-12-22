@@ -156,7 +156,7 @@ enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
 };
 enum CardKind { CARD_NONE = 0, CARD_CREATURE = 1, CARD_TRAP = 2, CARD_GEAR = 3, CARD_SPELL = 4 };
-enum SpellEffect { SPELL_NONE = 0, SPELL_FIREBOLT = 1, SPELL_HEAL = 2, SPELL_DIRECT = 3, SPELL_BLACKHOLE = 4, SPELL_CONT = 5 };
+enum SpellEffect { SPELL_NONE = 0, SPELL_FIREBOLT = 1, SPELL_HEAL = 2, SPELL_DIRECT = 3, SPELL_BLACKHOLE = 4, SPELL_CONT = 5, SPELL_DRAW = 6 };
 
 struct Card {
     uint8_t active, kind;
@@ -1557,15 +1557,15 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 }
 
 
-#define CARD_CATALOG_SIZE 2005
+#define CARD_CATALOG_SIZE 10000
 #define DECK_SLOT_COUNT   10
 
 /* ========================================================================
  * BOOSTER PACK RARITY SYSTEM (bones for up to 10,000 future cards)
  * ========================================================================
  * Conceptual pool size: PACK_POOL_MAX = 10000 card IDs (1..10000).
- * Currently only the first CARD_CATALOG_SIZE (100) known cards exist;
- * pack pulls always resolve to a known catalog index for now.
+ * Full CARD_CATALOG_SIZE (10000) procedural cards with ability levels 1-3,
+ * draw spells, and rich fantasy themes now live in get_catalog_card.
  *
  * Rarity drop chart (weights out of 10000 for precision):
  *   COMMON      ~4500 / 10000  (45.00%)
@@ -1607,14 +1607,16 @@ static __attribute__((unused)) const char *const k_rarity_name[RARITY_COUNT] = {
  * trend rarer. Future real card defs will carry an explicit rarity field. */
 static int catalog_default_rarity(int idx) {
     if (idx <= 0) return RARITY_COMMON;
-    int cost = idx / 10;
-    int tier = idx % 10;
-    if (idx >= 90) return RARITY_LEGENDARY;
-    if (tier == 9) return RARITY_RARE;          /* secrets */
-    if (tier == 7 || tier == 8) return RARITY_UNCOMMON; /* weapons */
-    if (cost >= 8) return RARITY_EPIC;
-    if (cost >= 5) return RARITY_RARE;
-    if (cost >= 2) return RARITY_UNCOMMON;
+    /* Spread across full 0..9999 with proper rarity distribution matching pack weights */
+    int band = idx / 50;          /* 0..199 */
+    int sub = idx % 50;
+    /* Legendary denser at high indices, still rare overall */
+    if (sub == 49 || (band >= 180 && sub % 7 == 0)) return RARITY_LEGENDARY;
+    if (sub == 48 || sub == 47) return RARITY_EPIC;
+    if (sub >= 40) return RARITY_RARE;
+    if (sub >= 25) return RARITY_UNCOMMON;
+    /* Occasional prismatic seed (pack system still forces foil bit) */
+    if (sub == 0 && (band % 37 == 0)) return RARITY_PRISMATIC;
     return RARITY_COMMON;
 }
 
@@ -1630,18 +1632,18 @@ static int pack_roll_rarity(uint32_t *seed) {
 /* Pick a known catalog card that matches (or is closest to) the desired rarity.
  * Falls back to any known card if the tier is empty (current catalog is small). */
 static int pack_pick_catalog_for_rarity(int want_rarity, uint32_t *seed) {
-    int candidates[CARD_CATALOG_SIZE];
-    int n = 0;
-    for (int i = 1; i < CARD_CATALOG_SIZE; i++) { /* skip Coin (0) */
-        if (catalog_default_rarity(i) == want_rarity) {
-            candidates[n++] = i;
-        }
+    /* Reservoir-style pick without allocating 10k stack array */
+    int chosen = -1;
+    int seen = 0;
+    for (int i = 1; i < CARD_CATALOG_SIZE; i++) {
+        if (catalog_default_rarity(i) != want_rarity) continue;
+        seen++;
+        if (umod_u32(lcg_next(seed), (uint32_t)seen) == 0u)
+            chosen = i;
     }
-    if (n == 0) {
-        /* No card of that rarity yet — fall back to whole known pool */
+    if (chosen < 0)
         return 1 + (int)umod_u32(lcg_next(seed), (uint32_t)(CARD_CATALOG_SIZE - 1));
-    }
-    return candidates[(int)umod_u32(lcg_next(seed), (uint32_t)n)];
+    return chosen;
 }
 
 /* Fill a PACK_SIZE array of cards for a booster. Forces any PRISMATIC / foil
@@ -1770,6 +1772,7 @@ static uint8_t compute_balanced_mana_cost(const struct Card *c) {
         if (c->spell_effect == SPELL_BLACKHOLE) base = 6;
         else if (c->spell_effect == SPELL_CONT) base = (c->cost >= 1 && c->cost <= MAX_MANA) ? (int)c->cost : 3;
         else if (c->spell_effect == SPELL_HEAL) base = (c->atk > 0) ? (1 + (int)c->hp / 2) : (2 + (int)c->hp / 2);
+        else if (c->spell_effect == SPELL_DRAW) base = (c->atk >= 3) ? 5 : ((c->atk == 2) ? 3 : 1);
         else base = 1 + (int)c->atk / 2;
         if (base < 1) base = 1;
         if (base > MAX_MANA) base = MAX_MANA;
@@ -1781,6 +1784,7 @@ static uint8_t compute_balanced_mana_cost(const struct Card *c) {
         else if (c->spell_effect == SPELL_HEAL) base = (c->atk > 0) ? 3 : 2;
         else if (c->spell_effect == SPELL_FIREBOLT) base = 3;
         else if (c->spell_effect == SPELL_DIRECT) base = 2;
+        else if (c->spell_effect == SPELL_DRAW) base = 2;
         return (uint8_t)base;
     }
     /* GEAR */
@@ -1791,14 +1795,15 @@ static uint8_t compute_balanced_mana_cost(const struct Card *c) {
 }
 
 static void get_catalog_card(int idx, struct Card *out) {
-    /* First 2000 space/Mimic slots: monsters, spells, secrets, and gear
-     * with balanced mana costs (0 for 1/1 plain, 1 for 1/1 effect, 2 for
-     * 2/2 plain or Shield base, 3 for 2/2 effect, +1 for 2+ effects). */
+    /* Full 0..9999 catalog. Procedural balanced generation with rarity-aware
+     * ability levels (Shield/Rush/Regen 1-3), draw spells, and rich themes:
+     * Mimics, Goblins, Fairies, Elves, Dwarves, Demons, Spirits, Constructs,
+     * Halflings, Knights, Mages, Beasts, Angels, Dragons, etc. */
     zero_card(out);
     if (idx < 0) idx = 0;
     if (idx >= CARD_CATALOG_SIZE) idx = CARD_CATALOG_SIZE - 1;
     out->active = 1;
-    out->card_id = (uint16_t)(idx + 1); /* unique: catalog idx N -> card_id N+1 (coin stays 1) */
+    out->card_id = (uint16_t)(idx + 1); /* coin stays 1 */
     card_set_origin_hand(out, -1);
     out->gear_slot = -1;
     out->foil = 0;
@@ -1811,100 +1816,182 @@ static void get_catalog_card(int idx, struct Card *out) {
         return;
     }
 
-    /* Continuous spells in slots 2001-2005 (indices 2000..2004) */
+    /* Continuous spells kept at 2000-2004 for compatibility */
     if (idx >= 2000 && idx <= 2004) {
         out->kind = CARD_SPELL;
         out->spell_effect = SPELL_CONT;
-        out->card_id = (uint16_t)idx; /* keep full index for naming */
-        out->flags = (uint8_t)(idx - 2000);           /* 0..4 sub-effect selector */
+        out->card_id = (uint16_t)idx;
+        out->flags = (uint8_t)(idx - 2000);
         switch (idx - 2000) {
-            case 0: out->atk = 1; out->hp = 0; out->cost = 2; break; /* STARFORGE: +1 HP enemy dmg at owner turn start */
-            case 1: out->atk = 0; out->hp = 2; out->cost = 3; break; /* AETHER WELL: +2 HP to owner at owner turn start */
-            case 2: out->atk = 1; out->hp = 0; out->cost = 3; break; /* ION STORM: 1 dmg to all enemy units at owner turn start */
-            case 3: out->atk = 0; out->hp = 1; out->cost = 2; break; /* NEBULA MEND: +1 HP to all allies at owner turn start */
-            case 4: out->atk = 1; out->hp = 1; out->cost = 4; break; /* VOID SIPHON: drain 1 foe HP and heal owner at owner turn start */
+            case 0: out->atk = 1; out->hp = 0; out->cost = 2; break;
+            case 1: out->atk = 0; out->hp = 2; out->cost = 3; break;
+            case 2: out->atk = 1; out->hp = 0; out->cost = 3; break;
+            case 3: out->atk = 0; out->hp = 1; out->cost = 2; break;
+            case 4: out->atk = 1; out->hp = 1; out->cost = 4; break;
         }
         return;
     }
 
-    /* Named signature Mimics at indices 1..10 */
+    /* Signature Mimics 1-10 (legacy) */
     if (idx >= 1 && idx <= 10) {
         out->kind = CARD_CREATURE;
         switch (idx) {
-            case 1:  out->atk = 1; out->hp = 1; out->flags = 0; break; /* Baby Mimic */
-            case 2:  out->atk = 2; out->hp = 2; out->flags = FLAG_SHIELD; break; /* Onion Mimic */
-            case 3:  out->atk = 3; out->hp = 2; out->flags = FLAG_REGEN; break; /* Bonsai Mimic */
-            case 4:  out->atk = 1; out->hp = 2; out->flags = FLAG_SHIELD | FLAG_REGEN; break; /* Egg Mimic */
-            case 5:  out->atk = 5; out->hp = 6; out->flags = FLAG_TAUNT; break; /* Treasure Mimic */
-            case 6:  out->atk = 3; out->hp = 9; out->flags = FLAG_TAUNT; break; /* Planet Mimic */
-            case 7:  out->atk = 2; out->hp = 3; out->flags = FLAG_REGEN | FLAG_TAUNT; break; /* Pumpkin Mimic */
-            case 8:  out->atk = 1; out->hp = 1; out->flags = FLAG_RUSH; break; /* Roomba Mimic */
-            case 9:  out->atk = 3; out->hp = 2; out->flags = FLAG_RUSH; break; /* Pitbull Mimic */
-            case 10: out->atk = 4; out->hp = 2; out->flags = FLAG_RUSH; break; /* Drone Mimic */
+            case 1:  out->atk = 1; out->hp = 1; out->flags = 0; break;
+            case 2:  out->atk = 2; out->hp = 2; card_set_ability_levels(out, 0, 0, 1); break;
+            case 3:  out->atk = 3; out->hp = 2; card_set_ability_levels(out, 0, 1, 0); break;
+            case 4:  out->atk = 1; out->hp = 2; card_set_ability_levels(out, 0, 1, 1); break;
+            case 5:  out->atk = 5; out->hp = 6; out->flags = FLAG_TAUNT; break;
+            case 6:  out->atk = 3; out->hp = 9; out->flags = FLAG_TAUNT; break;
+            case 7:  out->atk = 2; out->hp = 3; card_set_ability_levels(out, 0, 1, 0); out->flags |= FLAG_TAUNT; break;
+            case 8:  out->atk = 1; out->hp = 1; card_set_ability_levels(out, 1, 0, 0); break;
+            case 9:  out->atk = 3; out->hp = 2; card_set_ability_levels(out, 1, 0, 0); break;
+            case 10: out->atk = 4; out->hp = 2; card_set_ability_levels(out, 1, 0, 0); break;
         }
         out->cost = compute_balanced_mana_cost(out);
         return;
     }
 
-    int slot_mod = idx % 20;
+    /* Rarity proxy from index (higher bands = higher potential power) */
+    int rarity = catalog_default_rarity(idx); /* 0 Common .. 5 Prismatic */
+    int power = 1 + (idx / 500);               /* gentle power curve 1..20 */
+    if (power > 12) power = 12;
+
+    int slot_mod = idx % 25; /* expanded cycle for more spell/trap/draw density */
+
+    /* DRAW spells: ~4% of catalog, cost 1-4 based on draw amount */
+    if (slot_mod == 20 || slot_mod == 21) {
+        out->kind = CARD_SPELL;
+        out->spell_effect = SPELL_DRAW;
+        int draws = 1 + (idx % 3); /* 1, 2 or 3 */
+        if (rarity >= RARITY_EPIC) draws = 2 + (idx % 2); /* 2-3 for epic+ */
+        if (draws > 3) draws = 3;
+        out->atk = (int8_t)draws; /* reuse atk as draw count */
+        out->hp = 0;
+        out->cost = (uint8_t)(draws == 1 ? 1 : (draws == 2 ? 3 : 5));
+        if (rarity >= RARITY_LEGENDARY && draws >= 2) out->cost = (uint8_t)(out->cost > 1 ? out->cost - 1 : 1);
+        return;
+    }
+
+    /* Traps / Secrets */
     if (slot_mod == 17 || slot_mod == 18) {
-        /* Secrets (carry spell_effect marks for direct/AOE dmg, wipe, heal) */
         out->kind = CARD_TRAP;
         out->atk = 0; out->hp = 1;
-        int sm = (idx / 20) % 5;
-        if (sm == 0) { out->spell_effect = SPELL_DIRECT; out->atk = 2; }
-        else if (sm == 1) { out->spell_effect = SPELL_FIREBOLT; out->atk = 2; }
+        int sm = (idx / 25) % 6;
+        if (sm == 0) { out->spell_effect = SPELL_DIRECT; out->atk = (int8_t)(2 + power / 4); }
+        else if (sm == 1) { out->spell_effect = SPELL_FIREBOLT; out->atk = (int8_t)(2 + power / 5); }
         else if (sm == 2) { out->spell_effect = SPELL_BLACKHOLE; out->atk = 0; }
-        else if (sm == 3) { out->spell_effect = SPELL_HEAL; out->hp = 3; }
-        else { out->spell_effect = SPELL_HEAL; out->atk = 2; out->hp = 2; }
-        out->cost = compute_balanced_mana_cost(out);
-        return;
-    }
-    if (slot_mod == 15 || slot_mod == 16) {
-        /* Spells: direct dmg, AOE dmg, boardwipe, AOE heal, single-target heal */
-        out->kind = CARD_SPELL;
-        int sm = (idx / 15) % 5;
-        if (sm == 0) { out->spell_effect = SPELL_DIRECT; out->atk = 2 + (idx % 4); out->hp = 0; }
-        else if (sm == 1) { out->spell_effect = SPELL_FIREBOLT; out->atk = 1 + (idx % 4); out->hp = 0; }
-        else if (sm == 2) { out->spell_effect = SPELL_BLACKHOLE; out->atk = 0; out->hp = 0; }
-        else if (sm == 3) { out->spell_effect = SPELL_HEAL; out->atk = 0; out->hp = 2 + (idx % 4); }
-        else { out->spell_effect = SPELL_HEAL; out->atk = 2 + (idx % 3); out->hp = 2 + (idx % 3); }
-        out->cost = compute_balanced_mana_cost(out);
-        return;
-    }
-    if (slot_mod == 19) {
-        /* Space Gear / Module */
-        out->kind = CARD_GEAR;
-        out->atk = (int8_t)(1 + (idx % 5));
-        out->hp = (int8_t)(1 + ((idx / 7) % 4));
+        else if (sm == 3) { out->spell_effect = SPELL_HEAL; out->hp = (int8_t)(2 + power / 4); }
+        else if (sm == 4) { out->spell_effect = SPELL_HEAL; out->atk = 1; out->hp = (int8_t)(2 + power / 5); }
+        else { out->spell_effect = SPELL_DRAW; out->atk = 1; } /* trap that draws 1 */
         out->cost = compute_balanced_mana_cost(out);
         return;
     }
 
-    /* Themed creatures across the full catalog (Mimics → Goblins → Fairies →
-     * Elves → Dwarves → Bugs → Dinos → Beasts/Fish/Bandits). Stats scale with
-     * band; flags appear regularly so every region feels distinct. */
+    /* Spells */
+    if (slot_mod == 15 || slot_mod == 16) {
+        out->kind = CARD_SPELL;
+        int sm = (idx / 20) % 6;
+        if (sm == 0) { out->spell_effect = SPELL_DIRECT; out->atk = (int8_t)(2 + power / 3); out->hp = 0; }
+        else if (sm == 1) { out->spell_effect = SPELL_FIREBOLT; out->atk = (int8_t)(1 + power / 3); out->hp = 0; }
+        else if (sm == 2) { out->spell_effect = SPELL_BLACKHOLE; out->atk = 0; out->hp = 0; }
+        else if (sm == 3) { out->spell_effect = SPELL_HEAL; out->atk = 0; out->hp = (int8_t)(2 + power / 3); }
+        else if (sm == 4) { out->spell_effect = SPELL_HEAL; out->atk = 1; out->hp = (int8_t)(2 + power / 4); }
+        else { out->spell_effect = SPELL_DRAW; out->atk = (int8_t)(1 + (rarity >= RARITY_RARE ? 1 : 0)); out->hp = 0; }
+        out->cost = compute_balanced_mana_cost(out);
+        if (out->spell_effect == SPELL_DRAW) out->cost = (uint8_t)(out->atk == 1 ? 1 : 3);
+        return;
+    }
+
+    /* Gear */
+    if (slot_mod == 19 || slot_mod == 24) {
+        out->kind = CARD_GEAR;
+        out->atk = (int8_t)(1 + (idx % 5) + power / 6);
+        out->hp = (int8_t)(1 + ((idx / 7) % 4) + power / 8);
+        if (out->atk > 8) out->atk = 8;
+        if (out->hp > 8) out->hp = 8;
+        out->cost = compute_balanced_mana_cost(out);
+        return;
+    }
+
+    /* Creatures – full themed generation with ability levels */
     out->kind = CARD_CREATURE;
-    int band = (idx / 20) % 10;
-    int atk = 1, hp = 1;
-    uint8_t flags = 0;
-    if (band == 0) { atk = 1; hp = 1; flags = (idx % 3 == 0) ? FLAG_RUSH : 0; }
-    else if (band == 1) { atk = 1; hp = 2; flags = (idx % 4 == 0) ? FLAG_SHIELD : ((idx % 3 == 0) ? FLAG_RUSH : 0); }
-    else if (band == 2) { atk = 2; hp = 2; flags = (idx % 2 == 0) ? FLAG_REGEN : FLAG_TAUNT; }
-    else if (band == 3) { atk = 2; hp = 3; flags = (idx % 2 == 0) ? FLAG_RUSH : FLAG_SHIELD; }
-    else if (band == 4) { atk = 3; hp = 3; flags = FLAG_TAUNT | ((idx % 4 == 0) ? FLAG_REGEN : 0); }
-    else if (band == 5) { atk = 3; hp = 4; flags = FLAG_SHIELD | ((idx % 5 == 0) ? FLAG_TAUNT : 0); }
-    else if (band == 6) { atk = 4; hp = 3; flags = FLAG_RUSH | ((idx % 4 == 0) ? FLAG_SHIELD : 0); }
-    else if (band == 7) { atk = 4; hp = 5; flags = FLAG_TAUNT | ((idx % 4 == 0) ? FLAG_RUSH : 0); }
-    else if (band == 8) { atk = 3; hp = 6; flags = FLAG_REGEN | FLAG_TAUNT; }
-    else { atk = 5; hp = 6; flags = FLAG_SHIELD | FLAG_TAUNT; }
-    /* Gentle first-set scaling (capped well below endgame stats) */
-    if (idx >= 1000 && hp < 7) hp++;
-    if (idx >= 1500 && atk < 6) atk++;
+    int band = (idx / 40) % 16; /* 16 themes */
+    int atk = 1 + (power / 3) + (band % 3);
+    int hp  = 1 + (power / 2) + ((band / 2) % 3);
+    if (atk < 1) atk = 1;
+    if (hp < 1) hp = 1;
+    if (atk > 12) atk = 12;
+    if (hp > 14) hp = 14;
+
+    unsigned int rush = 0, regen = 0, shield = 0;
+    uint8_t extra_flags = 0;
+
+    /* Ability distribution by rarity + band */
+    int roll = (idx * 17 + band * 3) % 100;
+    if (rarity >= RARITY_LEGENDARY) {
+        if (roll < 35) shield = 2 + (roll % 2); /* 2-3 */
+        else if (roll < 55) rush = 2 + (roll % 2);
+        else if (roll < 75) regen = 2 + (roll % 2);
+        else if (roll < 90) { shield = 1; rush = 1; }
+        else { regen = 1; shield = 1; }
+        if (roll % 5 == 0) extra_flags |= FLAG_TAUNT;
+    } else if (rarity >= RARITY_EPIC) {
+        if (roll < 30) shield = 1 + (roll % 2);
+        else if (roll < 50) rush = 1 + (roll % 2);
+        else if (roll < 70) regen = 1 + (roll % 2);
+        else if (roll < 85) extra_flags |= FLAG_TAUNT;
+        else { shield = 1; extra_flags |= FLAG_TAUNT; }
+    } else if (rarity >= RARITY_RARE) {
+        if (roll < 25) shield = 1;
+        else if (roll < 45) rush = 1;
+        else if (roll < 60) regen = 1;
+        else if (roll < 75) extra_flags |= FLAG_TAUNT;
+    } else if (rarity >= RARITY_UNCOMMON) {
+        if (roll < 18) shield = 1;
+        else if (roll < 35) rush = 1;
+        else if (roll < 50) regen = 1;
+        else if (roll < 60) extra_flags |= FLAG_TAUNT;
+    } else { /* common */
+        if (roll < 12) shield = 1;
+        else if (roll < 24) rush = 1;
+        else if (roll < 32) regen = 1;
+        else if (roll < 40) extra_flags |= FLAG_TAUNT;
+    }
+
+    /* Theme flavor adjustments (Demons tankier, Fairies rushier, Constructs shieldier, etc.) */
+    if (band == 0) { /* Mimics */ }
+    else if (band == 1) { /* Goblins */ if (rush < 1 && roll % 3 == 0) rush = 1; }
+    else if (band == 2) { /* Fairies */ if (rush < 1) rush = 1; atk = (atk > 1) ? atk - 1 : 1; }
+    else if (band == 3) { /* Elves */ if (regen < 1 && roll % 2 == 0) regen = 1; }
+    else if (band == 4) { /* Dwarves */ if (shield < 1) shield = 1; hp += 1; }
+    else if (band == 5) { /* Demons */ atk += 1; if (shield < 1 && roll % 2) shield = 1; }
+    else if (band == 6) { /* Spirits */ if (regen < 1) regen = 1; }
+    else if (band == 7) { /* Constructs */ if (shield < 1) shield = 1; if (rarity >= RARITY_RARE && shield < 2) shield = 2; }
+    else if (band == 8) { /* Halflings */ if (rush < 1) rush = 1; hp = (hp > 1) ? hp - 1 : 1; }
+    else if (band == 9) { /* Knights */ extra_flags |= FLAG_TAUNT; if (shield < 1) shield = 1; }
+    else if (band == 10) { /* Mages */ if (regen < 1) regen = 1; }
+    else if (band == 11) { /* Beasts */ atk += 1; }
+    else if (band == 12) { /* Angels */ if (regen < 1) regen = 1; if (shield < 1) shield = 1; }
+    else if (band == 13) { /* Dragons */ atk += 1; hp += 1; if (rarity >= RARITY_EPIC && shield < 2) shield = 2; }
+    else if (band == 14) { /* Undead */ if (regen < 1) regen = 1; }
+    else { /* Elementals */ if (rush < 1 && roll % 2) rush = 1; if (shield < 1 && roll % 3 == 0) shield = 1; }
+
+    if (shield > 3) shield = 3;
+    if (rush > 3) rush = 3;
+    if (regen > 3) regen = 3;
+
     out->atk = clamp_stat_35(atk);
     out->hp = clamp_stat_35(hp);
-    out->flags = flags;
+    card_set_ability_levels(out, rush, regen, shield);
+    out->flags |= extra_flags;
     out->cost = compute_balanced_mana_cost(out);
+    /* Higher ability levels cost a bit more */
+    if (shield >= 2 || rush >= 2 || regen >= 2) {
+        if (out->cost < MAX_MANA) out->cost++;
+    }
+    if (shield >= 3 || rush >= 3 || regen >= 3) {
+        if (out->cost < MAX_MANA) out->cost++;
+    }
 }
 
 static int deck_count_copies(int slot, int cat_idx) {
@@ -3462,6 +3549,7 @@ static int can_play_spell(const struct Card *spell, const struct Card plr_cre[ZO
     if (spell->spell_effect == SPELL_DIRECT) return spell->atk > 0;
     if (spell->spell_effect == SPELL_CONT) return 1;
     if (spell->spell_effect == SPELL_BLACKHOLE) return (count_active_creatures(plr_cre) + count_active_creatures(opp_cre)) > 0;
+    if (spell->spell_effect == SPELL_DRAW) return 1; /* always playable */
     return 0;
 }
 static int pick_aligned_trap(const struct Card slots[TRAP_COUNT], int target_x, int memory_idx) {
@@ -3616,6 +3704,7 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         else if (card->spell_effect == SPELL_BLACKHOLE) { *line1 = "VOID WIPE"; *line2 = "WIPES THE BOARD"; }
         else if (card->spell_effect == SPELL_HEAL && card->atk > 0) { *line1 = "LIFE TRAP"; *line2 = "HEALS YOU+ALLY"; }
         else if (card->spell_effect == SPELL_HEAL) { *line1 = "HEAL TRAP"; *line2 = "HEALS YOUR HP"; }
+        else if (card->spell_effect == SPELL_DRAW) { *line1 = "DRAW TRAP"; *line2 = "DRAWS 1 CARD"; }
         else { *line1 = "TRAP CARD"; *line2 = "SET ON TRAP ROW"; }
     } else if (card->kind == CARD_SPELL) {
         if (card->spell_effect == SPELL_CONT) {
@@ -3629,6 +3718,11 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         else if (card->spell_effect == SPELL_HEAL) { *line1 = "PARTY HEAL"; *line2 = "HEALS ALL ALLIES"; }
         else if (card->spell_effect == SPELL_DIRECT) { *line1 = "BLAST SPELL"; *line2 = "DMG ENEMY HP"; }
         else if (card->spell_effect == SPELL_BLACKHOLE) { *line1 = "BLACKHOLE"; *line2 = "CLEARS ALL UNITS"; }
+        else if (card->spell_effect == SPELL_DRAW) {
+            if (card->atk >= 3) { *line1 = "DRAW 3 SPELL"; *line2 = "DRAWS 3 CARDS"; }
+            else if (card->atk == 2) { *line1 = "DRAW 2 SPELL"; *line2 = "DRAWS 2 CARDS"; }
+            else { *line1 = "DRAW 1 SPELL"; *line2 = "DRAWS 1 CARD"; }
+        }
         else { *line1 = "SPELL CARD"; *line2 = "SINGLE USE CAST"; }
     } else {
         *line1 = "UNKNOWN CARD"; *line2 = "NO EFFECT";
@@ -14911,6 +15005,15 @@ reset_duel:
                         }
                         else if (played.spell_effect == SPELL_DIRECT) { /* damage applied after float anim */ }
                         else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE) { if (!fieldwipe_prompt_confirm()) { prev_keys = keys; continue; } animate_field_wipe_blackhole(&played, plr_cre, opp_cre, plr_trap, opp_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner); for (int z = 0; z < ZONE_COUNT; z++) { if (plr_cre[z].active) destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy); if (opp_cre[z].active) destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy); } for (int t = 0; t < TRAP_COUNT; t++) { if (plr_trap[t].active) send_trap_to_graveyard(plr_trap, t, &plr_gy); if (opp_trap[t].active) send_trap_to_graveyard(opp_trap, t, &ai_gy); } }
+                                                else if (played.spell_effect == SPELL_DRAW) {
+                            int draws = (played.atk > 0) ? (int)played.atk : 1;
+                            if (draws > 3) draws = 3;
+                            for (int d = 0; d < draws; d++) {
+                                if (hand_count >= MAX_HAND) break;
+                                if (plr_deck_pos >= g_plr_deck_count) { g_plr_fatigue++; plr_hp -= g_plr_fatigue; if (plr_hp < 0) plr_hp = 0; break; }
+                                draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
+                            }
+                        }
                         /* The Coin: grant +1 temporary mana instead of a normal effect */
                         if (played.card_id == 0 || played.card_id == 1 || (played.cost == 0 && played.atk == 0 && played.spell_effect == SPELL_DIRECT)) {
                             /* The Coin: +1 mana this turn only */
