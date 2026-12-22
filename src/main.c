@@ -1589,26 +1589,93 @@ static __attribute__((unused)) void fill_rect_masked_erase(int x, int y, int w, 
         for (int px = x; px < x + w; px++) if (px >= 0 && px < SCREEN_W && !title_mask_test(px, py)) VRAM[row + px] = color;
     }
 }
-/* Hollow neon-tube glyph: outer glow + bright rim + dark hollow core (no solid balloon fill) */
-static void draw_glyph_flat_solid(int x0, int y0, char ch, int scale, uint16_t rim_col, uint16_t top_col, uint16_t mid_col, uint16_t bot_col) {
+/* Prismatic crystal title glyphs: solid faceted fill, no hollow core.
+ * Each 3x3 font cell is cut on a diagonal: bright top-left facet,
+ * deep bottom-right facet, white top rim, dark exposed outline.
+ * The palette index flows diagonally across the whole title and
+ * advances with phase, so hues travel through the letters like light
+ * through cut crystal. Sparse white glints blink on cell centres. */
+static const uint16_t title_crystal_pal[32] = {
+    RGB15(6,19,31), RGB15(6,14,31), RGB15(6,9,31), RGB15(7,6,31),
+    RGB15(11,6,31), RGB15(16,6,31), RGB15(21,6,31), RGB15(26,6,31),
+    RGB15(30,6,31), RGB15(31,6,27), RGB15(31,6,22), RGB15(31,6,17),
+    RGB15(31,6,12), RGB15(31,6,8), RGB15(31,8,6), RGB15(31,13,6),
+    RGB15(31,18,6), RGB15(31,23,6), RGB15(31,27,6), RGB15(30,31,6),
+    RGB15(25,31,6), RGB15(20,31,6), RGB15(16,31,6), RGB15(11,31,6),
+    RGB15(6,31,6), RGB15(6,31,10), RGB15(6,31,15), RGB15(6,31,19),
+    RGB15(6,31,24), RGB15(6,31,29), RGB15(6,28,31), RGB15(6,24,31)
+};
+static uint16_t title_crystal_shade(uint16_t col, int level) {
+    int r = col & 31, g = (col >> 5) & 31, b = (col >> 10) & 31;
+    if (level == 2)      { r += ((31 - r) * 3) >> 2; g += ((31 - g) * 3) >> 2; b += ((31 - b) * 3) >> 2; }
+    else if (level == 1) { r += (31 - r) >> 2;       g += (31 - g) >> 2;       b += (31 - b) >> 2; }
+    else if (level == -1){ r = (r * 3) >> 2;         g = (g * 3) >> 2;         b = (b * 3) >> 2; }
+    else if (level == -2){ r >>= 1;                  g >>= 1;                  b >>= 1; }
+    return RGB15(r, g, b);
+}
+static int title_glyph_occ(const uint8_t *rows, int c, int r) {
+    return c >= 0 && c < 5 && r >= 0 && r < 7 && ((rows[r] >> (4 - c)) & 1);
+}
+static void draw_title_crystal_glyph(int x0, int y0, char ch, int scale,
+                                     int letter_idx, int phase) {
+    if (x0 < 1 || y0 < 1 || x0 + 5 * scale >= SCREEN_W ||
+        y0 + 7 * scale >= SCREEN_H) return;
     const uint8_t *rows = glyph_5x7(ch);
-    uint16_t core = RGB15(0, 0, 0); /* heavy pure-black interior */
-    (void)top_col; (void)mid_col; (void)bot_col;
-    /* Thin neon rim (tight 1px outline, no heavy glow bleed) */
+    /* Dark prismatic outline, exposed edges only. */
+    uint16_t outline = dim_rgb15(
+        title_crystal_pal[(letter_idx * 3 + (phase >> 2)) & 31], 2);
     for (int r = 0; r < 7; r++) {
-        uint8_t bits = rows[r];
-        for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
+        for (int c = 0; c < 5; c++) {
+            if (!title_glyph_occ(rows, c, r)) continue;
             int px = x0 + c * scale, py = y0 + r * scale;
-            fill_rect(px - 1, py, scale + 2, scale, rim_col);
-            fill_rect(px, py - 1, scale, scale + 2, rim_col);
+            if (!title_glyph_occ(rows, c, r - 1))
+                for (int s = 0; s < scale; s++)
+                    VRAM[(py - 1) * SCREEN_W + px + s] = outline;
+            if (!title_glyph_occ(rows, c, r + 1))
+                for (int s = 0; s < scale; s++)
+                    VRAM[(py + scale) * SCREEN_W + px + s] = outline;
+            if (!title_glyph_occ(rows, c - 1, r))
+                for (int s = 0; s < scale; s++)
+                    VRAM[(py + s) * SCREEN_W + px - 1] = outline;
+            if (!title_glyph_occ(rows, c + 1, r))
+                for (int s = 0; s < scale; s++)
+                    VRAM[(py + s) * SCREEN_W + px + scale] = outline;
         }
     }
-    /* Full black interior fill — keeps only the crisp outer neon tube edge */
+    /* Faceted crystal fill. */
     for (int r = 0; r < 7; r++) {
-        uint8_t bits = rows[r];
-        for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
-            int px = x0 + c * scale, py = y0 + r * scale;
-            fill_rect(px, py, scale, scale, core);
+        for (int c = 0; c < 5; c++) {
+            if (!title_glyph_occ(rows, c, r)) continue;
+            int facet = (c * 2 + r + letter_idx) & 3;
+            uint16_t base = title_crystal_pal[
+                ((x0 >> 2) + c + r + letter_idx * 2 + facet * 2 +
+                 (phase >> 2)) & 31];
+            uint16_t shades[5];
+            for (int lv = -2; lv <= 2; lv++)
+                shades[lv + 2] = title_crystal_shade(base, lv);
+            for (int sy = 0; sy < scale; sy++) {
+                for (int sx = 0; sx < scale; sx++) {
+                    int d = sx + sy;
+                    int level = (d == 0) ? 2 : (d == 1) ? 1 :
+                                (d == 2) ? 0 : (d == 3) ? -1 : -2;
+                    if (sx == 0 && !title_glyph_occ(rows, c - 1, r) &&
+                        level < 1) level = 1;
+                    if (sy == 0 && !title_glyph_occ(rows, c, r - 1))
+                        level = 2;
+                    if (sx == scale - 1 &&
+                        !title_glyph_occ(rows, c + 1, r) && level > -1)
+                        level = -1;
+                    if (sy == scale - 1 &&
+                        !title_glyph_occ(rows, c, r + 1) && level > -2)
+                        level = -2;
+                    uint16_t col = shades[level + 2];
+                    if (sx == 1 && sy == 1 &&
+                        ((letter_idx * 37 + c * 11 + r * 17 + phase) & 31) < 2)
+                        col = 0x7FFF; /* travelling crystal glint */
+                    VRAM[(y0 + r * scale + sy) * SCREEN_W +
+                         x0 + c * scale + sx] = col;
+                }
+            }
         }
     }
 }
@@ -1643,20 +1710,178 @@ static void build_title_text_mask(void) {
     title_mask_fill_rect(PROMPT_X - 4, PROMPT_Y - 4, PROMPT_W + 8, 7 * PROMPT_SCALE + 8);
     title_mask_ready = 1;
 }
-static void draw_title_banner_solid(void) {
-    /* Prismatic neon-sign palette — hollow tubes, no solid balloon fill */
-    static const uint16_t rims[6] = { RGB15(4,31,31), RGB15(31,6,31), RGB15(31,26,4), RGB15(6,31,14), RGB15(20,10,31), RGB15(10,24,31) };
+/* Prismatic fairy dust spilling off the crystal title letters.
+ * Motes shed continuously from exposed bottom / side edges of the
+ * glyphs, drift outward, pour downward, twinkle as white-centred
+ * prismatic crosses, then fade to single dim specks. Line-1 dust
+ * settles and fades just above COLLECTIONS; line-2 dust fades well
+ * above PRESS START. Erase is colour-matched, so a mote that a star
+ * has overwritten never punches a hole in the starfield, and the
+ * crystal letters are redrawn after erasing, repairing any hole a
+ * mote left in a facet. Runs on the existing title star step, so
+ * star speed and style are untouched. */
+#define TITLE_DUST_COUNT 192
+#define TITLE_DUST_SPAWN 5
+struct TitleDust {
+    int16_t x, y, prev_x, prev_y;
+    int8_t vx;
+    uint8_t age, life, hue, prev_kind, floor_y;
+    uint16_t prev_col;
+};
+EWRAM_BSS static struct TitleDust title_dust[TITLE_DUST_COUNT];
+static int title_dust_next = 0;
+static uint32_t title_dust_seed = 0xFA12D057u;
+static int title_crystal_phase = 0;
+
+static void title_crystal_dust_reset(void) {
+    title_crystal_phase = 0;
+    title_dust_next = 0;
+    title_dust_seed ^= (uint32_t)REG_VCOUNT * 2654435761u + 0x9E3779B9u;
+    for (int i = 0; i < TITLE_DUST_COUNT; i++) {
+        title_dust[i].age = 0;
+        title_dust[i].life = 0;
+        title_dust[i].prev_kind = 0;
+    }
+}
+static void draw_title_crystal_letters(void) {
     for (int i = 0; i < TITLE_LINE1_LEN; i++) {
-        int gx = TITLE_START_X_1 + i * TITLE_ADVANCE_1 + (TITLE_ADVANCE_1 - 5 * TITLE_SCALE) / 2;
-        draw_glyph_flat_solid(gx, TITLE_Y_1, TITLE_LINE1[i], TITLE_SCALE, rims[umod_u32((uint32_t)i, 6u)], RGB15(31,31,24), RGB15(18,31,31), RGB15(28,22,31));
+        int gx = TITLE_START_X_1 + i * TITLE_ADVANCE_1 +
+                 (TITLE_ADVANCE_1 - 5 * TITLE_SCALE) / 2;
+        draw_title_crystal_glyph(gx, TITLE_Y_1, TITLE_LINE1[i],
+                                 TITLE_SCALE, i, title_crystal_phase);
     }
     for (int i = 0; i < TITLE_LINE2_LEN; i++) {
-        int gx = TITLE_START_X_2 + i * TITLE_ADVANCE_2 + (TITLE_ADVANCE_2 - 5 * TITLE_SCALE) / 2;
-        draw_glyph_flat_solid(gx, TITLE_Y_2, TITLE_LINE2[i], TITLE_SCALE, rims[umod_u32((uint32_t)(i + 2), 6u)], RGB15(31,31,24), RGB15(18,31,31), RGB15(28,22,31));
+        int gx = TITLE_START_X_2 + i * TITLE_ADVANCE_2 +
+                 (TITLE_ADVANCE_2 - 5 * TITLE_SCALE) / 2;
+        draw_title_crystal_glyph(gx, TITLE_Y_2, TITLE_LINE2[i],
+                                 TITLE_SCALE, TITLE_LINE1_LEN + i,
+                                 title_crystal_phase);
     }
+}
+static void draw_title_banner_solid(void) {
+    title_crystal_dust_reset();
+    draw_title_crystal_letters();
     /* Prompt kept solid but with soft under-glow for readability */
     fill_rect(PROMPT_X - 4, PROMPT_Y - 4, PROMPT_W + 8, 7 * PROMPT_SCALE + 8, RGB15(0, 0, 0));
     draw_text_5x7(PROMPT_X, PROMPT_Y, PROMPT_STR, PROMPT_SCALE, RGB15(31, 28, 10));
+}
+static void title_dust_erase_one(struct TitleDust *m) {
+    if (!m->prev_kind) return;
+    int x = m->prev_x, y = m->prev_y;
+    int kind = m->prev_kind;
+    m->prev_kind = 0;
+    if (x < 1 || x >= SCREEN_W - 1 || y < 1 || y >= SCREEN_H - 1) return;
+    if (kind == 1) {
+        if (VRAM[y * SCREEN_W + x] == 0x7FFF) VRAM[y * SCREEN_W + x] = 0;
+        if (VRAM[y * SCREEN_W + x - 1] == m->prev_col) VRAM[y * SCREEN_W + x - 1] = 0;
+        if (VRAM[y * SCREEN_W + x + 1] == m->prev_col) VRAM[y * SCREEN_W + x + 1] = 0;
+        if (VRAM[(y - 1) * SCREEN_W + x] == m->prev_col) VRAM[(y - 1) * SCREEN_W + x] = 0;
+        if (VRAM[(y + 1) * SCREEN_W + x] == m->prev_col) VRAM[(y + 1) * SCREEN_W + x] = 0;
+    } else if (VRAM[y * SCREEN_W + x] == m->prev_col) {
+        VRAM[y * SCREEN_W + x] = 0;
+    }
+}
+static void title_dust_spawn_one(void) {
+    uint32_t r = lcg_next(&title_dust_seed);
+    int line = (int)(r & 1u);
+    int count = line ? TITLE_LINE2_LEN : TITLE_LINE1_LEN;
+    int li = (int)(((r >> 16) * (uint32_t)count) >> 16);
+    int gx, gy;
+    char ch;
+    if (line) {
+        gx = TITLE_START_X_2 + li * TITLE_ADVANCE_2 +
+             (TITLE_ADVANCE_2 - 5 * TITLE_SCALE) / 2;
+        gy = TITLE_Y_2;
+        ch = TITLE_LINE2[li];
+    } else {
+        gx = TITLE_START_X_1 + li * TITLE_ADVANCE_1 +
+             (TITLE_ADVANCE_1 - 5 * TITLE_SCALE) / 2;
+        gy = TITLE_Y_1;
+        ch = TITLE_LINE1[li];
+    }
+    const uint8_t *rows = glyph_5x7(ch);
+    int found = 0, sx = 0, sy = 0;
+    for (int t = 0; t < 6 && !found; t++) {
+        uint32_t q = lcg_next(&title_dust_seed);
+        int c = (int)(((q >> 16) * 5u) >> 16);
+        int row = (int)((((q >> 8) & 0xFFu) * 7u) >> 8);
+        if (!title_glyph_occ(rows, c, row)) continue;
+        int below = !title_glyph_occ(rows, c, row + 1);
+        int left = !title_glyph_occ(rows, c - 1, row);
+        int right = !title_glyph_occ(rows, c + 1, row);
+        if (below) {
+            sx = gx + c * TITLE_SCALE + 1;
+            sy = gy + row * TITLE_SCALE + TITLE_SCALE;
+            found = 1;
+        } else if (t >= 3 && (left || right)) {
+            sx = left ? gx + c * TITLE_SCALE - 1
+                      : gx + c * TITLE_SCALE + TITLE_SCALE;
+            sy = gy + row * TITLE_SCALE + 1;
+            found = 1;
+        } else if (t == 5) {
+            sx = gx + c * TITLE_SCALE + 1;
+            sy = gy + row * TITLE_SCALE + 1;
+            found = 1;
+        }
+    }
+    if (!found) return;
+    /* Round-robin slot; its old pixels were erased at tick start. */
+    struct TitleDust *m = &title_dust[title_dust_next];
+    title_dust_next++;
+    if (title_dust_next >= TITLE_DUST_COUNT) title_dust_next = 0;
+    m->x = (int16_t)sx;
+    m->y = (int16_t)sy;
+    m->prev_kind = 0;
+    m->vx = (int8_t)((sx < gx + 7) ? -1 : ((sx > gx + 7) ? 1 : 0));
+    if ((r >> 8) & 1u) m->vx = 0; /* half fall straight, half spill out */
+    m->age = 0;
+    m->life = (uint8_t)(24u + ((r >> 12) & 15u));
+    m->hue = (uint8_t)((((line ? TITLE_LINE1_LEN : 0) + li) * 2 +
+                        (int)((r >> 24) & 7u)) & 31);
+    m->floor_y = (uint8_t)(line ? 114 : 62);
+}
+static void title_crystal_dust_tick(void) {
+    for (int i = 0; i < TITLE_DUST_COUNT; i++)
+        title_dust_erase_one(&title_dust[i]);
+    title_crystal_phase = (title_crystal_phase + 1) & 32767;
+    draw_title_crystal_letters();
+    for (int k = 0; k < TITLE_DUST_SPAWN; k++) title_dust_spawn_one();
+    for (int i = 0; i < TITLE_DUST_COUNT; i++) {
+        struct TitleDust *m = &title_dust[i];
+        if (m->age >= m->life) continue;
+        m->age++;
+        if ((m->age & 1u) == 0) m->y++;
+        if (m->age > 18 && (m->age & 3u) == 0) m->y++; /* pour faster */
+        if (m->vx && (m->age & 7u) == 0) m->x = (int16_t)(m->x + m->vx);
+        if (m->y >= m->floor_y) {
+            m->y = (int16_t)(m->floor_y - 1);
+            if (m->age + 6 < m->life) m->age = (uint8_t)(m->life - 6);
+        }
+        if (m->age >= m->life || m->x < 1 || m->x >= SCREEN_W - 1 ||
+            m->y < 1 || m->y >= SCREEN_H - 1) {
+            m->prev_kind = 0;
+            continue;
+        }
+        uint16_t col = title_crystal_pal[(m->hue + (m->age >> 3)) & 31];
+        int cross = (m->age * 3 < m->life * 2) &&
+                    (((m->age >> 2) & 1u) == 0);
+        m->prev_x = m->x;
+        m->prev_y = m->y;
+        if (cross) {
+            VRAM[m->y * SCREEN_W + m->x] = 0x7FFF;
+            VRAM[m->y * SCREEN_W + m->x - 1] = col;
+            VRAM[m->y * SCREEN_W + m->x + 1] = col;
+            VRAM[(m->y - 1) * SCREEN_W + m->x] = col;
+            VRAM[(m->y + 1) * SCREEN_W + m->x] = col;
+            m->prev_col = col;
+            m->prev_kind = 1;
+        } else {
+            uint16_t dim = title_crystal_shade(col, -1);
+            VRAM[m->y * SCREEN_W + m->x] = dim;
+            m->prev_col = dim;
+            m->prev_kind = 2;
+        }
+    }
 }
 
 static void step_and_draw_starfield_3d_title(uint32_t *seed) {
@@ -1713,6 +1938,9 @@ static void step_and_draw_starfield_3d_title(uint32_t *seed) {
         if (tier == 2 && sy > 1 && !title_mask_test(sx, sy - 1)) VRAM[(sy - 1) * SCREEN_W + sx] = prismatic_star_color((uint32_t)i + 4u, 2);
         prev_sx[i] = (int16_t)sx; prev_sy[i] = (int16_t)sy; prev_sz[i] = (uint8_t)sz;
     }
+    /* Crystal shimmer + fairy-dust spill, title only (never in
+     * screensaver mode, where the banner is not drawn). */
+    if (!title_screensaver_mode) title_crystal_dust_tick();
 }
 static void draw_title_frame(uint32_t *seed) {
     /* BONUS screensaver mode: pure black background, isolated from starfield/masks */
