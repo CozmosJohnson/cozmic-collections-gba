@@ -2141,7 +2141,7 @@ static int catalog_name_append(char *buf, int buflen, int pos, const char *word)
     buf[pos] = 0;
     return pos;
 }
-static int catalog_name_append_raw(char *buf, int buflen, int pos, const char *word) {
+static __attribute__((unused)) int catalog_name_append_raw(char *buf, int buflen, int pos, const char *word) {
     while (*word && pos < buflen - 1) buf[pos++] = *word++;
     buf[pos] = 0;
     return pos;
@@ -2426,7 +2426,7 @@ static int card_name_cmp(int a, int b) {
  * Builder / Card Index. Now each name is generated once to pack its
  * key, comparisons read keys, and only equal prefixes (a few thousand)
  * fall through to a full name compare. */
-static int card_name_key_cmp(int a, int b) {
+static __attribute__((unused)) int card_name_key_cmp(int a, int b) {
     if (a == b) return 0;
     const uint8_t *ka = card_sort_keys + a * 6;
     const uint8_t *kb = card_sort_keys + b * 6;
@@ -3757,6 +3757,11 @@ static void shuffle_deck(struct Card *deck, int count, uint32_t *seed) {
         }
     }
 }
+enum DuelDifficulty {
+    DIFF_EASY = 0, DIFF_MEDIUM = 1, DIFF_HARD = 2, DIFF_NIGHTMARE = 3
+};
+static int g_duel_difficulty = DIFF_EASY;
+
 static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Card ai_deck_pool[AI_DECK_SIZE], uint32_t *seed) {
     /* Balanced 40-card starter decks, each with 2 continuous spells */
     /* Field order must match struct Card: active, kind, card_id, atk, hp,
@@ -5987,10 +5992,6 @@ static int attack_prompt_choose(int can_attack, int can_pick_target) {
 /* ---- Difficulty prompt: shown when DUEL is pressed on the main menu ----
  * All four selectable modes currently use the same opponent and fixed AI
  * starter deck; the selected enum is retained for future difficulty tuning. */
-enum DuelDifficulty {
-    DIFF_EASY = 0, DIFF_MEDIUM = 1, DIFF_HARD = 2, DIFF_NIGHTMARE = 3
-};
-static int g_duel_difficulty = DIFF_EASY;
 #define DIFF_PROMPT_W 116
 #define DIFF_PROMPT_H 80
 #define DIFF_PROMPT_X ((SCREEN_W - DIFF_PROMPT_W) / 2)
