@@ -3460,39 +3460,54 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
         int trap_cy = trap_row_y + T_H / 2;
 
         /* Every continuous effect fires once, at the beginning of its owner's turn. */
-        if (sub == 0) { /* STARBURN AURA: 1 damage to foe HP + colored lightning */
+        if (sub == 0) { /* STARBURN AURA: 1 damage to foe HP + spinning crackling lightning beam */
             if (*foe_hp > 0) *foe_hp -= 1;
             int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
-            {
-                int hx = SCREEN_W - 20;
-                for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-                for (int f = 0; f < 8; f++) {
-                    vsync();
-                    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                    draw_color_slash(trap_cx, trap_cy, hx, hp_target_y, (f + sub) & 7, 2, f >= 6);
-                }
+            int hx = SCREEN_W - 20;
+            for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+            for (int f = 0; f < 14; f++) {
+                vsync();
                 restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                int spin_ox = ((f % 4) - 1) * 2;
+                int spin_oy = (((f + 1) % 4) - 1) * 2;
+                draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, hx - spin_ox, hp_target_y - spin_oy, (f + sub) & 7, 2, f >= 11);
+                /* crackling lightning arcs spiraling along beam */
+                int segs = 5;
+                int px0 = trap_cx, py0 = trap_cy;
+                for (int s = 1; s <= segs; s++) {
+                    int nx = trap_cx + ((hx - trap_cx) * s) / segs + (s < segs ? (((f * 7 + s * 13) & 7) - 3) * 2 : 0);
+                    int ny = trap_cy + ((hp_target_y - trap_cy) * s) / segs + (s < segs ? (((f * 5 + s * 11) & 7) - 3) * 2 : 0);
+                    draw_line_15(px0, py0, nx, ny, RGB15(31, 31, 24));
+                    px0 = nx; py0 = ny;
+                }
             }
-            animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, hp_target_y, 1);
+            restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
         } else if (sub == 1) { /* AETHER WELL: heal owner +2 HP */
             *owner_hp += 2;
             if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
             animate_regen_green_mist(trap_cx, trap_cy - 14);
-        } else if (sub == 2) { /* ION STORM: 1 damage to every foe unit + colored lightning */
+        } else if (sub == 2) { /* ION STORM: 1 damage to every foe unit + spinning crackling lightning beam */
             for (int z = 0; z < ZONE_COUNT; z++) {
                 if (!foe_cre[z].active) continue;
                 int tx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
                 int ty = foe_cre_y + C_H / 2;
-                {
-                    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-                    for (int f = 0; f < 6; f++) {
-                        vsync();
-                        restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                        draw_color_slash(trap_cx, trap_cy, tx, ty, (z + f) & 7, 2, f >= 4);
-                    }
+                for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+                for (int f = 0; f < 10; f++) {
+                    vsync();
                     restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                    int spin_ox = ((f % 4) - 1) * 2;
+                    int spin_oy = (((f + 1) % 4) - 1) * 2;
+                    draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, tx - spin_ox, ty - spin_oy, (z + f) & 7, 2, f >= 8);
+                    int segs = 4;
+                    int px0 = trap_cx, py0 = trap_cy;
+                    for (int s = 1; s <= segs; s++) {
+                        int nx = trap_cx + ((tx - trap_cx) * s) / segs + (s < segs ? (((f * 9 + s * 7 + z) & 7) - 3) * 2 : 0);
+                        int ny = trap_cy + ((ty - trap_cy) * s) / segs + (s < segs ? (((f * 3 + s * 13 + z) & 7) - 3) * 2 : 0);
+                        draw_line_15(px0, py0, nx, ny, RGB15(24, 31, 31));
+                        px0 = nx; py0 = ny;
+                    }
                 }
-                animate_fireball_volley(trap_cx, trap_cy, tx, ty, 1);
+                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
                 if (damage_creature_shield(&foe_cre[z], 1))
                     animate_shield_shatter_dust(tx, ty);
                 if (foe_cre[z].active && foe_cre[z].hp <= 0)
@@ -3509,22 +3524,29 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                 int my = owner_cre_y + C_H / 2;
                 animate_regen_green_mist(mx, my);
             }
-        } else if (sub == 4) { /* VOID SIPHON: drain 1 foe HP and heal owner 1 + colored lightning */
+        } else if (sub == 4) { /* VOID SIPHON: drain 1 foe HP and heal owner 1 + spinning crackling lightning beam */
             if (*foe_hp > 0) *foe_hp -= 1;
             *owner_hp += 1;
             if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
             int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
-            {
-                int hx = SCREEN_W - 20;
-                for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-                for (int f = 0; f < 8; f++) {
-                    vsync();
-                    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                    draw_color_slash(trap_cx, trap_cy, hx, hp_target_y, (f + 5) & 7, 2, f >= 6);
-                }
+            int hx = SCREEN_W - 20;
+            for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+            for (int f = 0; f < 14; f++) {
+                vsync();
                 restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                int spin_ox = ((f % 4) - 1) * 2;
+                int spin_oy = (((f + 1) % 4) - 1) * 2;
+                draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, hx - spin_ox, hp_target_y - spin_oy, (f + 5) & 7, 2, f >= 11);
+                int segs = 5;
+                int px0 = trap_cx, py0 = trap_cy;
+                for (int s = 1; s <= segs; s++) {
+                    int nx = trap_cx + ((hx - trap_cx) * s) / segs + (s < segs ? (((f * 11 + s * 5) & 7) - 3) * 2 : 0);
+                    int ny = trap_cy + ((hp_target_y - trap_cy) * s) / segs + (s < segs ? (((f * 7 + s * 9) & 7) - 3) * 2 : 0);
+                    draw_line_15(px0, py0, nx, ny, RGB15(31, 20, 31));
+                    px0 = nx; py0 = ny;
+                }
             }
-            animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, hp_target_y, 1);
+            restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
             animate_regen_green_mist(trap_cx, trap_cy - 10);
         }
     }
@@ -6708,7 +6730,21 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                 int ax = C_START_X + i * (C_W + C_GAP);
                 vsync(); draw_creature_slot_at(ax, OPP_CREATURE_Y, 1, 1, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                 wait_frames(8);
-                int target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
+                int has_taunt = (pick_leftmost_taunt_creature(plr_cre) >= 0);
+                int total_ai_atk = 0;
+                for (int tz = 0; tz < ZONE_COUNT; tz++) if (opp_cre[tz].active) total_ai_atk += opp_cre[tz].atk;
+                int target = -1;
+                if (g_duel_difficulty == DIFF_EASY) {
+                    target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
+                } else if (g_duel_difficulty == DIFF_MEDIUM) {
+                    target = has_taunt ? pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1) : -1;
+                } else if (g_duel_difficulty == DIFF_HARD) {
+                    if (has_taunt) target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
+                    else if (total_ai_atk >= *plr_hp) target = -1; /* lethal: go face */
+                    else target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
+                } else { /* DIFF_NIGHTMARE */
+                    target = has_taunt ? pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1) : -1;
+                }
                 if (target >= 0 && !resolve_secret_on_attack(plr_trap, PLR_TRAP_Y, plr_gy, plr_hp, plr_cre,
                                                              opp_cre, i, OPP_CREATURE_Y, opp_trap, ai_gy,
                                                              bg_color, trap_col, glow_outer, glow_inner)) {
@@ -15032,6 +15068,8 @@ reset_duel:
                 b_end_turn = 1;
             }
             keys = ~REG_KEYINPUT;
+            pressed = 0;
+            prev_keys = keys;
         }
         if (view_mode == VIEW_BOARD && ((pressed & KEY_SELECT) || b_end_turn)) {
             armed_cre_idx = -1; reset_creature_exhaustion(plr_cre); duel_phase = PHASE_AI_TURN;
