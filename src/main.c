@@ -260,7 +260,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 static __attribute__((unused)) void draw_card_gallery_screen(int idx);
 static void draw_deck_builder_screen(int slot);
 static void get_catalog_card(int idx, struct Card *out);
-static void pack_generate_cards(struct Card out[5], int out_idx[5], int out_rarity[5], uint32_t *seed);
+static void pack_generate_cards(struct Card out[5], int out_idx[5], int out_rarity[5], uint32_t *seed, int force_prismatic);
 static void restore_rect_from_snapshot(int x, int y, int w, int h);
 static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone, uint16_t bg_color,
@@ -1768,9 +1768,14 @@ static int pack_pick_catalog_for_rarity(int want_rarity, uint32_t *seed) {
  * collection and label the reveal. No duplicate index inside one pack.
  * Cards are sorted weakest-first so the best card flips last. */
 static void pack_generate_cards(struct Card out[PACK_SIZE], int out_idx[PACK_SIZE],
-                                int out_rarity[PACK_SIZE], uint32_t *seed) {
+                                int out_rarity[PACK_SIZE], uint32_t *seed, int force_prismatic) {
+    int have_prismatic = 0;
     for (int i = 0; i < PACK_SIZE; i++) {
         int rarity = pack_roll_rarity(seed);
+        /* First pack of a new save: if none rolled naturally, the last
+         * slot becomes a random Prismatic. */
+        if (force_prismatic && !have_prismatic && i == PACK_SIZE - 1) rarity = RARITY_PRISMATIC;
+        if (rarity == RARITY_PRISMATIC) have_prismatic = 1;
         int idx = pack_pick_catalog_for_rarity(rarity, seed);
         for (int tries = 0; tries < 8; tries++) {
             int dup = 0;
@@ -2511,7 +2516,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
  * hidden as ??????? in the Card Index, absent from the Deck Builder
  * pool, until a booster pack pull adds the first copy. Discovery is
  * derived from the owned count, so no extra EWRAM table is needed. */
-#define CARD_INV_MAX 9999
+#define CARD_INV_MAX 255   /* saved as one byte per card */
 EWRAM_BSS static uint16_t card_inventory[CARD_CATALOG_SIZE];
 static int card_inventory_inited = 0;
 static void card_inv_init(void) {
@@ -2558,7 +2563,7 @@ static __attribute__((unused)) int card_inv_spend(int idx, int amount) {
     return 1;
 }
 
-/* === WIDGET: RECORDS (session stats; no save data exists yet) ===
+/* === WIDGET: RECORDS (lifetime stats, kept in the save) ===
  * Every counter below is fed by a hook at the moment the event happens
  * (duel start/end, card played, attack, pack pull, wager, payout), so
  * the screen itself only formats numbers. Collection totals are read
@@ -2691,7 +2696,7 @@ static void records_draw_page(int page) {
     clear_vram_fast(bg);
     draw_rect_outline(14, 8, SCREEN_W - 28, SCREEN_H - 16, cyan);
     draw_text_5x7((SCREEN_W - 7 * 6) / 2, 13, "RECORDS", 1, gold);
-    draw_text_5x7(24, 13, "SESSION", 1, dim);
+    draw_text_5x7(24, 13, "ALL TIME", 1, dim);
     for (int i = 0; i < 4; i++) {
         if (i == page) fill_rect(tab_x[i] - 4, 24, rec_text_w(tabs[i]) + 7, 10, RGB15(2, 12, 18));
         draw_text_5x7(tab_x[i], 25, tabs[i], 1, (i == page) ? white : dim);
@@ -2792,6 +2797,175 @@ static void records_draw_page(int page) {
         rec_row(y, "CASINO NET", buf, white); y += 10;
         rec_row_u32(y, "BIGGEST PAYOUT", g_records.biggest_payout); y += 10;
     }
+}
+
+/* === AUTOSAVE (cartridge SRAM) =========================================
+ * Saved: wallet, records, all deck slots, active deck and owned cards.
+ * SRAM holds two 16 KB copies written in turn. The magic word goes in
+ * last, so power lost mid-write leaves the previous copy usable.
+ * SRAM has an 8-bit bus: every access here is a single byte. */
+#define SRAM_MEM        ((volatile uint8_t *)0x0E000000)
+#define SAVE_BANK_SIZE  16384
+#define SAVE_HEAD_SIZE  16   /* magic, version, sequence, checksum */
+#define SAVE_REC_BYTES  256  /* spare room for future records */
+#define SAVE_BODY_SIZE  (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
+                         DECK_SLOT_COUNT * DECK_SIZE * 2 + CARD_CATALOG_SIZE)
+#define SAVE_MAGIC      0x56535A43u /* "CZSV" */
+#define SAVE_VERSION    1u
+#define SAVE_HASH_INIT  2166136261u
+#define SAVE_HASH_MUL   16777619u
+
+_Static_assert(sizeof(struct SessionRecords) <= SAVE_REC_BYTES, "records outgrew save space");
+_Static_assert(SAVE_HEAD_SIZE + SAVE_BODY_SIZE <= SAVE_BANK_SIZE, "save outgrew SRAM");
+
+/* Emulators search the ROM for this text to switch on SRAM saving. */
+__attribute__((used, aligned(4))) static const char k_sram_id[] = "SRAM_V113";
+
+static int save_bank = 0;          /* copy holding the newest good save */
+static uint32_t save_seq = 0;
+static volatile uint8_t *save_wptr = 0;
+static uint32_t save_whash = 0;
+/* What is currently in SRAM, to notice changes */
+static uint32_t save_seen_mana = 0;
+static int save_seen_active = 0;
+static uint8_t save_seen_counts[DECK_SLOT_COUNT];
+static struct SessionRecords save_seen_records;
+
+static void save_put8(uint8_t v) {
+    *save_wptr++ = v;
+    save_whash = (save_whash ^ v) * SAVE_HASH_MUL;
+}
+static void save_poke32(volatile uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static uint32_t save_peek32(const volatile uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void save_remember(void) {
+    const uint8_t *a = (const uint8_t *)&g_records;
+    uint8_t *b = (uint8_t *)&save_seen_records;
+    for (unsigned int i = 0; i < sizeof(g_records); i++) b[i] = a[i];
+    for (int s = 0; s < DECK_SLOT_COUNT; s++) save_seen_counts[s] = deck_counts[s];
+    save_seen_mana = prismatic_mana;
+    save_seen_active = active_deck_slot;
+}
+static int save_has_changes(void) {
+    const uint8_t *a = (const uint8_t *)&g_records;
+    const uint8_t *b = (const uint8_t *)&save_seen_records;
+    if (prismatic_mana != save_seen_mana || active_deck_slot != save_seen_active) return 1;
+    for (int s = 0; s < DECK_SLOT_COUNT; s++)
+        if (deck_counts[s] != save_seen_counts[s]) return 1;
+    for (unsigned int i = 0; i < sizeof(g_records); i++)
+        if (a[i] != b[i]) return 1;
+    return 0;
+}
+static void save_write(void) {
+    int bank = save_bank ^ 1;
+    volatile uint8_t *base = SRAM_MEM + bank * SAVE_BANK_SIZE;
+    const uint8_t *rec = (const uint8_t *)&g_records;
+    uint32_t seq = save_seq + 1u;
+
+    save_poke32(base, 0u); /* not valid until complete */
+    save_wptr = base + SAVE_HEAD_SIZE;
+    save_whash = SAVE_HASH_INIT;
+    for (int b = 0; b < 32; b += 8) save_put8((uint8_t)(prismatic_mana >> b));
+    save_put8((uint8_t)active_deck_slot);
+    save_put8(0); save_put8(0); save_put8(0);
+    for (unsigned int i = 0; i < SAVE_REC_BYTES; i++)
+        save_put8(i < sizeof(g_records) ? rec[i] : 0);
+    for (int s = 0; s < DECK_SLOT_COUNT; s++) save_put8(deck_counts[s]);
+    for (int s = 0; s < DECK_SLOT_COUNT; s++)
+        for (int i = 0; i < DECK_SIZE; i++) {
+            save_put8((uint8_t)deck_slots[s][i]);
+            save_put8((uint8_t)(deck_slots[s][i] >> 8));
+        }
+    for (int i = 0; i < CARD_CATALOG_SIZE; i++) save_put8((uint8_t)card_inventory[i]);
+    save_poke32(base + 4, SAVE_VERSION);
+    save_poke32(base + 8, seq);
+    save_poke32(base + 12, save_whash ^ seq);
+    save_poke32(base, SAVE_MAGIC);
+
+    save_seq = seq;
+    save_bank = bank;
+    save_remember();
+}
+static void autosave_tick(void) {
+    if (save_has_changes()) save_write();
+}
+static int save_bank_valid(int bank, uint32_t *seq_out) {
+    const volatile uint8_t *base = SRAM_MEM + bank * SAVE_BANK_SIZE;
+    uint32_t h = SAVE_HASH_INIT, seq;
+    if (save_peek32(base) != SAVE_MAGIC || save_peek32(base + 4) != SAVE_VERSION) return 0;
+    for (int i = 0; i < SAVE_BODY_SIZE; i++)
+        h = (h ^ base[SAVE_HEAD_SIZE + i]) * SAVE_HASH_MUL;
+    seq = save_peek32(base + 8);
+    if ((h ^ seq) != save_peek32(base + 12)) return 0;
+    *seq_out = seq;
+    return 1;
+}
+/* Brand new game: starter deck, starter cards, empty wallet and records */
+static void save_fresh_state(void) {
+    prismatic_mana = 0;
+    memset(&g_records, 0, sizeof(g_records));
+    deck_slots_inited = 0;
+    init_deck_slots();
+    card_inventory_inited = 0;
+    card_inv_init();
+    deck_view_slot = 0;
+    deck_list_cursor = 0;
+    deck_pool_cursor = 0;
+}
+static void save_load(void) {
+    uint32_t seq0 = 0, seq1 = 0;
+    (void)*(const volatile char *)k_sram_id; /* keeps the ID in the ROM */
+    save_fresh_state();
+    int ok0 = save_bank_valid(0, &seq0);
+    int ok1 = save_bank_valid(1, &seq1);
+    if (!ok0 && !ok1) {
+        save_bank = 1; /* first write goes to copy 0 */
+        save_seq = 0;
+        save_remember();
+        return;
+    }
+    int bank = (ok1 && (!ok0 || seq1 > seq0)) ? 1 : 0;
+    const volatile uint8_t *p = SRAM_MEM + bank * SAVE_BANK_SIZE + SAVE_HEAD_SIZE;
+
+    prismatic_mana = save_peek32(p);
+    if (prismatic_mana > MANA_MAX_DISPLAY) prismatic_mana = MANA_MAX_DISPLAY;
+    active_deck_slot = (p[4] < DECK_SLOT_COUNT) ? p[4] : 0;
+    p += 8;
+    {
+        uint8_t *rec = (uint8_t *)&g_records;
+        for (unsigned int i = 0; i < sizeof(g_records); i++) rec[i] = p[i];
+    }
+    p += SAVE_REC_BYTES;
+    const volatile uint8_t *counts = p;
+    p += DECK_SLOT_COUNT;
+    for (int s = 0; s < DECK_SLOT_COUNT; s++) {
+        int n = counts[s], kept = 0;
+        if (n > DECK_SIZE) n = DECK_SIZE;
+        for (int i = 0; i < DECK_SIZE; i++) {
+            int id = p[0] | (p[1] << 8);
+            p += 2;
+            if (i < n && id >= 1 && id < CARD_CATALOG_SIZE) deck_slots[s][kept++] = (uint16_t)id;
+        }
+        deck_counts[s] = (uint8_t)kept;
+        while (kept < DECK_SIZE) deck_slots[s][kept++] = 0;
+    }
+    for (int i = 0; i < CARD_CATALOG_SIZE; i++) card_inventory[i] = p[i];
+    deck_view_slot = active_deck_slot;
+    save_bank = bank;
+    save_seq = bank ? seq1 : seq0;
+    save_remember();
+}
+/* RESET SAVE: overwrite both copies so old progress cannot come back */
+static void save_reset_all(void) {
+    save_fresh_state();
+    active_deck_slot = 0;
+    save_write();
+    save_write();
 }
 
 static int card_list_cursor = 0;
@@ -8132,7 +8306,7 @@ static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
     }
 }
 
-static int opt_reset_step = 0;      /* 0=normal, 1=first confirm, 2=second confirm, 3=no-op notice */
+static int opt_reset_step = 0;      /* 0=normal, 1=first confirm, 2=second confirm, 3=done notice */
 static int opt_reset_yes = 0;       /* 0=NO (default), 1=YES */
 
 static int opt_prev_sel = -1;
@@ -8903,36 +9077,41 @@ browse:
     }
 }
 
+#define SHOP_MAX_PACKS 5
+EWRAM_BSS static struct Card shop_cards[SHOP_MAX_PACKS][PACK_SIZE];
+EWRAM_BSS static int shop_idx[SHOP_MAX_PACKS][PACK_SIZE];
+EWRAM_BSS static int shop_rarity[SHOP_MAX_PACKS][PACK_SIZE];
+EWRAM_BSS static int shop_new[SHOP_MAX_PACKS][PACK_SIZE];
+
 static void animate_shop_pack_open(int mult) {
     static uint32_t shop_pack_seed = 0xC021C05Bu;
     if (mult < 1) mult = 1;
-    for (int pack_no = 1; pack_no <= mult; pack_no++) {
-        rec_add(&g_records.packs_opened, 1);
-        struct Card revealed[PACK_SIZE];
-        int revealed_idx[PACK_SIZE];
-        int revealed_rarity[PACK_SIZE];
+    if (mult > SHOP_MAX_PACKS) mult = SHOP_MAX_PACKS;
+    /* Every bought card is added and saved first, so closing the game
+     * during the reveal cannot lose paid-for packs. */
+    for (int p = 0; p < mult; p++) {
+        int first_ever = (g_records.packs_opened == 0);
         uint32_t seed = shop_pack_seed
                       ^ (g_coin_anim_frame * 2654435761u)
                       ^ ((uint32_t)REG_VCOUNT << 16)
+                      ^ (uint32_t)REG_TM0CNT_L
                       ^ prismatic_mana
-                      ^ ((uint32_t)pack_no * 97u);
-        pack_generate_cards(revealed, revealed_idx, revealed_rarity, &seed);
+                      ^ ((uint32_t)(p + 1) * 97u);
+        pack_generate_cards(shop_cards[p], shop_idx[p], shop_rarity[p], &seed, first_ever);
         shop_pack_seed = seed ^ (seed >> 16) ^ 0x9E3779B9u;
-        {
-            int revealed_new[PACK_SIZE];
-            for (int i = 0; i < PACK_SIZE; i++) {
-                /* First pull ever (starter cards start owned, so
-                 * they never count as new); checked before adding,
-                 * in pack order, so a repeat in a later queued pack
-                 * is not new again. */
-                revealed_new[i] = !card_is_discovered(revealed_idx[i]);
-                rec_pack_card(revealed_rarity[i], revealed_new[i]);
-                card_inv_add(revealed_idx[i], 1);
-            }
-            pack_open_one(revealed, revealed_idx, revealed_rarity, revealed_new,
-                          pack_no, mult, mult - pack_no);
+        rec_add(&g_records.packs_opened, 1);
+        for (int i = 0; i < PACK_SIZE; i++) {
+            /* First pull ever (starter cards never count as new);
+             * checked before adding, so a repeat is not new again. */
+            shop_new[p][i] = !card_is_discovered(shop_idx[p][i]);
+            rec_pack_card(shop_rarity[p][i], shop_new[p][i]);
+            card_inv_add(shop_idx[p][i], 1);
         }
     }
+    save_write();
+    for (int p = 0; p < mult; p++)
+        pack_open_one(shop_cards[p], shop_idx[p], shop_rarity[p], shop_new[p],
+                      p + 1, mult, mult - p - 1);
 }
 
 static void draw_options_menu_overlay(int opt_sel) {
@@ -8962,7 +9141,7 @@ static void draw_options_menu_overlay(int opt_sel) {
         int bw = 168, bh = 58, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
         fill_rect(bx, by, bw, bh, box_bg);
         draw_rect_outline(bx, by, bw, bh, rim_outer);
-        draw_text_5x7(bx + (bw - 15 * 6) / 2, by + 16, "NO SAVE DATA YET", 1, RGB15(31, 28, 12));
+        draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 16, "SAVE RESET", 1, RGB15(31, 28, 12));
         draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 34, "A OR B OK", 1, RGB15(20, 24, 28));
         return;
     }
@@ -8986,6 +9165,23 @@ static void draw_options_menu_overlay(int opt_sel) {
         draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
     }
     opt_prev_sel = opt_sel;
+}
+
+/* Repaint menu + Options so no edge of a larger dialog is left behind
+ * and the wallet shows its current value. */
+static void redraw_options_screen(int opt_sel, int menu_sel, const int *menu_fill, const int *menu_draining) {
+    int step = opt_reset_step;
+    draw_main_menu_shell();
+    for (int i = 0; i < MENU_BTN_COUNT; i++)
+        draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
+    opt_reset_step = 0;
+    opt_prev_sel = -1;
+    draw_options_menu_overlay(opt_sel);
+    if (step) {
+        opt_reset_step = step;
+        draw_options_menu_overlay(opt_sel);
+    }
+    bgs_draw_current();
 }
 
 static int casino_menu_shell_drawn = 0;
@@ -14380,7 +14576,7 @@ int main(void) {
     /* GamePak prefetch + WS0 waitstates 3,1 (boot default is 4,2):
      * sequential ROM instruction fetch is the bottleneck for the heavy
      * screensaver loops, fireplace especially. */
-    REG_WAITCNT = (uint16_t)((REG_WAITCNT & ~0x001Cu) | 0x4014u);
+    REG_WAITCNT = (uint16_t)((REG_WAITCNT & ~0x001Fu) | 0x4017u); /* 0x3 = safe SRAM timing */
     star_clock_init();
     bgs_init_tables();
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
@@ -14392,6 +14588,8 @@ int main(void) {
     static uint32_t duel_sequence = 0;
     int skip_title = 0;
     int unload_to_menu = 0; /* 1 = casino unload lands on main menu instead of title */
+
+    save_load();
 
 reset_duel:
     /* Fresh timing entropy per match; all rolls, deck shuffles and opening
@@ -14481,6 +14679,10 @@ reset_duel:
     }
 
     while (1) {
+        /* Autosave: any change outside a running duel is written at once
+         * (duel results are saved the moment the duel ends). */
+        if (duel_phase != PHASE_D20_ROLL && duel_phase != PHASE_PLR_TURN && duel_phase != PHASE_AI_TURN)
+            autosave_tick();
         rng_seed += 0x01010101u;
         uint16_t keys = ~REG_KEYINPUT, pressed = keys & ~prev_keys;
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
@@ -15021,27 +15223,29 @@ reset_duel:
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else if (pressed & KEY_B) {
                     opt_reset_step = 0; opt_reset_yes = 0;
-                    vsync(); draw_options_menu_overlay(opt_sel);
+                    vsync(); redraw_options_screen(opt_sel, menu_sel, menu_fill, menu_draining);
                 } else if (pressed & (KEY_A | KEY_START)) {
                     if (!opt_reset_yes) {
                         opt_reset_step = 0; opt_reset_yes = 0;
+                        vsync(); redraw_options_screen(opt_sel, menu_sel, menu_fill, menu_draining);
                     } else if (opt_reset_step == 1) {
                         opt_reset_step = 2; opt_reset_yes = 0; /* default 2nd prompt to NO */
+                        vsync(); draw_options_menu_overlay(opt_sel);
                     } else {
-                        /* Deliberate no-op until SRAM persistence is added */
+                        save_reset_all();
                         opt_reset_step = 3; opt_reset_yes = 0;
+                        vsync(); redraw_options_screen(opt_sel, menu_sel, menu_fill, menu_draining);
                     }
-                    vsync(); draw_options_menu_overlay(opt_sel);
                 } else vsync();
                 prev_keys = keys; continue;
             } else if (opt_reset_step == 3) {
                 if (pressed & (KEY_A | KEY_B | KEY_START)) {
                     opt_reset_step = 0; opt_reset_yes = 0;
-                    vsync(); draw_options_menu_overlay(opt_sel);
+                    vsync(); redraw_options_screen(opt_sel, menu_sel, menu_fill, menu_draining);
                 } else vsync();
                 prev_keys = keys; continue;
             }
-            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 5 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 4 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & (KEY_B | KEY_A | KEY_START)) {
                 if (opt_sel == 4 || (pressed & KEY_B)) {
@@ -16046,6 +16250,7 @@ reset_duel:
                         int won = (ai_hp <= 0);
                         rec_duel_end(won, plr_hp, g_duel_difficulty);
                         if (won) award_duel_win_mana();
+                        autosave_tick();
                         duel_phase = PHASE_GAME_OVER; duel_paused = 0;
                         if (won) animate_victory_mana_and_rockets(&rng_seed);
                         else { vsync(); draw_game_over_overlay(0, plr_hp, ai_hp); }
@@ -16199,6 +16404,7 @@ reset_duel:
                 int won = (ai_hp <= 0);
                 rec_duel_end(won, plr_hp, g_duel_difficulty);
                 if (won) award_duel_win_mana();
+                autosave_tick();
                 duel_phase = PHASE_GAME_OVER; duel_paused = 0;
                 if (won) animate_victory_mana_and_rockets(&rng_seed);
                 else { vsync(); draw_game_over_overlay(0, plr_hp, ai_hp); }
@@ -16742,6 +16948,7 @@ reset_duel:
             int won = (ai_hp <= 0);
             rec_duel_end(won, plr_hp, g_duel_difficulty);
             if (won) award_duel_win_mana();
+            autosave_tick();
             duel_phase = PHASE_GAME_OVER; duel_paused = 0;
            
             if (won) animate_victory_mana_and_rockets(&rng_seed);
