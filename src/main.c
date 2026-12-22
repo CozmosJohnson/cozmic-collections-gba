@@ -3696,22 +3696,64 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
         if (f & FLAG_TAUNT) n++;
         if (f & FLAG_SHIELD) n++;
         if (n >= 2) {
-            /* Dual (or more) abilities: put both on the description page. */
-            if ((f & FLAG_SHIELD) && (f & FLAG_REGEN)) {
-                *line1 = "SHIELD + REGEN"; *line2 = "BLOCK HIT / HEAL TURN";
-            } else if ((f & FLAG_SHIELD) && (f & FLAG_TAUNT)) {
-                *line1 = "SHIELD + TAUNT"; *line2 = "BLOCK HIT / GUARD HP";
-            } else if ((f & FLAG_SHIELD) && (f & FLAG_RUSH)) {
-                *line1 = "SHIELD + RUSH"; *line2 = "BLOCK HIT / HIT 1ST";
-            } else if ((f & FLAG_REGEN) && (f & FLAG_TAUNT)) {
-                *line1 = "REGEN + TAUNT"; *line2 = "HEAL TURN / GUARD HP";
-            } else if ((f & FLAG_REGEN) && (f & FLAG_RUSH)) {
-                *line1 = "REGEN + RUSH"; *line2 = "HEAL TURN / HIT 1ST";
-            } else if ((f & FLAG_TAUNT) && (f & FLAG_RUSH)) {
-                *line1 = "TAUNT + RUSH"; *line2 = "GUARD HP / HIT 1ST";
-            } else {
-                *line1 = "MULTI ABILITY"; *line2 = "SEE FLAGS ON CARD";
+            /* Dual (or more) abilities: include ability levels on the description page. */
+            static char dual_l1[32];
+            static char dual_l2[32];
+            int p1 = 0, p2 = 0;
+            uint8_t s_lv = card_shield_layers(card);
+            uint8_t r_lv = card_rush_level(card);
+            uint8_t g_lv = card_regen_level(card);
+            int first = 1;
+            const char *kw;
+            if (f & FLAG_SHIELD) {
+                kw = "SHIELD";
+                while (*kw && p1 < 30) dual_l1[p1++] = *kw++;
+                if (s_lv >= 2 && p1 < 29) { dual_l1[p1++] = ' '; dual_l1[p1++] = (char)('0' + (s_lv > 9 ? 9 : s_lv)); }
+                kw = (s_lv >= 2) ? "BLK " : "BLOCK HIT";
+                while (*kw && p2 < 30) dual_l2[p2++] = *kw++;
+                if (s_lv >= 2 && p2 < 30) dual_l2[p2++] = (char)('0' + (s_lv > 9 ? 9 : s_lv));
+                first = 0;
             }
+            if (f & FLAG_RUSH) {
+                if (!first) {
+                    if (p1 < 28) { dual_l1[p1++] = ' '; dual_l1[p1++] = '+'; dual_l1[p1++] = ' '; }
+                    if (p2 < 28) { dual_l2[p2++] = ' '; dual_l2[p2++] = '/'; dual_l2[p2++] = ' '; }
+                }
+                kw = "RUSH";
+                while (*kw && p1 < 30) dual_l1[p1++] = *kw++;
+                if (r_lv >= 2 && p1 < 29) { dual_l1[p1++] = ' '; dual_l1[p1++] = (char)('0' + (r_lv > 9 ? 9 : r_lv)); }
+                kw = (r_lv >= 2) ? "ATK " : "HIT 1ST";
+                while (*kw && p2 < 30) dual_l2[p2++] = *kw++;
+                if (r_lv >= 2 && p2 < 30) dual_l2[p2++] = (char)('0' + (r_lv > 9 ? 9 : r_lv));
+                first = 0;
+            }
+            if (f & FLAG_REGEN) {
+                if (!first) {
+                    if (p1 < 28) { dual_l1[p1++] = ' '; dual_l1[p1++] = '+'; dual_l1[p1++] = ' '; }
+                    if (p2 < 28) { dual_l2[p2++] = ' '; dual_l2[p2++] = '/'; dual_l2[p2++] = ' '; }
+                }
+                kw = "REGEN";
+                while (*kw && p1 < 30) dual_l1[p1++] = *kw++;
+                if (g_lv >= 2 && p1 < 29) { dual_l1[p1++] = ' '; dual_l1[p1++] = (char)('0' + (g_lv > 9 ? 9 : g_lv)); }
+                kw = (g_lv >= 2) ? "HEAL " : "HEAL TURN";
+                while (*kw && p2 < 30) dual_l2[p2++] = *kw++;
+                if (g_lv >= 2 && p2 < 30) dual_l2[p2++] = (char)('0' + (g_lv > 9 ? 9 : g_lv));
+                first = 0;
+            }
+            if (f & FLAG_TAUNT) {
+                if (!first) {
+                    if (p1 < 28) { dual_l1[p1++] = ' '; dual_l1[p1++] = '+'; dual_l1[p1++] = ' '; }
+                    if (p2 < 28) { dual_l2[p2++] = ' '; dual_l2[p2++] = '/'; dual_l2[p2++] = ' '; }
+                }
+                kw = "TAUNT";
+                while (*kw && p1 < 30) dual_l1[p1++] = *kw++;
+                kw = "GUARD HP";
+                while (*kw && p2 < 30) dual_l2[p2++] = *kw++;
+            }
+            dual_l1[p1] = '\0';
+            dual_l2[p2] = '\0';
+            *line1 = dual_l1;
+            *line2 = dual_l2;
         } else if (f & FLAG_RUSH) {
             uint8_t level = card_rush_level(card);
             if (level >= 3) { *line1 = "RUSH 3 UNIT"; *line2 = "3 ATTACKS ON ENTRY"; }
