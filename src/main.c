@@ -2163,12 +2163,64 @@ static void draw_prismatic_mana_wallet(int x, int y) {
     draw_text_5x7(tx, ty + 1, buf, 2, RGB15(12, 28, 31)); /* vertical bold */
 }
 
+/* Title-screen crystal rainbow helpers shared by Main Menu, Widget Menu & Screensaver Menu */
+static uint16_t ui_crystal_col(int phase, int offset) {
+    return title_crystal_pal[((phase >> 3) + offset) & 31];
+}
+static void draw_text_5x7_crystal(int x, int y, const char *str, int scale, int phase, int offset) {
+    int cx = x;
+    for (int i = 0; str[i] != '\0'; i++) {
+        uint16_t base = ui_crystal_col(phase, offset + i * 2);
+        uint16_t outline = title_darken(base, 6);
+        uint16_t hi = title_whiten(base, 8);
+        const uint8_t *rows = glyph_5x7(str[i]);
+        for (int r = 0; r < 7; r++) {
+            uint8_t bits = rows[r];
+            for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
+                uint16_t col = (r <= 1) ? hi : ((r >= 5) ? title_darken(base, 13) : title_whiten(base, 2));
+                for (int sy = 0; sy < scale; sy++) {
+                    int py = y + r * scale + sy;
+                    if (py < 0 || py >= SCREEN_H) continue;
+                    for (int sx = 0; sx < scale; sx++) {
+                        int px = cx + c * scale + sx;
+                        if (px >= 0 && px < SCREEN_W) {
+                            if (px + 1 < SCREEN_W && py + 1 < SCREEN_H)
+                                VRAM[(py + 1) * SCREEN_W + (px + 1)] = outline;
+                            VRAM[py * SCREEN_W + px] = col;
+                        }
+                    }
+                }
+            }
+        }
+        cx += 6 * scale;
+    }
+}
+static void draw_crystal_rect_outline(int x, int y, int w, int h, int phase) {
+    for (int i = 0; i < w; i++) {
+        uint16_t c1 = ui_crystal_col(phase, i >> 2);
+        uint16_t c2 = ui_crystal_col(phase, (i >> 2) + 8);
+        if (x + i >= 0 && x + i < SCREEN_W) {
+            if (y >= 0 && y < SCREEN_H) VRAM[y * SCREEN_W + x + i] = c1;
+            if (y + h - 1 >= 0 && y + h - 1 < SCREEN_H) VRAM[(y + h - 1) * SCREEN_W + x + i] = c2;
+        }
+    }
+    for (int i = 0; i < h; i++) {
+        uint16_t c1 = ui_crystal_col(phase, (i >> 2) + 16);
+        uint16_t c2 = ui_crystal_col(phase, (i >> 2) + 24);
+        if (y + i >= 0 && y + i < SCREEN_H) {
+            if (x >= 0 && x < SCREEN_W) VRAM[(y + i) * SCREEN_W + x] = c1;
+            if (x + w - 1 >= 0 && x + w - 1 < SCREEN_W) VRAM[(y + i) * SCREEN_W + x + w - 1] = c2;
+        }
+    }
+}
+
 static void draw_main_menu_shell(void) {
-    uint16_t bg_col = RGB15(0,0,1), frame_col = RGB15(4,30,31);
+    uint16_t bg_col = RGB15(0,0,0);
+    int phase = (int)(g_coin_anim_frame & 0x7FFFu);
     title_star_prev_valid = 0;
-    bgs_set2(bg_col, RGB15(2,1,0));
+    bgs_off(); /* starfield removed from behind the main menu */
     clear_vram_fast(bg_col);
-    draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, frame_col);
+    draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
     draw_prismatic_mana_wallet(20, 12);
 }
 
@@ -2207,14 +2259,24 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     int bw = 140, bh = 13, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 42;
     int by = start_y + i * (bh + gap);
     int is_sel = (i == selected_idx);
-    uint16_t neon = is_sel ? RGB15(4,30,31) : RGB15(2,15,16);
-    uint16_t rim = is_sel ? RGB15(31,31,20) : dim_rgb15(neon, 1);
-    fill_rect(bx, by, bw, bh, RGB15(2,1,0));
-    draw_rect_outline(bx, by, bw, bh, rim);
-    if (is_sel) draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, neon);
+    int phase = (int)(g_coin_anim_frame & 0x7FFFu);
+    uint16_t row_col = ui_crystal_col(phase, i * 4);
+    uint16_t rim = is_sel ? title_whiten(row_col, 8) : title_darken(row_col, 8);
+    fill_rect(bx, by, bw, bh, is_sel ? title_darken(row_col, 3) : RGB15(0,0,0));
+    if (is_sel) {
+        draw_crystal_rect_outline(bx, by, bw, bh, phase + (i << 5));
+        draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, title_whiten(row_col, 4));
+    } else {
+        draw_rect_outline(bx, by, bw, bh, rim);
+    }
     const char *lbl = labels[i];
     int len = 0; while (lbl[len] != '\0') len++;
-    draw_text_5x7(bx + (bw - len * 6) / 2, by + 3, lbl, 1, is_sel ? RGB15(31,31,24) : RGB15(20,24,28));
+    int tx = bx + (bw - len * 6) / 2;
+    if (is_sel) {
+        draw_text_5x7_crystal(tx, by + 3, lbl, 1, phase, i * 4);
+    } else {
+        draw_text_5x7(tx, by + 3, lbl, 1, title_whiten(row_col, 3));
+    }
 }
 
 __attribute__((unused)) static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int new_w, int fill_val) {
@@ -12611,17 +12673,23 @@ static int widget_menu_scroll = 0;
 static int widget_menu_drawn_scroll = -1;
 static void draw_widget_menu_row(int i, int sel, const char *label,
                                  int row_step, int start_y, int box_h) {
-    uint16_t cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
+    int phase = (int)(g_coin_anim_frame & 0x7FFFu);
+    uint16_t row_col = ui_crystal_col(phase, i * 5);
     int y = start_y + i * row_step;
     int is_sel = (i == sel);
     int is_mana = (label[0] == '+');
     fill_rect(34, y - 2, SCREEN_W - 68, box_h,
-              is_sel ? (is_mana ? RGB15(2, 14, 8) : RGB15(2, 10, 16)) : RGB15(1, 2, 4));
-    draw_rect_outline(34, y - 2, SCREEN_W - 68, box_h,
-                      is_sel ? (is_mana ? RGB15(8,31,18) : cyan) : RGB15(2, 10, 14));
-    draw_text_5x7(48, y + 1, label, 1,
-                  is_sel ? RGB15(31,31,24) : (is_mana ? RGB15(8,31,18) : RGB15(22,26,30)));
-    if (is_sel) draw_text_5x7(38, y + 1, ">", 1, gold);
+              is_sel ? title_darken(row_col, 3) : RGB15(0, 0, 0));
+    if (is_sel) {
+        draw_crystal_rect_outline(34, y - 2, SCREEN_W - 68, box_h, phase + (i << 5));
+        draw_text_5x7_crystal(48, y + 1, label, 1, phase, i * 5);
+        draw_text_5x7(38, y + 1, ">", 1, title_whiten(row_col, 8));
+    } else {
+        draw_rect_outline(34, y - 2, SCREEN_W - 68, box_h,
+                          is_mana ? RGB15(8, 31, 18) : title_darken(row_col, 8));
+        draw_text_5x7(48, y + 1, label, 1,
+                      is_mana ? RGB15(8, 31, 18) : title_whiten(row_col, 3));
+    }
     if (is_mana) {
         /* Current wallet balance, right-aligned in the row, so every
          * press visibly counts up without leaving the widget menu. */
@@ -13755,10 +13823,11 @@ static void draw_widget_menu(int sel) {
         return;
     }
     if (widget_menu_on_screen) widget_menu_on_screen = 0;
-    clear_vram_fast(bg);
-    draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, cyan);
+    (void)bg; (void)gold;
+    clear_vram_fast(RGB15(0,0,0));
+    draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, (int)(g_coin_anim_frame & 0x7FFFu));
     int tlen = 0; while (title[tlen]) tlen++;
-    draw_text_5x7((SCREEN_W - tlen * 6) / 2, 18, title, 1, gold);
+    draw_text_5x7_crystal((SCREEN_W - tlen * 6) / 2, 18, title, 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     for (int i = 0; i < visible; i++) {
         int item = i + widget_menu_scroll;
         if (item < count) draw_widget_menu_row(i, sel - widget_menu_scroll, labels[item], row_step, start_y, box_h);
