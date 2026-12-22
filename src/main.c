@@ -2766,7 +2766,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
  * pool, until a booster pack pull adds the first copy. Discovery is
  * derived from the owned count, so no extra EWRAM table is needed. */
 #define CARD_INV_MAX 255   /* saved as one byte per card */
-EWRAM_BSS static uint16_t card_inventory[CARD_CATALOG_SIZE];
+EWRAM_BSS static uint8_t card_inventory[CARD_CATALOG_SIZE]; /* capped at CARD_INV_MAX (255): 1 byte/card saves 11001 EWRAM bytes */
 static int card_inventory_inited = 0;
 static void card_inv_init(void) {
     if (card_inventory_inited) return;
@@ -2802,13 +2802,13 @@ static __attribute__((unused)) void card_inv_add(int idx, int amount) {
     card_inv_init();
     if (idx < 0 || idx >= CARD_CATALOG_SIZE || amount <= 0) return;
     int nv = (int)card_inventory[idx] + amount;
-    card_inventory[idx] = (uint16_t)(nv > CARD_INV_MAX ? CARD_INV_MAX : nv);
+    card_inventory[idx] = (uint8_t)(nv > CARD_INV_MAX ? CARD_INV_MAX : nv);
 }
 static __attribute__((unused)) int card_inv_spend(int idx, int amount) {
     card_inv_init();
     if (idx < 0 || idx >= CARD_CATALOG_SIZE || amount <= 0) return 0;
     if ((int)card_inventory[idx] < amount) return 0;
-    card_inventory[idx] = (uint16_t)((int)card_inventory[idx] - amount);
+    card_inventory[idx] = (uint8_t)((int)card_inventory[idx] - amount);
     return 1;
 }
 
