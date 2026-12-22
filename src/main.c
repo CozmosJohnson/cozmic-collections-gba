@@ -435,7 +435,8 @@ static const uint8_t *glyph_5x7(char ch) {
         g_pct[7]={24,25,2,4,8,19,3},g_x[7]={17,17,10,4,10,17,17},
         g_lt[7]={2,4,8,16,8,4,2},
         g_gt[7]={8,4,2,1,2,4,8},
-        g_apos[7]={4,4,8,0,0,0,0},g_comma[7]={0,0,0,0,6,2,4};
+        g_apos[7]={4,4,8,0,0,0,0},g_comma[7]={0,0,0,0,6,2,4},
+        g_quest[7]={14,17,1,6,4,0,4};
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
         case 'C':return g_c;case 'D':return g_d;case 'E':return g_e;case 'F':return g_f;
@@ -448,7 +449,8 @@ static const uint8_t *glyph_5x7(char ch) {
         case '7':return g_7;case '8':return g_8;case '9':return g_9;
         case '+':return g_plus;case '.':return g_dot;case '/':return g_slash;
         case '=':return g_eq;case '%':return g_pct;case 'X':return g_x;
-        case '<':return g_lt;case '>':return g_gt;case '\'':return g_apos;case ',':return g_comma;default:return g_space;
+        case '<':return g_lt;case '>':return g_gt;case '\'':return g_apos;case ',':return g_comma;
+        case '?':return g_quest;default:return g_space;
     }
 }
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
@@ -572,7 +574,7 @@ static void draw_flag_icon(int x, int y, uint8_t flags, int scale) {
     const char *const *sprs[4] = {0};
     uint16_t cols[4];
     int n = 0;
-    if (flags & FLAG_RUSH)   { sprs[n] = spr_rush;   cols[n] = RGB15(31, 26, 4); n++; }
+    if (flags & FLAG_RUSH)   { sprs[n] = spr_rush;   cols[n] = RGB15(4, 30, 31); n++; } /* cyan: distinct from yellow SHIELD in half-and-half */
     if (flags & FLAG_REGEN)  { sprs[n] = spr_regen;  cols[n] = RGB15(6, 31, 14); n++; }
     if (flags & FLAG_TAUNT)  { sprs[n] = spr_taunt;  cols[n] = RGB15(31, 14, 4); n++; }
     if (flags & FLAG_SHIELD) { sprs[n] = spr_shield; cols[n] = RGB15(31, 27, 2); n++; }
@@ -1748,7 +1750,7 @@ static int deck_view_slot = 0;     /* slot currently being edited (0..9) */
 static int deck_focus_pane = 0;    /* 0 = deck list, 1 = unlocked card list */
 static int deck_list_cursor = 0;   /* row in the deck list (one row per unique card) */
 static int deck_pool_cursor = 0;   /* row in the unlocked card list */
-static int deck_sort_mode = 0;     /* see card_sort_labels */
+static int deck_sort_mode = 0;     /* 0 = SORT OWNED (default), see card_sort_labels */
 static int deck_hold_frames = 0;
 static int deck_builder_shell_drawn = 0;
 static int deck_insp_mode = 0; /* 0=list, 1=full art, 2=details */
@@ -2425,7 +2427,7 @@ static __attribute__((unused)) int card_inv_spend(int idx, int amount) {
 }
 
 static int card_list_cursor = 0;
-static int card_list_sort = 0; /* see card_sort_labels */
+static int card_list_sort = 0; /* 0 = SORT OWNED (default), see card_sort_labels */
 /* Shared EWRAM storage for the Card Index order and the Deck Builder
  * pool view (deck_pool_view, aliased below): the two screens are never
  * active at the same time, the Card Index order is rebuilt on entry
@@ -2460,11 +2462,11 @@ static int card_sort_type(const struct Card *c) {
     return CTYPE_UNKNOWN;
 }
 /* ---- Card sorting (shared by the Card Index and the Deck Builder) ---- */
-#define SORT_MODE_COUNT  8
+#define SORT_MODE_COUNT  9
 #define SORTABLE_COUNT   (CARD_CATALOG_SIZE - 1)   /* every card except Mana Coin */
-enum { SORT_ABC = 0, SORT_COST, SORT_ATK, SORT_HP, SORT_SPELL, SORT_HEAL, SORT_SECRET, SORT_GEAR };
+enum { SORT_OWNED = 0, SORT_ABC, SORT_COST, SORT_ATK, SORT_HP, SORT_SPELL, SORT_HEAL, SORT_SECRET, SORT_GEAR };
 static const char *const card_sort_labels[SORT_MODE_COUNT] = {
-    "SORT ABC", "SORT COST", "SORT ATK", "SORT HP", "SORT SPELL", "SORT HEAL", "SORT SECRET", "SORT GEAR"
+    "SORT OWNED", "SORT ABC", "SORT COST", "SORT ATK", "SORT HP", "SORT SPELL", "SORT HEAL", "SORT SECRET", "SORT GEAR"
 };
 EWRAM_BSS static uint16_t card_name_order[CARD_CATALOG_SIZE]; /* card ids, A to Z */
 /* EWRAM budget: the merge-sort scratch and the per-card sort keys are
@@ -2554,6 +2556,7 @@ static void card_name_order_build(void) {
 }
 /* Lower key lists first; equal keys stay in A-Z order */
 static int card_sort_key(int idx, int mode) {
+    if (mode == SORT_OWNED) return (card_inv_count(idx) > 0) ? 0 : 1; /* owned first, A-Z within each group */
     if (mode == SORT_ABC) return 0;
     struct Card c;
     get_catalog_card(idx, &c);
@@ -14142,6 +14145,7 @@ reset_duel:
                         deck_insp_mode = 0; deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
                         deck_builder_shell_drawn = 0;
                         deck_hold_frames = 0;
+                        deck_sort_mode = 0; /* default SORT OWNED */
                         deck_build_pool_view();
                         deck_apply_sort(deck_view_slot);
                         vsync(); draw_deck_builder_screen(deck_view_slot);
