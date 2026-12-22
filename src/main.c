@@ -260,7 +260,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 static __attribute__((unused)) void draw_card_gallery_screen(int idx);
 static void draw_deck_builder_screen(int slot);
 static void get_catalog_card(int idx, struct Card *out);
-static void pack_generate_cards(struct Card out[5], uint32_t *seed);
+static void pack_generate_cards(struct Card out[5], int out_idx[5], int out_rarity[5], uint32_t *seed);
 static void restore_rect_from_snapshot(int x, int y, int w, int h);
 static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone, uint16_t bg_color,
@@ -1592,14 +1592,30 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 #define RARITY_PRISMATIC        5
 #define RARITY_COUNT            6
 
-/* Cumulative weight table (out of 10000) */
+/* Cumulative rarity weights (out of 10000), per card:
+ *   COMMON 82.00%  UNCOMMON 13.50%  RARE 3.40%
+ *   EPIC 0.85%     LEGENDARY 0.23%  PRISMATIC 0.02%
+ * Per 5-card pack that is roughly: rare-or-better 1 in 6 packs,
+ * epic-or-better 1 in 18, legendary-or-better 1 in 80, prismatic
+ * 1 in 1000. No forced prismatic: strong cards stay very, very rare. */
 static const uint16_t k_rarity_weight_end[RARITY_COUNT] = {
-    4500,   /* COMMON ends */
-    7500,   /* UNCOMMON ends */
-    9000,   /* RARE ends */
-    9700,   /* EPIC ends */
-    9980,   /* LEGENDARY ends */
+    8200,   /* COMMON ends */
+    9550,   /* UNCOMMON ends */
+    9890,   /* RARE ends */
+    9975,   /* EPIC ends */
+    9998,   /* LEGENDARY ends */
     10000   /* PRISMATIC ends */
+};
+
+/* Strength band weights (out of 10000). Catalog power grows with the
+ * index (power = 1 + idx/500, capped), so the index band is rolled
+ * separately and high bands are heavily thinned out: idx 0..999 is
+ * 40% of all drops, idx 6000+ (max power) is only 3% combined, and
+ * idx 9000+ is 0.35%. A strong card therefore has to win the rarity
+ * roll AND the band roll, which is what makes finishing all 10000
+ * cards a forever chase instead of a few hundred packs. */
+static const uint16_t k_pack_band_weight_end[10] = {
+    4000, 6700, 8200, 9000, 9450, 9700, 9840, 9920, 9965, 10000
 };
 
 static __attribute__((unused)) const char *const k_rarity_name[RARITY_COUNT] = {
@@ -1624,62 +1640,92 @@ static int catalog_default_rarity(int idx) {
     return RARITY_COMMON;
 }
 
+/* Uniform-ish 0..n-1 from the top bits of the LCG (no software divide). */
+static uint32_t pack_rand_below(uint32_t *seed, uint32_t n) {
+    if (n <= 1u) return 0u;
+    return ((lcg_next(seed) >> 16) * n) >> 16;
+}
+
 /* Roll one rarity according to the weight chart */
 static int pack_roll_rarity(uint32_t *seed) {
-    uint32_t r = umod_u32(lcg_next(seed) >> 8, 10000u);
+    uint32_t r = pack_rand_below(seed, 10000u);
     for (int i = 0; i < RARITY_COUNT; i++) {
         if (r < (uint32_t)k_rarity_weight_end[i]) return i;
     }
     return RARITY_COMMON;
 }
 
-/* Pick a known catalog card that matches (or is closest to) the desired rarity.
- * Falls back to any known card if the tier is empty (current catalog is small). */
-static int pack_pick_catalog_for_rarity(int want_rarity, uint32_t *seed) {
-    /* Reservoir-style pick without allocating 10k stack array */
-    int chosen = -1;
-    int seen = 0;
-    for (int i = 1; i < CARD_CATALOG_SIZE; i++) {
-        if (catalog_default_rarity(i) != want_rarity) continue;
-        seen++;
-        if (umod_u32(lcg_next(seed), (uint32_t)seen) == 0u)
-            chosen = i;
+/* Roll one strength band (idx/1000) according to the band chart. */
+static int pack_roll_band(uint32_t *seed) {
+    uint32_t r = pack_rand_below(seed, 10000u);
+    for (int i = 0; i < 10; i++) {
+        if (r < (uint32_t)k_pack_band_weight_end[i]) return i;
     }
-    if (chosen < 0)
-        return 1 + (int)umod_u32(lcg_next(seed), (uint32_t)(CARD_CATALOG_SIZE - 1));
-    return chosen;
+    return 0;
 }
 
-/* Fill a PACK_SIZE array of cards for a booster. Forces any PRISMATIC / foil
- * card into the final reveal slot. Sets card.foil = 1 for PRISMATIC. */
-static void pack_generate_cards(struct Card out[PACK_SIZE], uint32_t *seed) {
-    int rarities[PACK_SIZE];
-    int prismatic_slot = -1;
-    for (int i = 0; i < PACK_SIZE; i++) {
-        rarities[i] = pack_roll_rarity(seed);
-        if (rarities[i] == RARITY_PRISMATIC) prismatic_slot = i;
+/* Pick a catalog card of the wanted rarity inside a rolled strength
+ * band. Rejection sampling inside the band replaces the old reservoir
+ * scan over all 10000 indices (which also made every pack lag): every
+ * band holds every non-prismatic rarity, so the bounded scan at the
+ * end always finds one. The four prismatic indices are picked evenly;
+ * their rarity roll is already the gate. */
+static int pack_pick_catalog_for_rarity(int want_rarity, uint32_t *seed) {
+    if (want_rarity == RARITY_PRISMATIC) {
+        static const int prismatic_idx[4] = { 1850, 3700, 5550, 7400 };
+        return prismatic_idx[pack_rand_below(seed, 4u)];
     }
-    /* Guarantee at most one prismatic and move it to the end for dramatic reveal */
-    if (prismatic_slot >= 0) {
-        for (int i = 0; i < PACK_SIZE; i++) {
-            if (i != prismatic_slot && rarities[i] == RARITY_PRISMATIC)
-                rarities[i] = RARITY_LEGENDARY;
-        }
-        /* swap prismatic into last slot */
-        int tmp = rarities[prismatic_slot];
-        rarities[prismatic_slot] = rarities[PACK_SIZE - 1];
-        rarities[PACK_SIZE - 1] = tmp;
-    } else {
-        /* Testing: ~15% chance to force a prismatic in the last slot so foil can be seen */
-        if ((lcg_next(seed) & 7u) == 0u) {
-            rarities[PACK_SIZE - 1] = RARITY_PRISMATIC;
+    int base = pack_roll_band(seed) * 1000;
+    for (int tries = 0; tries < 192; tries++) {
+        int idx = base + (int)pack_rand_below(seed, 1000u);
+        if (idx > 0 && catalog_default_rarity(idx) == want_rarity) return idx;
+    }
+    {
+        int start = (int)pack_rand_below(seed, 1000u);
+        for (int k = 0; k < 1000; k++) {
+            int off = start + k;
+            if (off >= 1000) off -= 1000;
+            int idx = base + off;
+            if (idx > 0 && catalog_default_rarity(idx) == want_rarity) return idx;
         }
     }
+    return 1; /* unreachable: every band contains every non-prismatic rarity */
+}
+
+/* Fill a PACK_SIZE array of cards for a booster, with the catalog index
+ * and rolled rarity of each card so the shop can add them to the
+ * collection and label the reveal. No duplicate index inside one pack.
+ * Cards are sorted weakest-first so the best card flips last. */
+static void pack_generate_cards(struct Card out[PACK_SIZE], int out_idx[PACK_SIZE],
+                                int out_rarity[PACK_SIZE], uint32_t *seed) {
     for (int i = 0; i < PACK_SIZE; i++) {
-        int idx = pack_pick_catalog_for_rarity(rarities[i], seed);
+        int rarity = pack_roll_rarity(seed);
+        int idx = pack_pick_catalog_for_rarity(rarity, seed);
+        for (int tries = 0; tries < 8; tries++) {
+            int dup = 0;
+            for (int j = 0; j < i; j++) if (out_idx[j] == idx) dup = 1;
+            if (!dup) break;
+            idx = pack_pick_catalog_for_rarity(rarity, seed);
+        }
+        out_idx[i] = idx;
+        out_rarity[i] = rarity;
         get_catalog_card(idx, &out[i]);
-        if (rarities[i] == RARITY_PRISMATIC) out[i].foil |= CARD_META_FOIL_MASK;
+        if (rarity == RARITY_PRISMATIC) out[i].foil |= CARD_META_FOIL_MASK;
         else out[i].foil &= (uint8_t)~CARD_META_FOIL_MASK;
+    }
+    for (int i = 0; i < PACK_SIZE - 1; i++) {
+        for (int j = i + 1; j < PACK_SIZE; j++) {
+            if (out_rarity[j] < out_rarity[i] ||
+                (out_rarity[j] == out_rarity[i] && out_idx[j] < out_idx[i])) {
+                struct Card tmp_card;
+                int tmp_idx = out_idx[i], tmp_rarity = out_rarity[i];
+                copy_card(&tmp_card, &out[i]);
+                copy_card(&out[i], &out[j]);
+                copy_card(&out[j], &tmp_card);
+                out_idx[i] = out_idx[j]; out_idx[j] = tmp_idx;
+                out_rarity[i] = out_rarity[j]; out_rarity[j] = tmp_rarity;
+            }
+        }
     }
 }
 
@@ -6053,6 +6099,77 @@ static int attack_prompt_choose(int can_attack, int can_pick_target) {
     }
 }
 
+/* ---- Gear equip prompt: banner over the hand row while the player
+ * picks which of their monsters the selected gear goes on. The board
+ * under the banner is snapshotted by the caller and restored exactly.
+ * mode: 0 = pick a monster, 1 = no monster, 2 = secret row full,
+ *       3 = not enough mana. ---- */
+#define GEAR_PROMPT_X 28
+#define GEAR_PROMPT_Y 110
+#define GEAR_PROMPT_W 184
+#define GEAR_PROMPT_H 42
+
+static void gear_banner_append(char *buf, int *p, const char *s) {
+    while (*s && *p < 30) buf[(*p)++] = *s++;
+    buf[*p] = '\0';
+}
+static void gear_banner_append_bonus(char *buf, int *p, int v) {
+    int a = (v < 0) ? -v : v;
+    if (*p < 30) buf[(*p)++] = (v < 0) ? '-' : '+';
+    if (a >= 10 && *p < 30) buf[(*p)++] = (char)('0' + a / 10);
+    if (*p < 30) buf[(*p)++] = (char)('0' + a % 10);
+    buf[*p] = '\0';
+}
+static void draw_gear_equip_banner(const struct Card *gear, const struct Card *monster, int mode) {
+    int bx = GEAR_PROMPT_X, by = GEAR_PROMPT_Y, bw = GEAR_PROMPT_W, bh = GEAR_PROMPT_H;
+    char gear_name[16], monster_name[16];
+    char line1[32], line2[32];
+    const char *line3;
+    int p;
+    /* card_name() returns a shared static buffer: copy each name out
+     * before asking for the next one. */
+    {
+        const char *n = card_name(gear);
+        int i = 0;
+        while (n[i] && i < 15) { gear_name[i] = n[i]; i++; }
+        gear_name[i] = '\0';
+    }
+    monster_name[0] = '\0';
+    if (monster) {
+        const char *n = card_name(monster);
+        int i = 0;
+        while (n[i] && i < 15) { monster_name[i] = n[i]; i++; }
+        monster_name[i] = '\0';
+    }
+    p = 0; line1[0] = '\0';
+    if (mode == 0) {
+        gear_banner_append(line1, &p, "EQUIP TO ");
+        gear_banner_append(line1, &p, monster_name);
+    } else if (mode == 1) {
+        gear_banner_append(line1, &p, "NO MONSTER TO EQUIP");
+    } else if (mode == 2) {
+        gear_banner_append(line1, &p, "NO ROOM FOR GEAR");
+    } else {
+        gear_banner_append(line1, &p, "NOT ENOUGH MANA");
+    }
+    p = 0; line2[0] = '\0';
+    gear_banner_append(line2, &p, gear_name);
+    gear_banner_append(line2, &p, " ");
+    gear_banner_append_bonus(line2, &p, gear ? (int)gear->atk : 0);
+    gear_banner_append(line2, &p, "/");
+    gear_banner_append_bonus(line2, &p, gear ? (int)gear->hp : 0);
+    if (mode == 0)
+        line3 = (monster && monster->gear_slot >= 0) ? "A REPLACE  B CANCEL" : "A EQUIP    B CANCEL";
+    else
+        line3 = "A / B OK";
+    fill_rect(bx, by, bw, bh, RGB15(1, 2, 4));
+    draw_rect_outline(bx, by, bw, bh, RGB15(31, 22, 4));
+    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(12, 8, 2));
+    draw_text_5x7(bx + (bw - str_len_simple(line1) * 6) / 2, by + 5, line1, 1, RGB15(31, 26, 6));
+    draw_text_5x7(bx + (bw - str_len_simple(line2) * 6) / 2, by + 17, line2, 1, RGB15(31, 31, 24));
+    draw_text_5x7(bx + (bw - str_len_simple(line3) * 6) / 2, by + 29, line3, 1, RGB15(18, 22, 31));
+}
+
 /* ---- Difficulty prompt: shown when DUEL is pressed on the main menu ----
  * All four selectable modes currently use the same opponent and fixed AI
  * starter deck; the selected enum is retained for future difficulty tuning. */
@@ -7740,173 +7857,491 @@ static void draw_shop_screen(int sel) {
     (void)sel;
 }
 
-static void animate_shop_pack_open(int mult) {
-    uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(4, 30, 31);
+/* ---- Booster pack opening ----
+ * Sealed pack shakes, the top strip tears open left to right and flies
+ * off, the five card backs rise out of the pack, fly one by one into
+ * the 5-card list, then flip weakest-first. After that the list is
+ * browsable: D-pad moves, L = info, R = full art, B = next pack in
+ * the queue (or back to the shop when the queue is empty).
+ * A / START skips the animation straight to the list. */
+#define PACK_CARD_W 38
+#define PACK_CARD_H 50
+#define PACK_CARD_GAP 6
+#define PACK_ROW_Y 54
+#define PACK_START_X ((SCREEN_W - (PACK_SIZE * PACK_CARD_W + (PACK_SIZE - 1) * PACK_CARD_GAP)) / 2)
+
+static int pack_slot_x(int i) { return PACK_START_X + i * (PACK_CARD_W + PACK_CARD_GAP); }
+
+static const char *pack_rarity_short(int rarity) {
+    static const char *names[RARITY_COUNT] = { "COMN", "UNCM", "RARE", "EPIC", "LGND", "PRSM" };
+    if (rarity < 0) rarity = 0;
+    if (rarity >= RARITY_COUNT) rarity = RARITY_COUNT - 1;
+    return names[rarity];
+}
+static uint16_t pack_rarity_color(int rarity) {
+    static const uint16_t cols[RARITY_COUNT] = {
+        RGB15(16, 20, 26), RGB15(8, 28, 12), RGB15(10, 18, 31),
+        RGB15(24, 8, 31), RGB15(31, 24, 6), RGB15(31, 16, 31)
+    };
+    if (rarity < 0) rarity = 0;
+    if (rarity >= RARITY_COUNT) rarity = RARITY_COUNT - 1;
+    return cols[rarity];
+}
+static void pack_append(char *buf, int *p, const char *s) {
+    while (*s && *p < 38) buf[(*p)++] = *s++;
+    buf[*p] = '\0';
+}
+static void pack_append_int(char *buf, int *p, int v) {
+    char rev[8];
+    int rn = 0;
+    if (v <= 0) rev[rn++] = '0';
+    while (v > 0 && rn < 8) { rev[rn++] = (char)('0' + v % 10); v /= 10; }
+    while (rn > 0 && *p < 38) buf[(*p)++] = rev[--rn];
+    buf[*p] = '\0';
+}
+static void pack_draw_centered(int y, const char *s, uint16_t col) {
+    draw_text_5x7((SCREEN_W - str_len_simple(s) * 6) / 2, y, s, 1, col);
+}
+static void pack_draw_header(int pack_no, int pack_total) {
+    clear_vram_fast(RGB15(0, 0, 0));
+    draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, RGB15(4, 30, 31));
+    draw_text_5x7(16, 10, "OPENING", 1, RGB15(31, 26, 6));
+    draw_text_5x7(16, 22, "A SKIP", 1, RGB15(12, 16, 22));
+    if (pack_total > 1) {
+        char buf[16];
+        int p = 0;
+        buf[0] = '\0';
+        pack_append(buf, &p, "PACK ");
+        pack_append_int(buf, &p, pack_no);
+        pack_append(buf, &p, "/");
+        pack_append_int(buf, &p, pack_total);
+        pack_draw_centered(10, buf, RGB15(24, 26, 30));
+    }
+    draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
+}
+static void pack_draw_placeholder(int i) {
+    int x = pack_slot_x(i);
+    draw_rect_outline(x, PACK_ROW_Y, PACK_CARD_W, PACK_CARD_H, RGB15(6, 10, 16));
+    draw_rect_outline(x + 2, PACK_ROW_Y + 2, PACK_CARD_W - 4, PACK_CARD_H - 4, RGB15(3, 5, 9));
+}
+/* One list card plus its rarity label. Selected card sits raised with
+ * a gold frame; only this slot's rect is repainted, so moving the
+ * cursor never flashes the whole list. */
+static void pack_draw_list_card(int i, const struct Card *card, int rarity, int selected) {
+    int x = pack_slot_x(i);
+    int y = PACK_ROW_Y - (selected ? 4 : 0);
+    const char *rn = pack_rarity_short(rarity);
+    fill_rect(x - 2, PACK_ROW_Y - 6, PACK_CARD_W + 4, PACK_CARD_H + 18, RGB15(0, 0, 0));
+    draw_mini_full_card_frame(x, y, PACK_CARD_W, PACK_CARD_H, selected, 0, card,
+                              0, RGB15(0, 0, 0),
+                              card_neon_color(card->kind, RGB15(4, 30, 31)),
+                              RGB15(4, 30, 31), RGB15(4, 30, 31));
+    if (selected)
+        draw_rect_outline(x - 2, y - 2, PACK_CARD_W + 4, PACK_CARD_H + 4, RGB15(31, 24, 6));
+    draw_text_5x7(x + (PACK_CARD_W - str_len_simple(rn) * 6) / 2,
+                  PACK_ROW_Y + PACK_CARD_H + 3, rn, 1, pack_rarity_color(rarity));
+}
+static void pack_draw_list_footer(const struct Card *card, int idx, int rarity, int packs_left) {
+    char buf[40];
+    char name[16];
+    int p = 0;
+    {
+        const char *n = card_name(card);
+        int i = 0;
+        while (n[i] && i < 15) { name[i] = n[i]; i++; }
+        name[i] = '\0';
+    }
+    fill_rect(12, 116, SCREEN_W - 24, 36, RGB15(0, 0, 0));
+    buf[0] = '\0';
+    pack_append(buf, &p, "#");
+    pack_append_int(buf, &p, idx);
+    pack_append(buf, &p, " ");
+    pack_append(buf, &p, name);
+    pack_append(buf, &p, "  ");
+    pack_append(buf, &p, k_rarity_name[(rarity >= 0 && rarity < RARITY_COUNT) ? rarity : 0]);
+    pack_draw_centered(118, buf, RGB15(31, 31, 24));
+    pack_draw_centered(130, "L INFO    R ART", RGB15(18, 22, 31));
+    if (packs_left > 0) {
+        p = 0;
+        buf[0] = '\0';
+        pack_append(buf, &p, "B NEXT PACK  ");
+        pack_append_int(buf, &p, packs_left);
+        pack_append(buf, &p, " LEFT");
+        pack_draw_centered(142, buf, RGB15(31, 26, 6));
+    } else {
+        pack_draw_centered(142, "B BACK TO SHOP", RGB15(31, 26, 6));
+    }
+}
+static void pack_draw_list(const struct Card revealed[PACK_SIZE], const int idx[PACK_SIZE],
+                           const int rarity[PACK_SIZE], int sel, int packs_left,
+                           int pack_no, int pack_total) {
+    pack_draw_header(pack_no, pack_total);
+    for (int i = 0; i < PACK_SIZE; i++)
+        pack_draw_list_card(i, &revealed[i], rarity[i], i == sel);
+    pack_draw_list_footer(&revealed[sel], idx[sel], rarity[sel], packs_left);
+}
+/* Pack mid-tear: the strip left of the tear point has ripped free and
+ * curls up, the rest is still sealed, with a jagged white cut edge. */
+static void pack_draw_tearing(int cx, int cy, int tear_px) {
+    const int pw = 52, ph = 70;
+    int px = cx - pw / 2, py = cy - ph / 2, seam = py + 10;
+    uint16_t body = RGB15(4, 8, 18), rim = RGB15(4, 30, 31), gold = RGB15(31, 26, 6);
+    fill_rect(px, seam, pw, ph - 10, body);
+    draw_rect_outline(px, seam, pw, ph - 10, rim);
+    fill_rect(px + 6, py + 18, pw - 12, 4, RGB15(18, 8, 28));
+    fill_rect(px + 6, py + 28, pw - 12, 22, RGB15(2, 4, 10));
+    draw_text_5x7(px + 10, py + 36, "x5", 1, RGB15(28, 31, 31));
+    for (int col = 0; col < pw; col += 4) {
+        int wcol = (col + 4 <= pw) ? 4 : (pw - col);
+        int lift = 0;
+        if (col < tear_px) {
+            lift = 2 + (tear_px - col) / 3;
+            if (lift > 14) lift = 14;
+        }
+        fill_rect(px + col, py - lift, wcol, 10, RGB15(8, 4, 16));
+        fill_rect(px + col, py - lift, wcol, 1, gold);
+    }
+    for (int x = 0; x < tear_px && x < pw; x++) {
+        int jy = ((x * 5) & 3) - 1;
+        fill_rect(px + x, seam + jy, 1, 2, RGB15(0, 0, 0));
+        VRAM[(seam - 1 + jy) * SCREEN_W + px + x] = RGB15(31, 31, 26);
+    }
+    if (tear_px > 0 && tear_px < pw) {
+        int tx = px + tear_px;
+        VRAM[seam * SCREEN_W + tx] = RGB15(31, 31, 31);
+        VRAM[(seam - 2) * SCREEN_W + tx] = RGB15(31, 28, 8);
+        VRAM[(seam + 2) * SCREEN_W + tx] = RGB15(4, 30, 31);
+        VRAM[seam * SCREEN_W + tx - 2] = RGB15(31, 14, 28);
+        VRAM[seam * SCREEN_W + tx + 2] = RGB15(31, 14, 28);
+    }
+}
+static int pack_skip_pressed(uint16_t *prev) {
+    uint16_t keys = ~REG_KEYINPUT;
+    uint16_t pressed = keys & ~*prev;
+    *prev = keys;
+    return (pressed & (KEY_A | KEY_START)) != 0;
+}
+
+static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[PACK_SIZE],
+                          const int rarity[PACK_SIZE], int pack_no, int pack_total,
+                          int packs_left) {
+    static const uint16_t spark_cols[4] = {
+        RGB15(31, 31, 31), RGB15(31, 28, 8), RGB15(4, 30, 31), RGB15(31, 14, 28)
+    };
+    const int pcx = SCREEN_W / 2, pcy = 76;
+    int sel = 0;
+    int view = 0; /* 0 = list, 1 = full art, 2 = details */
+    enum ArtSide art_side = ART_FRONT;
+    enum DetailSide detail_side = DETAIL_DESC;
+    uint16_t anim_prev = ~REG_KEYINPUT;
     title_star_prev_valid = 0;
     bgs_off();
-    clear_vram_fast(bg_col);
-    draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
-    draw_text_5x7(16, 10, "OPENING", 1, RGB15(31, 26, 6));
-    draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
+    pack_draw_header(pack_no, pack_total);
 
-    /* Generate pack using rarity system (bones for 10k future cards) */
-    struct Card revealed[PACK_SIZE];
-    uint32_t seed = 0xC021C05Bu ^ (uint32_t)mult * 2654435761u ^ (uint32_t)REG_VCOUNT ^ (uint32_t)prismatic_mana;
-    pack_generate_cards(revealed, &seed);
-
-    const int card_w = 38, card_h = 50;
-    const int gap = 6;
-    int total_w = PACK_SIZE * card_w + (PACK_SIZE - 1) * gap;
-    int start_x = (SCREEN_W - total_w) / 2;
-    int row_y = 54;
-
-    /* Refined booster pack rip opening animation:
-     * 1. Anticipation shake on sealed pack
-     * 2. Jagged foil tear across the top seam with spark burst
-     * 3. Top flap splits upward & pack dissolves into a brief flash */
-    {
-        const int pcx = SCREEN_W / 2, pcy = 76;
-        const int pw = 52, ph = 70;
-        const int px0 = pcx - pw / 2, py0 = pcy - ph / 2;
-        uint16_t spark_cols[4] = {
-            RGB15(31, 31, 31), RGB15(31, 28, 8), RGB15(4, 30, 31), RGB15(31, 14, 28)
-        };
-        /* Stage 1: anticipation shake */
-        for (int f = 0; f < 12; f++) {
-            vsync();
-            int ox = (f & 2) ? ((f < 6) ? 1 : 2) : ((f < 6) ? -1 : -2);
-            fill_rect(px0 - 6, py0 - 6, pw + 12, ph + 12, bg_col);
-            draw_shop_booster_pack(pcx + ox, pcy, 0);
-        }
-        /* Stage 2: left-to-right jagged rip seam + sparks */
-        for (int step = 0; step <= 18; step++) {
-            vsync();
-            int tear_x = px0 + (pw * step) / 18;
-            fill_rect(px0 - 8, py0 - 12, pw + 16, ph + 18, bg_col);
-            draw_shop_booster_pack(pcx, pcy, 0);
-            /* Jagged dark cut across the top foil seam */
-            for (int x = px0; x <= tear_x; x++) {
-                int jy = ((x * 5 + step) & 3) - 1;
-                fill_rect(x, py0 + 9 + jy, 1, 3, bg_col);
-                VRAM[(py0 + 8 + jy) * SCREEN_W + x] = RGB15(31, 31, 26);
-            }
-            /* Spark burst flying out from tear edge */
-            for (int s = 0; s < 6; s++) {
-                int sx = tear_x + ((s * 3 + step * 2) % 9) - 4;
-                int sy = py0 + 8 - ((s * 5 + step) % 10);
-                if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 12 && sy < SCREEN_H - 12)
-                    VRAM[sy * SCREEN_W + sx] = spark_cols[(step + s) & 3];
-            }
-        }
-        /* Stage 3: torn flap lifts up and apart with open pack glow */
-        for (int f = 0; f < 14; f++) {
-            vsync();
-            fill_rect(px0 - 14, py0 - 20, pw + 28, ph + 26, bg_col);
-            draw_shop_booster_pack(pcx, pcy + f / 2, 1);
-            /* Lifting torn top strip */
-            int fy = py0 - f * 2;
-            if (fy >= 14) {
-                fill_rect(px0 - f, fy, pw / 2, 7, RGB15(8, 4, 16));
-                draw_rect_outline(px0 - f, fy, pw / 2, 7, RGB15(31, 26, 6));
-                fill_rect(px0 + pw / 2 + f, fy, pw / 2, 7, RGB15(8, 4, 16));
-                draw_rect_outline(px0 + pw / 2 + f, fy, pw / 2, 7, RGB15(31, 26, 6));
-            }
-            /* Prismatic light rays spilling from opened top */
-            for (int r = 0; r < 5; r++) {
-                int rx = px0 + 6 + r * 10;
-                draw_line_15(rx, py0 + 8 + f / 2, rx + (r - 2) * 3, py0 - 6 - f,
-                             spark_cols[(r + f) & 3]);
-            }
-        }
-        /* Brief clean clear inside frame before card backs appear */
-        fill_rect(12, 22, SCREEN_W - 24, 128, bg_col);
+    /* 1. Anticipation shake on the sealed pack. */
+    for (int f = 0; f < 6; f++) {
+        vsync();
+        if (pack_skip_pressed(&anim_prev)) goto browse;
+        int ox = (f & 1) ? 2 : -2;
+        fill_rect(pcx - 32, pcy - 41, 64, 82, RGB15(0, 0, 0));
+        draw_shop_booster_pack(pcx + ox, pcy, 0);
     }
-
-    /* Show all card backs in a centered row */
-    for (int i = 0; i < PACK_SIZE; i++) {
-        int tx = start_x + i * (card_w + gap);
-        draw_card_back_mini(tx, row_y, card_w, card_h);
+    /* 2. Top strip tears open, left to right. */
+    for (int step = 0; step <= 14; step++) {
+        vsync();
+        if (pack_skip_pressed(&anim_prev)) goto browse;
+        fill_rect(pcx - 34, pcy - 52, 68, 94, RGB15(0, 0, 0));
+        pack_draw_tearing(pcx, pcy, (52 * step) / 14);
+        for (int s = 0; s < 6; s++) {
+            int sx = pcx - 26 + (52 * step) / 14 + ((s * 3 + step * 2) % 9) - 4;
+            int sy = pcy - 35 + 6 - ((s * 5 + step) % 10);
+            if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 20 && sy < SCREEN_H - 12)
+                VRAM[sy * SCREEN_W + sx] = spark_cols[(step + s) & 3];
+        }
     }
-    for (int f = 0; f < 10; f++) vsync();
-
-    /* Smooth left-to-right wave flip: each card does a quick scale-in flip */
+    /* 3. Torn strip halves fly off, light spills from the mouth. */
+    for (int f = 0; f < 8; f++) {
+        vsync();
+        if (pack_skip_pressed(&anim_prev)) goto browse;
+        fill_rect(pcx - 40, pcy - 54, 80, 96, RGB15(0, 0, 0));
+        draw_shop_booster_pack(pcx, pcy, 1);
+        int fy = pcy - 35 - 12 - f;
+        fill_rect(pcx - 26 - f * 2, fy, 26, 9, RGB15(8, 4, 16));
+        draw_rect_outline(pcx - 26 - f * 2, fy, 26, 9, RGB15(31, 26, 6));
+        fill_rect(pcx + f * 2, fy, 26, 9, RGB15(8, 4, 16));
+        draw_rect_outline(pcx + f * 2, fy, 26, 9, RGB15(31, 26, 6));
+        for (int r = 0; r < 5; r++) {
+            int rx = pcx - 20 + r * 10;
+            draw_line_15(rx, pcy - 27, rx + (r - 2) * 3, pcy - 40 - f, spark_cols[(r + f) & 3]);
+        }
+    }
+    /* 4. Card backs rise out of the pack while the empty pack sinks
+     * away underneath them. Stack first, pack body over its bottom,
+     * so the cards read as coming out of the mouth. */
+    for (int f = 0; f < 14; f++) {
+        vsync();
+        if (pack_skip_pressed(&anim_prev)) goto browse;
+        int rise = (f < 10) ? f : 10;
+        int stack_y = PACK_ROW_Y + 12 - rise - ((f > 10) ? (f - 10) / 2 : 0);
+        int pack_cy = pcy + f * 3;
+        fill_rect(56, 20, 128, 132, RGB15(0, 0, 0));
+        for (int j = 0; j < PACK_SIZE; j++)
+            draw_card_back_mini(pcx - PACK_CARD_W / 2 + j * 3 - 6,
+                                stack_y + j * 2 - 4, PACK_CARD_W, PACK_CARD_H);
+        draw_shop_booster_pack(pcx, pack_cy, 1);
+        fill_rect(pcx - 24, pack_cy - 27, 48, 2, RGB15(31, 28, 8));
+        for (int s = 0; s < 5; s++) {
+            int sx = pcx - 20 + ((s * 11 + f * 7) % 41);
+            int sy = pack_cy - 30 - ((s * 5 + f * 3) % 12);
+            if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 20 && sy < SCREEN_H - 12)
+                VRAM[sy * SCREEN_W + sx] = spark_cols[(f + s) & 3];
+        }
+    }
+    /* 5. Cards fly out of the stack, one by one, into the list slots. */
     for (int i = 0; i < PACK_SIZE; i++) {
-        int tx = start_x + i * (card_w + gap);
-        /* Flip animation: shrink width to 2 then expand with face */
+        int rem = PACK_SIZE - i;
+        int start_x = pcx - PACK_CARD_W / 2 + (rem - 1) * 3 - 6;
+        int start_y = PACK_ROW_Y + (rem - 1) * 2 - 4;
+        int end_x = pack_slot_x(i), end_y = PACK_ROW_Y;
+        int arc_h = (i == 2) ? 18 : 10;
+        int prev_x = -999, prev_y = -999;
+        vsync();
+        if (pack_skip_pressed(&anim_prev)) goto browse;
+        fill_rect(12, 32, SCREEN_W - 24, 120, RGB15(0, 0, 0));
+        for (int j = 0; j < PACK_SIZE; j++) pack_draw_placeholder(j);
+        for (int j = 0; j < i; j++)
+            draw_card_back_mini(pack_slot_x(j), PACK_ROW_Y, PACK_CARD_W, PACK_CARD_H);
+        for (int j = 0; j < rem - 1; j++)
+            draw_card_back_mini(pcx - PACK_CARD_W / 2 + j * 3 - 6,
+                                PACK_ROW_Y + j * 2 - 4, PACK_CARD_W, PACK_CARD_H);
+        for (int p = 0; p < SCREEN_W * SCREEN_H; p++) float_bg_snapshot[p] = VRAM[p];
+        for (int f = 1; f <= 11; f++) {
+            int num = f * (22 - f), den = 121;
+            int cx = (start_x + PACK_CARD_W / 2) +
+                     (int)idiv_s32((int32_t)(end_x - start_x) * num, den);
+            int cy = (start_y + PACK_CARD_H / 2) +
+                     (int)idiv_s32((int32_t)(end_y - start_y) * num, den);
+            int w = 34 + (4 * f) / 11, h = 46 + (4 * f) / 11;
+            int x, y;
+            cy -= (4 * arc_h * f * (11 - f)) / 121;
+            x = cx - w / 2;
+            y = cy - h / 2;
+            vsync();
+            if (pack_skip_pressed(&anim_prev)) goto browse;
+            if (prev_x > -900) restore_rect_from_snapshot(prev_x, prev_y, PACK_CARD_W + 20, PACK_CARD_H + 20);
+            for (int s = 0; s < 3; s++) {
+                int sx = cx - (end_x - start_x) / 8 - s * 4 + ((f + s) & 3);
+                int sy = cy + h / 2 - 4 - s * 5;
+                if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 20 && sy < SCREEN_H - 12)
+                    VRAM[sy * SCREEN_W + sx] = spark_cols[(f + s) & 3];
+            }
+            draw_card_back_mini(x, y, w, h);
+            prev_x = x - 10;
+            prev_y = y - 10;
+        }
+        vsync();
+        if (prev_x > -900) restore_rect_from_snapshot(prev_x, prev_y, PACK_CARD_W + 20, PACK_CARD_H + 20);
+        draw_card_back_mini(end_x, end_y, PACK_CARD_W, PACK_CARD_H);
+        draw_rect_outline(end_x - 2, end_y - 2, PACK_CARD_W + 4, PACK_CARD_H + 4,
+                          (rarity[i] >= RARITY_EPIC) ? pack_rarity_color(rarity[i])
+                                                     : RGB15(4, 30, 31));
+    }
+    /* 6. Flip weakest-first; epic-or-better gets a sparkle burst. */
+    vsync();
+    fill_rect(12, 32, SCREEN_W - 24, 120, RGB15(0, 0, 0));
+    for (int j = 0; j < PACK_SIZE; j++)
+        draw_card_back_mini(pack_slot_x(j), PACK_ROW_Y, PACK_CARD_W, PACK_CARD_H);
+    for (int i = 0; i < PACK_SIZE; i++) {
+        int tx = pack_slot_x(i);
         for (int step = 0; step <= 6; step++) {
-            vsync();
             int cur_w;
+            vsync();
+            if (pack_skip_pressed(&anim_prev)) goto browse;
+            fill_rect(tx - 1, PACK_ROW_Y - 1, PACK_CARD_W + 2, PACK_CARD_H + 2, RGB15(0, 0, 0));
             if (step <= 3) {
-                cur_w = card_w - (card_w * step) / 3;
+                cur_w = PACK_CARD_W - (PACK_CARD_W * step) / 3;
                 if (cur_w < 2) cur_w = 2;
-                fill_rect(tx - 1, row_y - 1, card_w + 2, card_h + 2, bg_col);
-                int ox = tx + (card_w - cur_w) / 2;
-                draw_card_back_mini(ox, row_y, cur_w, card_h);
+                draw_card_back_mini(tx + (PACK_CARD_W - cur_w) / 2, PACK_ROW_Y, cur_w, PACK_CARD_H);
             } else {
-                int s2 = step - 3;
-                cur_w = 2 + ((card_w - 2) * s2) / 3;
-                if (cur_w > card_w) cur_w = card_w;
-                fill_rect(tx - 1, row_y - 1, card_w + 2, card_h + 2, bg_col);
-                int ox = tx + (card_w - cur_w) / 2;
-                /* Draw face at current width */
-                draw_mini_full_card_frame(ox, row_y, cur_w, card_h, 0, 0, &revealed[i],
-                                          0, bg_col,
-                                          card_neon_color(revealed[i].kind, gold), gold, gold);
+                cur_w = 2 + ((PACK_CARD_W - 2) * (step - 3)) / 3;
+                if (cur_w > PACK_CARD_W) cur_w = PACK_CARD_W;
+                draw_mini_full_card_frame(tx + (PACK_CARD_W - cur_w) / 2, PACK_ROW_Y,
+                                          cur_w, PACK_CARD_H, 0, 0, &revealed[i],
+                                          0, RGB15(0, 0, 0),
+                                          card_neon_color(revealed[i].kind, RGB15(4, 30, 31)),
+                                          RGB15(4, 30, 31), RGB15(4, 30, 31));
             }
         }
-        /* Final solid face */
-        fill_rect(tx - 1, row_y - 1, card_w + 2, card_h + 2, bg_col);
-        draw_mini_full_card_frame(tx, row_y, card_w, card_h, 0, 0, &revealed[i],
-                                  0, bg_col,
-                                  card_neon_color(revealed[i].kind, gold), gold, gold);
-        /* Extra shimmer frames for foil cards */
-        if (card_is_foil(&revealed[i])) {
-            for (int sf = 0; sf < 8; sf++) {
+        fill_rect(tx - 2, PACK_ROW_Y - 6, PACK_CARD_W + 4, PACK_CARD_H + 18, RGB15(0, 0, 0));
+        draw_mini_full_card_frame(tx, PACK_ROW_Y, PACK_CARD_W, PACK_CARD_H, 0, 0,
+                                  &revealed[i], 0, RGB15(0, 0, 0),
+                                  card_neon_color(revealed[i].kind, RGB15(4, 30, 31)),
+                                  RGB15(4, 30, 31), RGB15(4, 30, 31));
+        {
+            const char *rn = pack_rarity_short(rarity[i]);
+            draw_text_5x7(tx + (PACK_CARD_W - str_len_simple(rn) * 6) / 2,
+                          PACK_ROW_Y + PACK_CARD_H + 3, rn, 1, pack_rarity_color(rarity[i]));
+        }
+        if (rarity[i] >= RARITY_EPIC) {
+            int burst = (rarity[i] == RARITY_PRISMATIC) ? 12 : 7;
+            for (int sf = 0; sf < burst; sf++) {
                 vsync();
-                draw_mini_full_card_frame(tx, row_y, card_w, card_h, 0, 0, &revealed[i],
-                                          0, bg_col,
-                                          card_neon_color(revealed[i].kind, gold), gold, gold);
+                if (pack_skip_pressed(&anim_prev)) goto browse;
+                fill_rect(tx - 4, PACK_ROW_Y - 4, PACK_CARD_W + 8, PACK_CARD_H + 8, RGB15(0, 0, 0));
+                draw_mini_full_card_frame(tx, PACK_ROW_Y, PACK_CARD_W, PACK_CARD_H, 0, 0,
+                                          &revealed[i], 0, RGB15(0, 0, 0),
+                                          card_neon_color(revealed[i].kind, RGB15(4, 30, 31)),
+                                          RGB15(4, 30, 31), RGB15(4, 30, 31));
+                draw_rect_outline(tx - 2, PACK_ROW_Y - 2, PACK_CARD_W + 4, PACK_CARD_H + 4,
+                                  pack_rarity_color(rarity[i]));
+                for (int s = 0; s < 8; s++) {
+                    int sx = tx - 3 + ((s * 13 + sf * 7) % (PACK_CARD_W + 6));
+                    int sy = PACK_ROW_Y - 3 + ((s * 17 + sf * 11) % (PACK_CARD_H + 6));
+                    if (sx >= tx && sx < tx + PACK_CARD_W && sy >= PACK_ROW_Y && sy < PACK_ROW_Y + PACK_CARD_H)
+                        continue;
+                    VRAM[sy * SCREEN_W + sx] = spark_cols[(sf + s) & 3];
+                }
+            }
+            fill_rect(tx - 4, PACK_ROW_Y - 4, PACK_CARD_W + 8, PACK_CARD_H + 8, RGB15(0, 0, 0));
+            draw_mini_full_card_frame(tx, PACK_ROW_Y, PACK_CARD_W, PACK_CARD_H, 0, 0,
+                                      &revealed[i], 0, RGB15(0, 0, 0),
+                                      card_neon_color(revealed[i].kind, RGB15(4, 30, 31)),
+                                      RGB15(4, 30, 31), RGB15(4, 30, 31));
+            {
+                const char *rn = pack_rarity_short(rarity[i]);
+                draw_text_5x7(tx + (PACK_CARD_W - str_len_simple(rn) * 6) / 2,
+                              PACK_ROW_Y + PACK_CARD_H + 3, rn, 1, pack_rarity_color(rarity[i]));
             }
         } else {
-            wait_frames(2);
+            vsync();
+            if (pack_skip_pressed(&anim_prev)) goto browse;
         }
     }
 
-    /* Footer: rarity labels under each card + continue prompt */
-    for (int i = 0; i < PACK_SIZE; i++) {
-        int tx = start_x + i * (card_w + gap);
-        const char *rn = card_is_foil(&revealed[i]) ? "PRISM" : "CARD";
-        /* Approximate rarity label from foil / cost for display */
-        if (card_is_foil(&revealed[i])) rn = "PRISM";
-        else if (revealed[i].cost >= 8) rn = "EPIC";
-        else if (revealed[i].cost >= 5) rn = "RARE";
-        else if (revealed[i].cost >= 2) rn = "UNCM";
-        else rn = "COMN";
-        int rlen = 0; while (rn[rlen]) rlen++;
-        draw_text_5x7(tx + (card_w - rlen * 6) / 2, row_y + card_h + 4, rn, 1,
-                      card_is_foil(&revealed[i]) ? RGB15(31, 20, 31) : RGB15(16, 20, 26));
-    }
-    fill_rect(12, 140, SCREEN_W - 24, 14, bg_col);
-    draw_text_5x7((SCREEN_W - 17 * 6) / 2, 142, "A / START CONTINUE", 1, RGB15(18, 22, 31));
+browse:
+    /* 7. Browse the 5-card list and inspect with L / R. B opens the
+     * next pack in the queue, or returns to the shop if none is left.
+     * prev starts from the keys held right now, so a held B can never
+     * skip through the whole queue. */
+    vsync();
+    pack_draw_list(revealed, idx, rarity, sel, packs_left, pack_no, pack_total);
     {
-        uint16_t prev = REG_KEYINPUT;
-        for (;;) {
+        uint16_t prev = ~REG_KEYINPUT;
+        int idle = 0;
+        while (1) {
+            uint16_t keys, pressed;
             vsync();
-            /* Keep foil shimmer alive while waiting */
-            for (int i = 0; i < PACK_SIZE; i++) {
-                if (!card_is_foil(&revealed[i])) continue;
-                int tx = start_x + i * (card_w + gap);
-                draw_mini_full_card_frame(tx, row_y, card_w, card_h, 0, 0, &revealed[i],
-                                          0, bg_col,
-                                          card_neon_color(revealed[i].kind, gold), gold, gold);
+            idle++;
+            if (view == 0 && (idle & 3) == 0) {
+                for (int i = 0; i < PACK_SIZE; i++)
+                    if (card_is_foil(&revealed[i]))
+                        pack_draw_list_card(i, &revealed[i], rarity[i], i == sel);
             }
-            uint16_t keys = REG_KEYINPUT;
-            uint16_t pressed = (uint16_t)((~keys) & prev);
+            keys = ~REG_KEYINPUT;
+            pressed = keys & ~prev;
             prev = keys;
-            if (pressed & (KEY_A | KEY_START)) break;
+            if (view == 0) {
+                if (pressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
+                    int dir = (pressed & (KEY_RIGHT | KEY_DOWN)) ? 1 : -1;
+                    int old = sel;
+                    sel = (sel + dir + PACK_SIZE) % PACK_SIZE;
+                    if (sel != old) {
+                        pack_draw_list_card(old, &revealed[old], rarity[old], 0);
+                        pack_draw_list_card(sel, &revealed[sel], rarity[sel], 1);
+                        pack_draw_list_footer(&revealed[sel], idx[sel], rarity[sel], packs_left);
+                    }
+                    idle = 0;
+                } else if (pressed & KEY_L) {
+                    view = 2;
+                    detail_side = DETAIL_DESC;
+                    draw_inspection_overlay_full(VIEW_DETAILS, art_side, detail_side,
+                                                 FOCUS_HAND, 0, &revealed[sel],
+                                                 RGB15(0, 0, 1), RGB15(4, 30, 31),
+                                                 RGB15(4, 30, 31), RGB15(2, 14, 16));
+                } else if (pressed & (KEY_R | KEY_A)) {
+                    view = 1;
+                    art_side = ART_FRONT;
+                    draw_inspection_overlay_full(VIEW_FULL_ART, art_side, detail_side,
+                                                 FOCUS_HAND, 0, &revealed[sel],
+                                                 RGB15(0, 0, 1), RGB15(4, 30, 31),
+                                                 RGB15(4, 30, 31), RGB15(2, 14, 16));
+                } else if (pressed & KEY_B) {
+                    break;
+                }
+            } else {
+                if (pressed & KEY_B) {
+                    view = 0;
+                    art_side = ART_FRONT;
+                    detail_side = DETAIL_DESC;
+                    pack_draw_list(revealed, idx, rarity, sel, packs_left, pack_no, pack_total);
+                } else if (pressed & (KEY_LEFT | KEY_RIGHT)) {
+                    int dir = (pressed & KEY_RIGHT) ? 1 : -1;
+                    sel = (sel + dir + PACK_SIZE) % PACK_SIZE;
+                    draw_inspection_overlay_inplace(view == 1 ? VIEW_FULL_ART : VIEW_DETAILS,
+                                                    art_side, detail_side,
+                                                    view, art_side, detail_side,
+                                                    &revealed[sel]);
+                } else if (pressed & KEY_R) {
+                    if (view == 1) {
+                        enum ArtSide old_art = art_side;
+                        art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
+                        draw_inspection_overlay_inplace(VIEW_FULL_ART, art_side, detail_side,
+                                                        1, old_art, detail_side, &revealed[sel]);
+                    } else {
+                        view = 1;
+                        art_side = ART_FRONT;
+                        draw_inspection_overlay_inplace(VIEW_FULL_ART, art_side, detail_side,
+                                                        2, art_side, detail_side, &revealed[sel]);
+                    }
+                } else if (pressed & KEY_L) {
+                    if (view == 2) {
+                        enum DetailSide old_detail = detail_side;
+                        detail_side = (detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
+                        draw_inspection_overlay_inplace(VIEW_DETAILS, art_side, detail_side,
+                                                        2, art_side, old_detail, &revealed[sel]);
+                    } else {
+                        view = 2;
+                        detail_side = DETAIL_DESC;
+                        draw_inspection_overlay_inplace(VIEW_DETAILS, art_side, detail_side,
+                                                        1, art_side, detail_side, &revealed[sel]);
+                    }
+                } else if (pressed & KEY_A) {
+                    if (view == 1) {
+                        enum ArtSide old_art = art_side;
+                        art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT;
+                        draw_inspection_overlay_inplace(VIEW_FULL_ART, art_side, detail_side,
+                                                        1, old_art, detail_side, &revealed[sel]);
+                    } else {
+                        enum DetailSide old_detail = detail_side;
+                        detail_side = (detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
+                        draw_inspection_overlay_inplace(VIEW_DETAILS, art_side, detail_side,
+                                                        2, art_side, old_detail, &revealed[sel]);
+                    }
+                }
+            }
         }
     }
-    (void)mult;
+}
+
+static void animate_shop_pack_open(int mult) {
+    static uint32_t shop_pack_seed = 0xC021C05Bu;
+    if (mult < 1) mult = 1;
+    for (int pack_no = 1; pack_no <= mult; pack_no++) {
+        struct Card revealed[PACK_SIZE];
+        int revealed_idx[PACK_SIZE];
+        int revealed_rarity[PACK_SIZE];
+        uint32_t seed = shop_pack_seed
+                      ^ (g_coin_anim_frame * 2654435761u)
+                      ^ ((uint32_t)REG_VCOUNT << 16)
+                      ^ prismatic_mana
+                      ^ ((uint32_t)pack_no * 97u);
+        pack_generate_cards(revealed, revealed_idx, revealed_rarity, &seed);
+        shop_pack_seed = seed ^ (seed >> 16) ^ 0x9E3779B9u;
+        for (int i = 0; i < PACK_SIZE; i++)
+            card_inv_add(revealed_idx[i], 1);
+        pack_open_one(revealed, revealed_idx, revealed_rarity,
+                      pack_no, mult, mult - pack_no);
+    }
 }
 
 static void draw_options_menu_overlay(int opt_sel) {
@@ -13951,6 +14386,9 @@ reset_duel:
                     shop_pack_mult = mults[shop_sel];
                     duel_phase = PHASE_SHOP_PACK;
                     animate_shop_pack_open(shop_pack_mult);
+                    /* B closed the last pack: refresh the held-key state
+                     * so that same B press cannot exit the shop. */
+                    keys = ~REG_KEYINPUT;
                     /* return to shop after reveal */
                     duel_phase = PHASE_SHOP;
                     shop_shell_drawn = 0;
@@ -15209,20 +15647,68 @@ reset_duel:
                             anim_tx = C_START_X + slot * (C_W + C_GAP); anim_ty = PLR_CREATURE_Y; anim_w = C_W; anim_h = C_H; anim_is_cre = 1; anim_neon = creature_color;
                             copy_card(&plr_cre[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); creatures_summoned_this_turn++; plr_cre_sel = mem_plr_cre_sel = slot; touched_plr = slot; placed = 1;
                         }
-                    } else if (played.kind == CARD_GEAR && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
-                        int ally = pick_aligned_ungeared_creature(plr_cre, src_x, mem_plr_cre_sel);
-                        int open_tslot = (ally >= 0) ? pick_corresponding_open_trap_slot(plr_trap, creature_center_x(ally)) : -1;
-                        if (ally >= 0 && open_tslot >= 0) {
-                            /* Let the player choose which ungeared monster the gear attaches to */
-                            int ungeared_cnt = 0;
-                            for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active && plr_cre[z].gear_slot < 0) ungeared_cnt++;
-                            if (ungeared_cnt > 1) {
-                                int pick = ally;
+                    } else if (played.kind == CARD_GEAR) {
+                        /* Selecting a gear always asks which monster it
+                         * goes on, even with only one monster out. A
+                         * monster that already carries gear can be picked
+                         * to replace it (old gear goes to the graveyard),
+                         * which also works when the secret row is full. */
+                        int open_tslot = pick_corresponding_open_trap_slot(plr_trap, src_x);
+                        int any_monster = 0, any_valid = 0;
+                        for (int z = 0; z < ZONE_COUNT; z++) {
+                            if (!plr_cre[z].active) continue;
+                            any_monster = 1;
+                            if (plr_cre[z].gear_slot >= 0 || open_tslot >= 0) any_valid = 1;
+                        }
+                        int ally = -1;
+                        if (available_mana(plr_mana, plr_temp_mana) < (int)played.cost || !any_valid) {
+                            int mode = (available_mana(plr_mana, plr_temp_mana) < (int)played.cost) ? 3
+                                     : (any_monster ? 2 : 1);
+                            for (int ry = GEAR_PROMPT_Y; ry < GEAR_PROMPT_Y + GEAR_PROMPT_H; ry++)
+                                for (int rx = GEAR_PROMPT_X; rx < GEAR_PROMPT_X + GEAR_PROMPT_W; rx++)
+                                    float_bg_snapshot[ry * SCREEN_W + rx] = VRAM[ry * SCREEN_W + rx];
+                            vsync();
+                            draw_gear_equip_banner(&played, 0, mode);
+                            {
                                 uint16_t gp_prev = ~REG_KEYINPUT;
-                                for (int z = 0; z < ZONE_COUNT; z++) {
-                                    int zx = C_START_X + z * (C_W + C_GAP);
-                                    draw_creature_slot_at(zx, PLR_CREATURE_Y, (z == pick), (z == pick), &plr_cre[z], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
+                                while (1) {
+                                    vsync();
+                                    uint16_t gk = ~REG_KEYINPUT;
+                                    uint16_t gpr = gk & ~gp_prev;
+                                    gp_prev = gk;
+                                    if (gpr & (KEY_A | KEY_B)) break;
                                 }
+                            }
+                            restore_rect_from_snapshot(GEAR_PROMPT_X, GEAR_PROMPT_Y, GEAR_PROMPT_W, GEAR_PROMPT_H);
+                            bgs_draw_current();
+                        } else {
+                            int pick = pick_aligned_ungeared_creature(plr_cre, src_x, mem_plr_cre_sel);
+                            if (pick < 0 || (plr_cre[pick].gear_slot < 0 && open_tslot < 0))
+                                pick = pick_aligned_creature(plr_cre, src_x, mem_plr_cre_sel);
+                            if (pick < 0 || !plr_cre[pick].active ||
+                                (plr_cre[pick].gear_slot < 0 && open_tslot < 0)) {
+                                pick = -1;
+                                for (int z = 0; z < ZONE_COUNT; z++)
+                                    if (plr_cre[z].active && (plr_cre[z].gear_slot >= 0 || open_tslot >= 0)) { pick = z; break; }
+                            }
+                            for (int ry = GEAR_PROMPT_Y; ry < GEAR_PROMPT_Y + GEAR_PROMPT_H; ry++)
+                                for (int rx = GEAR_PROMPT_X; rx < GEAR_PROMPT_X + GEAR_PROMPT_W; rx++)
+                                    float_bg_snapshot[ry * SCREEN_W + rx] = VRAM[ry * SCREEN_W + rx];
+                            vsync();
+                            draw_gear_equip_banner(&played, &plr_cre[pick], 0);
+                            for (int z = 0; z < ZONE_COUNT; z++) {
+                                int zx = C_START_X + z * (C_W + C_GAP);
+                                fill_rect(zx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, bg_color);
+                                draw_creature_slot_at(zx, PLR_CREATURE_Y, (z == pick), 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                                if (z == pick)
+                                    draw_rect_outline(zx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, RGB15(31, 22, 4));
+                            }
+                            /* Next slot's clear can clip the gold frame's
+                             * right edge: repaint it once the row is done. */
+                            draw_rect_outline(C_START_X + pick * (C_W + C_GAP) - 2, PLR_CREATURE_Y - 2,
+                                              C_W + 4, C_H + 4, RGB15(31, 22, 4));
+                            {
+                                uint16_t gp_prev = ~REG_KEYINPUT;
                                 while (1) {
                                     vsync();
                                     uint16_t gk = ~REG_KEYINPUT;
@@ -15233,14 +15719,19 @@ reset_duel:
                                         int next = pick;
                                         for (int st = 0; st < ZONE_COUNT; st++) {
                                             next = (next + dir + ZONE_COUNT) % ZONE_COUNT;
-                                            if (plr_cre[next].active && plr_cre[next].gear_slot < 0) break;
+                                            if (plr_cre[next].active &&
+                                                (plr_cre[next].gear_slot >= 0 || open_tslot >= 0)) break;
                                         }
                                         if (next != pick) {
                                             int ox = C_START_X + pick * (C_W + C_GAP);
                                             int nx = C_START_X + next * (C_W + C_GAP);
-                                            draw_creature_slot_at(ox, PLR_CREATURE_Y, 0, 0, &plr_cre[pick], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
+                                            fill_rect(ox - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, bg_color);
+                                            draw_creature_slot_at(ox, PLR_CREATURE_Y, 0, 0, &plr_cre[pick], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                                             pick = next;
-                                            draw_creature_slot_at(nx, PLR_CREATURE_Y, 1, 1, &plr_cre[pick], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
+                                            fill_rect(nx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, bg_color);
+                                            draw_creature_slot_at(nx, PLR_CREATURE_Y, 1, 0, &plr_cre[pick], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                                            draw_rect_outline(nx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, RGB15(31, 22, 4));
+                                            draw_gear_equip_banner(&played, &plr_cre[pick], 0);
                                         }
                                     } else if (gpr & KEY_B) {
                                         ally = -1;
@@ -15250,18 +15741,42 @@ reset_duel:
                                         break;
                                     }
                                 }
-                                for (int z = 0; z < ZONE_COUNT; z++) {
-                                    int zx = C_START_X + z * (C_W + C_GAP);
-                                    draw_creature_slot_at(zx, PLR_CREATURE_Y, (z == plr_cre_sel && focus_row == FOCUS_PLR_CREATURE), 0, &plr_cre[z], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
-                                }
                             }
+                            restore_rect_from_snapshot(GEAR_PROMPT_X, GEAR_PROMPT_Y, GEAR_PROMPT_W, GEAR_PROMPT_H);
+                            for (int z = 0; z < ZONE_COUNT; z++) {
+                                int zx = C_START_X + z * (C_W + C_GAP);
+                                fill_rect(zx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, bg_color);
+                                draw_creature_slot_at(zx, PLR_CREATURE_Y, (z == plr_cre_sel && focus_row == FOCUS_PLR_CREATURE), 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            }
+                            bgs_draw_current();
                         }
-                        int slot = (ally >= 0) ? pick_corresponding_open_trap_slot(plr_trap, creature_center_x(ally)) : -1;
-                        if (ally >= 0 && slot >= 0) {
-                            card_set_origin_hand(&played, hand_sel); played.exhausted = 0; played.gear_slot = (int8_t)ally;
-                            anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
-                            gear_tap_ally = ally;
-                            copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost); plr_cre[ally].gear_slot = (int8_t)slot; plr_cre[ally].atk = clamp_stat_35(plr_cre[ally].atk + played.atk); plr_cre[ally].hp = clamp_stat_35(plr_cre[ally].hp + played.hp); plr_trap_sel = mem_plr_trap_sel = slot; touched_trap = slot; touched_plr = ally; placed = 1;
+                        if (ally >= 0) {
+                            int old_slot = (int)plr_cre[ally].gear_slot;
+                            int slot = -1;
+                            int new_atk = (int)plr_cre[ally].atk + (int)played.atk;
+                            int new_hp = (int)plr_cre[ally].hp + (int)played.hp;
+                            if (old_slot >= 0 && old_slot < TRAP_COUNT &&
+                                plr_trap[old_slot].active && plr_trap[old_slot].kind == CARD_GEAR) {
+                                /* Replace: swap the bonuses, old gear to graveyard. */
+                                slot = old_slot;
+                                new_atk -= (int)plr_trap[slot].atk;
+                                new_hp -= (int)plr_trap[slot].hp;
+                                plr_gy++;
+                            } else {
+                                slot = pick_corresponding_open_trap_slot(plr_trap, creature_center_x(ally));
+                            }
+                            if (slot >= 0) {
+                                card_set_origin_hand(&played, hand_sel); played.exhausted = 0; played.gear_slot = (int8_t)ally;
+                                anim_tx = T_START_X + slot * (T_W + T_GAP); anim_ty = PLR_TRAP_Y; anim_w = T_W; anim_h = T_H; anim_is_cre = 0; anim_neon = trap_color;
+                                gear_tap_ally = ally;
+                                copy_card(&plr_trap[slot], &played); try_spend_mana(&plr_mana, &plr_temp_mana, (int)played.cost);
+                                plr_cre[ally].gear_slot = (int8_t)slot;
+                                plr_cre[ally].atk = clamp_stat_35(new_atk);
+                                plr_cre[ally].hp = clamp_stat_35(new_hp);
+                                if (plr_cre[ally].hp < 1) plr_cre[ally].hp = 1;
+                                plr_cre_sel = mem_plr_cre_sel = ally;
+                                plr_trap_sel = mem_plr_trap_sel = slot; touched_trap = slot; touched_plr = ally; placed = 1;
+                            }
                         }
                     } else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_CONT && available_mana(plr_mana, plr_temp_mana) >= (int)played.cost) {
                         int slot = pick_corresponding_open_trap_slot(plr_trap, src_x);
