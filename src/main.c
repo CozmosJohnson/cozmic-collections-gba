@@ -389,6 +389,49 @@ static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
     fill_rect(x, y, w, 1, color); fill_rect(x, y + h - 1, w, 1, color);
     fill_rect(x, y, 1, h, color); fill_rect(x + w - 1, y, 1, h, color);
 }
+/* PRISMATIC frame: diagonal blue -> cyan -> green -> yellow -> pink,
+ * top-left corner to bottom-right corner. Static pixels (no phase),
+ * so redraws never flash. */
+static uint16_t prismatic_frame_color(int t, int span) {
+    static const int8_t stops[5][3] = {
+        {2, 8, 31}, {2, 30, 31}, {4, 31, 10}, {31, 29, 4}, {31, 12, 28}
+    };
+    if (span <= 0) span = 1;
+    if (t < 0) t = 0;
+    if (t > span) t = span;
+    int seg = (t * 4) / span;
+    if (seg > 3) seg = 3;
+    int local = t * 4 - seg * span;
+    int r = stops[seg][0] + ((stops[seg + 1][0] - stops[seg][0]) * local) / span;
+    int g = stops[seg][1] + ((stops[seg + 1][1] - stops[seg][1]) * local) / span;
+    int b = stops[seg][2] + ((stops[seg + 1][2] - stops[seg][2]) * local) / span;
+    return RGB15(r, g, b);
+}
+static void draw_prismatic_frame(int x, int y, int w, int h, int thick) {
+    if (w <= 0 || h <= 0 || thick <= 0) return;
+    int span = (w - 1) + (h - 1);
+    if (span < 1) span = 1;
+    for (int inset = 0; inset < thick; inset++) {
+        int rx0 = inset, ry0 = inset, rx1 = w - 1 - inset, ry1 = h - 1 - inset;
+        if (rx0 > rx1 || ry0 > ry1) break;
+        for (int rx = rx0; rx <= rx1; rx++) {
+            int px = x + rx, py0 = y + ry0, py1 = y + ry1;
+            if (px < 0 || px >= SCREEN_W) continue;
+            if (py0 >= 0 && py0 < SCREEN_H)
+                VRAM[py0 * SCREEN_W + px] = prismatic_frame_color(rx + ry0, span);
+            if (py1 >= 0 && py1 < SCREEN_H)
+                VRAM[py1 * SCREEN_W + px] = prismatic_frame_color(rx + ry1, span);
+        }
+        for (int ry = ry0 + 1; ry < ry1; ry++) {
+            int py = y + ry, px0 = x + rx0, px1 = x + rx1;
+            if (py < 0 || py >= SCREEN_H) continue;
+            if (px0 >= 0 && px0 < SCREEN_W)
+                VRAM[py * SCREEN_W + px0] = prismatic_frame_color(rx0 + ry, span);
+            if (px1 >= 0 && px1 < SCREEN_W)
+                VRAM[py * SCREEN_W + px1] = prismatic_frame_color(rx1 + ry, span);
+        }
+    }
+}
 static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
     int dx = x1 - x0, dy = y1 - y0, sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
     if (dx < 0) dx = -dx;
@@ -470,6 +513,33 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
                 }
         }
         cx += 6 * scale;
+    }
+}
+/* Draw text inside max_w: normal 6px step when it fits, otherwise the
+ * step (and glyph width) compress evenly so long PRISMATIC names
+ * (up to 23 chars) are never truncated. */
+static void draw_text_fit(int x, int y, const char *str, int max_w, uint16_t color) {
+    int len = 0;
+    if (!str || max_w <= 0) return;
+    while (str[len] != '\0') len++;
+    if (len <= 0) return;
+    if (len * 6 <= max_w) { draw_text_5x7(x, y, str, 1, color); return; }
+    int glyph_w = max_w / len;
+    if (glyph_w > 5) glyph_w = 5;
+    if (glyph_w < 2) glyph_w = 2;
+    for (int i = 0; i < len; i++) {
+        int cx = x + (i * max_w) / len;
+        const uint8_t *rows = glyph_5x7(str[i]);
+        for (int r = 0; r < 7; r++) {
+            uint8_t bits = rows[r];
+            int py = y + r;
+            if (py < 0 || py >= SCREEN_H) continue;
+            for (int c = 0; c < 5; c++) {
+                if (!(bits & (1 << (4 - c)))) continue;
+                int px = cx + (c * glyph_w) / 5;
+                if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = color;
+            }
+        }
     }
 }
 static void draw_two_digits(int x, int y, int val, int scale, uint16_t color) {
@@ -1562,14 +1632,15 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 }
 
 
-#define CARD_CATALOG_SIZE 10000
+#define CARD_CATALOG_SIZE 11000
+#define PRISMATIC_FIRST_IDX 10000  /* idx 10000..10999 = cards 10001..11000 */
 #define DECK_SLOT_COUNT   25
 
 /* ========================================================================
  * BOOSTER PACK RARITY SYSTEM (bones for up to 10,000 future cards)
  * ========================================================================
- * Conceptual pool size: PACK_POOL_MAX = 10000 card IDs (1..10000).
- * Full CARD_CATALOG_SIZE (10000) procedural cards with ability levels 1-3,
+ * Conceptual pool size: PACK_POOL_MAX = 11000 card IDs (1..11000).
+ * Full CARD_CATALOG_SIZE (11000) procedural cards with ability levels 1-3,
  * draw spells, and rich fantasy themes now live in get_catalog_card.
  *
  * Rarity drop chart (weights out of 10000 for precision):
@@ -1583,7 +1654,7 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
  * Pack of 5: independent rolls. If any PRISMATIC is rolled, it is forced
  * to the LAST reveal slot so the holographic reveal is always dramatic.
  * ======================================================================== */
-#define PACK_POOL_MAX           10000
+#define PACK_POOL_MAX           11000
 #define PACK_SIZE               5
 #define PACK_UNIT_COST          50
 #define RARITY_COMMON           0
@@ -1629,7 +1700,8 @@ static __attribute__((unused)) const char *const k_rarity_name[RARITY_COUNT] = {
  * trend rarer. Future real card defs will carry an explicit rarity field. */
 static int catalog_default_rarity(int idx) {
     if (idx <= 0) return RARITY_COMMON;
-    /* Spread across full 0..9999 with proper rarity distribution matching pack weights */
+    if (idx >= PRISMATIC_FIRST_IDX) return RARITY_PRISMATIC;
+    /* Spread across 0..9999 with proper rarity distribution matching pack weights */
     int band = idx / 50;          /* 0..199 */
     int sub = idx % 50;
     /* Legendary denser at high indices, still rare overall */
@@ -1637,8 +1709,6 @@ static int catalog_default_rarity(int idx) {
     if (sub == 48 || sub == 47) return RARITY_EPIC;
     if (sub >= 40) return RARITY_RARE;
     if (sub >= 25) return RARITY_UNCOMMON;
-    /* Occasional prismatic seed (pack system still forces foil bit) */
-    if (sub == 0 && (band % 37 == 0)) return RARITY_PRISMATIC;
     return RARITY_COMMON;
 }
 
@@ -1670,12 +1740,11 @@ static int pack_roll_band(uint32_t *seed) {
  * band. Rejection sampling inside the band replaces the old reservoir
  * scan over all 10000 indices (which also made every pack lag): every
  * band holds every non-prismatic rarity, so the bounded scan at the
- * end always finds one. The four prismatic indices are picked evenly;
- * their rarity roll is already the gate. */
+ * end always finds one. PRISMATIC picks uniformly from the 1000
+ * prismatic-only indices; their rarity roll is already the gate. */
 static int pack_pick_catalog_for_rarity(int want_rarity, uint32_t *seed) {
     if (want_rarity == RARITY_PRISMATIC) {
-        static const int prismatic_idx[4] = { 1850, 3700, 5550, 7400 };
-        return prismatic_idx[pack_rand_below(seed, 4u)];
+        return PRISMATIC_FIRST_IDX + (int)pack_rand_below(seed, 1000u);
     }
     int base = pack_roll_band(seed) * 1000;
     for (int tries = 0; tries < 192; tries++) {
@@ -1835,7 +1904,7 @@ static uint8_t compute_balanced_mana_cost(const struct Card *c) {
 }
 
 static void get_catalog_card(int idx, struct Card *out) {
-    /* Full 0..9999 catalog. Procedural balanced generation with rarity-aware
+    /* Full 0..10999 catalog. Procedural balanced generation with rarity-aware
      * ability levels (Shield/Rush/Regen 1-3), draw spells, and rich themes:
      * Mimics, Goblins, Fairies, Elves, Dwarves, Demons, Spirits, Constructs,
      * Halflings, Knights, Mages, Beasts, Angels, Dragons, etc. */
@@ -1888,6 +1957,39 @@ static void get_catalog_card(int idx, struct Card *out) {
             case 10: out->atk = 4; out->hp = 2; card_set_ability_levels(out, 1, 0, 0); break;
         }
         out->cost = compute_balanced_mana_cost(out);
+        return;
+    }
+
+    /* PRISMATIC cards 10001..11000: idx 10000..10999, all creatures.
+     * type = n % 5 (200 each), first word = (n / 5) % 36,
+     * middle word = (n / 5) / 36 (power tier 0..5). Names live in
+     * catalog_short_name() and use the same fields. */
+    if (idx >= PRISMATIC_FIRST_IDX) {
+        int n = idx - PRISMATIC_FIRST_IDX;
+        int type = n % 5;          /* DRAGON ANGEL DEMON ARCHDEMON ARCHANGEL */
+        int q = n / 5;
+        int first = q % 36;
+        int mid = q / 36;          /* 0..5 */
+        static const int8_t base_atk[5] = { 11, 9, 12, 13, 10 };
+        static const int8_t base_hp[5]  = { 12, 13, 10, 12, 14 };
+        int atk = base_atk[type] - 2 + (mid + 1) / 2 + (((first * 7 + mid * 3 + type) % 3) - 1);
+        int hp  = base_hp[type]  - 2 + mid / 2       + (((first * 5 + mid * 11 + type * 2) % 3) - 1);
+        unsigned int rush = 0, regen = 0, shield = 0;
+        out->kind = CARD_CREATURE;
+        out->foil = CARD_META_FOIL_MASK;
+        switch (type) {
+            case 0:  shield = 2 + (mid >= 5); break;                              /* DRAGON */
+            case 1:  regen = 2 + (mid >= 4); shield = 1 + (mid >= 3); break;      /* ANGEL */
+            case 2:  rush = 2 + (mid >= 4); shield = 1; break;                    /* DEMON */
+            case 3:  rush = 1 + (mid >= 3); shield = 2; break;                    /* ARCHDEMON */
+            default: regen = 2 + (mid >= 3); shield = 2; break;                   /* ARCHANGEL */
+        }
+        out->atk = (int8_t)atk;
+        out->hp = (int8_t)hp;
+        card_set_ability_levels(out, rush, regen, shield);
+        if (type == 0 || type == 3) out->flags |= FLAG_TAUNT;
+        out->cost = (uint8_t)(8 + mid / 2 + ((type >= 3 && mid < 4) ? 1 : 0));
+        if (out->cost > MAX_MANA) out->cost = MAX_MANA;
         return;
     }
 
@@ -2062,8 +2164,10 @@ static __attribute__((unused)) void deck_clear(int slot) {
  * wipe, party/single heals use different noun sets, draw spells end in a
  * roman numeral equal to the draw count, traps name what they trigger,
  * and gear is material + item. Roman numerals appear on spells only.
- * All 10,000 names are unique and at most 15 chars, so they fit the
- * existing 16-byte name buffers. Tables are const (ROM): no EWRAM cost.
+ * The first 10,000 names are unique and at most 15 chars. The 1000
+ * PRISMATIC names (idx 10000..10999) are first + middle + type and
+ * run up to 23 chars, so name buffers are 24 bytes. Tables are
+ * const (ROM): no EWRAM cost.
  *
  * Uniqueness comes from an occurrence count within each subtype (the
  * t / occ values below), never from raw index bits: several subtypes are
@@ -2075,6 +2179,22 @@ static const char *const k_sig_names[11] = {
 };
 static const char *const k_cont_names[5] = {
     "BANE AURA", "MEND AURA", "STORM AURA", "ALLY AURA", "DRAIN AURA"
+};
+/* PRISMATIC name parts: 36 first words x 6 middle words x 5 types,
+ * indexed exactly as in get_catalog_card() so name matches card. */
+static const char *const k_prismatic_first[36] = {
+    "GRAND", "EPIC", "LEGENDARY", "MYTHIC", "HUGE", "KING",
+    "GIANT", "TIME", "SPACE", "QUANTUM", "STAR", "SUN",
+    "MOON", "NIGHT", "HELL", "HIGH", "WISH", "COMET",
+    "UNDEAD", "SOUL", "MIGHTY", "MIMIC", "PHASE", "LUSTER",
+    "EBONY", "IVORY", "GEMSTONE", "FEAR", "WRATHFUL", "FAE",
+    "GREEDY", "HATEFUL", "FALLEN", "RISEN", "HOLLOW", "GHOSTLY"
+};
+static const char *const k_prismatic_mid[6] = {
+    "ASH", "ICE", "ORB", "SKY", "EYE", "WAR"
+};
+static const char *const k_prismatic_type[5] = {
+    "DRAGON", "ANGEL", "DEMON", "ARCHDEMON", "ARCHANGEL"
 };
 static const char *const k_creature_prefix[32] = {
     "OLD", "NEW", "BIG", "RED", "BLUE", "GOLD", "ICE", "FIRE",
@@ -2258,6 +2378,14 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
         catalog_name_append(buf, buflen, 0, k_cont_names[idx - 2000]);
         return;
     }
+    if (idx >= PRISMATIC_FIRST_IDX) {
+        int n = idx - PRISMATIC_FIRST_IDX;
+        int q = n / 5;
+        int pos = catalog_name_append(buf, buflen, 0, k_prismatic_first[q % 36]);
+        pos = catalog_name_append(buf, buflen, pos, k_prismatic_mid[q / 36]);
+        catalog_name_append(buf, buflen, pos, k_prismatic_type[n % 5]);
+        return;
+    }
     int slot = idx % 25;
     if (slot == 20 || slot == 21 ||
         ((slot == 15 || slot == 16) && (idx / 20) % 6 == 5)) {
@@ -2351,18 +2479,22 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
     clear_vram_fast(bg_col);
     draw_rect_outline(10, 8, SCREEN_W - 20, SCREEN_H - 16, cyan);
     draw_text_5x7(18, 14, "CARD GALLERY", 1, RGB15(31,26,6));
-    char nbuf[16];
+    char nbuf[24];
     int v = idx + 1, p = 0;
     char rev[8]; int r = 0;
     nbuf[p++] = '#';
     if (v == 0) rev[r++] = '0';
     while (v > 0) { rev[r++] = (char)('0' + v % 10); v /= 10; }
     while (r > 0) nbuf[p++] = rev[--r];
-    nbuf[p++] = '/'; nbuf[p++] = '1'; nbuf[p++] = '0'; nbuf[p++] = '0'; nbuf[p] = '\0';
-    draw_text_5x7(166, 14, nbuf, 1, cyan);
+    nbuf[p++] = '/';
+    { int total = CARD_CATALOG_SIZE; char trev[8]; int tr = 0;
+      while (total > 0) { trev[tr++] = (char)('0' + total % 10); total /= 10; }
+      while (tr > 0) nbuf[p++] = trev[--tr]; }
+    nbuf[p] = '\0';
+    draw_text_5x7(234 - p * 6, 14, nbuf, 1, cyan);
     draw_mini_full_card_frame(28, 42, 42, 54, 1, 0, &c, 0, bg_col, cyan, cyan, cyan);
-    { char gname[16]; catalog_short_name(idx, gname, 16);
-      draw_text_5x7(86, 44, gname, 1, RGB15(31,31,24)); }
+    { char gname[24]; catalog_short_name(idx, gname, 24);
+      draw_text_fit(86, 44, gname, 140, RGB15(31,31,24)); }
     draw_text_5x7(86, 60, card_type_badge(&c), 1, card_neon_color(c.kind, cyan));
     draw_text_5x7(110, 60, flag_label(c.flags), 1, RGB15(26,28,31));
     if (c.flags && !(c.kind == CARD_SPELL && c.spell_effect == SPELL_CONT)) draw_flag_icon(146, 59, c.flags, 1);
@@ -2560,7 +2692,6 @@ static void records_draw_page(int page) {
     draw_rect_outline(14, 8, SCREEN_W - 28, SCREEN_H - 16, cyan);
     draw_text_5x7((SCREEN_W - 7 * 6) / 2, 13, "RECORDS", 1, gold);
     draw_text_5x7(24, 13, "SESSION", 1, dim);
-    draw_text_5x7(SCREEN_W - 24 - 6 * 6, 13, "L/R PG", 1, dim);
     for (int i = 0; i < 4; i++) {
         if (i == page) fill_rect(tab_x[i] - 4, 24, rec_text_w(tabs[i]) + 7, 10, RGB15(2, 12, 18));
         draw_text_5x7(tab_x[i], 25, tabs[i], 1, (i == page) ? white : dim);
@@ -2622,16 +2753,17 @@ static void records_draw_page(int page) {
             RGB15(24, 8, 31), RGB15(31, 24, 6), RGB15(31, 16, 31)
         };
         card_inv_init();
-        for (int i = 0; i < CARD_CATALOG_SIZE; i++) {
+        for (int i = 1; i < CARD_CATALOG_SIZE; i++) {
             if (card_inventory[i] > 0) discovered++;
             copies += card_inventory[i];
         }
         buf[0] = '\0'; rec_append_u32(buf, discovered);
-        rec_append(buf, " / "); rec_append_u32(buf, CARD_CATALOG_SIZE);
+        rec_append(buf, " / "); rec_append_u32(buf, CARD_CATALOG_SIZE - 1);
         rec_row(y, "DISCOVERED", buf, white); y += 9;
-        buf[0] = '\0'; rec_append_u32(buf, discovered / 100u); rec_append(buf, ".");
-        if ((discovered % 100u) < 10u) rec_append(buf, "0");
-        rec_append_u32(buf, discovered % 100u); rec_append(buf, "%");
+        { uint32_t pct100 = (discovered * 10000u) / (uint32_t)(CARD_CATALOG_SIZE - 1);
+          buf[0] = '\0'; rec_append_u32(buf, pct100 / 100u); rec_append(buf, ".");
+          if ((pct100 % 100u) < 10u) rec_append(buf, "0");
+          rec_append_u32(buf, pct100 % 100u); rec_append(buf, "%"); }
         rec_row(y, "COMPLETE", buf, white); y += 9;
         rec_row_u32(y, "TOTAL COPIES", copies); y += 9;
         rec_row_u32(y, "PACKS OPENED", g_records.packs_opened); y += 9;
@@ -2660,7 +2792,6 @@ static void records_draw_page(int page) {
         rec_row(y, "CASINO NET", buf, white); y += 10;
         rec_row_u32(y, "BIGGEST PAYOUT", g_records.biggest_payout); y += 10;
     }
-    draw_text_5x7((SCREEN_W - 14 * 6) / 2, 142, "L/R PAGE  B BACK", 1, RGB15(20, 24, 30));
 }
 
 static int card_list_cursor = 0;
@@ -2720,9 +2851,9 @@ static int card_name_order_ready = 0;
 
 static int card_name_cmp(int a, int b) {
     if (a == b) return 0;
-    char abuf[16], bbuf[16];
-    catalog_short_name(a, abuf, 16);
-    catalog_short_name(b, bbuf, 16);
+    char abuf[24], bbuf[24];
+    catalog_short_name(a, abuf, 24);
+    catalog_short_name(b, bbuf, 24);
     const char *x = abuf, *y = bbuf;
     while (*x && *x == *y) { x++; y++; }
     return (int)(unsigned char)*x - (int)(unsigned char)*y;
@@ -2750,8 +2881,8 @@ static __attribute__((unused)) int card_name_key_cmp(int a, int b) {
 static void card_name_order_build(void) {
     if (card_name_order_ready) return;
     for (int id = 1; id < CARD_CATALOG_SIZE; id++) {
-        char nbuf[16];
-        catalog_short_name(id, nbuf, 16);
+        char nbuf[24];
+        catalog_short_name(id, nbuf, 24);
         uint32_t hi = 0, lo = 0;
         for (int p = 0; p < 9; p++) {
             char ch = nbuf[p];
@@ -2926,7 +3057,7 @@ static void draw_card_list_screen(void) {
         clear_vram_fast(bg);
         draw_rect_outline(4, 4, 232, 152, cyan);
         draw_text_5x7(10, 8, "CARD INDEX", 1, gold);
-        draw_text_5x7(204, 20, "/10000", 1, RGB15(15,18,22));
+        draw_text_5x7(198, 20, "/10999", 1, RGB15(15,18,22));
         draw_text_5x7(10, 140, "R ART  L DESC  SELECT SORT", 1, RGB15(15,19,24));
         draw_text_5x7(10, 148, "B BACK", 1, cyan);
         card_list_shell_drawn = 1;
@@ -2934,28 +3065,25 @@ static void draw_card_list_screen(void) {
     /* Update sort mode label & cursor counter only (zero screen blink) */
     fill_rect(10, 19, 70, 9, bg);
     draw_text_5x7(10, 20, card_sort_labels[card_list_sort], 1, cyan);
-    fill_rect(164, 19, 39, 9, bg);
+    fill_rect(164, 19, 34, 9, bg);
     int v = card_list_cursor + 1, rev[6], n = 0;
     do { rev[n++] = v % 10; v /= 10; } while (v && n < 6);
-    { char b[8]; int q=0; while(n) b[q++] = (char)('0'+rev[--n]); b[q]=0; draw_text_5x7(170,20,b,1,gold); }
+    { char b[8]; int q=0; while(n) b[q++] = (char)('0'+rev[--n]); b[q]=0; draw_text_5x7(198 - q * 6,20,b,1,gold); }
     /* Update 8 visible rows in-place (no full clear -> no flicker) */
     for (int row = 0; row < 8; row++) {
         int pos = card_list_cursor - 3 + row;
         int y = 34 + row * 13;
         fill_rect(8, y - 1, 224, 12, bg);
-        if (pos < 0 || pos >= 10000) continue;
+        if (pos < 0 || pos >= SORTABLE_COUNT) continue;
         int selected = (pos == card_list_cursor);
         if (selected) fill_rect(8, y - 1, 224, 12, RGB15(2,10,16));
-        char line[16];
-        int discovered = 0;
-        if (pos < (CARD_CATALOG_SIZE - 1)) {
-            discovered = card_is_discovered(card_list_order[pos]);
-            card_display_name(card_list_order[pos], line, 16);
-        } else { line[0]='?';line[1]='?';line[2]='?';line[3]='?';line[4]='?';line[5]='?';line[6]='?';line[7]=0; }
+        char line[24];
+        int discovered = card_is_discovered(card_list_order[pos]);
+        card_display_name(card_list_order[pos], line, 24);
         draw_text_5x7(12, y, line, 1, discovered
-            ? (selected ? gold : RGB15(20,23,27))
+            ? (selected ? gold : (card_list_order[pos] >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,23,27)))
             : (selected ? RGB15(24,24,18) : RGB15(13,15,19)));
-        if (pos < (CARD_CATALOG_SIZE - 1)) {
+        {
             uint16_t cnt = card_inv_count(card_list_order[pos]);
             char qbuf[8]; int qp = 0;
             qbuf[qp++] = 'X';
@@ -2987,14 +3115,14 @@ static int draw_number(int x, int y, int val, uint16_t color) {
 
 /* One list row: name, stat (cost, or ATK/HP when sorting by it), copy count */
 static void draw_deck_row(int x, int y, int id, int copies, int selected) {
-    char nm[16];
+    char nm[24];
     struct Card c;
     int discovered = card_is_discovered(id);
-    card_display_name(id, nm, 16);
+    card_display_name(id, nm, 24);
     get_catalog_card(id, &c);
     int stat = (deck_sort_mode == SORT_ATK) ? c.atk : (deck_sort_mode == SORT_HP) ? c.hp : c.cost;
-    draw_text_5x7(x + 2, y, nm, 1, discovered
-        ? (selected ? RGB15(31,31,24) : RGB15(20,22,26))
+    draw_text_fit(x + 2, y, nm, 92, discovered
+        ? (selected ? RGB15(31,31,24) : (id >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,22,26)))
         : (selected ? RGB15(24,24,18) : RGB15(13,15,19)));
     if (discovered)
         draw_two_digits_3x5(x + 96, y + 1, stat, RGB15(14,22,28));
@@ -3966,11 +4094,11 @@ static const char *card_type_badge(const struct Card *card) {
 }
 static const char *card_name(const struct Card *card) {
     if (!card || !card->active) return "EMPTY";
-    static char namebuf[16];
+    static char namebuf[24];
     if (card->card_id == 1 && card->kind == CARD_SPELL && card->atk == 0 && card->hp == 0)
         return "MANA COIN";
     if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && card->flags < 5) {
-        catalog_short_name(2000 + card->flags, namebuf, 16);
+        catalog_short_name(2000 + card->flags, namebuf, 24);
         return namebuf;
     }
     /* card_id == catalog_idx + 1 for normal cards; cont uses full idx.
@@ -3995,11 +4123,11 @@ static const char *card_name(const struct Card *card) {
                      cat.atk != card->atk) mismatch = 1;
         }
         if (mismatch) {
-            card_fallback_name(card, namebuf, 16);
+            card_fallback_name(card, namebuf, 24);
             return namebuf;
         }
     }
-    catalog_short_name(idx, namebuf, 16);
+    catalog_short_name(idx, namebuf, 24);
     return namebuf;
 }
 static int str_len_simple(const char *s) {
@@ -4478,7 +4606,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 frame_col = RGB15(4, 16, 31);
             }
         } else {
-            fill = RGB15(6, 3, 1);
+            fill = card_is_foil(card) ? RGB15(5, 2, 12) : RGB15(6, 3, 1);
         }
         fill_rect(x, y, w, h, fill);
         draw_rect_outline(x, y, w, h, frame_col);
@@ -4558,12 +4686,10 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 if (sx >= x && sx < x + w && sy >= y && sy < y + h)
                     VRAM[sy * SCREEN_W + sx] = foil_shim[(phase + (uint32_t)i) & 7u];
             }
-            /* Bright multi-color rim (field wipes stay dark purple) */
-            if (!is_field_wipe) {
-                uint16_t rim = foil_shim[phase & 7u];
-                draw_rect_outline(x - 1, y - 1, w + 2, h + 2, rim);
-                draw_rect_outline(x, y, w, h, RGB15(31, 31, 28));
-            }
+            /* Diagonal gradient frame (field wipes stay dark purple).
+             * Inside the card rect so the selected/armed outer outline
+             * at x-1 stays visible. */
+            if (!is_field_wipe) draw_prismatic_frame(x, y, w, h, 2);
         }
 
         /* ATK / HP in 9px fields: ATK spans x+1..x+9, HP spans
@@ -5126,18 +5252,14 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         }
         fill_rect(bx, by, bw, bh, RGB15(1, 2, 4));
         draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
+        if (card_is_foil(card)) draw_prismatic_frame(bx, by, bw, bh, 1);
         const char *nm = card_name(card);
         int len = str_len_simple(nm);
-        int max_chars = (bw - 16) / 6;
-        if (len > max_chars) len = max_chars;
-        int tx = bx + (bw - len * 6) / 2;
+        int tw = len * 6;
+        if (tw > 120) tw = 120;
+        int tx = bx + (bw - 14 - tw) / 2;
         if (tx < bx + 3) tx = bx + 3;
-        /* Draw only up to max_chars without overrun */
-        char tmp[16];
-        int i = 0;
-        while (i < len && nm[i]) { tmp[i] = nm[i]; i++; }
-        tmp[i] = 0;
-        draw_text_5x7(tx, by + 2, tmp, 1, name_col);
+        draw_text_fit(tx, by + 2, nm, 120, name_col);
         if (card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
     }
 }
@@ -6390,20 +6512,20 @@ static int attack_prompt_choose(int can_attack, int can_pick_target) {
 #define GEAR_PROMPT_H 42
 
 static void gear_banner_append(char *buf, int *p, const char *s) {
-    while (*s && *p < 30) buf[(*p)++] = *s++;
+    while (*s && *p < 38) buf[(*p)++] = *s++;
     buf[*p] = '\0';
 }
 static void gear_banner_append_bonus(char *buf, int *p, int v) {
     int a = (v < 0) ? -v : v;
-    if (*p < 30) buf[(*p)++] = (v < 0) ? '-' : '+';
-    if (a >= 10 && *p < 30) buf[(*p)++] = (char)('0' + a / 10);
-    if (*p < 30) buf[(*p)++] = (char)('0' + a % 10);
+    if (*p < 38) buf[(*p)++] = (v < 0) ? '-' : '+';
+    if (a >= 10 && *p < 38) buf[(*p)++] = (char)('0' + a / 10);
+    if (*p < 38) buf[(*p)++] = (char)('0' + a % 10);
     buf[*p] = '\0';
 }
 static void draw_gear_equip_banner(const struct Card *gear, const struct Card *monster, int mode) {
     int bx = GEAR_PROMPT_X, by = GEAR_PROMPT_Y, bw = GEAR_PROMPT_W, bh = GEAR_PROMPT_H;
-    char gear_name[16], monster_name[16];
-    char line1[32], line2[32];
+    char gear_name[24], monster_name[24];
+    char line1[40], line2[40];
     const char *line3;
     int p;
     /* card_name() returns a shared static buffer: copy each name out
@@ -6411,14 +6533,14 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
     {
         const char *n = card_name(gear);
         int i = 0;
-        while (n[i] && i < 15) { gear_name[i] = n[i]; i++; }
+        while (n[i] && i < 23) { gear_name[i] = n[i]; i++; }
         gear_name[i] = '\0';
     }
     monster_name[0] = '\0';
     if (monster) {
         const char *n = card_name(monster);
         int i = 0;
-        while (n[i] && i < 15) { monster_name[i] = n[i]; i++; }
+        while (n[i] && i < 23) { monster_name[i] = n[i]; i++; }
         monster_name[i] = '\0';
     }
     p = 0; line1[0] = '\0';
@@ -6445,8 +6567,10 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
     fill_rect(bx, by, bw, bh, RGB15(1, 2, 4));
     draw_rect_outline(bx, by, bw, bh, RGB15(31, 22, 4));
     draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(12, 8, 2));
-    draw_text_5x7(bx + (bw - str_len_simple(line1) * 6) / 2, by + 5, line1, 1, RGB15(31, 26, 6));
-    draw_text_5x7(bx + (bw - str_len_simple(line2) * 6) / 2, by + 17, line2, 1, RGB15(31, 31, 24));
+    { int tw = str_len_simple(line1) * 6; if (tw > bw - 8) tw = bw - 8;
+      draw_text_fit(bx + (bw - tw) / 2, by + 5, line1, bw - 8, RGB15(31, 26, 6)); }
+    { int tw = str_len_simple(line2) * 6; if (tw > bw - 8) tw = bw - 8;
+      draw_text_fit(bx + (bw - tw) / 2, by + 17, line2, bw - 8, RGB15(31, 31, 24)); }
     draw_text_5x7(bx + (bw - str_len_simple(line3) * 6) / 2, by + 29, line3, 1, RGB15(18, 22, 31));
 }
 
@@ -7631,6 +7755,7 @@ static void draw_mana_cost_bubble_small(int cx, int cy, int cost) {
 static void full_art_frame_colors(const struct Card *card, uint16_t *bg, uint16_t *rim, uint16_t *in) {
     *bg = RGB15(6, 3, 1); *rim = RGB15(18, 11, 5); *in = RGB15(12, 7, 3); /* monster mini */
     if (!card || !card->active) return;
+    if (card_is_foil(card)) { *bg = RGB15(5, 2, 12); *rim = RGB15(31, 12, 28); *in = RGB15(2, 30, 31); return; }
     if (card->spell_effect == SPELL_BLACKHOLE &&
         (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
         *bg = RGB15(7, 1, 13); *rim = RGB15(17, 4, 25); *in = RGB15(11, 2, 19);
@@ -7654,6 +7779,7 @@ static void full_art_outer_colors(const struct Card *card, uint16_t glow_outer, 
     (void)glow_outer; (void)glow_inner;
     *outer = RGB15(12, 7, 3); *inner = RGB15(18, 11, 5); /* monster mini */
     if (!card || !card->active) return;
+    if (card_is_foil(card)) { *outer = RGB15(31, 12, 28); *inner = RGB15(2, 30, 31); return; }
     if (card->spell_effect == SPELL_BLACKHOLE &&
         (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
         *outer = RGB15(13, 3, 20); *inner = RGB15(17, 4, 25);
@@ -7705,41 +7831,30 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
         else if (card && card->active && card->kind == CARD_SPELL &&
                  (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT))
             badge_col = RGB15(31, 6, 6);
+        if (card_is_foil(card)) badge_col = RGB15(31, 16, 31);
         /* Repaint the whole frame so flipping cards in full art also
          * flips the frame color (secret / heal / continuous / wipe). */
         {
             uint16_t fa_bg, fa_rim, fa_in, outer_col, inner_col;
             full_art_frame_colors(card, &fa_bg, &fa_rim, &fa_in);
             full_art_outer_colors(card, glow_outer, glow_inner, &outer_col, &inner_col);
-            draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
-            draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
             fill_rect(art_x, art_y, art_w, art_h, fa_bg);
-            draw_rect_outline(art_x, art_y, art_w, art_h, fa_rim);
-            draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, fa_in);
-        }
-        uint16_t panel_tint = is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6); /* mini art window */
-        /* Name banner: universal top-left box sized for long names (e.g. "EXODIA THE FORBIDDEN ONE") */
-        fill_rect(art_x + 3, art_y + 3, art_w - 6, 12, panel_tint);
-        {
-            int nlen = str_len_simple(nm);
-            int max_w = art_w - 22; /* leave room for small mana bubble on top-right */
-            int step = (nlen > 0 && nlen * 6 > max_w) ? 4 : 6;
-            int tx = art_x + 5;
-            for (int i = 0; nm[i] != '\0' && (tx + 4 <= art_x + 5 + max_w); i++) {
-                const uint8_t *rows = glyph_5x7(nm[i]);
-                for (int r = 0; r < 7; r++) {
-                    uint8_t bits = rows[r];
-                    for (int c = 0; c < 5; c++) {
-                        if (!(bits & (1 << (4 - c)))) continue;
-                        int px = tx + (step == 4 ? (c * 3) / 4 : c);
-                        int py = art_y + 5 + r;
-                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                            VRAM[py * SCREEN_W + px] = gold_txt;
-                    }
-                }
-                tx += step;
+            if (card_is_foil(card)) {
+                draw_prismatic_frame(art_x - 2, art_y - 2, art_w + 4, art_h + 4, 4);
+            } else {
+                draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
+                draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
+                draw_rect_outline(art_x, art_y, art_w, art_h, fa_rim);
+                draw_rect_outline(art_x + 1, art_y + 1, art_w - 2, art_h - 2, fa_in);
             }
         }
+        uint16_t panel_tint = is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6); /* mini art window */
+        /* Name banner: fit-compressed so 23-char PRISMATIC names fit
+         * clear of the mana bubble. */
+        fill_rect(art_x + 3, art_y + 3, art_w - 6, 12,
+                  card_is_foil(card) ? RGB15(5, 2, 12) : panel_tint);
+        draw_text_fit(art_x + 5, art_y + 5, nm, art_w - 22,
+                      card_is_foil(card) ? RGB15(31, 31, 28) : gold_txt);
         /* Art window */
         fill_rect(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
                   (is_field_wipe || is_secret || is_heal || is_cont) ? panel_tint : art_bg);
@@ -8250,12 +8365,12 @@ static void pack_draw_list_card(int i, const struct Card *card, int rarity, int 
 }
 static void pack_draw_list_footer(const struct Card *card, int idx, int rarity, int packs_left) {
     char buf[40];
-    char name[16];
+    char name[24];
     int p = 0;
     {
         const char *n = card_name(card);
         int i = 0;
-        while (n[i] && i < 15) { name[i] = n[i]; i++; }
+        while (n[i] && i < 23) { name[i] = n[i]; i++; }
         name[i] = '\0';
     }
     fill_rect(12, 116, SCREEN_W - 24, 36, RGB15(0, 0, 0));
@@ -8265,7 +8380,9 @@ static void pack_draw_list_footer(const struct Card *card, int idx, int rarity, 
     pack_append(buf, &p, " ");
     pack_append(buf, &p, name);
     pack_append(buf, &p, "  ");
-    pack_append(buf, &p, k_rarity_name[(rarity >= 0 && rarity < RARITY_COUNT) ? rarity : 0]);
+    pack_append(buf, &p, (str_len_simple(name) > 15)
+        ? pack_rarity_short(rarity)
+        : k_rarity_name[(rarity >= 0 && rarity < RARITY_COUNT) ? rarity : 0]);
     pack_draw_centered(118, buf, RGB15(31, 31, 24));
     pack_draw_centered(130, "L INFO    R ART", RGB15(18, 22, 31));
     if (packs_left > 0) {
@@ -13284,6 +13401,7 @@ static void best_card_render_source(const struct Card *c, int show_back) {
     fill_rect(x, y, w, h, fill);
     draw_rect_outline(x, y, w, h, neon);
     draw_rect_outline(x + 2, y + 2, w - 4, h - 4, inner_col);
+    if (card_is_foil(c)) draw_prismatic_frame(x, y, w, h, 3);
     if (show_back) {
         draw_prismatic_card_back(x + 3, y + 3, w - 6, h - 6);
     } else {
@@ -13298,6 +13416,8 @@ static void best_card_render_source(const struct Card *c, int show_back) {
             int tx = x + (w - nlen * 6) / 2;
             if (tx < x + 14 && nlen * 6 <= w - 24) tx = x + 14; /* clear of corner icon */
             draw_text_5x7(tx, y + 6, nm, 1, title_col);
+        } else if (nlen > 0) {
+            draw_text_fit(x + 14, y + 6, nm, w - 34, title_col);
         }
 
         int art_y = y + 18, art_h = h - 40;
@@ -14683,7 +14803,7 @@ reset_duel:
                         if (step > 0) {
                             card_list_cursor += dir * step;
                             if (card_list_cursor < 0) card_list_cursor = 0;
-                            if (card_list_cursor > 9999) card_list_cursor = 9999;
+                            if (card_list_cursor > SORTABLE_COUNT - 1) card_list_cursor = SORTABLE_COUNT - 1;
                             vsync(); draw_card_list_screen();
                         } else {
                             vsync();
