@@ -1561,7 +1561,7 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
 
 
 #define CARD_CATALOG_SIZE 10000
-#define DECK_SLOT_COUNT   10
+#define DECK_SLOT_COUNT   25
 
 /* ========================================================================
  * BOOSTER PACK RARITY SYSTEM (bones for up to 10,000 future cards)
@@ -1583,6 +1583,7 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
  * ======================================================================== */
 #define PACK_POOL_MAX           10000
 #define PACK_SIZE               5
+#define PACK_UNIT_COST          50
 #define RARITY_COMMON           0
 #define RARITY_UNCOMMON         1
 #define RARITY_RARE             2
@@ -3846,9 +3847,105 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_SPELL, 113, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
         { 1, CARD_SPELL, 116, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 }
     };
+    static const struct Card ai_ez_starter[AI_DECK_SIZE] = {
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 104, 2, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 104, 2, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 104, 2, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 104, 2, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_GEAR, 112, 0, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_GEAR, 112, 0, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_SPELL, 113, 1, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
+        { 1, CARD_SPELL, 113, 1, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
+        { 1, CARD_SPELL, 115, 1, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_SPELL, 115, 1, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_SPELL, 116, 0, 1, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_SPELL, 116, 0, 1, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_TRAP, 117, 1, 1, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
+        { 1, CARD_TRAP, 119, 0, 1, -1, 0, 0, -1, SPELL_HEAL, 2, 0 }
+    };
+    static const struct Card ai_nightmare_starter[AI_DECK_SIZE] = {
+        { 1, CARD_CREATURE, 109, 10, 12, -1, 0, FLAG_SHIELD | FLAG_RUSH | FLAG_REGEN | FLAG_TAUNT, -1, 0, 6, 1 },
+        { 1, CARD_CREATURE, 109, 10, 12, -1, 0, FLAG_SHIELD | FLAG_RUSH | FLAG_REGEN | FLAG_TAUNT, -1, 0, 6, 1 },
+        { 1, CARD_CREATURE, 106, 9, 10, -1, 0, FLAG_SHIELD | FLAG_RUSH, -1, 0, 5, 1 },
+        { 1, CARD_CREATURE, 106, 9, 10, -1, 0, FLAG_SHIELD | FLAG_RUSH, -1, 0, 5, 1 },
+        { 1, CARD_CREATURE, 110, 8, 10, -1, 0, FLAG_SHIELD | FLAG_TAUNT | FLAG_REGEN, -1, 0, 5, 1 },
+        { 1, CARD_CREATURE, 110, 8, 10, -1, 0, FLAG_SHIELD | FLAG_TAUNT | FLAG_REGEN, -1, 0, 5, 1 },
+        { 1, CARD_CREATURE, 104, 8, 8, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 4, 1 },
+        { 1, CARD_CREATURE, 104, 8, 8, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 4, 1 },
+        { 1, CARD_CREATURE, 103, 7, 7, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 3, 1 },
+        { 1, CARD_CREATURE, 103, 7, 7, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 3, 1 },
+        { 1, CARD_CREATURE, 102, 6, 8, -1, 0, FLAG_TAUNT | FLAG_SHIELD, -1, 0, 3, 1 },
+        { 1, CARD_CREATURE, 102, 6, 8, -1, 0, FLAG_TAUNT | FLAG_SHIELD, -1, 0, 3, 1 },
+        { 1, CARD_CREATURE, 101, 5, 5, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 2, 1 },
+        { 1, CARD_CREATURE, 101, 5, 5, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 2, 1 },
+        { 1, CARD_CREATURE, 105, 6, 6, -1, 0, FLAG_RUSH | FLAG_TAUNT, -1, 0, 2, 1 },
+        { 1, CARD_CREATURE, 105, 6, 6, -1, 0, FLAG_RUSH | FLAG_TAUNT, -1, 0, 2, 1 },
+        { 1, CARD_CREATURE, 107, 4, 4, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 1, 1 },
+        { 1, CARD_CREATURE, 107, 4, 4, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 1, 1 },
+        { 1, CARD_CREATURE, 108, 4, 5, -1, 0, FLAG_SHIELD | FLAG_TAUNT, -1, 0, 1, 1 },
+        { 1, CARD_CREATURE, 108, 4, 5, -1, 0, FLAG_SHIELD | FLAG_TAUNT, -1, 0, 1, 1 },
+        { 1, CARD_GEAR, 111, 6, 4, -1, 0, 0, -1, 0, 2, 1 },
+        { 1, CARD_GEAR, 111, 6, 4, -1, 0, 0, -1, 0, 2, 1 },
+        { 1, CARD_GEAR, 112, 4, 6, -1, 0, 0, -1, 0, 2, 1 },
+        { 1, CARD_GEAR, 112, 4, 6, -1, 0, 0, -1, 0, 2, 1 },
+        { 1, CARD_SPELL, 115, 10, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 3, 1 },
+        { 1, CARD_SPELL, 115, 10, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 3, 1 },
+        { 1, CARD_SPELL, 113, 8, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
+        { 1, CARD_SPELL, 113, 8, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
+        { 1, CARD_SPELL, 116, 0, 8, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
+        { 1, CARD_SPELL, 116, 0, 8, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
+        { 1, CARD_SPELL, 248, 1, 0, -1, 0, 2, -1, SPELL_CONT, 3, 1 }, /* Ion Storm */
+        { 1, CARD_SPELL, 248, 1, 0, -1, 0, 2, -1, SPELL_CONT, 3, 1 }, /* Ion Storm */
+        { 1, CARD_SPELL, 249, 1, 1, -1, 0, 4, -1, SPELL_CONT, 3, 1 }, /* Void Siphon */
+        { 1, CARD_SPELL, 247, 0, 2, -1, 0, 1, -1, SPELL_CONT, 2, 1 }, /* Aether Well */
+        { 1, CARD_TRAP, 117, 6, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
+        { 1, CARD_TRAP, 117, 6, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
+        { 1, CARD_TRAP, 118, 6, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 1 },
+        { 1, CARD_TRAP, 118, 6, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 1 },
+        { 1, CARD_TRAP, 119, 0, 6, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
+        { 1, CARD_SPELL, 114, 0, 0, -1, 0, 0, -1, SPELL_BLACKHOLE, 4, 1 }
+    };
+    const struct Card *chosen_ai_deck = ai_starter;
+    if (g_duel_difficulty == DIFF_EASY) chosen_ai_deck = ai_ez_starter;
+    else if (g_duel_difficulty == DIFF_NIGHTMARE) chosen_ai_deck = ai_nightmare_starter;
     for (int i = 0; i < AI_DECK_SIZE; i++) {
-        copy_card(&ai_deck_pool[i], &ai_starter[i]);
-        ai_deck_pool[i].cost = compute_balanced_mana_cost(&ai_deck_pool[i]);
+        copy_card(&ai_deck_pool[i], &chosen_ai_deck[i]);
+        if (g_duel_difficulty == DIFF_NIGHTMARE) {
+            if (ai_deck_pool[i].kind == CARD_CREATURE)
+                card_set_ability_levels(&ai_deck_pool[i],
+                    (ai_deck_pool[i].flags & FLAG_RUSH) ? 2 : 0,
+                    (ai_deck_pool[i].flags & FLAG_REGEN) ? 2 : 0,
+                    (ai_deck_pool[i].flags & FLAG_SHIELD) ? 2 : 0);
+            if (ai_deck_pool[i].cost > MAX_MANA) ai_deck_pool[i].cost = MAX_MANA;
+        } else {
+            ai_deck_pool[i].cost = compute_balanced_mana_cost(&ai_deck_pool[i]);
+        }
     }
     /* Prefer the player's ACTIVE saved deck (DECK_MIN..DECK_SIZE cards) */
     init_deck_slots();
@@ -6319,6 +6416,19 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
     }
 }
 
+static uint32_t duel_win_mana_reward(void) {
+    if (g_duel_difficulty == DIFF_EASY) return 25u;
+    if (g_duel_difficulty == DIFF_MEDIUM) return 100u;
+    if (g_duel_difficulty == DIFF_HARD) return 1000u;
+    if (g_duel_difficulty == DIFF_NIGHTMARE) return 5000u;
+    return 25u;
+}
+static void award_duel_win_mana(void) {
+    uint32_t reward = duel_win_mana_reward();
+    if (prismatic_mana > MANA_MAX_DISPLAY - reward) prismatic_mana = MANA_MAX_DISPLAY;
+    else prismatic_mana += reward;
+}
+
 static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT],
                          struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT], int *plr_hp, int *ai_hp, int *plr_gy, int *ai_gy,
                          uint16_t bg_color, uint16_t creature_col, uint16_t trap_col, uint16_t glow_outer, uint16_t glow_inner) {
@@ -6335,6 +6445,11 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
     if (g_duel_difficulty == DIFF_MEDIUM) ai_max_plays = 2;
     else if (g_duel_difficulty == DIFF_HARD) ai_max_plays = 3;
     else if (g_duel_difficulty == DIFF_NIGHTMARE) ai_max_plays = 4;
+    /* EZ and Medium AI: if they already have a Monster on the field, play no cards and end turn. */
+    if ((g_duel_difficulty == DIFF_EASY || g_duel_difficulty == DIFF_MEDIUM) &&
+        count_active_creatures(opp_cre) > 0) {
+        return;
+    }
     for (int ai_plays = 0; ai_plays < ai_max_plays; ai_plays++) {
     if (*ai_deck_pos >= AI_DECK_SIZE) {
         ai_fatigue++;
@@ -7530,11 +7645,16 @@ static void draw_shop_screen(int sel) {
     fill_rect(70, 100, 100, 10, bg_col);
     {
         char cbuf[16];
-        int cost = mults[sel]; /* 1 mana each pack unit */
+        int cost = mults[sel] * PACK_UNIT_COST; /* 50 mana per pack */
         int p = 0;
         const char *pre = "COST ";
         while (pre[p]) { cbuf[p] = pre[p]; p++; }
-        cbuf[p++] = (char)('0' + cost);
+        {
+            char rev[8]; int rn = 0, v = cost;
+            if (v <= 0) rev[rn++] = '0';
+            while (v > 0 && rn < 8) { rev[rn++] = (char)('0' + (v % 10)); v /= 10; }
+            while (rn > 0) cbuf[p++] = rev[--rn];
+        }
         cbuf[p] = 0;
         draw_text_5x7((SCREEN_W - p * 6) / 2, 100, cbuf, 1, RGB15(18, 28, 31));
     }
@@ -7561,12 +7681,74 @@ static void animate_shop_pack_open(int mult) {
     int start_x = (SCREEN_W - total_w) / 2;
     int row_y = 54;
 
-    /* Show all card backs in a centered row (no sliding from top) */
+    /* Refined booster pack rip opening animation:
+     * 1. Anticipation shake on sealed pack
+     * 2. Jagged foil tear across the top seam with spark burst
+     * 3. Top flap splits upward & pack dissolves into a brief flash */
+    {
+        const int pcx = SCREEN_W / 2, pcy = 76;
+        const int pw = 52, ph = 70;
+        const int px0 = pcx - pw / 2, py0 = pcy - ph / 2;
+        uint16_t spark_cols[4] = {
+            RGB15(31, 31, 31), RGB15(31, 28, 8), RGB15(4, 30, 31), RGB15(31, 14, 28)
+        };
+        /* Stage 1: anticipation shake */
+        for (int f = 0; f < 12; f++) {
+            vsync();
+            int ox = (f & 2) ? ((f < 6) ? 1 : 2) : ((f < 6) ? -1 : -2);
+            fill_rect(px0 - 6, py0 - 6, pw + 12, ph + 12, bg_col);
+            draw_shop_booster_pack(pcx + ox, pcy, 0);
+        }
+        /* Stage 2: left-to-right jagged rip seam + sparks */
+        for (int step = 0; step <= 18; step++) {
+            vsync();
+            int tear_x = px0 + (pw * step) / 18;
+            fill_rect(px0 - 8, py0 - 12, pw + 16, ph + 18, bg_col);
+            draw_shop_booster_pack(pcx, pcy, 0);
+            /* Jagged dark cut across the top foil seam */
+            for (int x = px0; x <= tear_x; x++) {
+                int jy = ((x * 5 + step) & 3) - 1;
+                fill_rect(x, py0 + 9 + jy, 1, 3, bg_col);
+                VRAM[(py0 + 8 + jy) * SCREEN_W + x] = RGB15(31, 31, 26);
+            }
+            /* Spark burst flying out from tear edge */
+            for (int s = 0; s < 6; s++) {
+                int sx = tear_x + ((s * 3 + step * 2) % 9) - 4;
+                int sy = py0 + 8 - ((s * 5 + step) % 10);
+                if (sx >= 12 && sx < SCREEN_W - 12 && sy >= 12 && sy < SCREEN_H - 12)
+                    VRAM[sy * SCREEN_W + sx] = spark_cols[(step + s) & 3];
+            }
+        }
+        /* Stage 3: torn flap lifts up and apart with open pack glow */
+        for (int f = 0; f < 14; f++) {
+            vsync();
+            fill_rect(px0 - 14, py0 - 20, pw + 28, ph + 26, bg_col);
+            draw_shop_booster_pack(pcx, pcy + f / 2, 1);
+            /* Lifting torn top strip */
+            int fy = py0 - f * 2;
+            if (fy >= 14) {
+                fill_rect(px0 - f, fy, pw / 2, 7, RGB15(8, 4, 16));
+                draw_rect_outline(px0 - f, fy, pw / 2, 7, RGB15(31, 26, 6));
+                fill_rect(px0 + pw / 2 + f, fy, pw / 2, 7, RGB15(8, 4, 16));
+                draw_rect_outline(px0 + pw / 2 + f, fy, pw / 2, 7, RGB15(31, 26, 6));
+            }
+            /* Prismatic light rays spilling from opened top */
+            for (int r = 0; r < 5; r++) {
+                int rx = px0 + 6 + r * 10;
+                draw_line_15(rx, py0 + 8 + f / 2, rx + (r - 2) * 3, py0 - 6 - f,
+                             spark_cols[(r + f) & 3]);
+            }
+        }
+        /* Brief clean clear inside frame before card backs appear */
+        fill_rect(12, 22, SCREEN_W - 24, 128, bg_col);
+    }
+
+    /* Show all card backs in a centered row */
     for (int i = 0; i < PACK_SIZE; i++) {
         int tx = start_x + i * (card_w + gap);
         draw_card_back_mini(tx, row_y, card_w, card_h);
     }
-    for (int f = 0; f < 12; f++) vsync();
+    for (int f = 0; f < 10; f++) vsync();
 
     /* Smooth left-to-right wave flip: each card does a quick scale-in flip */
     for (int i = 0; i < PACK_SIZE; i++) {
@@ -13684,10 +13866,10 @@ reset_duel:
                 prev_menu_sel = menu_sel; bgs_draw_current();
             } else if (pressed & (KEY_A | KEY_START)) {
                 static const int mults[3] = { 1, 3, 5 };
-                int cost = mults[shop_sel];
+                int cost = mults[shop_sel] * PACK_UNIT_COST;
                 if (prismatic_mana >= (uint32_t)cost) {
                     prismatic_mana -= (uint32_t)cost;
-                    shop_pack_mult = cost;
+                    shop_pack_mult = mults[shop_sel];
                     duel_phase = PHASE_SHOP_PACK;
                     animate_shop_pack_open(shop_pack_mult);
                     /* return to shop after reveal */
@@ -14715,7 +14897,7 @@ reset_duel:
                                  bg_color, creature_color, trap_color, glow_outer, glow_inner);
                     if (plr_hp <= 0 || ai_hp <= 0) {
                         int won = (ai_hp <= 0);
-                        if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                        if (won) award_duel_win_mana();
                         duel_phase = PHASE_GAME_OVER; duel_paused = 0;
                         if (won) animate_victory_mana_and_rockets(&rng_seed);
                         else { vsync(); draw_game_over_overlay(0, plr_hp, ai_hp); }
@@ -14864,7 +15046,7 @@ reset_duel:
                          bg_color, creature_color, trap_color, glow_outer, glow_inner);
             if (plr_hp <= 0 || ai_hp <= 0) {
                 int won = (ai_hp <= 0);
-                if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                if (won) award_duel_win_mana();
                 duel_phase = PHASE_GAME_OVER; duel_paused = 0;
                 if (won) animate_victory_mana_and_rockets(&rng_seed);
                 else { vsync(); draw_game_over_overlay(0, plr_hp, ai_hp); }
@@ -15325,7 +15507,7 @@ reset_duel:
 
         if (ai_hp <= 0 || plr_hp <= 0) {
             int won = (ai_hp <= 0);
-            if (won && prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+            if (won) award_duel_win_mana();
             duel_phase = PHASE_GAME_OVER; duel_paused = 0;
            
             if (won) animate_victory_mana_and_rockets(&rng_seed);
