@@ -2028,18 +2028,18 @@ static const char *const k_cont_names[5] = {
     "BANE AURA", "MEND AURA", "STORM AURA", "ALLY AURA", "DRAIN AURA"
 };
 static const char *const k_creature_prefix[32] = {
-    "AEL", "BEL", "COR", "DOR", "ESK", "FAL", "GAL", "HAL",
-    "ITH", "JOR", "KEL", "LUN", "MIR", "NOR", "OST", "PYR",
-    "RAN", "SOL", "TAL", "UMB", "VAL", "WYN", "XAN", "YOR",
-    "ZAN", "BOR", "CYR", "DUN", "FAE", "GOR", "KAI", "LYR"
+    "MANA", "FIRE", "SHADOW", "STONE", "PLANET", "SAND", "METAL", "ICE",
+    "STORM", "VOID", "STAR", "MOON", "SUN", "DARK", "LIGHT", "IRON",
+    "GOLD", "BONE", "ASH", "FROST", "THUNDER", "EMBER", "BLOOD", "OAK",
+    "CRYSTAL", "RUBY", "JADE", "ONYX", "SKY", "SEA", "EARTH", "AETHER"
 };
 static const char *const k_creature_core[16] = {
-    "OAK", "ELM", "ASH", "FIR", "YEW", "FOX", "GEM", "EYE",
-    "SEA", "SKY", "SUN", "ICE", "HEX", "IVY", "FEN", "BAY"
+    "GUARD", "BLADE", "FANG", "CLAW", "WING", "HEART", "HORN", "SCALE",
+    "CROWN", "SPARK", "SHADE", "FLAME", "STONE", "STEEL", "THORN", "STAR"
 };
 static const char *const k_creature_ending[16] = {
-    "AX", "EX", "IX", "OX", "UX", "AR", "ER", "IR",
-    "OR", "UR", "AN", "EN", "IN", "ON", "UN", "YS"
+    "CORE", "FORGE", "RUNE", "WALL", "LORD", "GUARD", "MIND", "WARD",
+    "BANE", "FURY", "SOUL", "SPARK", "VANE", "MARK", "CREST", "EYE"
 };
 static const char *const k_creature_type[16] = {
     "MIMIC", "GOBLIN", "FAIRY", "ELF", "DWARF", "DEMON", "SPIRIT", "CONSTRUCT",
@@ -2243,12 +2243,9 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
     }
     int band, t = creature_name_t(idx, &band);
     int pos = catalog_name_append(buf, buflen, 0, k_creature_prefix[t & 31]);
-    if (band == 7 || band == 15) {          /* CONSTRUCT / ELEMENTAL */
-        pos = catalog_name_append_raw(buf, buflen, pos, k_creature_ending[(t >> 5) & 15]);
-    } else if (band == 8) {                 /* HALFLING */
-        pos = catalog_name_append_raw(buf, buflen, pos, k_creature_core[(t >> 5) & 15]);
-    } else {
-        pos = catalog_name_append(buf, buflen, pos, k_creature_core[(t >> 5) & 15]);
+    if ((t >> 5) > 0) {
+        pos = catalog_name_append(buf, buflen, pos,
+            (band == 7 || band == 15) ? k_creature_ending[(t >> 5) & 15] : k_creature_core[(t >> 5) & 15]);
     }
     catalog_name_append(buf, buflen, pos, k_creature_type[band]);
 }
@@ -2297,12 +2294,8 @@ static void card_fallback_name(const struct Card *card, char *buf, int buflen) {
     /* Creature: core/ending 14..15 are unused by the catalog (t >> 5 <= 13). */
     int band = seed % 16, core = 14 + (seed & 1);
     int pos = catalog_name_append(buf, buflen, 0, k_creature_prefix[seed & 31]);
-    if (band == 7 || band == 15)
-        pos = catalog_name_append_raw(buf, buflen, pos, k_creature_ending[core]);
-    else if (band == 8)
-        pos = catalog_name_append_raw(buf, buflen, pos, k_creature_core[core]);
-    else
-        pos = catalog_name_append(buf, buflen, pos, k_creature_core[core]);
+    pos = catalog_name_append(buf, buflen, pos,
+        (band == 7 || band == 15) ? k_creature_ending[core] : k_creature_core[core]);
     catalog_name_append(buf, buflen, pos, k_creature_type[band]);
 }
 
@@ -13565,6 +13558,31 @@ reset_duel:
                             vsync();
                             draw_inspection_overlay_inplace(VIEW_DETAILS, deck_insp_art, deck_insp_detail,
                                 prev_mode, prev_art, prev_detail, &ic);
+                        }
+                    } else if (pressed & (KEY_UP | KEY_DOWN)) {
+                        int prev_mode = deck_insp_mode;
+                        enum ArtSide prev_art = deck_insp_art;
+                        enum DetailSide prev_detail = deck_insp_detail;
+                        int total = deck_focus_pane ? deck_pool_count : deck_row_count(deck_view_slot);
+                        int *cur = deck_focus_pane ? &deck_pool_cursor : &deck_list_cursor;
+                        if (total > 0) {
+                            if (pressed & KEY_DOWN) *cur = (*cur >= total - 1) ? 0 : (*cur + 1);
+                            else *cur = (*cur <= 0) ? (total - 1) : (*cur - 1);
+                            int ncat = deck_selected_cat(deck_view_slot);
+                            if (ncat >= 0) {
+                                struct Card ic; get_catalog_card(ncat, &ic);
+                                mana_coin_base_ready = 0;
+                                mana_coin_prev_diag = -999;
+                                vsync();
+                                draw_inspection_overlay_inplace(
+                                    (deck_insp_mode == 1) ? VIEW_FULL_ART : VIEW_DETAILS,
+                                    deck_insp_art, deck_insp_detail,
+                                    prev_mode, prev_art, prev_detail, &ic);
+                            } else {
+                                vsync();
+                            }
+                        } else {
+                            vsync();
                         }
                     } else {
                         vsync();
