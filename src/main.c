@@ -2739,6 +2739,18 @@ static int deck_try_remove_row(int slot, int row) {
     if (deck_list_cursor >= rows) deck_list_cursor = (rows > 0) ? rows - 1 : 0;
     return 1;
 }
+/* Catalog id under the cursor in the focused pane, or -1. The deck
+ * cursor is a unique-row index, so go through deck_row_start(). */
+static int deck_selected_cat(int slot) {
+    if (slot < 0 || slot >= DECK_SLOT_COUNT) return -1;
+    if (deck_focus_pane == 0) {
+        int at = deck_row_start(slot, deck_list_cursor);
+        return (at >= 0) ? (int)deck_slots[slot][at] : -1;
+    }
+    if (deck_pool_cursor >= 0 && deck_pool_cursor < deck_pool_count)
+        return (int)deck_pool_view[deck_pool_cursor];
+    return -1;
+}
 static void draw_card_list_screen(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     card_list_build_order();
@@ -2813,6 +2825,21 @@ static void draw_deck_row(int x, int y, int id, int copies, int selected) {
         draw_number(x + 109, y, copies, (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,12,8) : RGB15(4,30,31));
 }
 
+/* Flicker-free repaint state. The old screen blanked and redrew the
+ * header, both pane titles and all 22 rows on every cursor move, and
+ * re-centred the list window on the cursor, so every step shifted and
+ * repainted the whole list well past VBlank. Now the window only
+ * scrolls when the cursor leaves it, and only rows whose card, copy
+ * count or selection actually changed are repainted: a normal cursor
+ * move redraws just the old and new selected rows. */
+static int16_t deck_pane_first[2] = { 0, 0 }; /* first visible row per pane */
+static int16_t db_cache_slot = -1, db_cache_cnt = -1, db_cache_active = -1;
+static int16_t db_cache_sort = -1, db_cache_focus = -1, db_cache_pool = -1;
+static int16_t db_row_id[2][DB_ROWS];
+static uint8_t db_cache_valid = 0;
+static uint8_t db_row_copies[2][DB_ROWS];
+static uint8_t db_row_selected[2][DB_ROWS];
+
 /* Two-list deck builder: deck on the left, unlocked cards on the right */
 static void draw_deck_builder_screen(int slot) {
     init_deck_slots();
@@ -2825,32 +2852,38 @@ static void draw_deck_builder_screen(int slot) {
         clear_vram_fast(bg_col);
         fill_rect(119, 14, 1, 122, RGB15(2,14,16));
         fill_rect(0, 137, SCREEN_W, 1, RGB15(2,14,16));
-        draw_text_5x7(3, 141, "A ADD/RM  SELECT SLOT  B BACK", 1, hint);
-        draw_text_5x7(3, 151, "L ART  R DESC  LR LIST  START USE", 1, hint);
+        draw_text_5x7(3, 141, "A ADD/RM  L SLOT  SELECT SORT", 1, hint);
+        draw_text_5x7(3, 151, "R ART/DESC  <> LIST  START USE", 1, hint);
         deck_builder_shell_drawn = 1;
+        db_cache_valid = 0; /* shell was cleared: repaint everything once */
     }
 
-    /* Header: deck number, size, status, sort mode */
+    /* Header: deck number, size, status, sort mode (only when changed) */
     int cnt = deck_counts[slot];
-    fill_rect(0, 0, SCREEN_W, 12, bg_col);
-    draw_text_5x7(3, 3, "DECK", 1, gold);
-    draw_number(33, 3, slot + 1, cyan);
-    {
-        int x = draw_number(54, 3, cnt, (cnt >= DECK_MIN) ? RGB15(8,31,14) : RGB15(31,20,6));
-        draw_text_5x7(x, 3, "/100", 1, dim);
+    if (!db_cache_valid || db_cache_slot != slot || db_cache_cnt != cnt ||
+        db_cache_active != active_deck_slot || db_cache_sort != deck_sort_mode) {
+        fill_rect(0, 0, SCREEN_W, 12, bg_col);
+        draw_text_5x7(3, 3, "DECK", 1, gold);
+        draw_number(33, 3, slot + 1, cyan);
+        {
+            int x = draw_number(54, 3, cnt, (cnt >= DECK_MIN) ? RGB15(8,31,14) : RGB15(31,20,6));
+            draw_text_5x7(x, 3, "/100", 1, dim);
+        }
+        if (cnt < DECK_MIN) draw_text_5x7(102, 3, "NEED 40", 1, RGB15(31,20,6));
+        else if (slot == active_deck_slot) draw_text_5x7(102, 3, "ACTIVE", 1, RGB15(8,31,18));
+        else draw_text_5x7(102, 3, "START=USE", 1, dim);
+        draw_text_5x7(171, 3, card_sort_labels[deck_sort_mode], 1, cyan);
     }
-    if (cnt < DECK_MIN) draw_text_5x7(102, 3, "NEED 40", 1, RGB15(31,20,6));
-    else if (slot == active_deck_slot) draw_text_5x7(102, 3, "ACTIVE", 1, RGB15(8,31,18));
-    else draw_text_5x7(102, 3, "START=USE", 1, dim);
-    draw_text_5x7(171, 3, card_sort_labels[deck_sort_mode], 1, cyan);
 
-    fill_rect(0, 14, 119, 10, bg_col);
-    fill_rect(121, 14, 119, 10, bg_col);
-    draw_text_5x7(2, 15, (deck_focus_pane == 0) ? ">DECK" : " DECK", 1,
-                  (deck_focus_pane == 0) ? pane_hi : pane_lo);
-    draw_text_5x7(123, 15, (deck_focus_pane == 1) ? ">CARDS" : " CARDS", 1,
-                  (deck_focus_pane == 1) ? pane_hi : pane_lo);
-    draw_number(171, 15, deck_pool_count, dim);
+    if (!db_cache_valid || db_cache_focus != deck_focus_pane || db_cache_pool != deck_pool_count) {
+        fill_rect(0, 14, 119, 10, bg_col);
+        fill_rect(121, 14, 119, 10, bg_col);
+        draw_text_5x7(2, 15, (deck_focus_pane == 0) ? ">DECK" : " DECK", 1,
+                      (deck_focus_pane == 0) ? pane_hi : pane_lo);
+        draw_text_5x7(123, 15, (deck_focus_pane == 1) ? ">CARDS" : " CARDS", 1,
+                      (deck_focus_pane == 1) ? pane_hi : pane_lo);
+        draw_number(171, 15, deck_pool_count, dim);
+    }
 
     for (int pane = 0; pane < 2; pane++) {
         int x = pane ? 122 : 1;
@@ -2858,26 +2891,47 @@ static void draw_deck_builder_screen(int slot) {
         int *cursor = pane ? &deck_pool_cursor : &deck_list_cursor;
         if (*cursor >= total) *cursor = total - 1;
         if (*cursor < 0) *cursor = 0;
-        int first = *cursor - DB_ROWS / 2;
-        if (first > total - DB_ROWS) first = total - DB_ROWS;
+        /* Stable window: scroll only when the cursor leaves the page */
+        int max_first = total - DB_ROWS;
+        if (max_first < 0) max_first = 0;
+        int first = deck_pane_first[pane];
+        if (first > max_first) first = max_first;
         if (first < 0) first = 0;
+        if (total > 0 && *cursor < first) first = *cursor;
+        if (total > 0 && *cursor >= first + DB_ROWS) first = *cursor - DB_ROWS + 1;
+        deck_pane_first[pane] = first;
         for (int r = 0; r < DB_ROWS; r++) {
             int li = first + r, y = DB_LIST_Y + r * DB_ROW_H;
             int selected = (deck_focus_pane == pane && li == *cursor && li < total);
-            fill_rect(x, y - 1, DB_PANE_W, DB_ROW_H - 1, selected ? RGB15(2,8,14) : bg_col);
-            if (li >= total) continue;
-            int id, copies;
-            if (pane) {
-                id = deck_pool_view[li];
-                copies = deck_count_copies(slot, id);
-            } else {
-                int at = deck_row_start(slot, li);
-                id = deck_slots[slot][at];
-                copies = deck_count_copies(slot, id);
+            int id = -1, copies = 0;
+            if (li < total) {
+                if (pane) {
+                    id = deck_pool_view[li];
+                } else {
+                    int at = deck_row_start(slot, li);
+                    if (at >= 0) id = deck_slots[slot][at];
+                }
+                if (id >= 0) copies = deck_count_copies(slot, id);
             }
-            draw_deck_row(x, y, id, copies, selected);
+            if (db_cache_valid && db_cache_sort == deck_sort_mode &&
+                db_row_id[pane][r] == id && db_row_copies[pane][r] == copies &&
+                db_row_selected[pane][r] == selected)
+                continue; /* row already on screen: do not blank/redraw it */
+            fill_rect(x, y - 1, DB_PANE_W, DB_ROW_H - 1, selected ? RGB15(2,8,14) : bg_col);
+            if (id >= 0) draw_deck_row(x, y, id, copies, selected);
+            db_row_id[pane][r] = id;
+            db_row_copies[pane][r] = copies;
+            db_row_selected[pane][r] = selected;
         }
     }
+
+    db_cache_slot = slot;
+    db_cache_cnt = cnt;
+    db_cache_active = active_deck_slot;
+    db_cache_sort = deck_sort_mode;
+    db_cache_focus = deck_focus_pane;
+    db_cache_pool = deck_pool_count;
+    db_cache_valid = 1;
 }
 
 static void draw_sub_menu_stub(enum SubMenuKind kind) {
@@ -13575,7 +13629,56 @@ reset_duel:
                     }
                 }
             } else if (sub_menu_kind == SUB_DECK) {
-                if (pressed & KEY_B) {
+                if (deck_insp_mode != 0) {
+                    /* Inspection overlay: R toggles full art <-> description,
+                     * A flips front/back or desc/stats, B closes to the list. */
+                    int cat = deck_selected_cat(deck_view_slot);
+                    if (cat < 0 || (pressed & KEY_B)) {
+                        deck_insp_mode = 0;
+                        deck_insp_art = ART_FRONT;
+                        deck_insp_detail = DETAIL_DESC;
+                        deck_builder_shell_drawn = 0;
+                        vsync(); draw_deck_builder_screen(deck_view_slot);
+                    } else if (pressed & KEY_R) {
+                        int prev_mode = deck_insp_mode;
+                        enum ArtSide prev_art = deck_insp_art;
+                        enum DetailSide prev_detail = deck_insp_detail;
+                        struct Card ic; get_catalog_card(cat, &ic);
+                        if (deck_insp_mode == 1) {
+                            /* R in full art switches to the description */
+                            deck_insp_mode = 2;
+                            deck_insp_detail = DETAIL_DESC;
+                            vsync();
+                            draw_inspection_overlay_inplace(VIEW_DETAILS, deck_insp_art, deck_insp_detail,
+                                prev_mode, prev_art, prev_detail, &ic);
+                        } else {
+                            /* R in the description switches back to full art */
+                            deck_insp_mode = 1;
+                            deck_insp_art = ART_FRONT;
+                            vsync();
+                            draw_inspection_overlay_inplace(VIEW_FULL_ART, deck_insp_art, deck_insp_detail,
+                                prev_mode, prev_art, prev_detail, &ic);
+                        }
+                    } else if (pressed & KEY_A) {
+                        int prev_mode = deck_insp_mode;
+                        enum ArtSide prev_art = deck_insp_art;
+                        enum DetailSide prev_detail = deck_insp_detail;
+                        struct Card ic; get_catalog_card(cat, &ic);
+                        if (deck_insp_mode == 1) {
+                            deck_insp_art = (deck_insp_art == ART_FRONT) ? ART_BACK : ART_FRONT;
+                            vsync();
+                            draw_inspection_overlay_inplace(VIEW_FULL_ART, deck_insp_art, deck_insp_detail,
+                                prev_mode, prev_art, prev_detail, &ic);
+                        } else {
+                            deck_insp_detail = (deck_insp_detail == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
+                            vsync();
+                            draw_inspection_overlay_inplace(VIEW_DETAILS, deck_insp_art, deck_insp_detail,
+                                prev_mode, prev_art, prev_detail, &ic);
+                        }
+                    } else {
+                        vsync();
+                    }
+                } else if (pressed & KEY_B) {
                     deck_insp_mode = 0; deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
@@ -13584,91 +13687,30 @@ reset_duel:
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else {
                     int redraw = 0;
-                    /* Inspection overlay open: L/R flip art/desc, B closes */
-                    if (deck_insp_mode != 0) {
-                        struct Card ic;
-                        int cat = -1;
-                        if (deck_focus_pane == 0) {
-                            int total = deck_row_count(deck_view_slot);
-                            if (total > 0 && deck_list_cursor >= 0 && deck_list_cursor < total)
-                                cat = (int)deck_slots[deck_view_slot][deck_list_cursor];
-                        } else if (deck_pool_count > 0 && deck_pool_cursor >= 0 && deck_pool_cursor < deck_pool_count) {
-                            cat = (int)deck_pool_view[deck_pool_cursor];
-                        }
-                        if (cat < 0) {
-                            deck_insp_mode = 0;
-                            deck_builder_shell_drawn = 0;
-                            vsync(); draw_deck_builder_screen(deck_view_slot);
-                        } else {
-                            get_catalog_card(cat, &ic);
-                            if (pressed & KEY_B) {
-                                deck_insp_mode = 0;
-                                deck_insp_art = ART_FRONT;
-                                deck_insp_detail = DETAIL_DESC;
-                                deck_builder_shell_drawn = 0;
-                                vsync(); draw_deck_builder_screen(deck_view_slot);
-                            } else if (pressed & KEY_R) {
-                                if (deck_insp_mode == 1) {
-                                    deck_insp_art = (deck_insp_art == ART_FRONT) ? ART_BACK : ART_FRONT;
-                                } else {
-                                    deck_insp_mode = 1;
-                                    deck_insp_art = ART_FRONT;
-                                }
-                                vsync();
-                                draw_inspection_overlay_full(VIEW_FULL_ART, deck_insp_art, deck_insp_detail,
-                                    FOCUS_HAND, 0, &ic, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
-                            } else if (pressed & KEY_L) {
-                                if (deck_insp_mode == 2) {
-                                    deck_insp_detail = (deck_insp_detail == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
-                                } else {
-                                    deck_insp_mode = 2;
-                                    deck_insp_detail = DETAIL_DESC;
-                                }
-                                vsync();
-                                draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, deck_insp_detail,
-                                    FOCUS_HAND, 0, &ic, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
-                            } else {
-                                vsync();
-                            }
-                        }
-                        prev_keys = keys; continue;
-                    }
                     if (pressed & KEY_SELECT) {
-                        /* SELECT cycles deck slots */
-                        deck_view_slot = (deck_view_slot + 1) % DECK_SLOT_COUNT;
-                        deck_list_cursor = 0; redraw = 1;
+                        /* SELECT cycles the sort mode */
+                        deck_sort_mode = (deck_sort_mode + 1) % SORT_MODE_COUNT;
+                        deck_build_pool_view();
                         deck_apply_sort(deck_view_slot);
+                        deck_list_cursor = 0;
+                        deck_pool_cursor = 0;
+                        deck_hold_frames = 0;
+                        redraw = 1;
+                    } else if (pressed & KEY_L) {
+                        /* L cycles deck slots */
+                        deck_view_slot = (deck_view_slot + 1) % DECK_SLOT_COUNT;
+                        deck_list_cursor = 0;
+                        deck_hold_frames = 0;
+                        deck_apply_sort(deck_view_slot);
+                        redraw = 1;
                     } else if (pressed & KEY_R) {
-                        /* R opens Full Art (flip on repeat) */
-                        int cat = -1;
-                        if (deck_focus_pane == 0) {
-                            int total = deck_row_count(deck_view_slot);
-                            if (total > 0 && deck_list_cursor >= 0 && deck_list_cursor < total)
-                                cat = (int)deck_slots[deck_view_slot][deck_list_cursor];
-                        } else if (deck_pool_count > 0)
-                            cat = (int)deck_pool_view[deck_pool_cursor];
+                        /* R shows full art (R again there shows the description) */
+                        int cat = deck_selected_cat(deck_view_slot);
                         if (cat >= 0) {
                             struct Card ic; get_catalog_card(cat, &ic);
-                            deck_insp_mode = 1; deck_insp_art = ART_FRONT;
+                            deck_insp_mode = 1; deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
                             vsync();
                             draw_inspection_overlay_full(VIEW_FULL_ART, ART_FRONT, DETAIL_DESC,
-                                FOCUS_HAND, 0, &ic, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
-                            prev_keys = keys; continue;
-                        }
-                    } else if (pressed & KEY_L) {
-                        /* L opens Description / stats flip */
-                        int cat = -1;
-                        if (deck_focus_pane == 0) {
-                            int total = deck_row_count(deck_view_slot);
-                            if (total > 0 && deck_list_cursor >= 0 && deck_list_cursor < total)
-                                cat = (int)deck_slots[deck_view_slot][deck_list_cursor];
-                        } else if (deck_pool_count > 0)
-                            cat = (int)deck_pool_view[deck_pool_cursor];
-                        if (cat >= 0) {
-                            struct Card ic; get_catalog_card(cat, &ic);
-                            deck_insp_mode = 2; deck_insp_detail = DETAIL_DESC;
-                            vsync();
-                            draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, DETAIL_DESC,
                                 FOCUS_HAND, 0, &ic, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
                             prev_keys = keys; continue;
                         }
