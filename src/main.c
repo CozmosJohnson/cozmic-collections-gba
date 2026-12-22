@@ -2028,18 +2028,18 @@ static const char *const k_cont_names[5] = {
     "BANE AURA", "MEND AURA", "STORM AURA", "ALLY AURA", "DRAIN AURA"
 };
 static const char *const k_creature_prefix[32] = {
-    "MANA", "FIRE", "SHADOW", "STONE", "PLANET", "SAND", "METAL", "ICE",
-    "STORM", "VOID", "STAR", "MOON", "SUN", "DARK", "LIGHT", "IRON",
-    "GOLD", "BONE", "ASH", "FROST", "THUNDER", "EMBER", "BLOOD", "OAK",
-    "CRYSTAL", "RUBY", "JADE", "ONYX", "SKY", "SEA", "EARTH", "AETHER"
+    "OLD", "NEW", "BIG", "RED", "BLUE", "GOLD", "ICE", "FIRE",
+    "DARK", "SUN", "MOON", "STAR", "SKY", "SEA", "IRON", "BONE",
+    "ASH", "WOOD", "ROCK", "SAND", "WIND", "COLD", "HOT", "WILD",
+    "WISE", "FAST", "SLOW", "TINY", "TALL", "DEEP", "PALE", "BOLD"
 };
 static const char *const k_creature_core[16] = {
-    "GUARD", "BLADE", "FANG", "CLAW", "WING", "HEART", "HORN", "SCALE",
-    "CROWN", "SPARK", "SHADE", "FLAME", "STONE", "STEEL", "THORN", "STAR"
+    "RED", "BLUE", "GRAY", "GOLD", "DARK", "PALE", "WARM", "COOL",
+    "FIRE", "ICE", "WIND", "ROCK", "WOOD", "IRON", "STAR", "MOON"
 };
 static const char *const k_creature_ending[16] = {
-    "CORE", "FORGE", "RUNE", "WALL", "LORD", "GUARD", "MIND", "WARD",
-    "BANE", "FURY", "SOUL", "SPARK", "VANE", "MARK", "CREST", "EYE"
+    "OLD", "NEW", "BIG", "IRON", "GOLD", "ROCK", "WOOD", "FIRE",
+    "ICE", "DARK", "SKY", "SEA", "ASH", "SAND", "BONE", "STAR"
 };
 static const char *const k_creature_type[16] = {
     "MIMIC", "GOBLIN", "FAIRY", "ELF", "DWARF", "DEMON", "SPIRIT", "CONSTRUCT",
@@ -2243,10 +2243,6 @@ static void catalog_short_name(int idx, char *buf, int buflen) {
     }
     int band, t = creature_name_t(idx, &band);
     int pos = catalog_name_append(buf, buflen, 0, k_creature_prefix[t & 31]);
-    if ((t >> 5) > 0) {
-        pos = catalog_name_append(buf, buflen, pos,
-            (band == 7 || band == 15) ? k_creature_ending[(t >> 5) & 15] : k_creature_core[(t >> 5) & 15]);
-    }
     catalog_name_append(buf, buflen, pos, k_creature_type[band]);
 }
 /* Name for a card that is not the catalog card its card_id points at
@@ -2467,23 +2463,23 @@ static void card_name_order_build(void) {
         k[2] = (uint8_t)(hi >> 6);  k[3] = (uint8_t)((hi << 2) | (lo >> 13));
         k[4] = (uint8_t)(lo >> 5);  k[5] = (uint8_t)(lo << 3);
     }
-    uint16_t *src = card_name_order, *dst = card_list_order;
-    for (int i = 0; i < SORTABLE_COUNT; i++) src[i] = (uint16_t)(i + 1);
-    for (int width = 1; width < SORTABLE_COUNT; width <<= 1) {
-        for (int lo = 0; lo < SORTABLE_COUNT; lo += width << 1) {
-            int mid = lo + width, hi = lo + (width << 1);
-            if (mid > SORTABLE_COUNT) mid = SORTABLE_COUNT;
-            if (hi > SORTABLE_COUNT) hi = SORTABLE_COUNT;
-            int l = lo, r = mid;
-            for (int out = lo; out < hi; out++) {
-                if (l < mid && (r >= hi || card_name_key_cmp(src[l], src[r]) <= 0)) dst[out] = src[l++];
-                else dst[out] = src[r++];
-            }
-        }
-        uint16_t *tmp = src; src = dst; dst = tmp;
+    /* Fast 2-pass bucket sort by first 2 characters (O(N) instead of O(N log N))
+     * to eliminate the first-time lag when opening Card Index or Deck Builder. */
+    uint16_t bucket_cnt[27];
+    for (int b = 0; b < 27; b++) bucket_cnt[b] = 0;
+    for (int id = 1; id < CARD_CATALOG_SIZE; id++) {
+        uint8_t c0 = (uint8_t)(card_sort_keys[id * 6] >> 3);
+        if (c0 > 26) c0 = 0;
+        bucket_cnt[c0]++;
     }
-    if (src != card_name_order)
-        for (int i = 0; i < SORTABLE_COUNT; i++) card_name_order[i] = src[i];
+    uint16_t bucket_off[27];
+    uint16_t running = 0;
+    for (int b = 0; b < 27; b++) { bucket_off[b] = running; running += bucket_cnt[b]; }
+    for (int id = 1; id < CARD_CATALOG_SIZE; id++) {
+        uint8_t c0 = (uint8_t)(card_sort_keys[id * 6] >> 3);
+        if (c0 > 26) c0 = 0;
+        card_name_order[bucket_off[c0]++] = (uint16_t)id;
+    }
     card_name_order_ready = 1;
 }
 /* Lower key lists first; equal keys stay in A-Z order */
