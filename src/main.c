@@ -7780,6 +7780,70 @@ static void draw_difficulty_prompt(int sel) {
 /* All four difficulty entries are selectable. They currently share the same
  * opponent and the same fixed AI starter deck while difficulty tuning is
  * deferred. The menu is snapshotted and restored exactly. */
+#define BACK_PROMPT_W 204
+#define BACK_PROMPT_H 76
+#define BACK_PROMPT_X ((SCREEN_W - BACK_PROMPT_W) / 2)
+#define BACK_PROMPT_Y ((SCREEN_H - BACK_PROMPT_H) / 2)
+
+static void draw_menu_back_confirm(int yes_sel) {
+    uint16_t bg_col = RGB15(1, 2, 5);
+    uint16_t border_col = RGB15(4, 30, 31);
+    uint16_t text_col = RGB15(31, 31, 26);
+    fill_rect(BACK_PROMPT_X, BACK_PROMPT_Y, BACK_PROMPT_W, BACK_PROMPT_H, bg_col);
+    draw_rect_outline(BACK_PROMPT_X, BACK_PROMPT_Y, BACK_PROMPT_W, BACK_PROMPT_H, border_col);
+    draw_rect_outline(BACK_PROMPT_X + 2, BACK_PROMPT_Y + 2, BACK_PROMPT_W - 4, BACK_PROMPT_H - 4, RGB15(2, 14, 16));
+
+    const char *l1 = "ARE YOU SURE YOU WANT TO TRY";
+    const char *l2 = "GOING BACK, THEIR IS A CHANCE";
+    const char *l3 = "YOU COULD GET LOST!";
+    draw_text_5x7(BACK_PROMPT_X + (BACK_PROMPT_W - 28 * 6) / 2, BACK_PROMPT_Y + 12, l1, 1, text_col);
+    draw_text_5x7(BACK_PROMPT_X + (BACK_PROMPT_W - 29 * 6) / 2, BACK_PROMPT_Y + 23, l2, 1, text_col);
+    draw_text_5x7(BACK_PROMPT_X + (BACK_PROMPT_W - 19 * 6) / 2, BACK_PROMPT_Y + 34, l3, 1, RGB15(31, 24, 6));
+
+    int bw = 54, bh = 16;
+    int no_x = BACK_PROMPT_X + 34;
+    int yes_x = BACK_PROMPT_X + BACK_PROMPT_W - 34 - bw;
+    int by = BACK_PROMPT_Y + 50;
+
+    fill_rect(no_x, by, bw, bh, !yes_sel ? RGB15(2, 12, 16) : RGB15(2, 1, 0));
+    draw_rect_outline(no_x, by, bw, bh, !yes_sel ? RGB15(31, 31, 20) : RGB15(2, 15, 16));
+    draw_text_5x7(no_x + (bw - 2 * 6) / 2, by + 5, "NO", 1, !yes_sel ? RGB15(31, 31, 24) : RGB15(18, 22, 26));
+
+    fill_rect(yes_x, by, bw, bh, yes_sel ? RGB15(2, 12, 16) : RGB15(2, 1, 0));
+    draw_rect_outline(yes_x, by, bw, bh, yes_sel ? RGB15(31, 31, 20) : RGB15(2, 15, 16));
+    draw_text_5x7(yes_x + (bw - 3 * 6) / 2, by + 5, "YES", 1, yes_sel ? RGB15(31, 31, 24) : RGB15(18, 22, 26));
+}
+
+static int menu_back_confirm_prompt(void) {
+    int yes_sel = 0; /* default NO */
+    for (int ry = BACK_PROMPT_Y - 1; ry < BACK_PROMPT_Y + BACK_PROMPT_H + 1; ry++) {
+        int row = ry * SCREEN_W;
+        for (int rx = BACK_PROMPT_X - 1; rx < BACK_PROMPT_X + BACK_PROMPT_W + 1; rx++)
+            float_bg_snapshot[row + rx] = VRAM[row + rx];
+    }
+    vsync();
+    draw_menu_back_confirm(yes_sel);
+    uint16_t modal_prev = ~REG_KEYINPUT;
+    while (1) {
+        vsync();
+        uint16_t mkeys = ~REG_KEYINPUT;
+        uint16_t mpressed = mkeys & ~modal_prev;
+        modal_prev = mkeys;
+        if (mpressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
+            yes_sel = !yes_sel;
+            draw_menu_back_confirm(yes_sel);
+        } else if (mpressed & KEY_B) {
+            restore_rect_from_snapshot(BACK_PROMPT_X - 1, BACK_PROMPT_Y - 1,
+                                       BACK_PROMPT_W + 2, BACK_PROMPT_H + 2);
+            return 0;
+        } else if (mpressed & (KEY_A | KEY_START)) {
+            restore_rect_from_snapshot(BACK_PROMPT_X - 1, BACK_PROMPT_Y - 1,
+                                       BACK_PROMPT_W + 2, BACK_PROMPT_H + 2);
+            return yes_sel;
+        }
+    }
+}
+
 static int difficulty_prompt_choose(void) {
     int sel = DIFF_EASY;
     for (int ry = DIFF_PROMPT_Y - 1; ry < DIFF_PROMPT_Y + DIFF_PROMPT_H + 1; ry++) {
@@ -16714,6 +16778,7 @@ int main(void) {
     static uint32_t duel_sequence = 0;
     int skip_title = 0;
     int unload_to_menu = 0; /* 1 = casino unload lands on main menu instead of title */
+    int unload_to_press_start = 0; /* 1 = unload lands on PRESS START title screen */
 
     save_load();
 
@@ -16921,11 +16986,24 @@ reset_duel:
             if (pressed & KEY_DOWN) menu_sel = (menu_sel + 1 >= MENU_BTN_COUNT) ? 0 : menu_sel + 1;
             else if (pressed & KEY_UP) menu_sel = (menu_sel - 1 < 0) ? (MENU_BTN_COUNT - 1) : menu_sel - 1;
             else if (pressed & KEY_B) {
-                duel_phase = PHASE_UNLOADING; load_pal = roll_load_palette(&rng_seed);
-                active_load_frames = roll_unload_frames(&rng_seed); load_frame = active_load_frames; load_prev_fill_w = -1;
-                vsync(); draw_loading_bar_init(1, &load_pal);
-                draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
-                bgs_draw_current(); prev_keys = keys; continue;
+                if (!menu_back_confirm_prompt()) {
+                    prev_keys = ~REG_KEYINPUT; continue;
+                }
+                uint32_t roll = umod_u32(lcg_next(&rng_seed) >> 8, 100u);
+                if (roll < 75u) {
+                    title_screensaver_mode = 1; duel_phase = PHASE_TITLE; skip_title = 0;
+                    title_mask_ready = 0; title_star_prev_valid = 0; bgs_off();
+                    vsync(); draw_title_frame(&rng_seed);
+                    prev_keys = ~REG_KEYINPUT; continue;
+                } else {
+                    unload_to_menu = 0;
+                    unload_to_press_start = 1;
+                    duel_phase = PHASE_UNLOADING; load_pal = roll_load_palette(&rng_seed);
+                    active_load_frames = roll_unload_frames(&rng_seed); load_frame = active_load_frames; load_prev_fill_w = -1;
+                    vsync(); draw_loading_bar_init(1, &load_pal);
+                    draw_loading_bar_step_ex(duel_phase, load_frame, active_load_frames, 1, &load_pal, &load_prev_fill_w);
+                    bgs_draw_current(); prev_keys = ~REG_KEYINPUT; continue;
+                }
             } else if (pressed & (KEY_A | KEY_START)) {
                 if (menu_sel == 0) {
                     int diff = difficulty_prompt_choose();
@@ -18248,7 +18326,13 @@ reset_duel:
                     }
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else {
-                    title_screensaver_mode = 1; duel_phase = PHASE_TITLE; skip_title = 0;
+                    if (unload_to_press_start) {
+                        unload_to_press_start = 0;
+                        title_screensaver_mode = 0;
+                    } else {
+                        title_screensaver_mode = 1;
+                    }
+                    duel_phase = PHASE_TITLE; skip_title = 0;
                     title_mask_ready = 0; title_star_prev_valid = 0; bgs_off();
                     vsync(); draw_title_frame(&rng_seed);
                 }
