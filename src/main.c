@@ -5093,7 +5093,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             draw_rect_outline(x, y, w, h, coin_purple);
         }
         /* Holographic / PRISMATIC foil treatment */
-        if (card_is_foil(card) && w >= 12 && h >= 12) {
+        if ((card_is_foil(card) || (card && card->card_id == 1)) && w >= 12 && h >= 12) {
             static const uint16_t foil_shim[8] = {
                 RGB15(31,31,28), RGB15(20,31,31), RGB15(28,18,31), RGB15(31,12,24),
                 RGB15(31,28,8), RGB15(12,31,20), RGB15(8,20,31), RGB15(31,20,12)
@@ -5317,53 +5317,67 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 }
 
 /* Green mist power-up with noticeable soft mist puffs & particles that rise and fade off */
-static void animate_regen_green_mist(int cx, int cy) {
-    const int rx = cx - 18, ry = cy - 22, rw = 36, rh = 44;
+static void animate_regen_green_mist_multi(const int *cxs, const int *cys, int count) {
+    if (count <= 0) return;
+    if (count > 12) count = 12;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
     static const int8_t px_off[20] = { -11,-8,-5,-2,1,4,7,10,-9,-4,0,5,9,-7,-1,3,8,-10,2,6 };
     static const int8_t py_off[20] = { 12,9,14,7,13,8,10,15,4,6,3,7,2,-1,1,-2,4,0,-3,5 };
     for (int f = 0; f < 18; f++) {
         vsync();
-        restore_rect_from_snapshot(rx, ry, rw, rh);
+        for (int k = 0; k < count; k++) {
+            int cx = cxs[k], cy = cys[k];
+            restore_rect_from_snapshot(cx - 18, cy - 22, 36, 44);
+        }
         uint16_t hi   = (f < 6) ? RGB15(14, 31, 16) : ((f < 12) ? RGB15(8, 28, 12) : RGB15(3, 18, 6));
         uint16_t mid  = (f < 6) ? RGB15(6, 26, 10)  : ((f < 12) ? RGB15(3, 18, 6)  : RGB15(1, 10, 3));
         uint16_t soft = dim_rgb15(mid, 1);
-        /* Soft rising mist bands across the card */
-        for (int i = 0; i < 6; i++) {
-            int drift = ((f + i * 3) & 3) - 1;
-            int mx = cx + (i - 2) * 4 + drift;
-            int my = cy + 10 - (f * 3) / 2 - (i & 1) * 4;
-            if (mx - 1 >= rx && mx + 2 < rx + rw && my >= ry && my + 1 < ry + rh) {
-                if (mx - 1 >= 0 && mx + 2 < SCREEN_W && my >= 0 && my + 1 < SCREEN_H) {
-                    VRAM[my * SCREEN_W + mx] = soft;
-                    VRAM[my * SCREEN_W + mx + 1] = mid;
-                    if (f < 13) {
-                        VRAM[(my + 1) * SCREEN_W + mx - 1] = soft;
-                        VRAM[(my + 1) * SCREEN_W + mx] = mid;
-                        VRAM[(my + 1) * SCREEN_W + mx + 1] = soft;
+        for (int k = 0; k < count; k++) {
+            int cx = cxs[k], cy = cys[k];
+            int rx = cx - 18, ry = cy - 22, rw = 36, rh = 44;
+            /* Soft rising mist bands across the card */
+            for (int i = 0; i < 6; i++) {
+                int drift = ((f + i * 3) & 3) - 1;
+                int mx = cx + (i - 2) * 4 + drift;
+                int my = cy + 10 - (f * 3) / 2 - (i & 1) * 4;
+                if (mx - 1 >= rx && mx + 2 < rx + rw && my >= ry && my + 1 < ry + rh) {
+                    if (mx - 1 >= 0 && mx + 2 < SCREEN_W && my >= 0 && my + 1 < SCREEN_H) {
+                        VRAM[my * SCREEN_W + mx] = soft;
+                        VRAM[my * SCREEN_W + mx + 1] = mid;
+                        if (f < 13) {
+                            VRAM[(my + 1) * SCREEN_W + mx - 1] = soft;
+                            VRAM[(my + 1) * SCREEN_W + mx] = mid;
+                            VRAM[(my + 1) * SCREEN_W + mx + 1] = soft;
+                        }
+                    }
+                }
+            }
+            /* Noticeable bright green mist particles floating upward */
+            for (int i = 0; i < 20; i++) {
+                int sway = (((f + i) & 3) == 0) ? -1 : ((((f + i) & 3) == 2) ? 1 : 0);
+                int px = cx + px_off[i] + sway;
+                int py = cy + py_off[i] - ((f * 5) / 4);
+                if (px >= rx && px < rx + rw && py >= ry && py < ry + rh &&
+                    px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+                    uint16_t col = (i & 1) ? hi : mid;
+                    VRAM[py * SCREEN_W + px] = col;
+                    if (f < 12 && px + 1 < rx + rw && px + 1 < SCREEN_W) {
+                        VRAM[py * SCREEN_W + px + 1] = soft;
+                    }
+                    if (f < 11 && py + 1 < ry + rh && py + 1 < SCREEN_H) {
+                        VRAM[(py + 1) * SCREEN_W + px] = soft;
                     }
                 }
             }
         }
-        /* Noticeable bright green mist particles floating upward */
-        for (int i = 0; i < 20; i++) {
-            int sway = (((f + i) & 3) == 0) ? -1 : ((((f + i) & 3) == 2) ? 1 : 0);
-            int px = cx + px_off[i] + sway;
-            int py = cy + py_off[i] - ((f * 5) / 4);
-            if (px >= rx && px < rx + rw && py >= ry && py < ry + rh &&
-                px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
-                uint16_t col = (i & 1) ? hi : mid;
-                VRAM[py * SCREEN_W + px] = col;
-                if (f < 12 && px + 1 < rx + rw && px + 1 < SCREEN_W) {
-                    VRAM[py * SCREEN_W + px + 1] = soft;
-                }
-                if (f < 11 && py + 1 < ry + rh && py + 1 < SCREEN_H) {
-                    VRAM[(py + 1) * SCREEN_W + px] = soft;
-                }
-            }
-        }
     }
-    restore_rect_from_snapshot(rx, ry, rw, rh);
+    for (int k = 0; k < count; k++) {
+        restore_rect_from_snapshot(cxs[k] - 18, cys[k] - 22, 36, 44);
+    }
+}
+
+static void animate_regen_green_mist(int cx, int cy) {
+    animate_regen_green_mist_multi(&cx, &cy, 1);
 }
 
 /* Cyan puffs of air swooshing from all sides when a Rush card is summoned */
@@ -6070,10 +6084,10 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     bgs_on = 0;
 
     int dist = abs_i(to_x - from_xs[0]) + abs_i(to_y - from_ys[0]);
-    int flight = 17 + dist / 90;
-    if (flight > 22) flight = 22;
-    if (power >= 46 && flight > 18) flight = 18;
-    else if (power >= 29 && flight > 20) flight = 20;
+    int flight = 11 + dist / 110;
+    if (flight > 15) flight = 15;
+    if (power >= 46 && flight > 12) flight = 12;
+    else if (power >= 29 && flight > 13) flight = 13;
 
     /* Frames between launches, as a fraction so spacing can tighten
      * smoothly past one ball every two frames. */
@@ -6089,7 +6103,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     else                  { gap_num = 1; gap_den = 1; }
     int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
     int total = launch_span + flight + 3;
-    int rad = (power >= 46) ? 2 : ((power >= 9) ? 3 : 4);
+    int rad = (power >= 29) ? 1 : 2;
 
     /* ease: gentle launch, accelerating homing finish. curve: 0 at both
      * ends, peak mid-flight; drives the sideways fan-out and the bow. */
@@ -8969,63 +8983,114 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
         else if (prev_ox < 0) fill_rect(pcx - 26 + prev_ox, pcy - 35, -prev_ox, 70, RGB15(0, 0, 0));
         draw_shop_booster_pack(pcx, pcy, 0);
     }
-    /* 2. Top strip tears open, left to right. Flicker fix: no
-     * stage blank. The body stays painted (pack_draw_tearing only
-     * repaints the strip columns and their gaps); erase just the
-     * band the lifted strip vacated above the pack, and restore
-     * last frame's sparkle pixels instead of blanking around them. */
+    /* 2. Top strip tears open, left to right, spraying mana dust sparks. */
     {
-        int prev_sx[6], prev_sy[6];
-        uint16_t prev_sc[6];
+        static const uint16_t mana_dust_cols[6] = {
+            RGB15(31, 31, 31), RGB15(6, 31, 31), RGB15(31, 10, 31),
+            RGB15(31, 28, 8),  RGB15(10, 31, 18), RGB15(16, 14, 31)
+        };
+        int prev_sx[12], prev_sy[12];
+        uint16_t prev_sc[12];
         int have_prev = 0;
         for (int step = 0; step <= 14; step++) {
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
             if (have_prev) {
-                for (int sp = 0; sp < 6; sp++)
+                for (int sp = 0; sp < 12; sp++)
                     VRAM[prev_sy[sp] * SCREEN_W + prev_sx[sp]] = prev_sc[sp];
             }
             fill_rect(pcx - 26, pcy - 50, 52, 15, RGB15(0, 0, 0));
             pack_draw_tearing(pcx, pcy, (52 * step) / 14);
-            for (int sp = 0; sp < 6; sp++) {
-                int sx = pcx - 26 + (52 * step) / 14 + ((sp * 3 + step * 2) % 9) - 4;
-                int sy = pcy - 35 + 6 - ((sp * 5 + step) % 10);
+            for (int sp = 0; sp < 12; sp++) {
+                int sx = pcx - 26 + (52 * step) / 14 + ((sp * 7 + step * 3) % 15) - 7;
+                int sy = pcy - 35 + 4 - ((sp * 5 + step * 2) % 16);
                 if (sx < 12) sx = 12;
                 if (sx >= SCREEN_W - 12) sx = SCREEN_W - 13;
                 if (sy < 20) sy = 20;
                 if (sy >= SCREEN_H - 12) sy = SCREEN_H - 13;
                 prev_sx[sp] = sx; prev_sy[sp] = sy;
                 prev_sc[sp] = VRAM[sy * SCREEN_W + sx];
-                VRAM[sy * SCREEN_W + sx] = spark_cols[(step + sp) & 3];
+                VRAM[sy * SCREEN_W + sx] = mana_dust_cols[(step + sp) % 6];
             }
             have_prev = 1;
         }
-    }
-    /* 3. Torn strip halves fly off, light spills from the mouth.
-     * Flicker fix: erase only last frame's two half rects and the
-     * ray band above the mouth; the pack body paints over itself. */
-    for (int f = 0; f < 8; f++) {
-        vsync();
-        if (pack_skip_pressed(&anim_prev)) goto browse;
-        if (f == 0) {
-            /* Lifted tear strip left by stage 2 */
-            fill_rect(pcx - 28, pcy - 52, 56, 24, RGB15(0, 0, 0));
-        } else {
-            int pf = f - 1;
-            int pfy = pcy - 35 - 12 - pf;
-            fill_rect(pcx - 26 - pf * 2, pfy, 26, 9, RGB15(0, 0, 0));
-            fill_rect(pcx + pf * 2, pfy, 26, 9, RGB15(0, 0, 0));
-            fill_rect(pcx - 26, pcy - 46, 52, 19, RGB15(0, 0, 0));
+        if (have_prev) {
+            for (int sp = 0; sp < 12; sp++)
+                VRAM[prev_sy[sp] * SCREEN_W + prev_sx[sp]] = prev_sc[sp];
         }
-        draw_shop_booster_pack(pcx, pcy, 1);
-        int fy = pcy - 35 - 12 - f;
-        fill_rect(pcx - 26 - f * 2, fy, 26, 9, RGB15(8, 4, 16));
-        draw_rect_outline(pcx - 26 - f * 2, fy, 26, 9, RGB15(31, 26, 6));
-        fill_rect(pcx + f * 2, fy, 26, 9, RGB15(8, 4, 16));
-        draw_rect_outline(pcx + f * 2, fy, 26, 9, RGB15(31, 26, 6));
-        for (int r = 0; r < 5; r++) {
-            int rx = pcx - 20 + r * 10;
-            draw_line_15(rx, pcy - 27, rx + (r - 2) * 3, pcy - 40 - f, spark_cols[(r + f) & 3]);
+    }
+    /* 3. Torn strip halves fly off, prismatic mana dust & light rays burst from the mouth. */
+    {
+        static const uint16_t dust_cols[6] = {
+            RGB15(31, 31, 31), RGB15(4, 30, 31), RGB15(31, 8, 31),
+            RGB15(31, 26, 6),  RGB15(8, 31, 18), RGB15(14, 14, 31)
+        };
+        int dust_x[24], dust_y[24], dust_vx[24], dust_vy[24];
+        uint16_t dust_c[24];
+        int p_dx[24], p_dy[24];
+        uint16_t p_bg[24];
+        int have_dust = 0;
+        for (int i = 0; i < 24; i++) {
+            int ang = i - 12;
+            dust_x[i] = (pcx + (ang * 2)) << 4;
+            dust_y[i] = (pcy - 28) << 4;
+            dust_vx[i] = ang * 3 + ((i & 1) ? 4 : -4);
+            dust_vy[i] = -(22 + ((i * 11) % 24));
+            dust_c[i] = dust_cols[i % 6];
+        }
+        for (int f = 0; f < 16; f++) {
+            vsync();
+            if (pack_skip_pressed(&anim_prev)) goto browse;
+            if (have_dust) {
+                for (int i = 0; i < 24; i++) {
+                    if (p_dx[i] >= 12 && p_dx[i] < SCREEN_W - 12 && p_dy[i] >= 20 && p_dy[i] < SCREEN_H - 12)
+                        VRAM[p_dy[i] * SCREEN_W + p_dx[i]] = p_bg[i];
+                }
+            }
+            if (f == 0) {
+                fill_rect(pcx - 28, pcy - 52, 56, 24, RGB15(0, 0, 0));
+            } else if (f <= 8) {
+                int pf = f - 1;
+                int pfy = pcy - 35 - 12 - pf;
+                fill_rect(pcx - 26 - pf * 2, pfy, 26, 9, RGB15(0, 0, 0));
+                fill_rect(pcx + pf * 2, pfy, 26, 9, RGB15(0, 0, 0));
+                fill_rect(pcx - 26, pcy - 46, 52, 19, RGB15(0, 0, 0));
+            } else if (f == 9) {
+                fill_rect(pcx - 42, pcy - 56, 84, 30, RGB15(0, 0, 0));
+            }
+            draw_shop_booster_pack(pcx, pcy, 1);
+            if (f < 8) {
+                int fy = pcy - 35 - 12 - f;
+                fill_rect(pcx - 26 - f * 2, fy, 26, 9, RGB15(8, 4, 16));
+                draw_rect_outline(pcx - 26 - f * 2, fy, 26, 9, RGB15(31, 26, 6));
+                fill_rect(pcx + f * 2, fy, 26, 9, RGB15(8, 4, 16));
+                draw_rect_outline(pcx + f * 2, fy, 26, 9, RGB15(31, 26, 6));
+                for (int r = 0; r < 7; r++) {
+                    int rx = pcx - 21 + r * 7;
+                    draw_line_15(rx, pcy - 27, rx + (r - 3) * 4, pcy - 42 - f * 2, dust_cols[(r + f) % 6]);
+                }
+            }
+            for (int i = 0; i < 24; i++) {
+                dust_x[i] += dust_vx[i];
+                dust_y[i] += dust_vy[i];
+                dust_vy[i] += 2;
+                int px = dust_x[i] >> 4;
+                int py = dust_y[i] >> 4;
+                p_dx[i] = px; p_dy[i] = py;
+                if (px >= 12 && px < SCREEN_W - 12 && py >= 20 && py < SCREEN_H - 12) {
+                    p_bg[i] = VRAM[py * SCREEN_W + px];
+                    VRAM[py * SCREEN_W + px] = dust_c[(i + f) % 6];
+                } else {
+                    p_bg[i] = RGB15(0, 0, 0);
+                }
+            }
+            have_dust = 1;
+        }
+        if (have_dust) {
+            for (int i = 0; i < 24; i++) {
+                if (p_dx[i] >= 12 && p_dx[i] < SCREEN_W - 12 && p_dy[i] >= 20 && p_dy[i] < SCREEN_H - 12)
+                    VRAM[p_dy[i] * SCREEN_W + p_dx[i]] = p_bg[i];
+            }
         }
     }
     /* 4. Card backs rise out of the pack while the empty pack sinks
@@ -16831,6 +16896,9 @@ reset_duel:
                                 for (int z = 0; z < ZONE_COUNT; z++)
                                     if (plr_cre[z].active && (plr_cre[z].gear_slot >= 0 || open_tslot >= 0)) { pick = z; break; }
                             }
+                            if (pick < 0) {
+                                ally = -1;
+                            } else {
                             for (int ry = GEAR_PROMPT_Y; ry < GEAR_PROMPT_Y + GEAR_PROMPT_H; ry++)
                                 for (int rx = GEAR_PROMPT_X; rx < GEAR_PROMPT_X + GEAR_PROMPT_W; rx++)
                                     float_bg_snapshot[ry * SCREEN_W + rx] = VRAM[ry * SCREEN_W + rx];
@@ -16896,6 +16964,7 @@ reset_duel:
                                 draw_creature_slot_at(zx, PLR_CREATURE_Y, (z == plr_cre_sel && focus_row == FOCUS_PLR_CREATURE), 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             }
                             bgs_draw_current();
+                            }
                         }
                         if (ally >= 0 && ally < ZONE_COUNT && plr_cre[ally].active) {
                             int old_slot = (int)plr_cre[ally].gear_slot;
@@ -17074,15 +17143,22 @@ reset_duel:
                             for (int z = 0; z < ZONE_COUNT; z++) { int x = C_START_X + z * (C_W + C_GAP); draw_creature_slot_at(x, OPP_CREATURE_Y, 0, 0, &opp_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); draw_creature_slot_at(x, PLR_CREATURE_Y, 0, 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
                             for (int t = 0; t < TRAP_COUNT; t++) { int tx = T_START_X + t * (T_W + T_GAP); draw_trap_slot_at(tx, OPP_TRAP_Y, 0, &opp_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); draw_trap_slot_at(tx, PLR_TRAP_Y, 0, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
                         } else if (healed_all) {
-                            int heal_sx = start_card_x + CARD_W / 2;
-                            int heal_sy = start_card_y + CARD_H / 2;
-                            animate_regen_green_mist(heal_sx, heal_sy);
+                            int mxs[12], mys[12], mcnt = 0;
+                            mxs[mcnt] = start_card_x + CARD_W / 2;
+                            mys[mcnt] = start_card_y + CARD_H / 2;
+                            mcnt++;
                             if (heal_party) {
-                                for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active)
-                                    animate_regen_green_mist(creature_center_x(z), PLR_CREATURE_Y + C_H / 2);
-                            } else if (touched_plr >= 0) {
-                                animate_regen_green_mist(creature_center_x(touched_plr), PLR_CREATURE_Y + C_H / 2);
+                                for (int z = 0; z < ZONE_COUNT; z++) if (plr_cre[z].active && mcnt < 12) {
+                                    mxs[mcnt] = creature_center_x(z);
+                                    mys[mcnt] = PLR_CREATURE_Y + C_H / 2;
+                                    mcnt++;
+                                }
+                            } else if (touched_plr >= 0 && mcnt < 12) {
+                                mxs[mcnt] = creature_center_x(touched_plr);
+                                mys[mcnt] = PLR_CREATURE_Y + C_H / 2;
+                                mcnt++;
                             }
+                            animate_regen_green_mist_multi(mxs, mys, mcnt);
                             for (int z = 0; z < ZONE_COUNT; z++) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel == z), (armed_cre_idx == z), &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
                         } else if (played.kind == CARD_SPELL && played.spell_effect == SPELL_DIRECT) {
