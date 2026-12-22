@@ -2421,13 +2421,56 @@ static const char *const k_card_names[CARD_CATALOG_SIZE] = {
         "NECRO TOTEM", "LIFE FOUNTAIN", "POISON FOG", "LIFE WARD", "DEMONIC DEAL"
 };
 
+/* k_card_names above only defines the first 2005 entries (0..2004);
+ * entries 2005..9999 of the CARD_CATALOG_SIZE array are NULL. Reading a
+ * name through one of those NULL pointers gave an empty / "." string,
+ * which also sorted ahead of every real name, so the Card Index and the
+ * Deck Builder pool opened on thousands of blank rows and only the
+ * 40 starter-deck cards (all below 2005) ever showed a name. Cards from
+ * 2005 up therefore get a generated name instead of a table entry:
+ * 32 prefixes x 32 cores x 8 roman tiers = 8192 combinations, covering
+ * all 7995 unnamed cards with a unique name of at most 15 chars
+ * (4 + 1 + 5 + 1 + 4), so it fits the 16-byte name buffers unchanged.
+ * The tables are const (ROM), so this costs no EWRAM. */
+#define K_CARD_NAME_COUNT 2005
+static const char *const k_generated_name_prefix[32] = {
+    "ASH", "BLUE", "BONE", "CLAY", "DARK", "DAWN", "DUSK", "ECHO",
+    "FIRE", "GALE", "GOLD", "GRIM", "HEX", "HOLY", "ICE", "IRON",
+    "JADE", "MIST", "MOON", "NOVA", "ONYX", "OPAL", "PALE", "PINE",
+    "PYRE", "RUBY", "RUST", "SNOW", "STAR", "TIDE", "VOID", "WILD"
+};
+static const char *const k_generated_name_core[32] = {
+    "ANGEL", "BEAST", "COBRA", "DEMON", "DRAKE", "EAGLE", "FAIRY", "GHOUL",
+    "GIANT", "GNOME", "GOLEM", "HARPY", "HOUND", "HYDRA", "LICH", "MAGE",
+    "MIMIC", "MUMMY", "NYMPH", "OGRE", "PIXIE", "RAVEN", "SHARK", "SIREN",
+    "SLIME", "SNAKE", "TIGER", "TITAN", "TROLL", "WITCH", "WOLF", "WYRM"
+};
+static const char *const k_generated_name_tier[8] = {
+    "I", "II", "III", "IV", "V", "VI", "VII", "VIII"
+};
+static int catalog_name_append(char *buf, int buflen, int pos, const char *word) {
+    if (pos > 0 && pos < buflen - 1) buf[pos++] = ' ';
+    while (*word && pos < buflen - 1) buf[pos++] = *word++;
+    buf[pos] = 0;
+    return pos;
+}
 static void catalog_short_name(int idx, char *buf, int buflen) {
     if (buflen < 2) { if (buflen > 0) buf[0] = 0; return; }
     if (idx < 0 || idx >= CARD_CATALOG_SIZE) idx = 0;
-    const char *src_name = k_card_names[idx];
-    int i = 0;
-    while (src_name[i] && i < buflen - 1) { buf[i] = src_name[i]; i++; }
-    buf[i] = 0;
+    if (idx < K_CARD_NAME_COUNT && k_card_names[idx]) {
+        const char *src_name = k_card_names[idx];
+        int i = 0;
+        while (src_name[i] && i < buflen - 1) { buf[i] = src_name[i]; i++; }
+        buf[i] = 0;
+        return;
+    }
+    /* Unnamed catalog card: build its generated name from its index.
+     * Bit fields (not division) keep the A-Z sort cheap: the low 5 bits
+     * pick the prefix, the next 5 the core, the rest the roman tier. */
+    int n = idx - K_CARD_NAME_COUNT;
+    int pos = catalog_name_append(buf, buflen, 0, k_generated_name_prefix[n & 31]);
+    pos = catalog_name_append(buf, buflen, pos, k_generated_name_core[(n >> 5) & 31]);
+    catalog_name_append(buf, buflen, pos, k_generated_name_tier[(n >> 10) & 7]);
 }
 
 static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
@@ -2545,7 +2588,17 @@ EWRAM_BSS static uint16_t card_name_order[CARD_CATALOG_SIZE]; /* card ids, A to 
 static int card_name_order_ready = 0;
 
 static int card_name_cmp(int a, int b) {
-    const char *x = k_card_names[a], *y = k_card_names[b];
+    if (a == b) return 0;
+    /* Never read k_card_names[a] directly for a >= K_CARD_NAME_COUNT:
+     * those entries are NULL (see catalog_short_name). Named cards use
+     * their table string as before; generated names go through a buffer. */
+    char abuf[16], bbuf[16];
+    const char *x, *y;
+    abuf[0] = 0; bbuf[0] = 0;
+    if (a >= 0 && a < K_CARD_NAME_COUNT && k_card_names[a]) x = k_card_names[a];
+    else { catalog_short_name(a, abuf, 16); x = abuf; }
+    if (b >= 0 && b < K_CARD_NAME_COUNT && k_card_names[b]) y = k_card_names[b];
+    else { catalog_short_name(b, bbuf, 16); y = bbuf; }
     while (*x && *x == *y) { x++; y++; }
     return (int)(unsigned char)*x - (int)(unsigned char)*y;
 }
