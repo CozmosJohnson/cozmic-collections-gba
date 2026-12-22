@@ -1711,9 +1711,13 @@ static void draw_title_crystal_glyph(int x0, int y0, char ch, int scale,
                         !title_glyph_occ(rows, c, r + 1) && level > -2)
                         level = -2;
                     uint16_t col = shades[level + 2];
-                    if (sx == 1 && sy == 1 &&
-                        ((letter_idx * 37 + c * 11 + r * 17 + phase) & 31) < 2)
-                        col = 0x7FFF; /* travelling crystal glint */
+                    if (sx == 0 && sy == 0 &&
+                        !title_glyph_occ(rows, c - 1, r) &&
+                        !title_glyph_occ(rows, c, r - 1))
+                        col = 0x7FFF; /* rock-candy specular corner */
+                    else if (sx == 1 && sy == 1 &&
+                             ((letter_idx * 37 + c * 11 + r * 17 + phase) & 31) < 2)
+                        col = 0x7FFF; /* travelling crystal sugar glint */
                     VRAM[(y0 + r * scale + sy) * SCREEN_W +
                          x0 + c * scale + sx] = col;
                 }
@@ -1886,7 +1890,7 @@ static void title_crystal_dust_tick(void) {
     for (int i = 0; i < TITLE_DUST_COUNT; i++)
         title_dust_erase_one(&title_dust[i]);
     title_crystal_phase = (title_crystal_phase + 1) & 32767;
-    draw_title_crystal_letters();
+    if ((title_crystal_phase & 3) == 0) draw_title_crystal_letters();
     for (int k = 0; k < TITLE_DUST_SPAWN; k++) title_dust_spawn_one();
     for (int i = 0; i < TITLE_DUST_COUNT; i++) {
         struct TitleDust *m = &title_dust[i];
@@ -7785,6 +7789,21 @@ static void draw_difficulty_prompt(int sel) {
 #define BACK_PROMPT_X ((SCREEN_W - BACK_PROMPT_W) / 2)
 #define BACK_PROMPT_Y ((SCREEN_H - BACK_PROMPT_H) / 2)
 
+static void draw_menu_back_confirm_buttons(int yes_sel) {
+    int bw = 54, bh = 16;
+    int no_x = BACK_PROMPT_X + 34;
+    int yes_x = BACK_PROMPT_X + BACK_PROMPT_W - 34 - bw;
+    int by = BACK_PROMPT_Y + 50;
+
+    fill_rect(no_x, by, bw, bh, !yes_sel ? RGB15(2, 12, 16) : RGB15(2, 1, 0));
+    draw_rect_outline(no_x, by, bw, bh, !yes_sel ? RGB15(31, 31, 20) : RGB15(2, 15, 16));
+    draw_text_5x7(no_x + (bw - 2 * 6) / 2, by + 5, "NO", 1, !yes_sel ? RGB15(31, 31, 24) : RGB15(18, 22, 26));
+
+    fill_rect(yes_x, by, bw, bh, yes_sel ? RGB15(2, 12, 16) : RGB15(2, 1, 0));
+    draw_rect_outline(yes_x, by, bw, bh, yes_sel ? RGB15(31, 31, 20) : RGB15(2, 15, 16));
+    draw_text_5x7(yes_x + (bw - 3 * 6) / 2, by + 5, "YES", 1, yes_sel ? RGB15(31, 31, 24) : RGB15(18, 22, 26));
+}
+
 static void draw_menu_back_confirm(int yes_sel) {
     uint16_t bg_col = RGB15(1, 2, 5);
     uint16_t border_col = RGB15(4, 30, 31);
@@ -7800,18 +7819,7 @@ static void draw_menu_back_confirm(int yes_sel) {
     draw_text_5x7(BACK_PROMPT_X + (BACK_PROMPT_W - 29 * 6) / 2, BACK_PROMPT_Y + 23, l2, 1, text_col);
     draw_text_5x7(BACK_PROMPT_X + (BACK_PROMPT_W - 19 * 6) / 2, BACK_PROMPT_Y + 34, l3, 1, RGB15(31, 24, 6));
 
-    int bw = 54, bh = 16;
-    int no_x = BACK_PROMPT_X + 34;
-    int yes_x = BACK_PROMPT_X + BACK_PROMPT_W - 34 - bw;
-    int by = BACK_PROMPT_Y + 50;
-
-    fill_rect(no_x, by, bw, bh, !yes_sel ? RGB15(2, 12, 16) : RGB15(2, 1, 0));
-    draw_rect_outline(no_x, by, bw, bh, !yes_sel ? RGB15(31, 31, 20) : RGB15(2, 15, 16));
-    draw_text_5x7(no_x + (bw - 2 * 6) / 2, by + 5, "NO", 1, !yes_sel ? RGB15(31, 31, 24) : RGB15(18, 22, 26));
-
-    fill_rect(yes_x, by, bw, bh, yes_sel ? RGB15(2, 12, 16) : RGB15(2, 1, 0));
-    draw_rect_outline(yes_x, by, bw, bh, yes_sel ? RGB15(31, 31, 20) : RGB15(2, 15, 16));
-    draw_text_5x7(yes_x + (bw - 3 * 6) / 2, by + 5, "YES", 1, yes_sel ? RGB15(31, 31, 24) : RGB15(18, 22, 26));
+    draw_menu_back_confirm_buttons(yes_sel);
 }
 
 static int menu_back_confirm_prompt(void) {
@@ -7831,7 +7839,7 @@ static int menu_back_confirm_prompt(void) {
         modal_prev = mkeys;
         if (mpressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
             yes_sel = !yes_sel;
-            draw_menu_back_confirm(yes_sel);
+            draw_menu_back_confirm_buttons(yes_sel);
         } else if (mpressed & KEY_B) {
             restore_rect_from_snapshot(BACK_PROMPT_X - 1, BACK_PROMPT_Y - 1,
                                        BACK_PROMPT_W + 2, BACK_PROMPT_H + 2);
@@ -15715,37 +15723,18 @@ static void mana_rain_tick(void) {
 }
 
 
-/* === BEST CARDS SCREENSAVER ===
- * Cache the crisp, native-resolution front/back once for the selected card.
- * During the spin only the newly exposed edge columns are copied/cleared;
- * repainting the entire card every tick exceeded the GBA's VBlank budget and
- * caused the persistent visible flicker. */
+/* === BEST CARDS VIEWER (STATIONARY) ===
+ * Clean stationary full-resolution card viewer. No spinning/column-slicing. */
 static int best_card_active = 0;
-static uint32_t best_card_frame = 0;
 static int best_card_sel = 0;
-static int best_card_angle = 0;       /* 0..63: one complete 360-degree turn */
+static int best_card_show_back = 0;   /* 0 = front, 1 = back */
 static int best_card_prev_keys = 0;
-static int best_card_spin_speed = 2;  /* 0 = still, 1..4 = faster; default is 2 */
-static int best_card_spin_acc = 0;
-static int best_card_manual_repeat = 0;
-static int best_card_cache_valid = 0;
-static int best_card_cache_side = -1;
-static int best_card_cache_sel = -1;
-static int best_card_prev_col0 = -1;
-static int best_card_prev_col1 = -1;
-/* One 88x116 RGB555 image, reused for both faces as the cosine sign
- * changes. EWRAM budget: it shares float_bg_snapshot instead of owning
- * 20 KB. Best Cards is a standalone slideshow screen (cache validity
- * is reset in best_card_init, leaving it fully redraws the widget
- * menu, and the snapshot is re-taken before every later use), so the
- * snapshot holds no live image while this cache is in use. */
 #define BEST_CARD_COUNT 10
 #define BEST_CARD_BG RGB15(0, 0, 2)
 #define BEST_CARD_W 88
 #define BEST_CARD_H 116
 #define BEST_CARD_X ((SCREEN_W - BEST_CARD_W) / 2)
 #define BEST_CARD_Y 20
-#define best_card_cache float_bg_snapshot
 static const uint8_t best_card_ids[BEST_CARD_COUNT] = { 91, 93, 92, 83, 97, 96, 86, 85, 15, 0 };
 
 static void best_card_render_source(const struct Card *c, int show_back) {
@@ -15851,165 +15840,52 @@ static void best_card_render_source(const struct Card *c, int show_back) {
     }
 }
 
-static void best_card_copy_cache_columns(int col0, int col1) {
-    if (col0 < 0) col0 = 0;
-    if (col1 >= BEST_CARD_W) col1 = BEST_CARD_W - 1;
-    if (col0 > col1) return;
-    for (int row = 0; row < BEST_CARD_H; row++) {
-        volatile uint16_t *dst = VRAM + (BEST_CARD_Y + row) * SCREEN_W + BEST_CARD_X + col0;
-        const uint16_t *src = best_card_cache + row * BEST_CARD_W + col0;
-        for (int col = col0; col <= col1; col++) *dst++ = *src++;
-    }
-}
-
-static void best_card_clear_columns(int col0, int col1) {
-    if (col0 < 0) col0 = 0;
-    if (col1 >= BEST_CARD_W) col1 = BEST_CARD_W - 1;
-    if (col0 <= col1)
-        fill_rect(BEST_CARD_X + col0, BEST_CARD_Y, col1 - col0 + 1, BEST_CARD_H, BEST_CARD_BG);
-}
-
 static void best_card_draw(void) {
     struct Card c;
     get_catalog_card(best_card_ids[best_card_sel], &c);
-    int cosv = fp_sin[(best_card_angle + 16) & 63];
-    int abs_cos = (cosv < 0) ? -cosv : cosv;
-    int visible_w = 8 + (BEST_CARD_W - 8) * abs_cos / 127;
-    if (visible_w > BEST_CARD_W) visible_w = BEST_CARD_W;
-    int col0 = (BEST_CARD_W - visible_w) / 2;
-    int col1 = col0 + visible_w - 1;
-    int show_back = (cosv < 0);
-    int rebuild = !best_card_cache_valid || best_card_cache_side != show_back || best_card_cache_sel != best_card_sel;
-    uint16_t edge_col = show_back ? RGB15(31, 26, 6) : card_neon_color(c.kind, RGB15(4, 30, 31));
-
-    if (rebuild) {
-        /* Render/copy only on card changes or when crossing front/back. */
-        best_card_render_source(&c, show_back);
-        for (int row = 0; row < BEST_CARD_H; row++) {
-            const volatile uint16_t *src = VRAM + (BEST_CARD_Y + row) * SCREEN_W + BEST_CARD_X;
-            uint16_t *dst = best_card_cache + row * BEST_CARD_W;
-            for (int col = 0; col < BEST_CARD_W; col++) dst[col] = src[col];
-        }
-        best_card_cache_valid = 1;
-        best_card_cache_side = show_back;
-        best_card_cache_sel = best_card_sel;
-        if (col0 > 0) best_card_clear_columns(0, col0 - 1);
-        if (col1 < BEST_CARD_W - 1) best_card_clear_columns(col1 + 1, BEST_CARD_W - 1);
-    } else {
-        /* Copy only columns that have just rotated into view. */
-        if (col0 < best_card_prev_col0) best_card_copy_cache_columns(col0, best_card_prev_col0 - 1);
-        else if (col0 > best_card_prev_col0) best_card_clear_columns(best_card_prev_col0, col0 - 1);
-        if (col1 > best_card_prev_col1) best_card_copy_cache_columns(best_card_prev_col1 + 1, col1);
-        else if (col1 < best_card_prev_col1) best_card_clear_columns(col1 + 1, best_card_prev_col1);
-        /* Restore the old inner edge strokes from the cache before drawing
-         * their new positions; otherwise they could linger as thin marks. */
-        if (best_card_prev_col0 >= 0 && best_card_prev_col0 + 2 < BEST_CARD_W)
-            best_card_copy_cache_columns(best_card_prev_col0 + 2, best_card_prev_col0 + 2);
-        if (best_card_prev_col1 >= 2)
-            best_card_copy_cache_columns(best_card_prev_col1 - 2, best_card_prev_col1 - 2);
-    }
-
-    best_card_prev_col0 = col0;
-    best_card_prev_col1 = col1;
-    /* Repaint the thin card outline and shadow only; these small writes stay
-     * well inside VBlank and remain perfectly crisp at native pixel scale. */
-    draw_rect_outline(BEST_CARD_X + col0, BEST_CARD_Y, visible_w, BEST_CARD_H, edge_col);
-    if (visible_w >= 10)
-        draw_rect_outline(BEST_CARD_X + col0 + 2, BEST_CARD_Y + 2, visible_w - 4, BEST_CARD_H - 4, RGB15(31, 26, 6));
-    fill_rect(BEST_CARD_X - 8, BEST_CARD_Y + BEST_CARD_H + 2, BEST_CARD_W + 16, 6, BEST_CARD_BG);
-    fill_rect(BEST_CARD_X + col0 + 4, BEST_CARD_Y + BEST_CARD_H + 3,
-              (visible_w > 8) ? visible_w - 8 : 2, 3, RGB15(0, 0, 5));
-}
-
-static void best_card_draw_speed_label(void) {
-    uint16_t ink = RGB15(18, 22, 31);
-    char digit[2];
-    digit[0] = (char)('0' + best_card_spin_speed);
-    digit[1] = '\0';
-    fill_rect(178, 4, 58, 10, BEST_CARD_BG);
-    draw_text_5x7(180, 6, "SPD", 1, ink);
-    draw_text_5x7(204, 6, digit, 1, RGB15(31, 26, 6));
+    fill_rect(BEST_CARD_X - 2, BEST_CARD_Y - 2, BEST_CARD_W + 4, BEST_CARD_H + 10, BEST_CARD_BG);
+    best_card_render_source(&c, best_card_show_back);
+    fill_rect(BEST_CARD_X + 4, BEST_CARD_Y + BEST_CARD_H + 3, BEST_CARD_W - 8, 3, RGB15(0, 0, 5));
 }
 
 static void best_card_init(void) {
     best_card_active = 1;
-    best_card_frame = 0;
-    /* Keep the chosen card and speed when the user leaves and re-enters. */
-    best_card_angle = 0;
-    best_card_spin_acc = 0;
-    best_card_manual_repeat = 0;
+    best_card_show_back = 0;
     best_card_prev_keys = ~REG_KEYINPUT;
-    best_card_cache_valid = 0;
-    best_card_cache_side = -1;
-    best_card_cache_sel = -1;
-    best_card_prev_col0 = best_card_prev_col1 = -1;
     /* Best Cards is an isolated black showcase: no starfield underneath. */
     if (bgs_on) bgs_off();
     title_star_prev_valid = 0;
     clear_vram_fast(BEST_CARD_BG);
     draw_text_5x7((SCREEN_W - 10 * 6) / 2, 6, "BEST CARDS", 1, RGB15(31, 26, 6));
     {
-        const char *hint = "L/R:CARD  LT/RT:SPD  UP/DN:TURN";
+        const char *hint = "L/R:CARD  UP/DN:FLIP  B:BACK";
         draw_text_5x7((SCREEN_W - str_len_simple(hint) * 6) / 2, 148, hint, 1, RGB15(18, 22, 31));
     }
-    best_card_draw_speed_label();
     best_card_draw();
 }
 
 static void best_card_tick(void) {
     if (!best_card_active) return;
-    best_card_frame++;
     uint16_t keys = ~REG_KEYINPUT;
     uint16_t pressed = keys & ~(uint16_t)best_card_prev_keys;
     best_card_prev_keys = keys;
     int redraw = 0;
 
-    if (pressed & KEY_R) { best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT; redraw = 1; }
-    else if (pressed & KEY_L) { best_card_sel = (best_card_sel + BEST_CARD_COUNT - 1) % BEST_CARD_COUNT; redraw = 1; }
-
-    /* Each left/right tap changes speed by exactly one notch. */
-    int speed_changed = 0;
-    if (pressed & KEY_RIGHT) {
-        if (best_card_spin_speed < 4) { best_card_spin_speed++; speed_changed = 1; }
-    } else if (pressed & KEY_LEFT) {
-        if (best_card_spin_speed > 0) { best_card_spin_speed--; speed_changed = 1; }
-    }
-    if (speed_changed) best_card_draw_speed_label();
-
-    /* Up/down rotate manually in small, repeatable one-step increments. */
-    if (pressed & KEY_UP) {
-        best_card_angle = (best_card_angle + 63) & 63;
-        best_card_manual_repeat = 0;
+    if (pressed & (KEY_R | KEY_RIGHT)) {
+        best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
+        best_card_show_back = 0;
         redraw = 1;
-    } else if (pressed & KEY_DOWN) {
-        best_card_angle = (best_card_angle + 1) & 63;
-        best_card_manual_repeat = 0;
+    } else if (pressed & (KEY_L | KEY_LEFT)) {
+        best_card_sel = (best_card_sel + BEST_CARD_COUNT - 1) % BEST_CARD_COUNT;
+        best_card_show_back = 0;
         redraw = 1;
-    } else if (keys & (KEY_UP | KEY_DOWN)) {
-        best_card_manual_repeat++;
-        if (best_card_manual_repeat >= 8) {
-            if (keys & KEY_UP) best_card_angle = (best_card_angle + 63) & 63;
-            else best_card_angle = (best_card_angle + 1) & 63;
-            best_card_manual_repeat = 0;
-            redraw = 1;
-        }
-    } else {
-        best_card_manual_repeat = 0;
     }
 
-    /* Speed 2 advances one angle notch every other frame; zero still stops. */
-    if (best_card_spin_speed > 0) {
-        best_card_spin_acc += best_card_spin_speed;
-        if (best_card_spin_acc >= 4) {
-            best_card_spin_acc -= 4;
-            best_card_angle = (best_card_angle + 1) & 63;
-            redraw = 1;
-        }
-        if ((best_card_frame % 360u) == 0u) {
-            best_card_sel = (best_card_sel + 1) % BEST_CARD_COUNT;
-            redraw = 1;
-        }
+    if (pressed & (KEY_UP | KEY_DOWN)) {
+        best_card_show_back ^= 1;
+        redraw = 1;
     }
+
     if (redraw) best_card_draw();
 }
 
