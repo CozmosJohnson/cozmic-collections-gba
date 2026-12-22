@@ -272,6 +272,7 @@ static void draw_simple_heart(int x, int y);
 static void draw_filled_circle(int cx, int cy, int r, uint16_t col);
 static void animate_regen_green_mist(int cx, int cy);
 static void animate_shield_shatter_dust(int cx, int cy);
+static void draw_color_slash(int x0, int y0, int x1, int y1, int pal_idx, int half_thick, int dim);
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power);
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
@@ -1710,14 +1711,18 @@ static int deck_pool_cursor = 0;   /* row in the unlocked card list */
 static int deck_sort_mode = 0;     /* see card_sort_labels */
 static int deck_hold_frames = 0;
 static int deck_builder_shell_drawn = 0;
+static int deck_insp_mode = 0; /* 0=list, 1=full art, 2=details */
+static enum ArtSide deck_insp_art = ART_FRONT;
+static enum DetailSide deck_insp_detail = DETAIL_DESC;
 
 /* Default legal 40-card starter: catalog indices, incl. 2 continuous
  * spells (2003 Nebula Mend, 2000 Starburn Aura), 4 secrets, 2 gear. */
 static const uint16_t k_starter_indices[DECK_MIN] = {
-    1, 2, 3, 4, 5, 6, 11, 12, 13, 14,
-    15, 16, 21, 22, 23, 24, 25, 31, 32, 33,
-    34, 35, 41, 42, 43, 51, 52, 61, 71, 81,
-    2003, 2000, 17, 18, 19, 27, 28, 29, 55, 65
+    /* Balanced weak starter: mostly 1/1–2/2 creatures, cheap tools, 1 dmg + 1 heal continuous */
+    1, 1, 8, 8, 11, 11, 12, 12, 13, 13,
+    14, 14, 21, 21, 22, 22, 23, 23, 24, 24,
+    25, 31, 32, 33, 34, 41, 42, 15, 16, 17,
+    18, 55, 75, 76, 19, 27, 28, 2000, 2003, 65
 };
 
 static void init_deck_slots(void) {
@@ -2657,8 +2662,8 @@ static void draw_deck_builder_screen(int slot) {
         clear_vram_fast(bg_col);
         fill_rect(119, 14, 1, 122, RGB15(2,14,16));
         fill_rect(0, 137, SCREEN_W, 1, RGB15(2,14,16));
-        draw_text_5x7(3, 141, "A ADD/REMOVE  SELECT SORT  B BACK", 1, hint);
-        draw_text_5x7(3, 151, "LEFT/RIGHT LIST  L/R DECK  START USE", 1, hint);
+        draw_text_5x7(3, 141, "A ADD/RM  SELECT SLOT  B BACK", 1, hint);
+        draw_text_5x7(3, 151, "L ART  R DESC  LR LIST  START USE", 1, hint);
         deck_builder_shell_drawn = 1;
     }
 
@@ -3353,7 +3358,7 @@ static void start_of_turn_mana(int *mana, int *max_mana, int *temp) {
     *temp = 0;
 }
 
-static void apply_regen_to_side(struct Card cre[ZONE_COUNT]) {
+static void apply_regen_to_side(struct Card cre[ZONE_COUNT], int cre_y) {
     for (int z = 0; z < ZONE_COUNT; z++) {
         if (!cre[z].active) continue;
         uint8_t regen = card_regen_level(&cre[z]);
@@ -3361,6 +3366,7 @@ static void apply_regen_to_side(struct Card cre[ZONE_COUNT]) {
         int h = cre[z].hp + (int)regen;
         if (h > 35) h = 35;
         cre[z].hp = (int8_t)h;
+        animate_regen_green_mist(C_START_X + z * (C_W + C_GAP) + C_W / 2, cre_y + C_H / 2);
     }
 }
 
@@ -3377,19 +3383,38 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
         int trap_cy = trap_row_y + T_H / 2;
 
         /* Every continuous effect fires once, at the beginning of its owner's turn. */
-        if (sub == 0) { /* STARBURN AURA: 1 damage to foe HP */
+        if (sub == 0) { /* STARBURN AURA: 1 damage to foe HP + colored lightning */
             if (*foe_hp > 0) *foe_hp -= 1;
             int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
+            {
+                int hx = SCREEN_W - 20;
+                for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+                for (int f = 0; f < 8; f++) {
+                    vsync();
+                    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                    draw_color_slash(trap_cx, trap_cy, hx, hp_target_y, (f + sub) & 7, 2, f >= 6);
+                }
+                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+            }
             animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, hp_target_y, 1);
         } else if (sub == 1) { /* AETHER WELL: heal owner +2 HP */
             *owner_hp += 2;
             if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
             animate_regen_green_mist(trap_cx, trap_cy - 14);
-        } else if (sub == 2) { /* ION STORM: 1 damage to every foe unit */
+        } else if (sub == 2) { /* ION STORM: 1 damage to every foe unit + colored lightning */
             for (int z = 0; z < ZONE_COUNT; z++) {
                 if (!foe_cre[z].active) continue;
                 int tx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
                 int ty = foe_cre_y + C_H / 2;
+                {
+                    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+                    for (int f = 0; f < 6; f++) {
+                        vsync();
+                        restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                        draw_color_slash(trap_cx, trap_cy, tx, ty, (z + f) & 7, 2, f >= 4);
+                    }
+                    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                }
                 animate_fireball_volley(trap_cx, trap_cy, tx, ty, 1);
                 if (damage_creature_shield(&foe_cre[z], 1))
                     animate_shield_shatter_dust(tx, ty);
@@ -3407,11 +3432,21 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                 int my = owner_cre_y + C_H / 2;
                 animate_regen_green_mist(mx, my);
             }
-        } else if (sub == 4) { /* VOID SIPHON: drain 1 foe HP and heal owner 1 */
+        } else if (sub == 4) { /* VOID SIPHON: drain 1 foe HP and heal owner 1 + colored lightning */
             if (*foe_hp > 0) *foe_hp -= 1;
             *owner_hp += 1;
             if (*owner_hp > MAX_HP) *owner_hp = MAX_HP;
             int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
+            {
+                int hx = SCREEN_W - 20;
+                for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+                for (int f = 0; f < 8; f++) {
+                    vsync();
+                    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                    draw_color_slash(trap_cx, trap_cy, hx, hp_target_y, (f + 5) & 7, 2, f >= 6);
+                }
+                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+            }
             animate_fireball_volley(trap_cx, trap_cy, SCREEN_W - 20, hp_target_y, 1);
             animate_regen_green_mist(trap_cx, trap_cy - 10);
         }
@@ -6190,9 +6225,14 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
     if (*ai_deck_pos == 0) ai_fatigue = 0;
     /* Extra safety: if mana was never started this match, force clean state */
     if (g_ai_max_mana == 0 && *ai_deck_pos == 0) ai_fatigue = 0;
-    /* Limit AI to at most 1 creature, 1 spell, 1 gear, and 1 secret per turn. */
+    /* Limit total cards played this turn by difficulty:
+     * EASY=1, MEDIUM=2, HARD=3, NIGHTMARE=4. Still also respects per-type caps. */
     int ai_played_cre = 0, ai_played_spell = 0, ai_played_gear = 0, ai_played_trap = 0;
-    for (int ai_plays = 0; ai_plays < 4; ai_plays++) {
+    int ai_max_plays = 1;
+    if (g_duel_difficulty == DIFF_MEDIUM) ai_max_plays = 2;
+    else if (g_duel_difficulty == DIFF_HARD) ai_max_plays = 3;
+    else if (g_duel_difficulty == DIFF_NIGHTMARE) ai_max_plays = 4;
+    for (int ai_plays = 0; ai_plays < ai_max_plays; ai_plays++) {
     if (*ai_deck_pos >= AI_DECK_SIZE) {
         ai_fatigue++;
         *ai_hp -= ai_fatigue; if (*ai_hp < 0) *ai_hp = 0;
@@ -13189,6 +13229,7 @@ reset_duel:
                     if (sub_menu_kind == SUB_DECK) {
                         init_deck_slots();
                         deck_focus_pane = 1; /* start on the card list, A adds */
+                        deck_insp_mode = 0; deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
                         deck_builder_shell_drawn = 0;
                         deck_hold_frames = 0;
                         deck_build_pool_view();
@@ -13362,6 +13403,7 @@ reset_duel:
                 }
             } else if (sub_menu_kind == SUB_DECK) {
                 if (pressed & KEY_B) {
+                    deck_insp_mode = 0; deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                     vsync(); draw_main_menu_shell();
@@ -13369,15 +13411,94 @@ reset_duel:
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else {
                     int redraw = 0;
-                    if (pressed & (KEY_L | KEY_R)) {
-                        deck_view_slot = (deck_view_slot + ((pressed & KEY_R) ? 1 : DECK_SLOT_COUNT - 1)) % DECK_SLOT_COUNT;
+                    /* Inspection overlay open: L/R flip art/desc, B closes */
+                    if (deck_insp_mode != 0) {
+                        struct Card ic;
+                        int cat = -1;
+                        if (deck_focus_pane == 0) {
+                            int total = deck_row_count(deck_view_slot);
+                            if (total > 0 && deck_list_cursor >= 0 && deck_list_cursor < total)
+                                cat = (int)deck_slots[deck_view_slot][deck_list_cursor];
+                        } else if (deck_pool_count > 0 && deck_pool_cursor >= 0 && deck_pool_cursor < deck_pool_count) {
+                            cat = (int)deck_pool_view[deck_pool_cursor];
+                        }
+                        if (cat < 0) {
+                            deck_insp_mode = 0;
+                            deck_builder_shell_drawn = 0;
+                            vsync(); draw_deck_builder_screen(deck_view_slot);
+                        } else {
+                            get_catalog_card(cat, &ic);
+                            if (pressed & KEY_B) {
+                                deck_insp_mode = 0;
+                                deck_insp_art = ART_FRONT;
+                                deck_insp_detail = DETAIL_DESC;
+                                deck_builder_shell_drawn = 0;
+                                vsync(); draw_deck_builder_screen(deck_view_slot);
+                            } else if (pressed & KEY_R) {
+                                if (deck_insp_mode == 1) {
+                                    deck_insp_art = (deck_insp_art == ART_FRONT) ? ART_BACK : ART_FRONT;
+                                } else {
+                                    deck_insp_mode = 1;
+                                    deck_insp_art = ART_FRONT;
+                                }
+                                vsync();
+                                draw_inspection_overlay_full(VIEW_FULL_ART, deck_insp_art, deck_insp_detail,
+                                    FOCUS_HAND, 0, &ic, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                            } else if (pressed & KEY_L) {
+                                if (deck_insp_mode == 2) {
+                                    deck_insp_detail = (deck_insp_detail == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
+                                } else {
+                                    deck_insp_mode = 2;
+                                    deck_insp_detail = DETAIL_DESC;
+                                }
+                                vsync();
+                                draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, deck_insp_detail,
+                                    FOCUS_HAND, 0, &ic, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                            } else {
+                                vsync();
+                            }
+                        }
+                        prev_keys = keys; continue;
+                    }
+                    if (pressed & KEY_SELECT) {
+                        /* SELECT cycles deck slots */
+                        deck_view_slot = (deck_view_slot + 1) % DECK_SLOT_COUNT;
                         deck_list_cursor = 0; redraw = 1;
                         deck_apply_sort(deck_view_slot);
-                    } else if (pressed & KEY_SELECT) {
-                        deck_sort_mode = (deck_sort_mode + 1) % SORT_MODE_COUNT;
-                        deck_build_pool_view();
-                        deck_apply_sort(deck_view_slot);
-                        deck_list_cursor = 0; deck_pool_cursor = 0; redraw = 1;
+                    } else if (pressed & KEY_R) {
+                        /* R opens Full Art (flip on repeat) */
+                        int cat = -1;
+                        if (deck_focus_pane == 0) {
+                            int total = deck_row_count(deck_view_slot);
+                            if (total > 0 && deck_list_cursor >= 0 && deck_list_cursor < total)
+                                cat = (int)deck_slots[deck_view_slot][deck_list_cursor];
+                        } else if (deck_pool_count > 0)
+                            cat = (int)deck_pool_view[deck_pool_cursor];
+                        if (cat >= 0) {
+                            struct Card ic; get_catalog_card(cat, &ic);
+                            deck_insp_mode = 1; deck_insp_art = ART_FRONT;
+                            vsync();
+                            draw_inspection_overlay_full(VIEW_FULL_ART, ART_FRONT, DETAIL_DESC,
+                                FOCUS_HAND, 0, &ic, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                            prev_keys = keys; continue;
+                        }
+                    } else if (pressed & KEY_L) {
+                        /* L opens Description / stats flip */
+                        int cat = -1;
+                        if (deck_focus_pane == 0) {
+                            int total = deck_row_count(deck_view_slot);
+                            if (total > 0 && deck_list_cursor >= 0 && deck_list_cursor < total)
+                                cat = (int)deck_slots[deck_view_slot][deck_list_cursor];
+                        } else if (deck_pool_count > 0)
+                            cat = (int)deck_pool_view[deck_pool_cursor];
+                        if (cat >= 0) {
+                            struct Card ic; get_catalog_card(cat, &ic);
+                            deck_insp_mode = 2; deck_insp_detail = DETAIL_DESC;
+                            vsync();
+                            draw_inspection_overlay_full(VIEW_DETAILS, ART_FRONT, DETAIL_DESC,
+                                FOCUS_HAND, 0, &ic, RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16));
+                            prev_keys = keys; continue;
+                        }
                     } else if (pressed & KEY_START) {
                         /* A deck needs at least DECK_MIN cards to be the duel deck */
                         if (deck_counts[deck_view_slot] >= DECK_MIN) active_deck_slot = deck_view_slot;
@@ -14451,12 +14572,12 @@ reset_duel:
                 g_ai_has_coin = duel_player_second ? 0 : 1;
                 if (first_turn_phase == PHASE_PLR_TURN) {
                     start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
-                    apply_regen_to_side(plr_cre);
+                    apply_regen_to_side(plr_cre, PLR_CREATURE_Y);
                     hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
                     /* Player goes first: skip turn-1 draw so opening hand stays 5 cards */
                 } else {
                     start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
-                    apply_regen_to_side(opp_cre);
+                    apply_regen_to_side(opp_cre, OPP_CREATURE_Y);
                     ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
                 }
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
@@ -14482,7 +14603,7 @@ reset_duel:
                     }
                     duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
                     start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
-                    apply_regen_to_side(plr_cre);
+                    apply_regen_to_side(plr_cre, PLR_CREATURE_Y);
                     hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
                     /* Player goes second: Coin is inserted as 1st card in hand */
                     if (hand_count < MAX_HAND) {
@@ -14613,7 +14734,7 @@ reset_duel:
             armed_cre_idx = -1; reset_creature_exhaustion(plr_cre); duel_phase = PHASE_AI_TURN;
             reset_creature_exhaustion(opp_cre); /* AI minions wake up at start of AI turn */
             start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
-            apply_regen_to_side(opp_cre);
+            apply_regen_to_side(opp_cre, OPP_CREATURE_Y);
             tick_continuous_spells(opp_trap, opp_cre, plr_cre, plr_trap, &plr_gy, &ai_hp, &plr_hp, OPP_TRAP_Y, OPP_CREATURE_Y, PLR_CREATURE_Y);
             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
             if (g_ai_has_coin) { g_ai_temp_mana += 1; g_ai_has_coin = 0; }
@@ -14631,7 +14752,7 @@ reset_duel:
             }
             duel_phase = PHASE_PLR_TURN; creatures_summoned_this_turn = 0;
             start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
-            apply_regen_to_side(plr_cre);
+            apply_regen_to_side(plr_cre, PLR_CREATURE_Y);
             tick_continuous_spells(plr_trap, plr_cre, opp_cre, opp_trap, &ai_gy, &plr_hp, &ai_hp, PLR_TRAP_Y, PLR_CREATURE_Y, OPP_CREATURE_Y);
             hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
             if (plr_first_turn_skip_draw) plr_first_turn_skip_draw = 0;
