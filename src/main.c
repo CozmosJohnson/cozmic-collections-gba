@@ -12252,7 +12252,7 @@ EWRAM_BSS static uint8_t fp_prev[FP_GRID_W * FP_GRID_H];
 #define FP_MASK_H 18 /* y96..113: logs, ember bed and grate over the fire */
 EWRAM_BSS static uint8_t fp_occl[(FP_GRID_W * 2 * FP_MASK_H) / 8];
 EWRAM_BSS static uint8_t fp_occl_cell[9 * FP_GRID_W]; /* per-cell 2x2 occlusion bits, rows y32..40 */
-EWRAM_BSS static uint16_t fp_low_pal[FP_GRID_H][36]; /* pre-blended low-heat colours */
+#define fp_low_pal ((uint16_t (*)[36])(void *)float_bg_snapshot) /* pre-blended low-heat colours */
 static uint32_t fp_sim_frame = 0; /* sim clock: runs a touch faster than frame clock */
 static uint8_t fp_base_row[FP_GRID_W];
 static uint16_t fp_pal[256];
