@@ -508,6 +508,8 @@ static void get_catalog_card(int idx, struct Card *out);
 static void pack_generate_cards(struct Card out[5], int out_idx[5], int out_rarity[5], uint32_t *seed, int force_prismatic);
 static void restore_rect_from_snapshot(int x, int y, int w, int h);
 static void restore_rect_fast(int x, int y, int w, int h);
+static void restore_rect_clamped(int x, int y, int w, int h);
+static void snapshot_vram_fast(void);
 static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone, uint16_t bg_color,
                                uint16_t neon, uint16_t glow_outer, uint16_t glow_inner, int frames);
@@ -7112,14 +7114,14 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
 static void animate_regen_green_mist_multi(const int *cxs, const int *cys, int count) {
     if (count <= 0) return;
     if (count > 12) count = 12;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     static const int8_t px_off[20] = { -11,-8,-5,-2,1,4,7,10,-9,-4,0,5,9,-7,-1,3,8,-10,2,6 };
     static const int8_t py_off[20] = { 12,9,14,7,13,8,10,15,4,6,3,7,2,-1,1,-2,4,0,-3,5 };
     for (int f = 0; f < 18; f++) {
         vsync();
         for (int k = 0; k < count; k++) {
             int cx = cxs[k], cy = cys[k];
-            restore_rect_from_snapshot(cx - 18, cy - 22, 36, 44);
+            restore_rect_clamped(cx - 18, cy - 22, 36, 44);
         }
         uint16_t hi   = (f < 6) ? RGB15(14, 31, 16) : ((f < 12) ? RGB15(8, 28, 12) : RGB15(3, 18, 6));
         uint16_t mid  = (f < 6) ? RGB15(6, 26, 10)  : ((f < 12) ? RGB15(3, 18, 6)  : RGB15(1, 10, 3));
@@ -7164,7 +7166,7 @@ static void animate_regen_green_mist_multi(const int *cxs, const int *cys, int c
         }
     }
     for (int k = 0; k < count; k++) {
-        restore_rect_from_snapshot(cxs[k] - 18, cys[k] - 22, 36, 44);
+        restore_rect_clamped(cxs[k] - 18, cys[k] - 22, 36, 44);
     }
 }
 
@@ -7516,7 +7518,7 @@ static void animate_molecular_fusion_prismatic(int src_x, int src_y, const int *
 
 static void animate_shield_shatter_dust(int cx, int cy) {
     /* Snapshot once so every frame restores cleanly — prevents leftover pixels */
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     static const int8_t dx_lut[20] = { 0, 5, 9, 12, 13, 12, 9, 5, 0, -5,
                                        -9, -12, -13, -12, -9, -5, 7, -7, 11, -11 };
     static const int8_t dy_lut[20] = { -16, -15, -12, -7, 0, 7, 12, 15, 16, 15,
@@ -7524,7 +7526,7 @@ static void animate_shield_shatter_dust(int cx, int cy) {
     for (int f = 0; f < 14; f++) {
         vsync();
         /* Larger restore rect covers the farthest particle travel */
-        restore_rect_from_snapshot(cx - 26, cy - 28, 52, 56);
+        restore_rect_clamped(cx - 26, cy - 28, 52, 56);
         uint16_t col = (f < 3) ? RGB15(31, 31, 20)
                      : (f < 7) ? RGB15(31, 27, 2)
                      : (f < 11) ? RGB15(24, 19, 1) : RGB15(13, 10, 0);
@@ -7538,7 +7540,7 @@ static void animate_shield_shatter_dust(int cx, int cy) {
             }
         }
     }
-    restore_rect_from_snapshot(cx - 26, cy - 28, 52, 56);
+    restore_rect_clamped(cx - 26, cy - 28, 52, 56);
     /* The snapshot still contains the shield oval (and shield icon).
      * Redraw the slot from the card as it is now, so a popped shield
      * stays popped; if a layer remains, the oval is redrawn with it.
@@ -7601,9 +7603,55 @@ static void draw_trap_slot_at(int tx, int ty, int selected, const struct Card *c
     draw_mini_full_card_frame(tx, ty, T_W, T_H, selected, 0, card, 0,
                               bg_color, trap_col, glow_outer, glow_inner);
 }
+/* Cursor move between slots only changes the 1px selection outline;
+ * repainting the whole mini card (art, icons, text) for the old and
+ * new slot on every D-pad step was needless VRAM traffic and could
+ * tear mid-card. Interior pixels are already correct. */
+static void draw_slot_selection_outline(int x, int y, int w, int h,
+                                        int selected, int armed, uint16_t bg_color) {
+    draw_rect_outline(x - 1, y - 1, w + 2, h + 2,
+                      armed ? RGB15(31, 8, 12) : (selected ? RGB15(4, 30, 31) : bg_color));
+}
 static void draw_hand_card_at(int x, int y, int selected, const struct Card *card, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) { (void)card_fill; draw_mini_full_card_frame(x, y, CARD_W, CARD_H, selected, 0, card, 0, RGB15(0,0,1), card_border, glow_outer, glow_inner); }
 static void draw_hand_card(int index, int hand_count, int lift_px, int selected, const struct Card *card, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) { draw_hand_card_at(hand_card_x(index, hand_count), HAND_BASE_Y - lift_px, selected, card, card_fill, card_border, glow_outer, glow_inner); }
-static void erase_card_delta_strips(int index, int hand_count, int old_lift, int new_lift, uint16_t bg_color) {
+/* Phase of the arena seams as last painted by the backdrop, so a
+ * seam segment repainted after a hand redraw matches the rest of
+ * the seam instead of shimmering at a different hue. */
+static unsigned g_arena_seam_phase = 0;
+/* Repaint the hand-row crystal seam (y=111) over [x0, x1]. The seam
+ * sits exactly on a fully lifted hand card's top outline, so lifted
+ * footprints are skipped (except skip_index, whose card is about to
+ * be redrawn over the seam anyway). Hand redraws and lift erases
+ * used to wipe this seam and leave a gap until the next full board
+ * redraw. */
+static void draw_arena_hand_seam(int x0, int x1, int hand_count,
+                                 const int lift[MAX_HAND], int skip_index) {
+    if (x0 < 10) x0 = 10;
+    if (x1 > SCREEN_W - 11) x1 = SCREEN_W - 11;
+    for (int x = x0; x <= x1; x++) {
+        int covered = 0;
+        if (lift) {
+            for (int i = 0; i < hand_count && !covered; i++) {
+                if (i == skip_index || lift[i] < ELEVATE_PX) continue;
+                int cx = hand_card_x(i, hand_count);
+                if (x >= cx - 1 && x <= cx + CARD_W) covered = 1;
+            }
+        }
+        if (covered) continue;
+        if (x == 10) {
+            VRAM[111 * SCREEN_W + x] =
+                title_crystal_pal[(g_arena_seam_phase + 10u) & 31u];
+        } else if (x == SCREEN_W - 11) {
+            VRAM[111 * SCREEN_W + x] =
+                title_crystal_pal[(g_arena_seam_phase + 26u) & 31u];
+        } else if ((x & 7) != 0) {
+            unsigned h = (g_arena_seam_phase + (unsigned)(x >> 3) + 14u) & 31u;
+            VRAM[111 * SCREEN_W + x] = dim_rgb15(title_crystal_pal[h], 2);
+        }
+    }
+}
+static void erase_card_delta_strips(int index, int hand_count, int old_lift, int new_lift,
+                                    const int lift[MAX_HAND], uint16_t bg_color) {
     int x = hand_card_x(index, hand_count) - 2;
     int w = CARD_W + 4;
     int old_y = HAND_BASE_Y - old_lift - 2;
@@ -7614,6 +7662,9 @@ static void erase_card_delta_strips(int index, int hand_count, int old_lift, int
     } else if (new_y > old_y) {
         fill_rect(x, old_y, w, new_y - old_y, bg_color);
     }
+    /* Lowering erases the seam segment above the card; put it back
+     * (the card redraw that follows covers its own footprint). */
+    draw_arena_hand_seam(x, x + w - 1, hand_count, lift, index);
 }
 /* Paint the new hand FIRST, directly over the old one, and only then erase
  * the strips no card covers (gaps, above/below each card). The old order
@@ -7630,6 +7681,7 @@ static void draw_hand_row_no_flash(int hand_count, int hand_sel, int focus_row, 
     const int right = SCREEN_W - BOARD_X0 - 1;
     if (hand_count <= 0) {
         fill_rect(left, ey, right - left, bottom - ey, bg_color);
+        draw_arena_hand_seam(left, right - 1, 0, 0, -1);
         return;
     }
     for (int i = 0; i < hand_count; i++)
@@ -7654,6 +7706,9 @@ static void draw_hand_row_no_flash(int hand_count, int hand_sel, int focus_row, 
         if (cy + CARD_H + 2 < bottom)
             fill_rect(cx, cy + CARD_H + 2, CARD_W + 2, bottom - (cy + CARD_H + 2), bg_color);
     }
+    /* Cleanup above wiped the hand-row seam; repaint it around any
+     * lifted card instead of leaving a gap until the next backdrop. */
+    draw_arena_hand_seam(left, right - 1, hand_count, lift, -1);
 }
 static void redraw_hand_row_smooth(int new_count, int hand_sel, int focus_row, int lift[MAX_HAND], int prev_lift[MAX_HAND], const struct Card hand[MAX_HAND], uint16_t bg_color, uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
     draw_hand_row_no_flash(new_count, hand_sel, focus_row, lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
@@ -7734,33 +7789,54 @@ __attribute__((unused)) static void draw_mana_crystals(int x, int y, int cur, in
     draw_two_digits_3x5(x + mx * 7 + 16, y, mx, RGB15(10, 16, 22));
 }
 
+/* Mana/hovered HUD caches: the idle duel loop used to erase and
+ * repaint both mana counters every frame even when nothing had
+ * changed. Cache the painted values and skip identical repaints;
+ * a full-board clear invalidates both caches (see
+ * draw_full_board_screen) so a cleared HUD is always repainted. */
+static int g_enemy_mana_cache_valid = 0;
+static int g_plr_mana_cache_valid = 0;
+static int g_enemy_mana_last_cur = -1, g_enemy_mana_last_mx = -1;
+static uint16_t g_enemy_mana_last_bg = 0;
+static int g_plr_mana_last_cur = -1, g_plr_mana_last_mx = -1;
+static uint16_t g_plr_mana_last_bg = 0;
+static int g_hovered_hud_cache_valid = 0;
+
 static void draw_enemy_mana_hud(int ai_mana, int ai_max_mana, uint16_t bg_color) {
-    /* Half-size mana counter (scale-1 glyphs, compact footprint) */
-    fill_rect(2, 0, 38, 9, bg_color);
-    draw_rect_outline(1, 0, 40, 10, RGB15(5, 18, 31));
-    draw_rect_outline(2, 1, 38, 8, RGB15(10, 27, 31));
-    VRAM[0 * SCREEN_W + 3] = RGB15(20, 29, 31);
     int cur = ai_mana, mx = ai_max_mana;
     if (mx < 0) mx = 0;
     if (mx > MAX_MANA) mx = MAX_MANA;
     if (cur < 0) cur = 0;
     if (cur > 20) cur = 20;
+    if (g_enemy_mana_cache_valid && cur == g_enemy_mana_last_cur &&
+        mx == g_enemy_mana_last_mx && bg_color == g_enemy_mana_last_bg) return;
+    g_enemy_mana_last_cur = cur; g_enemy_mana_last_mx = mx;
+    g_enemy_mana_last_bg = bg_color; g_enemy_mana_cache_valid = 1;
+    /* Half-size mana counter (scale-1 glyphs, compact footprint) */
+    fill_rect(2, 0, 38, 9, bg_color);
+    draw_rect_outline(1, 0, 40, 10, RGB15(5, 18, 31));
+    draw_rect_outline(2, 1, 38, 8, RGB15(10, 27, 31));
+    VRAM[0 * SCREEN_W + 3] = RGB15(20, 29, 31);
     draw_two_digits(2, 1, cur, 1, RGB15(10, 26, 31));
     draw_text_5x7(14, 1, "/", 1, RGB15(12, 18, 22));
     draw_two_digits(20, 1, mx, 1, RGB15(10, 20, 26));
 }
 
 static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
-    /* Half-size mana counter (scale-1 glyphs, compact footprint) */
-    fill_rect(2, 150, 38, 9, bg_color);
-    draw_rect_outline(1, 149, 40, 10, RGB15(5, 18, 31));
-    draw_rect_outline(2, 150, 38, 8, RGB15(10, 27, 31));
-    VRAM[158 * SCREEN_W + 3] = RGB15(20, 29, 31);
     int cur = plr_mana, mx = plr_max_mana;
     if (mx < 0) mx = 0;
     if (mx > MAX_MANA) mx = MAX_MANA;
     if (cur < 0) cur = 0;
     if (cur > 20) cur = 20;
+    if (g_plr_mana_cache_valid && cur == g_plr_mana_last_cur &&
+        mx == g_plr_mana_last_mx && bg_color == g_plr_mana_last_bg) return;
+    g_plr_mana_last_cur = cur; g_plr_mana_last_mx = mx;
+    g_plr_mana_last_bg = bg_color; g_plr_mana_cache_valid = 1;
+    /* Half-size mana counter (scale-1 glyphs, compact footprint) */
+    fill_rect(2, 150, 38, 9, bg_color);
+    draw_rect_outline(1, 149, 40, 10, RGB15(5, 18, 31));
+    draw_rect_outline(2, 150, 38, 8, RGB15(10, 27, 31));
+    VRAM[158 * SCREEN_W + 3] = RGB15(20, 29, 31);
     draw_two_digits(2, 151, cur, 1, RGB15(10, 26, 31));
     draw_text_5x7(14, 151, "/", 1, RGB15(12, 18, 22));
     draw_two_digits(20, 151, mx, 1, RGB15(10, 20, 26));
@@ -7810,6 +7886,9 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static uint8_t last_active = 255;
     static uint16_t last_id = 0xFFFF;
     static uint8_t last_cost = 255;
+    static uint8_t last_kind = 255, last_effect = 255;
+    static uint8_t last_flags = 255, last_foil = 255;
+    static uint16_t last_bg = 0;
     /* Bottom-left cluster: mana counter (x 1..40), mana-cost badge
      * right beside it (x 42..59), then the name bar (x 62..193,
      * same size and style as before), so cost and mana read together
@@ -7821,8 +7900,18 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     uint8_t act = (card && card->active) ? 1 : 0;
     uint16_t cid = act ? card->card_id : 0;
     uint8_t cost = act ? card->cost : 0;
-    if (card == last_card && act == last_active && cid == last_id && cost == last_cost) return;
+    uint8_t kind = act ? card->kind : 0;
+    uint8_t effect = act ? card->spell_effect : 0;
+    uint8_t flags = act ? card->flags : 0;
+    uint8_t foil = act ? card->foil : 0;
+    if (g_hovered_hud_cache_valid && card == last_card && act == last_active &&
+        cid == last_id && cost == last_cost && kind == last_kind &&
+        effect == last_effect && flags == last_flags && foil == last_foil &&
+        bg_color == last_bg) return;
     last_card = card; last_active = act; last_id = cid; last_cost = cost;
+    last_kind = kind; last_effect = effect; last_flags = flags;
+    last_foil = foil; last_bg = bg_color;
+    g_hovered_hud_cache_valid = 1;
     fill_rect(cx - 2, by, bw + cw + 6, bh, bg_color);
     if (act) {
         uint16_t rim = card_neon_color(card->kind, RGB15(4, 30, 31));
@@ -7856,9 +7945,11 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
 /* Quiet cosmic-crystal arena trim. It lives only in the gutters between
  * rows and in the outer side rails, never beneath card faces or HUD text.
  * The phase advances slowly and deterministically to avoid shimmer flicker. */
-static void draw_crystal_arena_backdrop(uint16_t bg_color) {
+static void draw_crystal_arena_backdrop(uint16_t bg_color, int hand_count,
+                                        const int lift[MAX_HAND]) {
     (void)bg_color;
     unsigned phase = (unsigned)(g_coin_anim_frame >> 3);
+    g_arena_seam_phase = phase;
     int left_x = 4, right_x = SCREEN_W - 5;
     for (int y = 14; y < 145; y++) {
         unsigned h = (phase + (unsigned)(y >> 3)) & 31u;
@@ -7872,7 +7963,7 @@ static void draw_crystal_arena_backdrop(uint16_t bg_color) {
     /* The three natural seams between trap/creature/hand rows. */
     {
         static const int seam_y[3] = { 55, 91, 111 };
-        for (int row = 0; row < 3; row++) {
+        for (int row = 0; row < 2; row++) {
             int y = seam_y[row];
             for (int x = 10; x < SCREEN_W - 10; x++) {
                 if ((x & 7) == 0) continue; /* broken crystal facets */
@@ -7884,6 +7975,9 @@ static void draw_crystal_arena_backdrop(uint16_t bg_color) {
             VRAM[y * SCREEN_W + 10] = title_crystal_pal[(phase + (unsigned)(row * 5)) & 31u];
             VRAM[y * SCREEN_W + (SCREEN_W - 11)] = title_crystal_pal[(phase + 16u + (unsigned)(row * 5)) & 31u];
         }
+        /* Hand-row seam: same facets, but never painted across a
+         * lifted card's top outline. */
+        draw_arena_hand_seam(10, SCREEN_W - 11, hand_count, lift, -1);
     }
     /* Four tiny faceted nodes in the side gutters. */
     for (int n = 0; n < 4; n++) {
@@ -7912,7 +8006,7 @@ static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_
      * this is the start-of-turn redraw (mana just went up), and painting
      * HUD/zones first is what let scanout reach an erased hand band. */
     draw_hand_row_no_flash(hand_count, hand_sel, focus_row, lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
-    draw_crystal_arena_backdrop(bg_color);
+    draw_crystal_arena_backdrop(bg_color, hand_count, lift);
     draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, phase, bg_color);
     for (int i = 0; i < ZONE_COUNT; i++) {
         int x = C_START_X + i * (C_W + C_GAP);
@@ -7935,6 +8029,9 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
                                    uint16_t card_fill, uint16_t card_border, uint16_t glow_outer, uint16_t glow_inner) {
     /* Duels use a clean, flat background: no board-back panels or starfield. */
     bgs_off();
+    g_enemy_mana_cache_valid = 0;
+    g_plr_mana_cache_valid = 0;
+    g_hovered_hud_cache_valid = 0;
     clear_vram_fast(bg_color);
     draw_board_inplace_after_ai(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                  plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, phase,
@@ -7965,7 +8062,7 @@ static void restore_rect_pixels(int x, int y, int w, int h, const uint16_t *buf)
         }
     }
 }
-static void restore_rect_from_snapshot(int x, int y, int w, int h) {
+static __attribute__((unused)) void restore_rect_from_snapshot(int x, int y, int w, int h) {
     for (int ry = 0; ry < h; ry++) {
         int py = y + ry;
         if (py < 0 || py >= SCREEN_H) continue;
@@ -7982,11 +8079,11 @@ static void restore_rect_from_snapshot(int x, int y, int w, int h) {
  * Snapshots the landed card first so each frame restores cleanly. */
 static void animate_shield_summon_oval(int cx, int cy) {
     cy -= 3; /* card centre -> art-window centre, where the oval lives */
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     for (int f = 0; f < 12; f++) {
         vsync();
         /* Larger restore so no spark or rim pixels remain */
-        restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+        restore_rect_clamped(cx - 22, cy - 24, 44, 48);
         /* Grow to the compact final size that fits the art window */
         int rx = 2 + f;
         int ry = 3 + f;
@@ -8025,7 +8122,7 @@ static void animate_shield_summon_oval(int cx, int cy) {
         }
     }
     vsync();
-    restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+    restore_rect_clamped(cx - 22, cy - 24, 44, 48);
     /* Settle into the persistent oval instead of erasing it: this is
      * the same oval draw_mini_full_card_frame keeps redrawing while
      * the shield is up, so it no longer shows then disappears. */
@@ -8040,13 +8137,13 @@ static void animate_shield_summon_oval(int cx, int cy) {
  * the restore rect, so no streak can leave pixels behind. */
 static void animate_rush_wind_puff(int cx, int cy) {
     cy -= 3; /* card centre -> art-window centre, same as the shield oval */
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     static const int8_t row_y[5] = { -12, -6, 0, 6, 11 };
     static const int8_t row_lag[5] = { 4, 0, 7, 2, 5 };
     static const int8_t puff_x[3] = { -10, 0, 10 };
     for (int f = 0; f < 14; f++) {
         vsync();
-        restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+        restore_rect_clamped(cx - 22, cy - 24, 44, 48);
         int sweep = -12 + f * 2;
         for (int r = 0; r < 5; r++) {
             int head_x = cx + sweep - row_lag[r];
@@ -8091,7 +8188,7 @@ static void animate_rush_wind_puff(int cx, int cy) {
         }
     }
     vsync();
-    restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+    restore_rect_clamped(cx - 22, cy - 24, 44, 48);
 }
 
 /* Taunt forms on summon: an angry emoji pops over the landed card,
@@ -8100,7 +8197,7 @@ static void animate_rush_wind_puff(int cx, int cy) {
  * All drawing is clipped to the restore rect. */
 static void animate_taunt_angry_emoji(int cx, int cy) {
     cy -= 3; /* card centre -> art-window centre, same as the shield oval */
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     static const int8_t brow_x[10] = { -6, -5, -4, -3, -2, 2, 3, 4, 5, 6 };
     static const int8_t brow_y[10] = { -5, -5, -4, -4, -3, -3, -4, -4, -5, -5 };
     static const int8_t eye_x[6] = { -4, -3, -4, 3, 4, 4 };
@@ -8108,7 +8205,7 @@ static void animate_taunt_angry_emoji(int cx, int cy) {
     static const int8_t mouth_y[9] = { 6, 5, 5, 4, 4, 4, 5, 5, 6 };
     for (int f = 0; f < 16; f++) {
         vsync();
-        restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+        restore_rect_clamped(cx - 22, cy - 24, 44, 48);
         int r;
         if (f < 5) r = 3 + (f * 3) / 2;
         else if (f < 13) r = 9;
@@ -8182,7 +8279,7 @@ static void animate_taunt_angry_emoji(int cx, int cy) {
         }
     }
     vsync();
-    restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+    restore_rect_clamped(cx - 22, cy - 24, 44, 48);
 }
 
 /* Pixel thought bubble with animated "..." while AI draws a card */
@@ -8275,7 +8372,7 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
     dust_seed ^= (uint32_t)REG_VCOUNT * 2654435761u;
     int prev_cx = sx, prev_cy = sy;
 
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
 
     for (int f = 1; f <= frames; f++) {
         int inv = frames - f;
@@ -8288,7 +8385,7 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
 
         int nx = cx - pad, ny = cy - pad;
         vsync();
-        if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
+        if (px > -900) restore_rect_clamped(px, py, save_w, save_h);
         if (dust) {
             dust_erase_motes(motes);
             /* Shed fresh motes off the trailing edge / lower rim. */
@@ -8316,7 +8413,7 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
          * twinkles out around it, then everything is restored. */
         for (int f = 0; f < 10; f++) {
             vsync();
-            if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
+            if (px > -900) restore_rect_clamped(px, py, save_w, save_h);
             dust_erase_motes(motes);
             dust_age_and_draw_motes(motes);
             draw_mini_full_card_frame(tx, ty, w, h, 1, 0, card, 0, bg_color, zone_neon, glow_outer, glow_inner);
@@ -8325,7 +8422,7 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
     }
     /* Always restore final float rect from snapshot so spells/gear never leave a neon frame.
      * Callers that need the card visible redraw the real board slot immediately after. */
-    if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
+    if (px > -900) restore_rect_clamped(px, py, save_w, save_h);
     (void)save_rect_pixels;
     (void)restore_rect_pixels;
     bgs_on = saved_bgs;
@@ -8496,6 +8593,53 @@ static void restore_rect_fast(int x, int y, int w, int h) {
         if (n > 0) *(volatile uint16_t *)dst32 = *src;
     }
 }
+/* Clamp once, then pair-write: same visible pixels as the old per-pixel
+ * bounds-checked restore, without two compares and a row multiply for
+ * every pixel of every animation frame. */
+static void restore_rect_clamped(int x, int y, int w, int h) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > SCREEN_W) w = SCREEN_W - x;
+    if (y + h > SCREEN_H) h = SCREEN_H - y;
+    if (w > 0 && h > 0) restore_rect_fast(x, y, w, h);
+}
+/* Full-frame snapshot in pixel pairs: half the VRAM reads of the old
+ * 16-bit loop, so starting an animation hitches half as long. */
+static void snapshot_vram_fast(void) {
+    uint32_t *dst = (uint32_t *)float_bg_snapshot;
+    for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) dst[i] = VRAM32[i];
+}
+/* Restore only a diagonal span around a beam instead of its whole
+ * bounding box. A long diagonal beam's box can cover most of the
+ * board, and repainting it every frame overran VBlank, which then
+ * triggered the extra hold vsync and halved the beam rate. The pad
+ * covers target spread, spin offset, lightning jitter and the
+ * muzzle orb, and grows with the beam's slope. */
+static void restore_beam_span(int from_x, int from_y, int to_x, int to_y) {
+    int dx = to_x - from_x, dy = to_y - from_y;
+    if (dy == 0) {
+        restore_rect_clamped((from_x < to_x ? from_x : to_x) - 12, from_y - 12,
+                             abs_i(dx) + 25, 25);
+        return;
+    }
+    int min_y = (from_y < to_y) ? from_y : to_y;
+    int max_y = (from_y > to_y) ? from_y : to_y;
+    int pad = 11 + (abs_i(dx) * 5) / abs_i(dy);
+    int y0 = min_y - 8, y1 = max_y + 8;
+    if (y0 < 0) y0 = 0;
+    if (y1 >= SCREEN_H) y1 = SCREEN_H - 1;
+    int step_fp = (int)idiv_s32((int32_t)dx * 256, dy);
+    int yy = (y0 < min_y) ? min_y : y0;
+    int center_fp = (from_x << 8) + step_fp * (yy - from_y);
+    for (int y = y0; y <= y1; y++) {
+        int center = center_fp >> 8;
+        int x0 = center - pad, x1 = center + pad;
+        if (x0 < 0) x0 = 0;
+        if (x1 >= SCREEN_W) x1 = SCREEN_W - 1;
+        if (x1 >= x0) restore_rect_fast(x0, y, x1 - x0 + 1, 1);
+        if (y >= min_y && y < max_y) center_fp += step_fp;
+    }
+}
 
 /* Prismatic rock candy chunk: a tumbling faceted sugar crystal, 9x9 so
  * the facets and sugar sparkle read at GBA size. Four shapes cycle as it
@@ -8551,7 +8695,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                                                      int to_x, int to_y, int power) {
     if (power <= 0 || n_src <= 0) return NULL;
     if (n_src > ZONE_COUNT) n_src = ZONE_COUNT;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     int saved_bgs = bgs_on;
     bgs_on = 0;
 
@@ -8614,14 +8758,19 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     }
     const uint16_t *last_pal = fireball_pal[0];
     int next_slot = 0;
+    int next_launch_k = 0;
+    int at_vblank = 0;
 
     for (int f = 0; f < total; f++) {
-        vsync();
+        if (!at_vblank) vsync();
+        at_vblank = 0;
         restore_fb_volley_shots(shots);
-        /* Launch every ball due this frame. */
-        for (int k = 0; k < power; k++) {
-            int launch_frame = (k * gap_num) / gap_den;
-            if (launch_frame != f) continue;
+        /* Launch every ball due this frame. Launch frames are
+         * monotonic, so track the next one instead of rescanning
+         * (and re-dividing) every ball on every frame. */
+        while (next_launch_k < power &&
+               (next_launch_k * gap_num) / gap_den <= f) {
+            int k = next_launch_k++;
             struct FbVolleyShot *sh = &shots[next_slot];
             next_slot++;
             if (next_slot >= FB_VOLLEY_SLOTS) next_slot = 0;
@@ -8677,8 +8826,8 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             int cx = px_arr[0], cy = py_arr[0];
             /* Cover the chunk, impact crack, every sparkle trail point and
              * all five frames of shatter shards with one compact dirty box. */
-            int bx0 = cx - 12, bx1 = cx + 12;
-            int by0 = cy - 12, by1 = cy + 14;
+            int bx0 = cx - 11, bx1 = cx + 11;
+            int by0 = cy - 11, by1 = cy + 12;
             for (int t = 1; t < 6; t++) {
                 if (!p_ok[t]) continue;
                 if (px_arr[t] - 3 < bx0) bx0 = px_arr[t] - 3;
@@ -8763,10 +8912,13 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             }
         }
         /* Do not restore these pixels until the completed chunk frame has
-         * crossed the display scan; this prevents disappearing projectiles. */
-        if (REG_VCOUNT < 160) vsync();
+         * crossed the display scan; this prevents disappearing projectiles.
+         * The hold vsync lands at the next VBlank, so the next frame
+         * restores and draws right there instead of waiting a second
+         * full frame (that double wait halved the projectile rate). */
+        if (REG_VCOUNT < 160) { vsync(); at_vblank = 1; }
     }
-    vsync();
+    if (!at_vblank) vsync();
     restore_fb_volley_shots(shots);
     bgs_on = saved_bgs;
     return last_pal;
@@ -8795,7 +8947,7 @@ static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, i
     if (power <= 0) return;
     int saved_bgs = bgs_on;
     bgs_on = 0;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     /* Dirty rect around the whole beam, clamped to the screen below,
      * which is what makes restore_rect_fast safe to use here. */
     int rx = (from_x < to_x ? from_x : to_x) - 12;
@@ -8826,19 +8978,31 @@ static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, i
     int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
     int total = launch_span + life;
 
+    int at_vblank = 0;
     for (int f = 0; f < 14; f++) {
-        vsync();
-        restore_rect_fast(rx, ry, rw, rh);
+        if (!at_vblank) vsync();
+        at_vblank = 0;
+        /* Charge phase only touches the orb: restore its box, not
+         * the whole beam bounding rect. */
+        restore_rect_clamped(from_x - 10, from_y - 10, 21, 21);
         draw_prismatic_charge_orb(from_x, from_y, (f * 3) / 2);
+        if (REG_VCOUNT < 160) { vsync(); at_vblank = 1; }
     }
     for (int f = 0; f < total; f++) {
-        vsync();
-        restore_rect_fast(rx, ry, rw, rh);
+        if (!at_vblank) vsync();
+        at_vblank = 0;
+        restore_beam_span(from_x, from_y, to_x, to_y);
         int launched = -1;
         /* Oldest beam first, so the newest shot lands on top. Beam k
          * launches on frame (k * gap_num) / gap_den and lives for
-         * `life` frames, so the volley is exactly `power` beams. */
-        for (int k = 0; k < power; k++) {
+         * `life` frames, so the volley is exactly `power` beams.
+         * Only a few k can be alive at once; bound the scan to them
+         * instead of dividing for every beam on every frame. */
+        int k_lo = (f >= life) ? ((f - life + 1) * gap_den) / gap_num : 0;
+        int k_hi = (f * gap_den) / gap_num + 2;
+        if (k_lo > 2) k_lo -= 2;
+        if (k_hi > power) k_hi = power;
+        for (int k = k_lo; k < k_hi; k++) {
             int age = f - (k * gap_num) / gap_den;
             if (age < 0 || age >= life) continue;
             if (age == 0) launched = k;
@@ -8865,10 +9029,11 @@ static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, i
             screen_shake(3, 2);
             draw_prismatic_charge_orb(from_x, from_y, 15 + (launched % 6));
         }
-        if (REG_VCOUNT < 160) vsync();
+        if (REG_VCOUNT < 160) { vsync(); at_vblank = 1; }
     }
-    vsync();
-    restore_rect_fast(rx, ry, rw, rh);
+    if (!at_vblank) vsync();
+    restore_beam_span(from_x, from_y, to_x, to_y);
+    (void)rx; (void)ry; (void)rw; (void)rh;
     bgs_on = saved_bgs;
 }
 
@@ -8919,7 +9084,7 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
         static const int8_t burst_vy[14] = { 0, -2, -3, -4, -4, -5, -4, -4, -3, -2, 0, 1, 1, 2 };
         for (int s = 0; s < 8; s++) {
             vsync();
-            restore_rect_from_snapshot(180, heart_y - 18, 58, 36);
+            restore_rect_clamped(180, heart_y - 18, 58, 36);
             if (s < 2) {
                 int r = 4 + s * 3;
                 for (int d = -r; d <= r; d++) {
@@ -8959,7 +9124,7 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
             }
         }
         vsync();
-        restore_rect_from_snapshot(180, heart_y - 18, 58, 36);
+        restore_rect_clamped(180, heart_y - 18, 58, 36);
     }
     /* Refined fireball explosion directly on the lifepoint counter */
     else if (fpal) {
@@ -8967,7 +9132,7 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
         int ix = hx + 4, iy = hy + 3; /* centered on HP counter */
         for (int s = 0; s < 7; s++) {
             vsync();
-            restore_rect_from_snapshot(hx - 22, hy - 14, 52, 34);
+            restore_rect_clamped(hx - 22, hy - 14, 52, 34);
             /* Another 20% smaller than the previous tightening: peak
              * radius 10 -> 8, so the burst stays on the counter. */
             int max_r = ((2 + s * 2) * 4 + 2) / 5;
@@ -8995,7 +9160,7 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
                     VRAM[sy * SCREEN_W + sx] = exp_cols[(p + s) & 3];
             }
         }
-        restore_rect_from_snapshot(hx - 22, hy - 14, 52, 34);
+        restore_rect_clamped(hx - 22, hy - 14, 52, 34);
     }
 
     /* Smooth rolling counter animation down to new_hp */
@@ -9024,7 +9189,7 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
      * ring can extend beyond the tiny animation boxes. Restore a generous
      * HUD-local rectangle from the pre-volley frame, then repaint the live
      * counter so no coloured pixels remain stuck around the life points. */
-    restore_rect_from_snapshot(176, heart_y - 24, 64, 48);
+    restore_rect_clamped(176, heart_y - 24, 64, 48);
     fill_rect(196, is_ai_hp_target ? 1 : 147, 42, is_ai_hp_target ? 12 : 13, bg_color);
     draw_simple_heart(198, is_ai_hp_target ? 2 : 149);
     draw_hp_value(208, is_ai_hp_target ? 3 : 150, new_hp, RGB15(31, 20, 22));
@@ -9046,7 +9211,7 @@ static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int ne
     int frames = 34;
     int saved_bgs = bgs_on;
     bgs_on = 0;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
 
     int px = -999, py = -999;
     int prev_tx[3] = { -1, -1, -1 }, prev_ty[3] = { -1, -1, -1 };
@@ -9064,7 +9229,7 @@ static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int ne
         };
         for (int f = 0; f < 22; f++) {
             vsync();
-            restore_rect_from_snapshot(from_x - 14, from_y - 14, 28, 28);
+            restore_rect_clamped(from_x - 14, from_y - 14, 28, 28);
             int fade = (f < 13) ? 100 : 100 - ((f - 12) * 85) / 9;
             if (fade < 15) fade = 15;
             int rad = 11 - ((f >= 13) ? (f - 12) / 3 : 0);
@@ -9090,7 +9255,7 @@ static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int ne
             }
         }
         vsync();
-        restore_rect_from_snapshot(from_x - 14, from_y - 14, 28, 28);
+        restore_rect_clamped(from_x - 14, from_y - 14, 28, 28);
     }
     /* Phase 2: mana missile from the faded coin to the mana pool. */
     for (int f = 1; f <= frames; f++) {
@@ -9102,10 +9267,10 @@ static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int ne
         int arc = (int)idiv_s32(6 * f * (frames - f) * 4, den);
         cy -= arc;
         vsync();
-        if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
+        if (px > -900) restore_rect_clamped(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
         for (int t = 0; t < 3; t++) {
             if (prev_tx[t] >= 0 && prev_ty[t] >= 0) {
-                restore_rect_from_snapshot(prev_tx[t] - 1, prev_ty[t] - 1, 3, 3);
+                restore_rect_clamped(prev_tx[t] - 1, prev_ty[t] - 1, 3, 3);
                 prev_tx[t] = -1; prev_ty[t] = -1;
             }
         }
@@ -9132,10 +9297,10 @@ static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int ne
         px = cx; py = cy;
     }
     vsync();
-    if (px > -900) restore_rect_from_snapshot(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
+    if (px > -900) restore_rect_clamped(px - pad, py - pad, pw + pad * 2, ph + pad * 2);
     for (int t = 0; t < 3; t++) {
         if (prev_tx[t] >= 0 && prev_ty[t] >= 0) {
-            restore_rect_from_snapshot(prev_tx[t] - 1, prev_ty[t] - 1, 3, 3);
+            restore_rect_clamped(prev_tx[t] - 1, prev_ty[t] - 1, 3, 3);
         }
     }
 
@@ -9144,7 +9309,7 @@ static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int ne
         int ix = hx, iy = hy;
         for (int s = 0; s < 16; s++) {
             vsync();
-            restore_rect_from_snapshot(hx - 20, hy - 14, 56, 28);
+            restore_rect_clamped(hx - 20, hy - 14, 56, 28);
             int rad = 2 + s;
             for (int a = 0; a < 20; a++) {
                 int q = a % 4;
@@ -9175,7 +9340,7 @@ static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int ne
                     VRAM[sy * SCREEN_W + sx] = orb_blue[(p + s + 2) & 7];
             }
         }
-        restore_rect_from_snapshot(hx - 20, hy - 14, 56, 28);
+        restore_rect_clamped(hx - 20, hy - 14, 56, 28);
     }
 
     (void)old_mana;
@@ -9336,7 +9501,7 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
     int bx = cx - box_half, by = cy - box_half, bw = box_half * 2, bh = box_half * 2;
 
     /* Clean snapshot of the board BEFORE anything is drawn on it */
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     /* Cast from hand: blank that hand slot (card + 1px outline) in the
      * snapshot only, so no restore can bring it back. The pixels on
      * screen are erased on the first phase-1 frame below, in the same
@@ -9353,8 +9518,10 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
     }
 
     /* Phase 1: wipe card hovers and shakes while a black hole forms on it */
+    int fw_at_vblank = 0;
     for (int f = 0; f < form_frames; f++) {
-        vsync();
+        if (!fw_at_vblank) vsync();
+        fw_at_vblank = 0;
         restore_rect_fast(bx, by, bw, bh);
         if (f == 0 && hand_x >= 0)
             fill_rect(hand_x - 1, hand_y - 1, CARD_W + 2, CARD_H + 2, bg_color);
@@ -9364,9 +9531,12 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
         draw_mini_full_card_frame(wx + ox, wy + oy, CARD_W, CARD_H, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
         draw_black_hole_fx(cx + ox, cy + oy, (f * bh_r) / (form_frames - 1), f);
         /* Hold an overrun frame for one full scanout before erasing
-         * it, so scanout never catches it half-drawn. */
-        if (REG_VCOUNT < 160) vsync();
+         * it, so scanout never catches it half-drawn. The hold lands
+         * at VBlank, so the next frame draws there with no second
+         * full-frame wait. */
+        if (REG_VCOUNT < 160) { vsync(); fw_at_vblank = 1; }
     }
+    fw_at_vblank = 0; /* snapshot rebuild below may outlast VBlank */
 
     /* Build the empty-slot board the suck phase restores from, in the
      * snapshot only: VRAM is not touched, so the board on screen
@@ -9430,7 +9600,8 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
                     redraw_waiting[k] = 1;
             }
         }
-        vsync();
+        if (!fw_at_vblank) vsync();
+        fw_at_vblank = 0;
         restore_rect_fast(bx, by, bw, bh);
         for (int k = 0; k < n_items; k++) {
             if (items[k].pw <= 0) continue;
@@ -9467,12 +9638,14 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
         /* Wipe card and hole on top so pulled cards vanish into it */
         draw_mini_full_card_frame(wx, wy, CARD_W, CARD_H, 1, 0, wipe_card, 0, bg_color, RGB15(17, 4, 25), glow_outer, glow_inner);
         draw_black_hole_fx(cx, cy, bh_r + ((f >> 2) & 1), f * 2);
-        if (REG_VCOUNT < 160) vsync();
+        if (REG_VCOUNT < 160) { vsync(); fw_at_vblank = 1; }
     }
 
     /* Phase 3: card shrinks into the hole, the hole collapses, then pops */
+    fw_at_vblank = 0;
     for (int f = 0; f < shrink_frames + collapse_frames + pop_frames; f++) {
-        vsync();
+        if (!fw_at_vblank) vsync();
+        fw_at_vblank = 0;
         restore_rect_fast(bx, by, bw, bh);
         if (f < shrink_frames) {
             int sw = CARD_W - (CARD_W * f) / shrink_frames;
@@ -9498,16 +9671,16 @@ static void animate_field_wipe_blackhole(const struct Card *wipe_card,
             }
             if (pf == 0) { screen_shake(8, 3); draw_filled_circle(cx, cy, 2 + bh_r / 4, RGB15(31, 24, 31)); }
         }
-        if (REG_VCOUNT < 160) vsync();
+        if (REG_VCOUNT < 160) { vsync(); fw_at_vblank = 1; }
     }
-    vsync();
+    if (!fw_at_vblank) vsync();
     restore_rect_fast(bx, by, bw, bh);
     bgs_on = saved_bgs;
 }
 
 static int fieldwipe_prompt_confirm(void) {
     int sel = 0; /* default to NO */
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     vsync();
     draw_fieldwipe_prompt(sel);
     uint16_t modal_prev = ~REG_KEYINPUT;
@@ -9520,10 +9693,10 @@ static int fieldwipe_prompt_confirm(void) {
             sel = 1 - sel;
             draw_fieldwipe_prompt(sel);
         } else if (mpressed & KEY_B) {
-            restore_rect_from_snapshot(WIPE_PROMPT_X - 1, WIPE_PROMPT_Y - 1, WIPE_PROMPT_W + 2, WIPE_PROMPT_H + 2);
+            restore_rect_clamped(WIPE_PROMPT_X - 1, WIPE_PROMPT_Y - 1, WIPE_PROMPT_W + 2, WIPE_PROMPT_H + 2);
             return 0;
         } else if (mpressed & KEY_A) {
-            restore_rect_from_snapshot(WIPE_PROMPT_X - 1, WIPE_PROMPT_Y - 1, WIPE_PROMPT_W + 2, WIPE_PROMPT_H + 2);
+            restore_rect_clamped(WIPE_PROMPT_X - 1, WIPE_PROMPT_Y - 1, WIPE_PROMPT_W + 2, WIPE_PROMPT_H + 2);
             return (sel == 1) ? 1 : 0;
         }
     }
@@ -9575,7 +9748,7 @@ static void draw_attack_prompt(int sel, int can_attack, int can_pick_target) {
  * is already in modal_prev, so it cannot also confirm a choice. */
 static int attack_prompt_choose(int can_attack, int can_pick_target) {
     int sel = can_attack ? 0 : 2;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
     vsync();
     draw_attack_prompt(sel, can_attack, can_pick_target);
     uint16_t modal_prev = ~REG_KEYINPUT;
@@ -9595,11 +9768,11 @@ static int attack_prompt_choose(int can_attack, int can_pick_target) {
             } else sel = 2;
             draw_attack_prompt(sel, can_attack, can_pick_target);
         } else if (mpressed & KEY_B) {
-            restore_rect_from_snapshot(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
+            restore_rect_clamped(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
             return -1;
         } else if (mpressed & KEY_A) {
             if ((sel == 0 && !can_attack) || (sel == 1 && (!can_attack || !can_pick_target))) continue;
-            restore_rect_from_snapshot(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
+            restore_rect_clamped(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
             return sel;
         }
     }
@@ -9783,11 +9956,11 @@ static int menu_back_confirm_prompt(void) {
             yes_sel = !yes_sel;
             draw_menu_back_confirm_buttons(yes_sel);
         } else if (mpressed & KEY_B) {
-            restore_rect_from_snapshot(BACK_PROMPT_X - 3, BACK_PROMPT_Y - 3,
+            restore_rect_clamped(BACK_PROMPT_X - 3, BACK_PROMPT_Y - 3,
                                        BACK_PROMPT_W + 6, BACK_PROMPT_H + 6);
             return 0;
         } else if (mpressed & (KEY_A | KEY_START)) {
-            restore_rect_from_snapshot(BACK_PROMPT_X - 3, BACK_PROMPT_Y - 3,
+            restore_rect_clamped(BACK_PROMPT_X - 3, BACK_PROMPT_Y - 3,
                                        BACK_PROMPT_W + 6, BACK_PROMPT_H + 6);
             return yes_sel;
         }
@@ -9816,11 +9989,11 @@ static int difficulty_prompt_choose(void) {
             sel = (sel - 1 < DIFF_EASY) ? DIFF_NIGHTMARE : sel - 1;
             draw_difficulty_prompt(sel);
         } else if (mpressed & KEY_B) {
-            restore_rect_from_snapshot(DIFF_PROMPT_X - 3, DIFF_PROMPT_Y - 3,
+            restore_rect_clamped(DIFF_PROMPT_X - 3, DIFF_PROMPT_Y - 3,
                                        DIFF_PROMPT_W + 6, DIFF_PROMPT_H + 6);
             return -1;
         } else if (mpressed & (KEY_A | KEY_START)) {
-            restore_rect_from_snapshot(DIFF_PROMPT_X - 3, DIFF_PROMPT_Y - 3,
+            restore_rect_clamped(DIFF_PROMPT_X - 3, DIFF_PROMPT_Y - 3,
                                        DIFF_PROMPT_W + 6, DIFF_PROMPT_H + 6);
             return sel;
         }
@@ -9845,7 +10018,7 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
     };
     int saved_bgs = bgs_on;
     bgs_on = 0;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
 
     int dir_y = (to_y >= from_y) ? 1 : -1;
     int life = (power <= 2) ? 10 : ((power <= 7) ? 9 : ((power <= 18) ? 8 : 7));
@@ -9875,6 +10048,8 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
                   ^ (uint32_t)(from_x * 131 + from_y * 17 + to_x * 7 + to_y + power * 101);
     int last_pal = -1;
     int next_slot = 0;
+    int next_launch_k = 0;
+    int at_vblank = 0;
 
     /* One clamped dirty rect around the defender for every frame.
      * Sized to the furthest a cut can reach (half_w 18 + shift 7 +
@@ -9888,12 +10063,14 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
     if (ry + rh > SCREEN_H) rh = SCREEN_H - ry;
 
     for (int f = 0; f < total; f++) {
-        vsync();
+        if (!at_vblank) vsync();
+        at_vblank = 0;
         restore_rect_fast(rx, ry, rw, rh);
-        /* Launch every slash due this frame. */
-        for (int k = 0; k < power; k++) {
-            int launch_frame = (k * gap_num) / gap_den;
-            if (launch_frame != f) continue;
+        /* Launch every slash due this frame (monotonic launch
+         * frames: track the next one, no per-frame rescan). */
+        while (next_launch_k < power &&
+               (next_launch_k * gap_num) / gap_den <= f) {
+            int k = next_launch_k++;
             struct SlashShot *sh = &shots[next_slot];
             next_slot = (next_slot + 1) & 15;
             uint32_t r = lcg_next(&seed) ^ (uint32_t)(k * 0x9E3779B9u);
@@ -9968,10 +10145,12 @@ static void animate_creature_attack_hit(int from_x, int from_y, int to_x, int to
          * top of the screen) was scanned before its slashes were
          * drawn and erased before the next scanout reached them,
          * so slashes showed on player monsters but never enemies.
-         * Same guard the fireball volley already uses. */
-        if (REG_VCOUNT < 160) vsync();
+         * Same guard the fireball volley already uses, but the hold
+         * vsync lands at VBlank so the next frame draws there
+         * instead of waiting a second full frame. */
+        if (REG_VCOUNT < 160) { vsync(); at_vblank = 1; }
     }
-    vsync();
+    if (!at_vblank) vsync();
     restore_rect_fast(rx, ry, rw, rh);
     bgs_on = saved_bgs;
 }
@@ -10503,7 +10682,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             ai_max_plays += draws;
             if (!ai_ez_normal && ai_max_plays > 8) ai_max_plays = 8;
         }
-        restore_rect_from_snapshot(tx - 4, ty - 4, CARD_W + 8, CARD_H + 8);
+        restore_rect_clamped(tx - 4, ty - 4, CARD_W + 8, CARD_H + 8);
         restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_col, trap_col, glow_outer, glow_inner);
         (*ai_gy)++;
         vsync(); draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -13324,7 +13503,7 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
      * appear to blink and could expose a dark rectangular patch. */
     int saved_bgs = bgs_on;
     bgs_on = 0;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
 
     /* 1. Heartbeat screen shake (two rhythmic thumps) */
     screen_shake(6, 2);
@@ -13342,23 +13521,26 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
     int prev_hx = src_x, prev_hy = src_y;
     int prev_ax = ally_x, prev_ay = ally_y;
     int have_prev = 0;
+    int hf_at_vblank = 0;
     for (int f = 0; f <= lift_frames; f++) {
         int h_x = src_x + ((cx - 18 - src_x) * f) / lift_frames;
         int h_y = src_y + ((cy - src_y) * f) / lift_frames;
         int a_x = ally_x + ((cx + 18 - ally_x) * f) / lift_frames;
         int a_y = ally_y + ((cy - ally_y) * f) / lift_frames;
-        vsync();
+        if (!hf_at_vblank) vsync();
+        hf_at_vblank = 0;
         if (have_prev) {
-            restore_rect_from_snapshot(prev_hx - 2, prev_hy - 2, C_W + 4, C_H + 4);
-            restore_rect_from_snapshot(prev_ax - 2, prev_ay - 2, C_W + 4, C_H + 4);
+            restore_rect_clamped(prev_hx - 2, prev_hy - 2, C_W + 4, C_H + 4);
+            restore_rect_clamped(prev_ax - 2, prev_ay - 2, C_W + 4, C_H + 4);
         }
         draw_mini_full_card_frame(h_x, h_y, C_W, C_H, 1, 0, heart, 0, bg_color, RGB15(31, 16, 31), glow_outer, glow_inner);
         draw_mini_full_card_frame(a_x, a_y, C_W, C_H, 1, 0, ally, 1, bg_color, RGB15(4, 30, 31), glow_outer, glow_inner);
         prev_hx = h_x; prev_hy = h_y;
         prev_ax = a_x; prev_ay = a_y;
         have_prev = 1;
-        if (REG_VCOUNT < 160) vsync();
+        if (REG_VCOUNT < 160) { vsync(); hf_at_vblank = 1; }
     }
+    hf_at_vblank = 0;
 
     /* 3. Spin / orbit into each other with crackling prismatic arcs between them */
     static const int8_t orb_dx[16] = { 18, 16, 12, 7, 0, -7, -12, -16, -18, -16, -12, -7, 0, 7, 12, 16 };
@@ -13373,12 +13555,13 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
         int h_x = cx - ox, h_y = cy - oy;
         int a_x = cx + ox, a_y = cy + oy;
         uint16_t pcol = prismatic_frame_color(f * 12, spin_frames * 12);
-        vsync();
+        if (!hf_at_vblank) vsync();
+        hf_at_vblank = 0;
         if (have_prev && f == 0) {
-            restore_rect_from_snapshot(prev_hx - 2, prev_hy - 2, C_W + 4, C_H + 4);
-            restore_rect_from_snapshot(prev_ax - 2, prev_ay - 2, C_W + 4, C_H + 4);
+            restore_rect_clamped(prev_hx - 2, prev_hy - 2, C_W + 4, C_H + 4);
+            restore_rect_clamped(prev_ax - 2, prev_ay - 2, C_W + 4, C_H + 4);
         }
-        restore_rect_from_snapshot(orb_rx, orb_ry, orb_rw, orb_rh);
+        restore_rect_clamped(orb_rx, orb_ry, orb_rw, orb_rh);
         draw_filled_circle(mid_x, mid_y, 3 + (f / 4), pcol);
         draw_prismatic_crackling_arc(h_x + C_W / 2, h_y + C_H / 2, a_x + C_W / 2, a_y + C_H / 2, f * 3 + 1, 5, (f >= 12));
         draw_mini_full_card_frame(h_x, h_y, C_W, C_H, 1, 0, heart, 0, bg_color, pcol, glow_outer, glow_inner);
@@ -13392,8 +13575,9 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
                 VRAM[sy * SCREEN_W + sx] = title_whiten(title_crystal_pal[(f * 4 + s * 9) & 31], 8);
             }
         }
-        if (REG_VCOUNT < 160) vsync();
+        if (REG_VCOUNT < 160) { vsync(); hf_at_vblank = 1; }
     }
+    hf_at_vblank = 0;
 
     /* 4. Localized prismatic burst with crackling lightning lights (no harsh fullscreen flash) */
     static const int8_t bolt_dx[8] = {  1, -1,  0,  0,  1, -1,  1, -1 };
@@ -13402,8 +13586,9 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
     const int burst_frames = 14;
     screen_shake(6, 2);
     for (int f = 0; f < burst_frames; f++) {
-        vsync();
-        restore_rect_from_snapshot(burst_rx, burst_ry, burst_rw, burst_rh);
+        if (!hf_at_vblank) vsync();
+        hf_at_vblank = 0;
+        restore_rect_clamped(burst_rx, burst_ry, burst_rw, burst_rh);
         int core_r = 12 - (f * 8) / burst_frames;
         if (core_r > 1) {
             uint16_t ring_col = title_crystal_pal[(f * 3) & 31];
@@ -13419,9 +13604,11 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
         /* Keep the fused ally visible at the center of the burst */
         uint16_t border_col = title_crystal_pal[(f * 4 + 8) & 31];
         draw_mini_full_card_frame(cx, cy, C_W, C_H, 1, 0, ally, 1, bg_color, border_col, glow_outer, glow_inner);
-        if (REG_VCOUNT < 160) vsync();
+        if (REG_VCOUNT < 160) { vsync(); hf_at_vblank = 1; }
     }
-    restore_rect_from_snapshot(burst_rx, burst_ry, burst_rw, burst_rh);
+    if (!hf_at_vblank) vsync();
+    hf_at_vblank = 0;
+    restore_rect_clamped(burst_rx, burst_ry, burst_rw, burst_rh);
 
     /* 5. Settle fused card back down to its card slot (no blank-frame flicker) */
     const int settle_frames = 14;
@@ -13429,8 +13616,9 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
     for (int f = 0; f <= settle_frames; f++) {
         int px = cx + ((ally_x - cx) * f) / settle_frames;
         int py = cy + ((ally_y - cy) * f) / settle_frames;
-        vsync();
-        restore_rect_from_snapshot(prev_px - 3, prev_py - 3, C_W + 6, C_H + 6);
+        if (!hf_at_vblank) vsync();
+        hf_at_vblank = 0;
+        restore_rect_clamped(prev_px - 3, prev_py - 3, C_W + 6, C_H + 6);
         draw_mini_full_card_frame(px, py, C_W, C_H, 1, 0, ally, 1, bg_color, RGB15(31, 16, 31), glow_outer, glow_inner);
         /* Trailing prismatic shimmer */
         if (f < settle_frames) {
@@ -13444,9 +13632,10 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
         }
         prev_px = px;
         prev_py = py;
-        if (REG_VCOUNT < 160) vsync();
+        if (REG_VCOUNT < 160) { vsync(); hf_at_vblank = 1; }
     }
-    restore_rect_from_snapshot(prev_px - 3, prev_py - 3, C_W + 6, C_H + 6);
+    if (!hf_at_vblank) vsync();
+    restore_rect_clamped(prev_px - 3, prev_py - 3, C_W + 6, C_H + 6);
     bgs_on = saved_bgs;
 }
 
@@ -13462,8 +13651,7 @@ static void animate_atom_field_birth(int cx, int cy) {
     static const int8_t ray_y[16] = {0,5,8,10,11,10,8,5,0,-5,-8,-10,-11,-10,-8,-5};
     int saved_bgs = bgs_on;
     bgs_on = 0;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; ++i)
-        float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
 
     /* Four outward echoes: crystalline seams grow from the Atom and
      * branch into short facets, like prismatic fractures in dark space. */
@@ -16931,8 +17119,7 @@ static void animate_card_float_face_down(int sx, int sy, int tx, int ty, int w, 
     int saved_bgs = bgs_on;
     bgs_on = 0;
 
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++)
-        float_bg_snapshot[i] = VRAM[i];
+    snapshot_vram_fast();
 
     for (int f = 1; f <= frames; f++) {
         int inv = frames - f;
@@ -16945,13 +17132,13 @@ static void animate_card_float_face_down(int sx, int sy, int tx, int ty, int w, 
 
         int nx = cx - pad, ny = cy - pad;
         vsync();
-        if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
+        if (px > -900) restore_rect_clamped(px, py, save_w, save_h);
         draw_card_back_mini(cx, cy, w, h);
         px = nx;
         py = ny;
     }
 
-    if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
+    if (px > -900) restore_rect_clamped(px, py, save_w, save_h);
     bgs_on = saved_bgs;
     (void)bg_color;
 }
@@ -28792,7 +28979,7 @@ reset_duel:
                                     if (gpr & (KEY_A | KEY_B)) break;
                                 }
                             }
-                            restore_rect_from_snapshot(GEAR_PROMPT_X, GEAR_PROMPT_Y, GEAR_PROMPT_W, GEAR_PROMPT_H);
+                            restore_rect_clamped(GEAR_PROMPT_X, GEAR_PROMPT_Y, GEAR_PROMPT_W, GEAR_PROMPT_H);
                             bgs_draw_current();
                         } else {
                             int pick = pick_aligned_creature(plr_cre, src_x, mem_plr_cre_sel);
@@ -28855,7 +29042,7 @@ reset_duel:
                                     }
                                 }
                             }
-                            restore_rect_from_snapshot(GEAR_PROMPT_X, GEAR_PROMPT_Y, GEAR_PROMPT_W, GEAR_PROMPT_H);
+                            restore_rect_clamped(GEAR_PROMPT_X, GEAR_PROMPT_Y, GEAR_PROMPT_W, GEAR_PROMPT_H);
                             for (int z = 0; z < ZONE_COUNT; z++) {
                                 int zx = C_START_X + z * (C_W + C_GAP);
                                 fill_rect(zx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, bg_color);
@@ -29061,7 +29248,7 @@ reset_duel:
                             for (int ff = 0; ff < 12; ff++) {
                                 if (ff == 0) screen_shake(6, 2);
                                 vsync();
-                                restore_rect_from_snapshot(erase_x, erase_y, erase_w, erase_h);
+                                restore_rect_clamped(erase_x, erase_y, erase_w, erase_h);
                                 int rad = 2 + ff;
                                 for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
                                     if (dx*dx + dy*dy > 5) continue;
@@ -29079,7 +29266,7 @@ reset_duel:
                                         VRAM[py * SCREEN_W + (px + 1)] = RGB15(31, 8, 0);
                                 }
                             }
-                            restore_rect_from_snapshot(erase_x, erase_y, erase_w, erase_h);
+                            restore_rect_clamped(erase_x, erase_y, erase_w, erase_h);
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
                             redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
                         }
@@ -29121,7 +29308,7 @@ reset_duel:
                                 int dx0 = anim_tx - 4; if (dx0 < BOARD_X0) dx0 = BOARD_X0;
                                 int dy0 = anim_ty - 4; if (dy0 < 8) dy0 = 8;
                                 int dw = CARD_W + 8; if (dx0 + dw > BOARD_X1) dw = BOARD_X1 - dx0;
-                                restore_rect_from_snapshot(dx0, dy0, dw, CARD_H + 12);
+                                restore_rect_clamped(dx0, dy0, dw, CARD_H + 12);
                             }
                             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
                             redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
@@ -29313,22 +29500,22 @@ reset_duel:
                 if (need_hud_refresh) draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color);
                 for (int z = 0; z < ZONE_COUNT; z++) {
                     if (focus_row != prev_focus_row || opp_cre_sel != prev_opp_cre_sel) { int was_a = (prev_focus_row == FOCUS_OPP_CREATURE && z == prev_opp_cre_sel), now_a = (focus_row == FOCUS_OPP_CREATURE && z == opp_cre_sel);
-                    if (was_a != now_a) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), OPP_CREATURE_Y, now_a, 0, &opp_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
+                    if (was_a != now_a) draw_slot_selection_outline(C_START_X + z * (C_W + C_GAP), OPP_CREATURE_Y, C_W, C_H, now_a, 0, bg_color); }
                     if (focus_row != prev_focus_row || plr_cre_sel != prev_plr_cre_sel) { int was_a = (prev_focus_row == FOCUS_PLR_CREATURE && z == prev_plr_cre_sel), now_a = (focus_row == FOCUS_PLR_CREATURE && z == plr_cre_sel);
-                    if (was_a != now_a) draw_creature_slot_at(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, now_a, (armed_cre_idx == z), &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner); }
+                    if (was_a != now_a) draw_slot_selection_outline(C_START_X + z * (C_W + C_GAP), PLR_CREATURE_Y, C_W, C_H, now_a, (armed_cre_idx == z), bg_color); }
                 }
                 for (int t = 0; t < TRAP_COUNT; t++) {
                     if (focus_row != prev_focus_row || opp_trap_sel != prev_opp_trap_sel) { int was_a = (prev_focus_row == FOCUS_OPP_TRAP && t == prev_opp_trap_sel), now_a = (focus_row == FOCUS_OPP_TRAP && t == opp_trap_sel);
-                    if (was_a != now_a) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), OPP_TRAP_Y, now_a, &opp_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
+                    if (was_a != now_a) draw_slot_selection_outline(T_START_X + t * (T_W + T_GAP), OPP_TRAP_Y, T_W, T_H, now_a, 0, bg_color); }
                     if (focus_row != prev_focus_row || plr_trap_sel != prev_plr_trap_sel) { int was_a = (prev_focus_row == FOCUS_PLR_TRAP && t == prev_plr_trap_sel), now_a = (focus_row == FOCUS_PLR_TRAP && t == plr_trap_sel);
-                    if (was_a != now_a) draw_trap_slot_at(T_START_X + t * (T_W + T_GAP), PLR_TRAP_Y, now_a, &plr_trap[t], bg_color, trap_color, trap_occ_fill, glow_outer, glow_inner); }
+                    if (was_a != now_a) draw_slot_selection_outline(T_START_X + t * (T_W + T_GAP), PLR_TRAP_Y, T_W, T_H, now_a, 0, bg_color); }
                 }
                 /* Shielded cards are no longer periodically repainted; their
                  * static shield icon remains visible without causing frame tearing. */
                 for (int i = 0; i < hand_count; i++) {
                     int was_sel = (prev_focus_row == FOCUS_HAND && i == prev_hand_sel), now_sel = (focus_row == FOCUS_HAND && i == hand_sel);
                     if (lift[i] != prev_lift[i] || was_sel != now_sel) {
-                        erase_card_delta_strips(i, hand_count, prev_lift[i], lift[i], bg_color);
+                        erase_card_delta_strips(i, hand_count, prev_lift[i], lift[i], lift, bg_color);
                         draw_hand_card(i, hand_count, lift[i], now_sel, &hand[i], card_fill, card_border, glow_outer, glow_inner);
                         prev_lift[i] = lift[i];
                     }
