@@ -704,10 +704,11 @@ static uint16_t prismatic_frame_color(int t, int span) {
  * hand 52, full art 266, name bar 149) and paint with plain lookups.
  * Identical pixels, no per-pixel division. */
 #define PRISM_LUT_MAX   400
-#define PRISM_LUT_SLOTS 16
+/* Eight round-robin entries are sufficient for the small set of frame
+ * dimensions used by the UI, while halving this cache's EWRAM footprint. */
+#define PRISM_LUT_SLOTS 8
 EWRAM_BSS static uint16_t prism_lut[PRISM_LUT_SLOTS][PRISM_LUT_MAX];
 static int prism_lut_span[PRISM_LUT_SLOTS] = {
-    -1, -1, -1, -1, -1, -1, -1, -1,
     -1, -1, -1, -1, -1, -1, -1, -1
 };
 static int prism_lut_next = 0;
@@ -16319,7 +16320,10 @@ static void pack_draw_tearing(int cx, int cy, int tear_px) {
  * stack and landed cards without ever leaving a trail or a hole behind.
  * Dust has three depth layers: dim slow twinkling motes (back), bright
  * motes (mid), and fast white crosses with prismatic arms (front). */
-#define PACK_FX_MAX_PIXELS 1536
+/* Bound the temporary pack-opening pixel restore list.  The effect is
+ * deliberately clipped at capacity; this buffer is transient and does
+ * not affect card data or save state. */
+#define PACK_FX_MAX_PIXELS 1024
 #define PACK_DUST_MAX 60
 /* EWRAM fix: pack FX coords are screen-bounded (pack_fx_plot only
  * stores x in 12..227, y in 20..147) and the dust values below are
