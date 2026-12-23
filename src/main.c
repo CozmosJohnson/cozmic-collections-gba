@@ -507,6 +507,7 @@ static void draw_deck_builder_screen(int slot);
 static void get_catalog_card(int idx, struct Card *out);
 static void pack_generate_cards(struct Card out[5], int out_idx[5], int out_rarity[5], uint32_t *seed, int force_prismatic);
 static void restore_rect_from_snapshot(int x, int y, int w, int h);
+static void restore_rect_fast(int x, int y, int w, int h);
 static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
                                const struct Card *card, int is_creature_zone, uint16_t bg_color,
                                uint16_t neon, uint16_t glow_outer, uint16_t glow_inner, int frames);
@@ -518,6 +519,7 @@ static void draw_filled_circle(int cx, int cy, int r, uint16_t col);
 static void animate_regen_green_mist(int cx, int cy);
 static void animate_regen_green_mist_multi(const int *cxs, const int *cys, int count);
 static void animate_molecular_fusion_prismatic(int src_x, int src_y, const int *cxs, const int *cys, int count);
+static void animate_atom_buff_pulse(int src_x, int src_y, const int *cxs, const int *cys, int count);
 static void animate_prismatic_pulse(int src_x, int src_y);
 static void animate_shield_shatter_dust(int cx, int cy);
 static void draw_color_slash(int x0, int y0, int x1, int y1, int pal_idx, int half_thick, int dim);
@@ -5085,7 +5087,7 @@ static void apply_molecular_fusion_to_side(struct Card cre[ZONE_COUNT], int cre_
         mys[mcnt] = cre_y + C_H / 2;
         mcnt++;
     }
-    animate_molecular_fusion_prismatic(src_x, src_y, mxs, mys, mcnt);
+    animate_atom_buff_pulse(src_x, src_y, mxs, mys, mcnt);
 }
 
 /* Cozmic Heart: at its owner's turn start, every ally and the owner
@@ -5144,6 +5146,118 @@ static void draw_prismatic_charge_orb(int cx, int cy, int frame) {
     }
 }
 
+
+/* Continuous damage bolt, fast cut: no charge-up orb, no full-screen
+ * snapshot/restore. The bolt strikes on the first frame, crackles once,
+ * fades, and is gone in 4 frames total -- every target at once, so an
+ * Ion Storm into a full board costs the same 4 frames as one bolt.
+ * Only the bolt's own pixels are saved/restored, so the starfield and
+ * every other effect keep moving underneath it at turn start.
+ * return_spark draws a quick green heal sparkle back at the source on
+ * the last frames (Void Siphon) instead of the old 18-frame mist. */
+#define CONT_BOLT_MAX_PX 4096
+EWRAM_BSS static uint16_t cont_bolt_prev_idx[CONT_BOLT_MAX_PX];
+EWRAM_BSS static uint16_t cont_bolt_prev_col[CONT_BOLT_MAX_PX];
+static void cont_bolt_put(int x, int y, uint16_t col, int *cnt) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    if (*cnt >= CONT_BOLT_MAX_PX) return;
+    uint16_t vi = (uint16_t)(y * SCREEN_W + x);
+    cont_bolt_prev_idx[*cnt] = vi;
+    cont_bolt_prev_col[*cnt] = VRAM[vi];
+    (*cnt)++;
+    VRAM[vi] = col;
+}
+static void cont_bolt_line(int x0, int y0, int x1, int y1, uint16_t col, int *cnt) {
+    int dx = x1 - x0, dy = y1 - y0;
+    int sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    int err = dx - dy;
+    while (1) {
+        cont_bolt_put(x0, y0, col, cnt);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = err * 2;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 < dx)  { err += dx; y0 += sy; }
+    }
+}
+static void animate_continuous_bolt_fast(int from_x, int from_y,
+                                         const int *to_xs, const int *to_ys, int count,
+                                         int pal_seed, uint16_t bolt_col, int return_spark) {
+    if (count <= 0 || !to_xs || !to_ys) return;
+    if (count > ZONE_COUNT) count = ZONE_COUNT;
+    int prev_cnt = 0;
+    screen_shake(3, 1);
+    for (int f = 0; f < 4; f++) {
+        vsync();
+        for (int i = prev_cnt - 1; i >= 0; i--)
+            VRAM[cont_bolt_prev_idx[i]] = cont_bolt_prev_col[i];
+        prev_cnt = 0;
+        for (int t = 0; t < count; t++) {
+            int tx = to_xs[t], ty = to_ys[t];
+            uint16_t halo = title_crystal_pal[(pal_seed * 4 + t * 5 + f * 3) & 31];
+            if (f == 2) halo = dim_rgb15(halo, 1);
+            if (f < 3) {
+                /* Jagged bolt: 6 segments, fresh jitter every frame so it
+                 * crackles instead of sitting still. Halo lines flank the
+                 * white core on the axis across the bolt's travel. */
+                int adx = tx - from_x; if (adx < 0) adx = -adx;
+                int ady = ty - from_y; if (ady < 0) ady = -ady;
+                int pox = (adx >= ady) ? 0 : 1;
+                int poy = (adx >= ady) ? 1 : 0;
+                int segs = 6;
+                int px0 = from_x, py0 = from_y;
+                for (int s = 1; s <= segs; s++) {
+                    int nx = from_x + ((tx - from_x) * s) / segs;
+                    int ny = from_y + ((ty - from_y) * s) / segs;
+                    if (s < segs) {
+                        nx += (((f * 11 + t * 7 + s * 5 + pal_seed * 3) & 7) - 3);
+                        ny += (((f * 7 + t * 3 + s * 9 + pal_seed) & 7) - 3);
+                    }
+                    if (f < 2) {
+                        cont_bolt_line(px0 + pox, py0 + poy, nx + pox, ny + poy, halo, &prev_cnt);
+                        cont_bolt_line(px0 - pox, py0 - poy, nx - pox, ny - poy, halo, &prev_cnt);
+                    }
+                    cont_bolt_line(px0, py0, nx, ny,
+                                   (f < 2) ? RGB15(31, 31, 31) : bolt_col, &prev_cnt);
+                    px0 = nx; py0 = ny;
+                }
+            }
+            if (f >= 1) {
+                /* Impact spark on the target, opening then fading. */
+                int r = 2 + (f - 1) * 2;
+                uint16_t sc = (f < 3) ? halo : dim_rgb15(halo, 1);
+                static const int8_t sp_x[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
+                static const int8_t sp_y[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+                for (int k = 0; k < 8; k++)
+                    cont_bolt_put(tx + sp_x[k] * r, ty + sp_y[k] * r, sc, &prev_cnt);
+                if (f == 1) cont_bolt_put(tx, ty, RGB15(31, 31, 31), &prev_cnt);
+            }
+        }
+        if (f < 2) {
+            /* Muzzle flash: a 1-frame plus, not a charging orb. */
+            uint16_t mc = title_crystal_pal[(pal_seed * 4 + f * 3) & 31];
+            cont_bolt_put(from_x, from_y, RGB15(31, 31, 31), &prev_cnt);
+            cont_bolt_put(from_x - 2, from_y, mc, &prev_cnt);
+            cont_bolt_put(from_x + 2, from_y, mc, &prev_cnt);
+            cont_bolt_put(from_x, from_y - 2, mc, &prev_cnt);
+            cont_bolt_put(from_x, from_y + 2, mc, &prev_cnt);
+        }
+        if (return_spark && f >= 2) {
+            int r = (f - 1) * 2;
+            uint16_t gc = (f == 2) ? RGB15(14, 31, 16) : RGB15(6, 24, 10);
+            cont_bolt_put(from_x, from_y - r - 2, gc, &prev_cnt);
+            cont_bolt_put(from_x, from_y + r, gc, &prev_cnt);
+            cont_bolt_put(from_x - r - 1, from_y - 1, gc, &prev_cnt);
+            cont_bolt_put(from_x + r + 1, from_y - 1, gc, &prev_cnt);
+            cont_bolt_put(from_x, from_y - 1, RGB15(24, 31, 24), &prev_cnt);
+        }
+    }
+    vsync();
+    for (int i = prev_cnt - 1; i >= 0; i--)
+        VRAM[cont_bolt_prev_idx[i]] = cont_bolt_prev_col[i];
+}
+
 static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                                    struct Card owner_cre[ZONE_COUNT], struct Card foe_cre[ZONE_COUNT],
                                    struct Card foe_trap[TRAP_COUNT], int *foe_gy,
@@ -5157,67 +5271,31 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
         int trap_cy = trap_row_y + T_H / 2;
 
         /* Every continuous effect fires once, at the beginning of its owner's turn. */
-        if (sub == 0) { /* STARBURN AURA: 1 damage to foe HP + spinning crackling lightning beam */
+        if (sub == 0) { /* STARBURN AURA: 1 damage to foe HP, fast bolt to the heart */
             if (*foe_hp > 0) { *foe_hp -= 1; if (owner_cre_y == PLR_CREATURE_Y) rec_face_damage(1); else rec_damage_taken(1); }
-            int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
-            int hx = SCREEN_W - 20;
-            for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-            for (int f = 0; f < 20; f++) {
-                vsync();
-                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                draw_prismatic_charge_orb(trap_cx, trap_cy, (f * 3) / 2);
-            }
-            screen_shake(4, 2); for (int f = 0; f < 5; f += 2) {
-                vsync();
-                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                int spin_ox = ((f % 4) - 1);
-                int spin_oy = (((f + 1) % 4) - 1);
-                draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, hx - spin_ox, hp_target_y - spin_oy, (f + sub) & 7, 0, f >= 4);
-                /* crackling lightning arcs spiraling along beam */
-                int segs = 5;
-                int px0 = trap_cx, py0 = trap_cy;
-                for (int s = 1; s <= segs; s++) {
-                    int nx = trap_cx + ((hx - trap_cx) * s) / segs + (s < segs ? (((f * 7 + s * 13) & 7) - 3) : 0);
-                    int ny = trap_cy + ((hp_target_y - trap_cy) * s) / segs + (s < segs ? (((f * 5 + s * 11) & 7) - 3) : 0);
-                    draw_line_15(px0, py0, nx, ny, RGB15(31, 31, 24));
-                    px0 = nx; py0 = ny;
-                }
-            }
-            restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+            int txs[1], tys[1];
+            txs[0] = 201; /* lifepoint heart centre */
+            tys[0] = (foe_cre_y == OPP_CREATURE_Y) ? 5 : 152;
+            animate_continuous_bolt_fast(trap_cx, trap_cy, txs, tys, 1, t, RGB15(31, 31, 24), 0);
         } else if (sub == 1) { /* AETHER WELL: heal owner +2 HP */
             { int before = *owner_hp; *owner_hp += 2;
               if (*owner_hp > g_duel_max_hp) *owner_hp = g_duel_max_hp;
               if (owner_cre_y == PLR_CREATURE_Y) rec_add(&g_records.healing_done, *owner_hp - before); }
             animate_regen_green_mist(trap_cx, trap_cy - 14);
-        } else if (sub == 2) { /* ION STORM: 1 damage to every foe unit + spinning crackling lightning beam */
+        } else if (sub == 2) { /* ION STORM: 1 damage to every foe unit, all bolts at once */
+            int txs[ZONE_COUNT], tys[ZONE_COUNT], tzs[ZONE_COUNT], tcnt = 0;
             for (int z = 0; z < ZONE_COUNT; z++) {
                 if (!foe_cre[z].active) continue;
-                int tx = C_START_X + z * (C_W + C_GAP) + C_W / 2;
-                int ty = foe_cre_y + C_H / 2;
-                for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-                for (int f = 0; f < 20; f++) {
-                    vsync();
-                    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                    draw_prismatic_charge_orb(trap_cx, trap_cy, (f * 3) / 2);
-                }
-                screen_shake(4, 2); for (int f = 0; f < 3; f += 2) {
-                    vsync();
-                    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                    int spin_ox = ((f % 4) - 1);
-                    int spin_oy = (((f + 1) % 4) - 1);
-                    draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, tx - spin_ox, ty - spin_oy, (z + f) & 7, 0, f >= 2);
-                    int segs = 4;
-                    int px0 = trap_cx, py0 = trap_cy;
-                    for (int s = 1; s <= segs; s++) {
-                        int nx = trap_cx + ((tx - trap_cx) * s) / segs + (s < segs ? (((f * 9 + s * 7 + z) & 7) - 3) : 0);
-                        int ny = trap_cy + ((ty - trap_cy) * s) / segs + (s < segs ? (((f * 3 + s * 13 + z) & 7) - 3) : 0);
-                        draw_line_15(px0, py0, nx, ny, RGB15(24, 31, 31));
-                        px0 = nx; py0 = ny;
-                    }
-                }
-                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+                txs[tcnt] = C_START_X + z * (C_W + C_GAP) + C_W / 2;
+                tys[tcnt] = foe_cre_y + C_H / 2;
+                tzs[tcnt] = z;
+                tcnt++;
+            }
+            animate_continuous_bolt_fast(trap_cx, trap_cy, txs, tys, tcnt, t + 2, RGB15(24, 31, 31), 0);
+            for (int k = 0; k < tcnt; k++) {
+                int z = tzs[k];
                 if (damage_creature_shield(&foe_cre[z], 1))
-                    animate_shield_shatter_dust(tx, ty);
+                    animate_shield_shatter_dust(txs[k], tys[k]);
                 if (foe_cre[z].active && foe_cre[z].hp <= 0) {
                     if (owner_cre_y == PLR_CREATURE_Y) rec_add(&g_records.monsters_destroyed, 1);
                     else rec_add(&g_records.monsters_lost, 1);
@@ -5238,36 +5316,15 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                 mcnt++;
             }
             animate_regen_green_mist_multi(mxs, mys, mcnt);
-        } else if (sub == 4) { /* VOID SIPHON: drain 1 foe HP and heal owner 1 + spinning crackling lightning beam */
+        } else if (sub == 4) { /* VOID SIPHON: drain 1 foe HP and heal owner 1, fast bolt to the heart */
             if (*foe_hp > 0) { *foe_hp -= 1; if (owner_cre_y == PLR_CREATURE_Y) rec_face_damage(1); else rec_damage_taken(1); }
             { int before = *owner_hp; *owner_hp += 1;
               if (*owner_hp > g_duel_max_hp) *owner_hp = g_duel_max_hp;
               if (owner_cre_y == PLR_CREATURE_Y) rec_add(&g_records.healing_done, *owner_hp - before); }
-            int hp_target_y = (foe_cre_y == OPP_CREATURE_Y) ? 12 : (SCREEN_H - 10);
-            int hx = SCREEN_W - 20;
-            for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-            for (int f = 0; f < 20; f++) {
-                vsync();
-                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                draw_prismatic_charge_orb(trap_cx, trap_cy, (f * 3) / 2);
-            }
-            screen_shake(4, 2); for (int f = 0; f < 5; f += 2) {
-                vsync();
-                restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-                int spin_ox = ((f % 4) - 1);
-                int spin_oy = (((f + 1) % 4) - 1);
-                draw_color_slash(trap_cx + spin_ox, trap_cy + spin_oy, hx - spin_ox, hp_target_y - spin_oy, (f + 5) & 7, 0, f >= 4);
-                int segs = 5;
-                int px0 = trap_cx, py0 = trap_cy;
-                for (int s = 1; s <= segs; s++) {
-                    int nx = trap_cx + ((hx - trap_cx) * s) / segs + (s < segs ? (((f * 11 + s * 5) & 7) - 3) : 0);
-                    int ny = trap_cy + ((hp_target_y - trap_cy) * s) / segs + (s < segs ? (((f * 7 + s * 9) & 7) - 3) : 0);
-                    draw_line_15(px0, py0, nx, ny, RGB15(31, 20, 31));
-                    px0 = nx; py0 = ny;
-                }
-            }
-            restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-            animate_regen_green_mist(trap_cx, trap_cy - 10);
+            int txs[1], tys[1];
+            txs[0] = 201; /* lifepoint heart centre */
+            tys[0] = (foe_cre_y == OPP_CREATURE_Y) ? 5 : 152;
+            animate_continuous_bolt_fast(trap_cx, trap_cy, txs, tys, 1, t + 5, RGB15(31, 20, 31), 1);
         }
     }
 }
@@ -6463,6 +6520,233 @@ static void animate_prismatic_pulse(int src_x, int src_y) {
     }
 }
 
+
+/* The Atom begin-turn buff pulse, full pizzazz cut: sparkles spiral in
+ * and implode into the nucleus, it flashes and throws three dashed
+ * prismatic rings, three electrons orbit on tilted ellipses with trails,
+ * a prismatic mote arcs out to every ally and bursts there with a rising
+ * + as the +1/+1 lands, then star sparkles twinkle out. Only this
+ * animation's own pixels are saved/restored (reverse order, so overlaps
+ * restore cleanly), so nothing else freezes or leaves residue. */
+#define ATOM_PULSE_MAX_PX 4096
+EWRAM_BSS static uint16_t atom_pulse_prev_idx[ATOM_PULSE_MAX_PX];
+EWRAM_BSS static uint16_t atom_pulse_prev_col[ATOM_PULSE_MAX_PX];
+static const int8_t atom_cos32[32] = {
+    16, 16, 15, 13, 11, 9, 6, 3, 0, -3, -6, -9, -11, -13, -15, -16,
+    -16, -16, -15, -13, -11, -9, -6, -3, 0, 3, 6, 9, 11, 13, 15, 16
+};
+static const int8_t atom_sin32[32] = {
+    0, 3, 6, 9, 11, 13, 15, 16, 16, 16, 15, 13, 11, 9, 6, 3,
+    0, -3, -6, -9, -11, -13, -15, -16, -16, -16, -15, -13, -11, -9, -6, -3
+};
+static void atom_fx_put(int x, int y, uint16_t col, int *cnt) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    if (*cnt >= ATOM_PULSE_MAX_PX) return;
+    uint16_t vi = (uint16_t)(y * SCREEN_W + x);
+    atom_pulse_prev_idx[*cnt] = vi;
+    atom_pulse_prev_col[*cnt] = VRAM[vi];
+    (*cnt)++;
+    VRAM[vi] = col;
+}
+static void atom_fx_line(int x0, int y0, int x1, int y1, uint16_t col, int *cnt) {
+    int dx = x1 - x0, dy = y1 - y0;
+    int sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    int err = dx - dy;
+    while (1) {
+        atom_fx_put(x0, y0, col, cnt);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = err * 2;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 < dx)  { err += dx; y0 += sy; }
+    }
+}
+/* Ring of radius r; dash_phase < 0 = solid, otherwise rotating gaps. */
+static void atom_fx_ring(int cx, int cy, int r, uint16_t col, int dash_phase, int *cnt) {
+    if (r < 1) return;
+    int px = cx + r, py = cy;
+    for (int i = 1; i <= 32; i++) {
+        int a = i & 31;
+        int nx = cx + (atom_cos32[a] * r) / 16;
+        int ny = cy + (atom_sin32[a] * r) / 16;
+        if (dash_phase < 0 || (((i + dash_phase) & 7) < 6))
+            atom_fx_line(px, py, nx, ny, col, cnt);
+        px = nx; py = ny;
+    }
+}
+static void atom_fx_orbit_point(int src_x, int src_y, int orbit, int ang,
+                                int rx, int ry, int *out_x, int *out_y) {
+    int c = atom_cos32[ang & 31], s = atom_sin32[ang & 31];
+    if (orbit == 0) {
+        *out_x = src_x + (c * rx) / 16;
+        *out_y = src_y + (s * ry) / 16;
+    } else if (orbit == 1) {
+        *out_x = src_x + (c * ry) / 16;
+        *out_y = src_y + (s * (rx - 4)) / 16;
+    } else {
+        *out_x = src_x + (((c * rx) / 16 - (s * ry) / 16) * 3) / 4;
+        *out_y = src_y + (((c * ry) / 16 + (s * rx) / 16) * 3) / 4;
+    }
+}
+static void animate_atom_buff_pulse(int src_x, int src_y, const int *cxs, const int *cys, int count) {
+    if (count <= 0 || !cxs || !cys) return;
+    if (count > ZONE_COUNT) count = ZONE_COUNT;
+    int prev_cnt = 0;
+    for (int f = 0; f < 36; f++) {
+        vsync();
+        for (int i = prev_cnt - 1; i >= 0; i--)
+            VRAM[atom_pulse_prev_idx[i]] = atom_pulse_prev_col[i];
+        prev_cnt = 0;
+        if (f == 8) screen_shake(6, 1);
+
+        if (f < 8) {
+            /* Implosion: sparkles spiral in, faster and tighter. */
+            for (int i = 0; i < 24; i++) {
+                int ang = (i * 4 + i / 6 + f * 3) & 31;
+                int rad = 36 - f * 4 + (i % 3) * 3;
+                int px = src_x + (atom_cos32[ang] * rad) / 16;
+                int py = src_y + (atom_sin32[ang] * rad) / 16;
+                atom_fx_put(px, py, title_crystal_pal[(i * 3 + f * 2) & 31], &prev_cnt);
+                if ((i & 3) == 0)
+                    atom_fx_put(px + 1, py, RGB15(31, 31, 31), &prev_cnt);
+            }
+        }
+        if (f >= 8) {
+            /* Three dashed prismatic rings rolling outward. */
+            for (int ring = 0; ring < 3; ring++) {
+                int rf = f - 8 - ring * 5;
+                if (rf < 0 || rf > 20) continue;
+                int r = 5 + rf * 4;
+                if (r > 86) continue;
+                uint16_t col = title_crystal_pal[(f * 2 + ring * 10) & 31];
+                if (rf > 14) col = dim_rgb15(col, 1);
+                atom_fx_ring(src_x, src_y, r, col, f + ring * 3, &prev_cnt);
+                if (r > 6)
+                    atom_fx_ring(src_x, src_y, r - 3, dim_rgb15(col, 1),
+                                 f + 4 + ring * 3, &prev_cnt);
+            }
+            if (f <= 9) {
+                /* Detonation flash rays. */
+                int len = (f == 8) ? 10 : 14;
+                uint16_t fc = (f == 8) ? RGB15(31, 31, 31) : RGB15(31, 28, 20);
+                for (int k = 0; k < 8; k++) {
+                    int ang = k * 4 + 2;
+                    atom_fx_line(src_x, src_y,
+                                 src_x + (atom_cos32[ang] * len) / 16,
+                                 src_y + (atom_sin32[ang] * len) / 16,
+                                 fc, &prev_cnt);
+                }
+            }
+        }
+
+        /* Orbiting electrons: faint dotted paths, coloured trails,
+         * white heads. Orbits swell as the pulse fires, then settle. */
+        {
+            int rx = 14 + ((f < 10) ? f : 10) - ((f > 26) ? (f - 26) / 2 : 0);
+            int ry = rx / 3 + 2;
+            for (int o = 0; o < 3; o++) {
+                uint16_t ecol = title_crystal_pal[(o * 11 + f) & 31];
+                for (int i = 0; i < 32; i += 4) {
+                    int px, py;
+                    atom_fx_orbit_point(src_x, src_y, o, i + o * 5, rx, ry, &px, &py);
+                    atom_fx_put(px, py, dim_rgb15(ecol, 2), &prev_cnt);
+                }
+                for (int a = 5; a >= 0; a--) {
+                    int px, py;
+                    atom_fx_orbit_point(src_x, src_y, o, f * 2 + o * 11 - a, rx, ry, &px, &py);
+                    if (a == 0) {
+                        atom_fx_put(px, py, RGB15(31, 31, 31), &prev_cnt);
+                        atom_fx_put(px + 1, py, ecol, &prev_cnt);
+                        atom_fx_put(px, py + 1, ecol, &prev_cnt);
+                    } else {
+                        atom_fx_put(px, py, (a > 3) ? dim_rgb15(ecol, 1) : ecol, &prev_cnt);
+                    }
+                }
+            }
+        }
+
+        /* A mote arcs to every ally, bursts there, + rises off it. */
+        for (int k = 0; k < count; k++) {
+            int tx = cxs[k], ty = cys[k];
+            int ddx = tx - src_x; if (ddx < 0) ddx = -ddx;
+            int ddy = ty - src_y; if (ddy < 0) ddy = -ddy;
+            if (ddx < 4 && ddy < 4) continue; /* The Atom itself */
+            uint16_t mcol = title_crystal_pal[(k * 5 + f * 2) & 31];
+            int p = f - 9;
+            if (p >= 0 && p <= 12) {
+                for (int q = 3; q >= 0; q--) {
+                    int pp = p - q;
+                    if (pp < 0) continue;
+                    int mx = src_x + ((tx - src_x) * pp) / 12;
+                    int my = src_y + ((ty - src_y) * pp) / 12 - (pp * (12 - pp)) / 3;
+                    if (q == 0) {
+                        atom_fx_put(mx, my, RGB15(31, 31, 31), &prev_cnt);
+                        atom_fx_put(mx - 1, my, mcol, &prev_cnt);
+                        atom_fx_put(mx + 1, my, mcol, &prev_cnt);
+                        atom_fx_put(mx, my - 1, mcol, &prev_cnt);
+                        atom_fx_put(mx, my + 1, mcol, &prev_cnt);
+                    } else {
+                        atom_fx_put(mx, my, dim_rgb15(mcol, (q > 1) ? 1 : 0), &prev_cnt);
+                    }
+                }
+            }
+            int ap = p - 12;
+            if (ap >= 1 && ap <= 6) {
+                int r = 3 + ap * 3;
+                atom_fx_ring(tx, ty, r, (ap > 4) ? dim_rgb15(mcol, 1) : mcol,
+                             f + k * 2, &prev_cnt);
+                for (int s = 0; s < 4; s++) {
+                    int ang = s * 8 + 4;
+                    atom_fx_put(tx + (atom_cos32[ang] * (r + 2)) / 16,
+                                ty + (atom_sin32[ang] * (r + 2)) / 16,
+                                RGB15(31, 31, 31), &prev_cnt);
+                }
+                /* Rising + over the buffed ally. */
+                int plus_y = ty - 13 - ap;
+                uint16_t pc = (ap > 4) ? dim_rgb15(mcol, 1) : RGB15(31, 31, 31);
+                for (int d = -2; d <= 2; d++) {
+                    atom_fx_put(tx + d, plus_y, pc, &prev_cnt);
+                    atom_fx_put(tx, plus_y + d, pc, &prev_cnt);
+                }
+            }
+        }
+
+        if (f >= 28) {
+            /* Twinkle-out star sparkles around the Atom. */
+            for (int i = 0; i < 16; i++) {
+                if ((i + f) & 1) continue;
+                int ang = (i * 2 + f) & 31;
+                int rad = 10 + (f - 28) * 3 + (i % 3) * 2;
+                int px = src_x + (atom_cos32[ang] * rad) / 16;
+                int py = src_y + (atom_sin32[ang] * rad) / 16;
+                atom_fx_put(px, py, title_crystal_pal[(i * 4 + f) & 31], &prev_cnt);
+                atom_fx_put(px, py - 1, RGB15(31, 31, 31), &prev_cnt);
+            }
+        }
+
+        /* Nucleus on top: swelling while charging, flashing at detonation,
+         * then a steady prismatic heartbeat. */
+        {
+            int core_r = (f < 8) ? (2 + f / 2) : ((f == 8) ? 6 : (4 + ((f >> 1) & 1)));
+            uint16_t edge = title_crystal_pal[(f * 3) & 31];
+            uint16_t inner = title_whiten(title_crystal_pal[(f * 3 + 8) & 31], 6);
+            for (int dy = -core_r; dy <= core_r; dy++) {
+                for (int dx = -core_r; dx <= core_r; dx++) {
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 > core_r * core_r) continue;
+                    uint16_t col = (d2 <= 1) ? RGB15(31, 31, 31)
+                                 : ((d2 > (core_r - 1) * (core_r - 1)) ? edge : inner);
+                    atom_fx_put(src_x + dx, src_y + dy, col, &prev_cnt);
+                }
+            }
+        }
+    }
+    vsync();
+    for (int i = prev_cnt - 1; i >= 0; i--)
+        VRAM[atom_pulse_prev_idx[i]] = atom_pulse_prev_col[i];
+}
+
 /* Unified special animation wrapper: prismatic ripple outward from source */
 static void animate_molecular_fusion_prismatic(int src_x, int src_y, const int *cxs, const int *cys, int count) {
     (void)cxs; (void)cys;
@@ -7320,6 +7604,53 @@ static void restore_rect_fast(int x, int y, int w, int h) {
         if (n > 0) *(volatile uint16_t *)dst32 = *src;
     }
 }
+
+/* Prismatic rock candy chunk: a tumbling faceted sugar crystal, 9x9 so
+ * the facets and sugar sparkle read at GBA size. Four shapes cycle as it
+ * tumbles; hue rolls through the title crystal palette so every chunk
+ * is a different slice of the rainbow. cracked overlays white fracture
+ * lines on the impact frame, right before it shatters. */
+static void draw_rock_candy_chunk(int cx, int cy, int hue, int rot, int cracked) {
+    static const char *const spr[4][9] = {
+        { "...ooo...", "..oabbo..", ".oabbcco.", "oabwccco.", "oabbccdo.",
+          ".oacddo..", "..ooddo..", "...ooo...", "........." },
+        { "....oo...", "...oabo..", "..oabbco.", "..obwcco.", ".oabccdo.",
+          ".oacddo..", "..oddo...", "..ooo....", "........." },
+        { ".........", "...ooo...", "..obbbo..", ".obawcco.", "oabbccdo.",
+          ".oacddoo.", "..ooddo..", "....oo...", "........." },
+        { "...oo....", "..oaboo..", ".oabbco..", ".obwccoo.", "..oaccdo.",
+          "..oacdo..", "...odo...", "...oo....", "........." }
+    };
+    const char *const *rows = spr[rot & 3];
+    uint16_t col_o = title_darken(title_crystal_pal[hue & 31], 6);
+    uint16_t col_a = title_whiten(title_crystal_pal[hue & 31], 5);
+    uint16_t col_b = title_crystal_pal[(hue + 5) & 31];
+    uint16_t col_c = title_whiten(title_crystal_pal[(hue + 11) & 31], 2);
+    uint16_t col_d = title_darken(title_crystal_pal[(hue + 18) & 31], 11);
+    for (int r = 0; r < 9; r++) {
+        for (int c = 0; c < 9; c++) {
+            char ch = rows[r][c];
+            if (ch == '.') continue;
+            uint16_t col = (ch == 'o') ? col_o : ((ch == 'a') ? col_a :
+                           ((ch == 'b') ? col_b : ((ch == 'c') ? col_c :
+                           ((ch == 'd') ? col_d : RGB15(31, 31, 31)))));
+            int px = cx + c - 4, py = cy + r - 4;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = col;
+        }
+    }
+    if (cracked) {
+        for (int d = -3; d <= 3; d++) {
+            int px = cx + ((d > 0) ? 1 : 0), py = cy + d;
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = RGB15(31, 31, 31);
+            px = cx + d; py = cy + ((d < 0) ? -1 : 1);
+            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = RGB15(31, 31, 31);
+        }
+    }
+}
+
 /* Teardrop fireball missiles that spread out, then seek the target. Positions
  * come from a precomputed ease/curve table; the only divisions in a
  * frame are the two that aim each missile's body along its travel.
@@ -7329,7 +7660,7 @@ static void restore_rect_fast(int x, int y, int w, int h) {
  * or NULL if power <= 0. */
 static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const int *from_ys,
                                                      const int *src_powers, int n_src,
-                                                     int to_x, int to_y, int power) {
+                                                     int to_x, int to_y, int power, int rock_candy) {
     if (power <= 0 || n_src <= 0) return NULL;
     if (n_src > ZONE_COUNT) n_src = ZONE_COUNT;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
@@ -7359,7 +7690,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     else if (power <= 45) { gap_num = 3; gap_den = 2; }
     else                  { gap_num = 1; gap_den = 1; }
     int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
-    int total = launch_span + flight + 3;
+    int total = launch_span + flight + (rock_candy ? 7 : 3);
     int rad = 1; /* skinny missile body, whatever the volley size */
 
     /* ease: gentle launch, accelerating homing finish. curve: 0 at both
@@ -7378,6 +7709,8 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
         int sx, sy, tx, ty, dx_n, dy_n;
         int arc, spread, launch, spin, phase;
         int bx, by, bw, bh, drawn;
+        int hue, shape;
+        uint32_t seed;
     };
     struct FbShot shots[FB_VOLLEY_SLOTS];
     for (int s = 0; s < FB_VOLLEY_SLOTS; s++) { shots[s].drawn = 0; shots[s].launch = -999; }
@@ -7423,8 +7756,17 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             int src = (k < 256) ? src_of[k] : (k % n_src);
             sh->sx = from_xs[src] + (int)(r % 9u) - 4;
             sh->sy = from_ys[src] + (int)((r >> 4) % 9u) - 4;
-            sh->tx = to_x + (int)((r >> 8) % 7u) - 3;
-            sh->ty = to_y + (int)((r >> 12) % 7u) - 3;
+            if (rock_candy) {
+                /* Chunks land on the heart itself, not the number. */
+                sh->tx = to_x + (int)((r >> 8) % 5u) - 2;
+                sh->ty = to_y + (int)((r >> 12) % 3u) - 1;
+            } else {
+                sh->tx = to_x + (int)((r >> 8) % 7u) - 3;
+                sh->ty = to_y + (int)((r >> 12) % 7u) - 3;
+            }
+            sh->hue = (int)((r >> 16) & 31u);
+            sh->shape = (int)((r >> 21) & 3u);
+            sh->seed = r;
             int ddx = sh->tx - sh->sx, ddy = sh->ty - sh->sy;
             int dlen = abs_i(ddx) + abs_i(ddy);
             if (dlen < 1) dlen = 1;
@@ -7456,7 +7798,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
         for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
             struct FbShot *sh = &shots[s];
             int age = f - sh->launch;
-            if (age < 0 || age > flight) continue;
+            if (age < 0 || age > flight + (rock_candy ? 5 : 0)) continue;
             const uint16_t *pal = sh->pal;
             int perp_x = -sh->dy_n, perp_y = sh->dx_n;
             /* Head plus recent positions along the same seeking curve.
@@ -7466,6 +7808,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             for (int t = 0; t < 6; t++) {
                 int a = age - t;
                 if (a < 0) { p_ok[t] = 0; px_arr[t] = 0; py_arr[t] = 0; smx_arr[t] = 0; smy_arr[t] = 0; continue; }
+                if (a > flight) a = flight; /* candy shattering in place */
                 p_ok[t] = 1;
                 int ease = ease_lut[a];
                 int curve = curve_lut[a];
@@ -7530,6 +7873,22 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                     if (smy_arr[t] + 2 > by1) by1 = smy_arr[t] + 2;
                 }
             }
+            if (rock_candy) {
+                /* Tight: chunk/shatter box around the head, sparkle box
+                 * around each trail point -- no blanket expansion, so a
+                 * big volley's restores stay inside VBlank. */
+                if (cx - 12 < bx0) bx0 = cx - 12;
+                if (cx + 12 > bx1) bx1 = cx + 12;
+                if (cy - 12 < by0) by0 = cy - 12;
+                if (cy + 14 > by1) by1 = cy + 14;
+                for (int t = 1; t < 6; t++) {
+                    if (!p_ok[t]) continue;
+                    if (px_arr[t] - 3 < bx0) bx0 = px_arr[t] - 3;
+                    if (px_arr[t] + 3 > bx1) bx1 = px_arr[t] + 3;
+                    if (py_arr[t] - 3 < by0) by0 = py_arr[t] - 3;
+                    if (py_arr[t] + 3 > by1) by1 = py_arr[t] + 3;
+                }
+            }
             if (bx0 < 0) bx0 = 0;
             if (by0 < 0) by0 = 0;
             if (bx1 >= SCREEN_W) bx1 = SCREEN_W - 1;
@@ -7537,6 +7896,74 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             sh->bx = bx0; sh->by = by0;
             sh->bw = bx1 - bx0 + 1; sh->bh = by1 - by0 + 1;
             sh->drawn = 1;
+
+
+            if (rock_candy) {
+                /* Normal monster projectile: a prismatic rock candy chunk
+                 * tumbling in with a sugar-sparkle trail. It cracks on the
+                 * lifepoint heart, then shatters into faceted shards that
+                 * spray out, fall, and fade -- one shatter per point of ATK. */
+                int hue = sh->hue + age;
+                if (age <= flight) {
+                    for (int t = 5; t >= 1; t--) {
+                        if (!p_ok[t]) continue;
+                        int ox = (int)((sh->seed >> (t * 3)) & 3u) - 1;
+                        int oy = (int)((sh->seed >> (t * 3 + 2)) & 3u) - 1;
+                        int px = px_arr[t] + ox, py = py_arr[t] + oy;
+                        uint16_t sc = title_crystal_pal[(hue + t * 4) & 31];
+                        if (t >= 4) sc = dim_rgb15(sc, 1);
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = sc;
+                        if (t <= 2) {
+                            if (px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                VRAM[py * SCREEN_W + px + 1] = RGB15(31, 31, 31);
+                            if (px >= 0 && px < SCREEN_W && py - 1 >= 0)
+                                VRAM[(py - 1) * SCREEN_W + px] = sc;
+                        }
+                    }
+                    draw_rock_candy_chunk(cx, cy, hue,
+                                          sh->shape + age / 3, age == flight);
+                    if (age == flight) {
+                        for (int d = -5; d <= 5; d++) {
+                            if (d >= -3 && d <= 3) continue;
+                            if (cx + d >= 0 && cx + d < SCREEN_W && cy >= 0 && cy < SCREEN_H)
+                                VRAM[cy * SCREEN_W + cx + d] = RGB15(31, 31, 31);
+                            if (cx >= 0 && cx < SCREEN_W && cy + d >= 0 && cy + d < SCREEN_H)
+                                VRAM[(cy + d) * SCREEN_W + cx] = RGB15(31, 31, 31);
+                        }
+                    }
+                } else {
+                    int sa = age - flight; /* 1..5 shatter */
+                    static const int8_t shard_vx[10] = { -4, -3, -2, -1, 1, 2, 3, 4, 3, -3 };
+                    static const int8_t shard_vy[10] = { 0, -2, -3, -4, -4, -3, -2, 0, 1, 1 };
+                    if (sa == 1) {
+                        for (int k = 0; k < 8; k++) {
+                            int px = cx + (spin_x[k] * 5) / 4;
+                            int py = cy + (spin_y[k] * 5) / 4;
+                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                VRAM[py * SCREEN_W + px] =
+                                    title_crystal_pal[(sh->hue + k * 4) & 31];
+                        }
+                    }
+                    for (int i = 0; i < 10; i++) {
+                        int px = cx + (shard_vx[i] * sa) / 2 + (int)((sh->seed >> (i * 2)) & 1u);
+                        int py = cy + (shard_vy[i] * sa) / 2 + (sa * sa) / 4;
+                        uint16_t sc = title_crystal_pal[(sh->hue + i * 3 + sa) & 31];
+                        if (sa >= 4) sc = dim_rgb15(sc, 1);
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = sc;
+                        if (sa <= 2) {
+                            if (px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                VRAM[py * SCREEN_W + px + 1] = title_whiten(sc, 7);
+                            if (px >= 0 && px < SCREEN_W && py + 1 < SCREEN_H)
+                                VRAM[(py + 1) * SCREEN_W + px] = title_darken(sc, 10);
+                        } else if ((i % 3) == 0 && px >= 0 && px < SCREEN_W && py - 1 >= 0) {
+                            VRAM[(py - 1) * SCREEN_W + px] = RGB15(31, 31, 31);
+                        }
+                    }
+                }
+                continue;
+            }
 
             /* Smoke trail: small and pale just behind the tail, wider,
              * darker and dithered further back so it thins out like
@@ -7625,7 +8052,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power) {
     int xs[1], ys[1], ps[1];
     xs[0] = from_x; ys[0] = from_y; ps[0] = power;
-    return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power);
+    return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power, 0);
 }
 
 /* Prismatic monster attack, SMG style: the charge orb swells once at
@@ -7725,7 +8152,8 @@ static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, i
 static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_ys,
                                            const int *src_powers, const int *src_prismatic, int n_src,
                                            int is_ai_hp_target,
-                                           int old_hp, int new_hp, int power, uint16_t bg_color) {
+                                           int old_hp, int new_hp, int power, uint16_t bg_color,
+                                           int normal_monster) {
     /* Match HUD heart positions exactly — never draw a second heart style */
     int hx = 208, hy = is_ai_hp_target ? 3 : 150;
     /* Direct attack: prismatic monsters fire the continuous-damage
@@ -7744,8 +8172,14 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
             n_fire++;
         }
     }
+    int heart_x = 201;
+    int heart_y = is_ai_hp_target ? 5 : 152;
+    int candy = normal_monster && n_fire > 0;
     const uint16_t *fpal = (n_fire > 0)
-        ? animate_fireball_volley_multi(fxs, fys, fps, n_fire, hx + 4, hy + 3, fire_power)
+        ? animate_fireball_volley_multi(fxs, fys, fps, n_fire,
+                                        candy ? heart_x : hx + 4,
+                                        candy ? heart_y : hy + 3,
+                                        fire_power, candy)
         : 0;
     static const uint16_t prismatic_exp_cols[4] = {
         RGB15(31, 31, 28), RGB15(31, 12, 28), RGB15(8, 20, 31), RGB15(20, 10, 31)
@@ -7755,8 +8189,58 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
     int saved_bgs = bgs_on;
     bgs_on = 0;
 
+
+    /* Candy finale: the last chunks' shards burst off the heart itself,
+     * prismatic crystal spray instead of a fireball blast on the number. */
+    if (candy) {
+        static const int8_t burst_vx[14] = { -4, -4, -3, -2, -1, 0, 1, 2, 3, 4, 4, 3, -3, 0 };
+        static const int8_t burst_vy[14] = { 0, -2, -3, -4, -4, -5, -4, -4, -3, -2, 0, 1, 1, 2 };
+        for (int s = 0; s < 8; s++) {
+            vsync();
+            restore_rect_from_snapshot(180, heart_y - 18, 58, 36);
+            if (s < 2) {
+                int r = 4 + s * 3;
+                for (int d = -r; d <= r; d++) {
+                    if (heart_x + d >= 0 && heart_x + d < SCREEN_W)
+                        VRAM[heart_y * SCREEN_W + heart_x + d] = RGB15(31, 31, 31);
+                    if (heart_y + d >= 0 && heart_y + d < SCREEN_H)
+                        VRAM[(heart_y + d) * SCREEN_W + heart_x] = RGB15(31, 31, 31);
+                }
+            }
+            for (int i = 0; i < 14; i++) {
+                int px = heart_x + (burst_vx[i] * s * 3) / 4;
+                int py = heart_y + (burst_vy[i] * s * 3) / 4 + (s * s) / 3;
+                uint16_t sc = title_crystal_pal[(i * 3 + s * 2) & 31];
+                if (s >= 6) sc = dim_rgb15(sc, 1);
+                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = sc;
+                if (s <= 3) {
+                    if (px + 1 < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px + 1] = title_whiten(sc, 7);
+                    if (px >= 0 && px < SCREEN_W && py + 1 < SCREEN_H)
+                        VRAM[(py + 1) * SCREEN_W + px] = title_darken(sc, 10);
+                } else if ((i & 1) == 0 && px >= 0 && px < SCREEN_W && py - 1 >= 0) {
+                    VRAM[(py - 1) * SCREEN_W + px] = RGB15(31, 31, 31);
+                }
+            }
+            /* Sparkle ring opening around the heart. */
+            {
+                int r = 3 + s * 2;
+                for (int k = 0; k < 8; k++) {
+                    int ang = k * 4 + s;
+                    int px = heart_x + (atom_cos32[ang & 31] * r) / 16;
+                    int py = heart_y + (atom_sin32[ang & 31] * r) / 16;
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px] =
+                            title_crystal_pal[(k * 4 + s * 3) & 31];
+                }
+            }
+        }
+        vsync();
+        restore_rect_from_snapshot(180, heart_y - 18, 58, 36);
+    }
     /* Refined fireball explosion directly on the lifepoint counter */
-    if (fpal) {
+    else if (fpal) {
         const uint16_t *exp_cols = fpal; /* burst matches the fireball */
         int ix = hx + 4, iy = hy + 3; /* centered on HP counter */
         for (int s = 0; s < 7; s++) {
@@ -7817,10 +8301,11 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
 }
 
 static void animate_direct_hp_attack(int from_x, int from_y, int is_ai_hp_target,
-                                     int old_hp, int new_hp, int power, uint16_t bg_color, int is_prismatic) {
+                                     int old_hp, int new_hp, int power, uint16_t bg_color, int is_prismatic,
+                                     int normal_monster) {
     int xs[1], ys[1], ps[1], pr[1];
     xs[0] = from_x; ys[0] = from_y; ps[0] = power; pr[0] = is_prismatic;
-    animate_direct_hp_attack_multi(xs, ys, ps, pr, 1, is_ai_hp_target, old_hp, new_hp, power, bg_color);
+    animate_direct_hp_attack_multi(xs, ys, ps, pr, 1, is_ai_hp_target, old_hp, new_hp, power, bg_color, normal_monster);
 }
 
 static void animate_mana_coin_boost(int from_x, int from_y, int old_mana, int new_mana, int max_mana, uint16_t bg_color) {
@@ -9000,7 +9485,7 @@ static void player_direct_attack_all(struct Card plr_cre[ZONE_COUNT], struct Car
         rec_face_damage(total_dmg < old_hp ? total_dmg : old_hp);
         *ai_hp -= total_dmg;
         if (*ai_hp < 0) *ai_hp = 0;
-        animate_direct_hp_attack_multi(xs, ys, powers, prismatic, n_atk, 1, old_hp, *ai_hp, total_dmg, bg_color);
+        animate_direct_hp_attack_multi(xs, ys, powers, prismatic, n_atk, 1, old_hp, *ai_hp, total_dmg, bg_color, 1);
         vsync();
         draw_hp_hud(plr_hp, *ai_hp, *plr_gy, *ai_gy, phase, bg_color);
         for (int z = 0; z < ZONE_COUNT; z++) {
@@ -9259,7 +9744,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             int old = *plr_hp;
             rec_damage_taken(c.atk < old ? c.atk : old);
             *plr_hp -= c.atk; if (*plr_hp < 0) *plr_hp = 0;
-            animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, c.atk, bg_color, 0);
+            animate_direct_hp_attack(tx + CARD_W / 2, ty + CARD_H / 2, 0, old, *plr_hp, c.atk, bg_color, 0, 0);
         } else if (c.spell_effect == SPELL_FIREBOLT) {
             int t_cre = pick_taunt_or_aligned_creature(plr_cre, SCREEN_W / 2, -1);
             if (t_cre >= 0) {
@@ -9337,7 +9822,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                 int old = *plr_hp;
                 rec_damage_taken(opp_cre[i].atk < old ? opp_cre[i].atk : old);
                 *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
-                animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color, card_is_foil(&opp_cre[i]));
+                animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color, card_is_foil(&opp_cre[i]), 1);
                 vsync();
                 draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                 draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -9462,7 +9947,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                     int old = *plr_hp;
                     rec_damage_taken(opp_cre[i].atk < old ? opp_cre[i].atk : old);
                     *plr_hp -= opp_cre[i].atk; if (*plr_hp < 0) *plr_hp = 0;
-                    animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color, card_is_foil(&opp_cre[i]));
+                    animate_direct_hp_attack(ax + C_W / 2, OPP_CREATURE_Y + C_H / 2, 0, old, *plr_hp, opp_cre[i].atk, bg_color, card_is_foil(&opp_cre[i]), 1);
                     vsync();
                     draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[i], bg_color, creature_col, RGB15(0,0,0), glow_outer, glow_inner);
                     draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -27622,7 +28107,7 @@ reset_duel:
                                 int old = ai_hp;
                                 rec_face_damage(played.atk < old ? played.atk : old);
                                 ai_hp -= played.atk; if (ai_hp < 0) ai_hp = 0;
-                                animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, played.atk, bg_color, 0);
+                                animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, played.atk, bg_color, 0, 0);
                             }
                             {
                                 /* Snapshot restore only — avoid solid black boxes between slots */
