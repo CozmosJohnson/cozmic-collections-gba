@@ -10978,48 +10978,56 @@ static void draw_booster_card_back_logo(int cx, int cy, int to_ram) {
 }
 
 static void draw_shop_booster_pack(int cx, int cy, int open_top) {
-    /* Cosmic neon booster pack — inspired by prismatic swirl foil pouch */
+    /* Cosmic neon sealed pouch matching provided pack art */
     int pw = 52, ph = 70;
     int px = cx - pw / 2, py = cy - ph / 2;
-    uint16_t body = RGB15(2, 0, 10);
-    uint16_t rim_hi = RGB15(20, 8, 31);
-    uint16_t rim_cy = RGB15(4, 28, 31);
+    uint16_t body = RGB15(1, 0, 8);
+    uint16_t rim_hi = RGB15(24, 6, 31);
+    uint16_t rim_cy = RGB15(0, 28, 31);
     uint16_t gold = RGB15(31, 26, 6);
-    uint16_t neon_p = RGB15(28, 4, 28);
-    uint16_t neon_c = RGB15(4, 26, 31);
-    /* body */
+    uint16_t neon_p = RGB15(28, 2, 28);
+    uint16_t neon_c = RGB15(2, 26, 31);
     fill_rect(px, py + (open_top ? 8 : 0), pw, ph - (open_top ? 8 : 0), body);
-    /* double neon rim */
     draw_rect_outline(px, py + (open_top ? 8 : 0), pw, ph - (open_top ? 8 : 0), rim_hi);
     draw_rect_outline(px + 1, py + (open_top ? 9 : 1), pw - 2, ph - (open_top ? 10 : 2), rim_cy);
     if (!open_top) {
-        /* sealed top ridge */
-        fill_rect(px, py, pw, 9, RGB15(6, 2, 14));
-        draw_rect_outline(px, py, pw, 9, gold);
-        /* serrated seal dots */
-        for (int sx = 3; sx < pw - 2; sx += 3)
-            VRAM[(py + 2) * SCREEN_W + (px + sx)] = RGB15(12, 6, 22);
+        fill_rect(px, py, pw, 9, RGB15(8, 0, 16));
+        draw_rect_outline(px, py, pw, 9, rim_cy);
+        for (int sx = 2; sx < pw - 1; sx += 2)
+            VRAM[(py + 2) * SCREEN_W + (px + sx)] = RGB15(16, 4, 28);
         draw_text_5x7(px + 10, py + 1, "PACK", 1, gold);
     } else {
-        /* torn top flaps */
-        fill_rect(px - 2, py, 12, 8, RGB15(8, 2, 16));
-        fill_rect(px + pw - 10, py, 12, 8, RGB15(8, 2, 16));
+        fill_rect(px - 2, py, 12, 8, RGB15(8, 0, 16));
+        fill_rect(px + pw - 10, py, 12, 8, RGB15(8, 0, 16));
         draw_line_15(px, py + 8, px + 14, py, gold);
         draw_line_15(px + pw, py + 8, px + pw - 14, py, gold);
     }
-    /* cosmic foil band + deep window */
-    fill_rect(px + 5, py + 16, pw - 10, 5, neon_p);
-    fill_rect(px + 5, py + 17, pw - 10, 3, neon_c);
-    fill_rect(px + 6, py + 22, pw - 12, 34, RGB15(1, 0, 6));
-    /* simple swirl suggestion (concentric arcs) */
-    draw_rect_outline(px + 14, py + 30, 24, 20, RGB15(16, 4, 28));
-    draw_rect_outline(px + 18, py + 34, 16, 12, RGB15(8, 18, 31));
-    draw_rect_outline(px + 22, py + 38, 8, 6, RGB15(28, 28, 31));
-    /* star sparkles */
-    VRAM[(py + 28) * SCREEN_W + (px + 10)] = RGB15(28, 28, 31);
-    VRAM[(py + 48) * SCREEN_W + (px + 40)] = RGB15(20, 30, 31);
-    VRAM[(py + 36) * SCREEN_W + (px + 42)] = RGB15(31, 12, 28);
-    draw_booster_card_back_logo(px + pw / 2, py + 40, 0);
+    fill_rect(px + 1, py + ph - 7, pw - 2, 6, RGB15(6, 0, 14));
+    for (int sx = 3; sx < pw - 2; sx += 2)
+        VRAM[(py + ph - 4) * SCREEN_W + (px + sx)] = RGB15(12, 2, 24);
+    fill_rect(px + 5, py + 14, pw - 10, 42, RGB15(0, 0, 4));
+    int ox = px + pw / 2, oy = py + 36;
+    for (int arm = 0; arm < 4; arm++) {
+        uint16_t col = (arm & 1) ? neon_c : neon_p;
+        for (int s = 0; s < 14; s++) {
+            int r = 3 + s;
+            int a = (arm * 90 + s * 18) % 360;
+            int q = a / 90, sub = a % 90;
+            int dx = 0, dy = 0;
+            if (q == 0) { dx = (r * (90 - sub)) / 90; dy = (r * sub) / 90; }
+            else if (q == 1) { dx = -(r * sub) / 90; dy = (r * (90 - sub)) / 90; }
+            else if (q == 2) { dx = -(r * (90 - sub)) / 90; dy = -(r * sub) / 90; }
+            else { dx = (r * sub) / 90; dy = -(r * (90 - sub)) / 90; }
+            int qx = ox + dx, qy = oy + dy;
+            if (qx > px + 6 && qx < px + pw - 6 && qy > py + 16 && qy < py + ph - 10)
+                VRAM[qy * SCREEN_W + qx] = col;
+        }
+    }
+    fill_rect(ox - 1, oy - 1, 3, 3, RGB15(31, 31, 31));
+    VRAM[(py + 20) * SCREEN_W + (px + 9)] = RGB15(28, 28, 31);
+    VRAM[(py + 48) * SCREEN_W + (px + 41)] = RGB15(18, 30, 31);
+    VRAM[(py + 32) * SCREEN_W + (px + 43)] = RGB15(31, 10, 28);
+    VRAM[(py + 44) * SCREEN_W + (px + 11)] = RGB15(24, 20, 31);
     draw_text_5x7(px + 18, py + 58, "x5", 1, RGB15(28, 31, 31));
 }
 
@@ -11667,17 +11675,15 @@ static void pack_ram_card_back(int x, int y, int w, int h) {
 static void pack_ram_open_pack(int cx, int cy) {
     int pw = 52, ph = 70;
     int px = cx - pw / 2, py = cy - ph / 2;
-    uint16_t body = RGB15(2, 0, 10), rim = RGB15(20, 8, 31), gold = RGB15(31, 26, 6);
+    uint16_t body = RGB15(1, 0, 8), rim = RGB15(24, 6, 31), gold = RGB15(31, 26, 6);
     pack_ram_fill(px, py + 8, pw, ph - 8, body);
     pack_ram_outline(px, py + 8, pw, ph - 8, rim);
-    pack_ram_outline(px + 1, py + 9, pw - 2, ph - 10, RGB15(4, 28, 31));
-    pack_ram_fill(px - 2, py, 12, 8, RGB15(8, 2, 16));
-    pack_ram_fill(px + pw - 10, py, 12, 8, RGB15(8, 2, 16));
+    pack_ram_outline(px + 1, py + 9, pw - 2, ph - 10, RGB15(0, 28, 31));
+    pack_ram_fill(px - 2, py, 12, 8, RGB15(8, 0, 16));
+    pack_ram_fill(px + pw - 10, py, 12, 8, RGB15(8, 0, 16));
     pack_ram_line(px, py + 8, px + 14, py, gold);
     pack_ram_line(px + pw, py + 8, px + pw - 14, py, gold);
-    pack_ram_fill(px + 5, py + 16, pw - 10, 5, RGB15(28, 4, 28));
-    pack_ram_fill(px + 6, py + 22, pw - 12, 34, RGB15(1, 0, 6));
-    draw_booster_card_back_logo(px + pw / 2, py + 40, 1);
+    pack_ram_fill(px + 5, py + 14, pw - 10, 42, RGB15(0, 0, 4));
     pack_ram_text(px + 18, py + 58, "x5", RGB15(28, 31, 31));
 }
 static void pack_blit_rise_stage(void) {
@@ -11728,11 +11734,11 @@ static void pack_snapshot_rect_fast(int x, int y, int w, int h) {
 }
 
 static int pack_scaled_frames(int base, int prism) {
-    /* Prismatic packs now ~1.25x base length (was 2.5x) for smoother, shorter feel */
-    return prism ? (base * 5) / 4 : base;
+    /* Prismatic packs ~same length as normal (was 2.5x) — smoother, no lag */
+    return prism ? base + (base / 8) : base;
 }
 static int pack_virtual_frame(int f, int prism) {
-    return prism ? (f * 4) / 5 : f;
+    return prism ? (f * 8) / 9 : f;
 }
 static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[PACK_SIZE],
                           const int rarity[PACK_SIZE], const int is_new[PACK_SIZE],
@@ -11804,7 +11810,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
      * from the tear point and the mouth behind it while lightning
      * encircles the pack and forks off the rip itself. */
     {
-        int tear_steps = has_prismatic ? 20 : 14;
+        int tear_steps = has_prismatic ? 16 : 14;
         for (int step = 0; step <= tear_steps; step++) {
             int tear_px;
             vsync();
@@ -12019,7 +12025,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                 }
             }
             {
-            int fly_steps = has_prismatic ? 15 : 11;
+            int fly_steps = has_prismatic ? 12 : 11;
             for (int f = 1; f <= fly_steps; f++) {
                 int num = f * (2 * fly_steps - f), den = fly_steps * fly_steps;
                 int cx = (start_x + PACK_CARD_W / 2) +
