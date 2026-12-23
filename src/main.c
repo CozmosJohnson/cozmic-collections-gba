@@ -2133,7 +2133,11 @@ static void title_crystal_dust_tick(void) {
     /* Sequential comet-like gemstone landings. The original candy lettering,
      * palette and later shimmer/dust remain intact after the intro. */
     if (title_intro_tick < (unsigned)(TITLE_LETTERS * 3 + 14)) {
-        fill_rect(0, 20, SCREEN_W, 88, RGB15(0,0,0));
+        /* Wipe the whole title area: letters start 44px low, so line 2
+         * reaches y=133; the old 88px wipe stopped at y=107 and left
+         * the bottom of the letters behind as an afterimage. */
+        fill_rect(0, 20, SCREEN_W, SCREEN_H - 20, RGB15(0,0,0));
+        draw_text_5x7(PROMPT_X, PROMPT_Y, PROMPT_STR, PROMPT_SCALE, RGB15(31, 28, 10));
         for (int li = 0; li < TITLE_LETTERS; li++) {
             int gx, gy; char ch;
             title_letter_info(li, &gx, &gy, &ch); (void)ch;
@@ -7969,6 +7973,8 @@ static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
     static int prev_p_hp = -9999, prev_a_hp = -9999;
     static unsigned p_hit_ticks = 0, a_hit_ticks = 0;
+    static int hp_cache_init = 0;
+    if (!hp_cache_init) { hp_cache_init = 1; prev_p_hp = -9999; prev_a_hp = -9999; }
     (void)phase; (void)ai_gy; (void)plr_gy; /* GY counter removed */
     int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > g_duel_max_hp) ? g_duel_max_hp : plr_hp);
     int a_hp = (ai_hp < 0) ? 0 : ((ai_hp > g_duel_max_hp) ? g_duel_max_hp : ai_hp);
@@ -8013,6 +8019,13 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static uint8_t last_kind = 255, last_effect = 255;
     static uint8_t last_flags = 255, last_foil = 255;
     static uint16_t last_bg = 0;
+    static int hover_cache_init = 0;
+    if (!hover_cache_init) {
+        hover_cache_init = 1;
+        last_card = (const struct Card *)-1;
+        last_active = 255; last_id = 0xFFFF; last_cost = 255;
+        last_kind = 255; last_effect = 255; last_flags = 255; last_foil = 255;
+    }
     /* Bottom-left cluster: mana counter (x 1..40), mana-cost badge
      * right beside it (x 42..59), then the name bar (x 62..193,
      * same size and style as before), so cost and mana read together
@@ -24861,6 +24874,8 @@ static void fireplace_draw_extras(void) {
         {35, 11, RGB15(8, 28, 24)}, {49, 12, RGB15(24, 10, 20)}
     };
     static int prev_pt = -1;
+    static int fp_pt_init = 0;
+    if (!fp_pt_init) { fp_pt_init = 1; prev_pt = -1; }
     int pt = (int)((fireplace_frame >> 4) % 6u);
     if (prev_pt >= 0 && prev_pt != pt)
         VRAM[pts[prev_pt].y * SCREEN_W + pts[prev_pt].x] = pts[prev_pt].col;
@@ -24873,6 +24888,8 @@ static void fireplace_draw_extras(void) {
     }
     /* Bubble rising in the blue potion. */
     static int bub_prev_y = -1;
+    static int bub_init = 0;
+    if (!bub_init) { bub_init = 1; bub_prev_y = -1; }
     int bub_y = 13 - (int)((fireplace_frame >> 3) % 5u);
     int bub_x = 160 + (int)((fireplace_frame >> 3) & 1u);
     if (bub_prev_y >= 0) {
@@ -26860,6 +26877,55 @@ static void calc_handle_input(uint16_t pressed) {
 }
 
 int main(void) {
+    /* _start historically never copied .data or cleared .bss, so every
+     * nonzero-initialized static actually booted as 0: text_clip_x1=0
+     * blanked ALL small text (menus, deck builder, collection, HUD),
+     * star_speed_pct/star_qty_pct=0 killed the starfield,
+     * star_period_frames=0 un-gated the star clock, metro_bpm=0,
+     * calc_cursor=0, hg_sand_left=0, slot_reels all 0, etc.
+     * _start now does the copy/clear when the linker exports the
+     * section symbols; these assignments make boot correct either way. */
+    g_duel_max_hp = MAX_HP;
+    text_clip_x0 = 0; text_clip_x1 = SCREEN_W;
+    star_speed_pct = 85; star_qty_pct = 83;
+    dvd_x = 40; dvd_y = 50; dvd_vx = 1; dvd_vy = 1;
+    dvd_prev_x = -1; dvd_prev_y = -1;
+    bgs_active_count = TITLE_STAR_COUNT;
+    star_period_frames = 2;
+    title_dust_seed = 0xFA12D057u;
+    deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
+    cl_cache_sort = -1; cl_cache_cursor = -1;
+    db_cache_slot = -1; db_cache_cnt = -1; db_cache_active = -1;
+    db_cache_sort = -1; db_cache_focus = -1; db_cache_pool = -1;
+    g_duel_difficulty = DIFF_EASY;
+    g_enemy_mana_last_cur = -1; g_enemy_mana_last_mx = -1;
+    g_plr_mana_last_cur = -1; g_plr_mana_last_mx = -1;
+    fireball_rng_state = 0x9E3779B9u; fireball_last_pal = -1;
+    mana_coin_prev_diag = -999;
+    mana_coin_cached_x = -1; mana_coin_cached_y = -1;
+    opt_prev_sel = -1; opt_prev_step = -1;
+    shop_pack_mult = 1;
+    pack_fx_rng = 0x9E3779B9u;
+    casino_menu_prev_sel = -1; casino_game_force_redraw = 1;
+    slot_reels[0] = 0; slot_reels[1] = 1; slot_reels[2] = 2;
+    calc_cursor = 12; calc_prev_cursor = -1;
+    calc_full_redraw = 1; calc_new_entry = 1; calc_dirty = 1;
+    widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1;
+    widget_menu_drawn_scroll = -1;
+    m8_idx = -1;
+    btn_test_prev_keys = 0xFFFF;
+    metro_bpm = 120;
+    fm_seed = 0xF0010011u; fm_dolphin_t = -1; fm_dolphin_next = 300;
+    pipes_seed = 0x915E5EEDu;
+    stairs_seed = 0x5A115A15u;
+    gc_drawn_sel = -1;
+    fp_glow_prev_bl = -1;
+    matrix_seed = 0x1337C0DEu;
+    pr_rng = 12345u;
+    hg_flip_prev_y0 = 12; hg_flip_prev_y1 = 139;
+    hg_sand_left = 30 * 60; hg_prev_pct = -1; hg_prev_secs = -1;
+    hg_tgt_stride = SCREEN_W; hg_tgt_w = SCREEN_W; hg_tgt_h = SCREEN_H;
+    hg_scale_cur = 100;
     /* GamePak prefetch + WS0 waitstates 3,1 (boot default is 4,2):
      * sequential ROM instruction fetch is the bottleneck for the heavy
      * screensaver loops, fireplace especially. */
@@ -27220,6 +27286,12 @@ reset_duel:
                 if (card_list_view_mode != 0) {
                     static enum ArtSide card_list_art_side = ART_FRONT;
                     static enum DetailSide card_list_detail_side = DETAIL_DESC;
+                    static int card_list_sides_init = 0;
+                    if (!card_list_sides_init) {
+                        card_list_sides_init = 1;
+                        card_list_art_side = ART_FRONT;
+                        card_list_detail_side = DETAIL_DESC;
+                    }
                     if (pressed & KEY_B) {
                         card_list_view_mode = 0;
                         card_list_art_side = ART_FRONT;
@@ -29668,12 +29740,53 @@ reset_duel:
     }
 }
 
+/* Copy .data from ROM and clear .bss. Weak symbols: whichever naming
+ * scheme gba.ld exports is used, absent ones resolve to 0 and the
+ * range guards skip them. Runs before main; uses no statics itself. */
+extern char __data_start __attribute__((weak));
+extern char __data_end __attribute__((weak));
+extern char __data_lma __attribute__((weak));
+extern char _sdata __attribute__((weak));
+extern char _edata __attribute__((weak));
+extern char _sidata __attribute__((weak));
+extern char __bss_start __attribute__((weak));
+extern char __bss_end __attribute__((weak));
+extern char __bss_start__ __attribute__((weak));
+extern char __bss_end__ __attribute__((weak));
+extern char _sbss __attribute__((weak));
+extern char _ebss __attribute__((weak));
+static int boot_in_ram(uint32_t a) {
+    return (a >= 0x02000000u && a < 0x02040000u) ||
+           (a >= 0x03000000u && a < 0x03008000u);
+}
+__attribute__((used)) void boot_init_sections(void) { /* non-static: called by name from _start asm */
+    uint32_t ds = (uint32_t)(uintptr_t)&__data_start;
+    uint32_t de = (uint32_t)(uintptr_t)&__data_end;
+    uint32_t dl = (uint32_t)(uintptr_t)&__data_lma;
+    if (!ds) { ds = (uint32_t)(uintptr_t)&_sdata; de = (uint32_t)(uintptr_t)&_edata; dl = (uint32_t)(uintptr_t)&_sidata; }
+    if (boot_in_ram(ds) && de > ds && de - ds < 0x40000u &&
+        dl >= 0x08000000u && dl < 0x0A000000u) {
+        volatile uint8_t *d = (volatile uint8_t *)(uintptr_t)ds;
+        const volatile uint8_t *s = (const volatile uint8_t *)(uintptr_t)dl;
+        for (uint32_t i = 0; i < de - ds; i++) d[i] = s[i];
+    }
+    uint32_t bs = (uint32_t)(uintptr_t)&__bss_start;
+    uint32_t be = (uint32_t)(uintptr_t)&__bss_end;
+    if (!bs) { bs = (uint32_t)(uintptr_t)&__bss_start__; be = (uint32_t)(uintptr_t)&__bss_end__; }
+    if (!bs) { bs = (uint32_t)(uintptr_t)&_sbss; be = (uint32_t)(uintptr_t)&_ebss; }
+    if (boot_in_ram(bs) && be > bs && be - bs < 0x40000u) {
+        volatile uint8_t *d = (volatile uint8_t *)(uintptr_t)bs;
+        for (uint32_t i = 0; i < be - bs; i++) d[i] = 0;
+    }
+}
+
 /* Entry point placed at 0x080000C0 by gba.ld */
 __attribute__((section(".text.start"), naked, used))
 void _start(void) {
     __asm__ volatile (
         "mov sp, #0x03000000\n"
         "add sp, sp, #0x7F00\n"
+        "bl boot_init_sections\n"
         "b main\n"
     );
 }
