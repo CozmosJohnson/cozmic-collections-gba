@@ -704,9 +704,12 @@ static uint16_t prismatic_frame_color(int t, int span) {
  * hand 52, full art 266, name bar 149) and paint with plain lookups.
  * Identical pixels, no per-pixel division. */
 #define PRISM_LUT_MAX   400
-#define PRISM_LUT_SLOTS 4
+#define PRISM_LUT_SLOTS 16
 EWRAM_BSS static uint16_t prism_lut[PRISM_LUT_SLOTS][PRISM_LUT_MAX];
-static int prism_lut_span[PRISM_LUT_SLOTS] = { -1, -1, -1, -1 };
+static int prism_lut_span[PRISM_LUT_SLOTS] = {
+    -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1
+};
 static int prism_lut_next = 0;
 static const uint16_t *prismatic_lut_for(int span) {
     if (span < 1 || span >= PRISM_LUT_MAX) return (const uint16_t *)0;
@@ -5384,6 +5387,33 @@ static int pick_corresponding_open_trap_slot(const struct Card slots[TRAP_COUNT]
     for (int i = 0; i < TRAP_COUNT; i++) if (!slots[i].active) { int d = abs_i(trap_center_x(i) - src_x); if (d < best_dist) { best_dist = d; best_idx = i; } }
     return best_idx;
 }
+static int player_has_ready_attack(const struct Card cre[ZONE_COUNT]) {
+    for (int z = 0; z < ZONE_COUNT; z++)
+        if (cre[z].active && !cre[z].exhausted && card_attacks_remaining(&cre[z]) > 0)
+            return 1;
+    return 0;
+}
+static int player_has_playable_hand_action(const struct Card hand[MAX_HAND], int hand_count,
+                                           const struct Card plr_cre[ZONE_COUNT],
+                                           const struct Card plr_trap[TRAP_COUNT],
+                                           const struct Card opp_cre[ZONE_COUNT],
+                                           int mana, int temp_mana) {
+    int avail = available_mana(mana, temp_mana);
+    int open_creature = (pick_center_outward_creature_slot(plr_cre) >= 0);
+    int open_trap = (pick_corresponding_open_trap_slot(plr_trap, SCREEN_W / 2) >= 0);
+    int has_ally = (count_active_creatures(plr_cre) > 0);
+    for (int i = 0; i < hand_count; i++) {
+        const struct Card *c = &hand[i];
+        if (!c->active || (int)c->cost > avail) continue;
+        if (c->kind == CARD_CREATURE && open_creature) return 1;
+        if (c->kind == CARD_GEAR && has_ally) return 1;
+        if (c->kind == CARD_SPELL && can_play_spell(c, plr_cre, opp_cre)) {
+            if (c->spell_effect != SPELL_CONT || open_trap) return 1;
+        }
+        if (c->kind == CARD_TRAP && open_trap) return 1;
+    }
+    return 0;
+}
 static int step_card_row_wrap(const struct Card *slots, int count, int cur_idx, int dir) {
     if (count <= 0) return cur_idx;
     int idx = cur_idx;
@@ -6059,6 +6089,10 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         int is_coin = (card->card_id == 1);
         int is_prismatic_frame = (card_is_foil(card) || is_coin) && !is_field_wipe;
         int is_prismatic = card_is_foil(card) && !is_coin && !is_field_wipe;
+        /* Hand cards are repainted while the cursor lifts between slots.
+         * Keep their foil treatment static and lighter so a foil card does
+         * not turn ordinary cursor movement into a burst of VRAM writes. */
+        int compact_hand_foil = (w == CARD_W && h == CARD_H);
         if (is_field_wipe) {
             /* Every field wipe is dark purple on the duel field. */
             fill = RGB15(7, 1, 13);
@@ -6151,7 +6185,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             if (!is_trap_row_slot && w >= 22 && h >= 24) {
                 uint32_t seed = ((uint32_t)card->card_id * 2654435761u)
                               ^ (uint32_t)(w * 40503 + h * 65599);
-                int count = (w >= 34) ? 8 : 5;
+                int count = compact_hand_foil ? 2 : ((w >= 34) ? 8 : 5);
                 for (int i = 0; i < count; i++) {
                     uint32_t t = seed + (uint32_t)i * 2246822519u;
                     t ^= t >> 13; t *= 3266489917u; t ^= t >> 16;
@@ -6165,7 +6199,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                     VRAM[(sy + 1) * SCREEN_W + sx] = dim_rgb15(col, 1);
                 }
             }
-            draw_prismatic_frame(x, y, w, h, 2);
+            draw_prismatic_frame(x, y, w, h, compact_hand_foil ? 1 : 2);
         }
         if (is_prismatic && w >= 22 && h >= 14) {
             /* Clean stat strip inside the frame: bottom numbers sit
@@ -6479,6 +6513,8 @@ static void animate_prismatic_pulse(int src_x, int src_y) {
     static uint16_t prev_idx[PRISM_PULSE_MAX_PX];
     static uint16_t prev_col[PRISM_PULSE_MAX_PX];
     int prev_cnt = 0;
+    int saved_bgs = bgs_on;
+    bgs_on = 0; /* bgs_tick must not replace the underlay mid-pulse */
     screen_shake(6, 1);
     for (int f = 0; f < 22; f++) {
         vsync();
@@ -6525,6 +6561,7 @@ static void animate_prismatic_pulse(int src_x, int src_y) {
     for (int i = 0; i < prev_cnt; i++) {
         VRAM[prev_idx[i]] = prev_col[i];
     }
+    bgs_on = saved_bgs;
 }
 
 
@@ -6540,9 +6577,12 @@ static void animate_prismatic_pulse(int src_x, int src_y) {
  * turn-start animations that save/restore only their own pixels and
  * restore everything before returning, and they never run nested
  * inside each other, so they share one pair of prev-pixel buffers
- * instead of owning 16 KB each. */
+ * instead of owning 16 KB each. A small bitset records which pixels
+ * have already been saved in the current frame, so overlapping ring
+ * segments do not consume the restore list repeatedly. */
 #define atom_pulse_prev_idx cont_bolt_prev_idx
 #define atom_pulse_prev_col cont_bolt_prev_col
+EWRAM_BSS static uint8_t atom_fx_seen[(SCREEN_W * SCREEN_H + 7) / 8];
 _Static_assert(ATOM_PULSE_MAX_PX <= CONT_BOLT_MAX_PX,
                "atom pulse scratch outgrew cont bolt scratch");
 static const int8_t atom_cos32[32] = {
@@ -6555,12 +6595,28 @@ static const int8_t atom_sin32[32] = {
 };
 static void atom_fx_put(int x, int y, uint16_t col, int *cnt) {
     if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
-    if (*cnt >= ATOM_PULSE_MAX_PX) return;
     uint16_t vi = (uint16_t)(y * SCREEN_W + x);
+    uint8_t mask = (uint8_t)(1u << (vi & 7u));
+    uint8_t *seen = &atom_fx_seen[vi >> 3];
+    if (*seen & mask) {
+        /* Keep the latest colour, but preserve the original underlay once. */
+        VRAM[vi] = col;
+        return;
+    }
+    if (*cnt >= ATOM_PULSE_MAX_PX) return;
+    *seen |= mask;
     atom_pulse_prev_idx[*cnt] = vi;
     atom_pulse_prev_col[*cnt] = VRAM[vi];
     (*cnt)++;
     VRAM[vi] = col;
+}
+static void atom_fx_restore(int *cnt) {
+    for (int i = *cnt - 1; i >= 0; i--) {
+        uint16_t vi = atom_pulse_prev_idx[i];
+        VRAM[vi] = atom_pulse_prev_col[i];
+        atom_fx_seen[vi >> 3] &= (uint8_t)~(1u << (vi & 7u));
+    }
+    *cnt = 0;
 }
 static void atom_fx_line(int x0, int y0, int x1, int y1, uint16_t col, int *cnt) {
     int dx = x1 - x0, dy = y1 - y0;
@@ -6576,17 +6632,26 @@ static void atom_fx_line(int x0, int y0, int x1, int y1, uint16_t col, int *cnt)
         if (e2 < dx)  { err += dx; y0 += sy; }
     }
 }
-/* Ring of radius r; dash_phase < 0 = solid, otherwise rotating gaps. */
+/* Ring of radius r; midpoint rasterization avoids repeatedly drawing
+ * every pixel along 32 overlapping line segments. dash_phase < 0 is solid. */
 static void atom_fx_ring(int cx, int cy, int r, uint16_t col, int dash_phase, int *cnt) {
     if (r < 1) return;
-    int px = cx + r, py = cy;
-    for (int i = 1; i <= 32; i++) {
-        int a = i & 31;
-        int nx = cx + (atom_cos32[a] * r) / 16;
-        int ny = cy + (atom_sin32[a] * r) / 16;
-        if (dash_phase < 0 || (((i + dash_phase) & 7) < 6))
-            atom_fx_line(px, py, nx, ny, col, cnt);
-        px = nx; py = ny;
+    int x = r, y = 0, err = 1 - r, step = 0;
+    while (x >= y) {
+        if (dash_phase < 0 || (((step + dash_phase) & 7) < 6)) {
+            atom_fx_put(cx + x, cy + y, col, cnt);
+            atom_fx_put(cx + y, cy + x, col, cnt);
+            atom_fx_put(cx - y, cy + x, col, cnt);
+            atom_fx_put(cx - x, cy + y, col, cnt);
+            atom_fx_put(cx - x, cy - y, col, cnt);
+            atom_fx_put(cx - y, cy - x, col, cnt);
+            atom_fx_put(cx + y, cy - x, col, cnt);
+            atom_fx_put(cx + x, cy - y, col, cnt);
+        }
+        y++;
+        step++;
+        if (err < 0) err += 2 * y + 1;
+        else { x--; err += 2 * (y - x) + 1; }
     }
 }
 static void atom_fx_orbit_point(int src_x, int src_y, int orbit, int ang,
@@ -6607,11 +6672,11 @@ static void animate_atom_buff_pulse(int src_x, int src_y, const int *cxs, const 
     if (count <= 0 || !cxs || !cys) return;
     if (count > ZONE_COUNT) count = ZONE_COUNT;
     int prev_cnt = 0;
+    int saved_bgs = bgs_on;
+    bgs_on = 0; /* avoid starfield writes racing the Atom pixel restore list */
     for (int f = 0; f < 36; f++) {
         vsync();
-        for (int i = prev_cnt - 1; i >= 0; i--)
-            VRAM[atom_pulse_prev_idx[i]] = atom_pulse_prev_col[i];
-        prev_cnt = 0;
+        atom_fx_restore(&prev_cnt);
         if (f == 8) screen_shake(6, 1);
 
         if (f < 8) {
@@ -6631,8 +6696,8 @@ static void animate_atom_buff_pulse(int src_x, int src_y, const int *cxs, const 
             for (int ring = 0; ring < 3; ring++) {
                 int rf = f - 8 - ring * 5;
                 if (rf < 0 || rf > 20) continue;
-                int r = 5 + rf * 4;
-                if (r > 86) continue;
+                int r = 4 + rf * 3;
+                if (r > 64) continue;
                 uint16_t col = title_crystal_pal[(f * 2 + ring * 10) & 31];
                 if (rf > 14) col = dim_rgb15(col, 1);
                 atom_fx_ring(src_x, src_y, r, col, f + ring * 3, &prev_cnt);
@@ -6757,8 +6822,8 @@ static void animate_atom_buff_pulse(int src_x, int src_y, const int *cxs, const 
         }
     }
     vsync();
-    for (int i = prev_cnt - 1; i >= 0; i--)
-        VRAM[atom_pulse_prev_idx[i]] = atom_pulse_prev_col[i];
+    atom_fx_restore(&prev_cnt);
+    bgs_on = saved_bgs;
 }
 
 /* Unified special animation wrapper: prismatic ripple outward from source */
@@ -7583,16 +7648,65 @@ static const uint16_t *fireball_pick_palette(void) {
 }
 
 
-/* EPIC VOLLEY: exactly `power` fireball missiles, one per point of
- * ATK / spell power (35 ATK = 35 fireballs). Every missile rolls its own
- * colour family, fans out sideways, then tracks back onto the target.
- * Each one is a skinny teardrop with a smoke trail, and its colours
- * stay fixed for the whole flight so it does not flicker.
+/* EPIC VOLLEY: exactly `power` crystal chunks, one per point of
+ * ATK / spell power (35 ATK = 35 chunks). Each chunk rolls its own
+ * rainbow hue, fans out sideways, then tracks back onto the target.
  * Launch spacing starts wide and smooth and tightens as the count
  * grows, so 70 balls stream much faster per ball than 35.
  * Returns the last ball's palette so the caller's big explosion can
  * match the final hit. power <= 0 fires nothing and returns NULL. */
 #define FB_VOLLEY_SLOTS 24
+struct FbVolleyShot {
+    const uint16_t *pal;
+    int sx, sy, tx, ty, dx_n, dy_n;
+    int arc, spread, launch;
+    int bx, by, bw, bh, drawn;
+    int hue, shape;
+    uint32_t seed;
+};
+/* Restore the union of all previous projectile rectangles, once per pixel.
+ * The old per-shot restores repeatedly repainted overlapping areas, causing
+ * some chunks and their short-lived trail pixels to vanish for a frame. */
+static void restore_fb_volley_shots(struct FbVolleyShot shots[FB_VOLLEY_SLOTS]) {
+    int min_y = SCREEN_H, max_y = -1;
+    for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
+        if (!shots[s].drawn) continue;
+        if (shots[s].by < min_y) min_y = shots[s].by;
+        if (shots[s].by + shots[s].bh - 1 > max_y)
+            max_y = shots[s].by + shots[s].bh - 1;
+    }
+    if (max_y < min_y) return;
+    for (int y = min_y; y <= max_y; y++) {
+        int x0[FB_VOLLEY_SLOTS], x1[FB_VOLLEY_SLOTS], n = 0;
+        for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
+            struct FbVolleyShot *sh = &shots[s];
+            if (!sh->drawn || y < sh->by || y >= sh->by + sh->bh) continue;
+            int left = sh->bx, right = sh->bx + sh->bw - 1;
+            int at = n;
+            while (at > 0 && x0[at - 1] > left) {
+                x0[at] = x0[at - 1];
+                x1[at] = x1[at - 1];
+                at--;
+            }
+            x0[at] = left;
+            x1[at] = right;
+            n++;
+        }
+        if (n == 0) continue;
+        int left = x0[0], right = x1[0];
+        for (int i = 1; i < n; i++) {
+            if (x0[i] <= right + 1) {
+                if (x1[i] > right) right = x1[i];
+            } else {
+                restore_rect_fast(left, y, right - left + 1, 1);
+                left = x0[i];
+                right = x1[i];
+            }
+        }
+        restore_rect_fast(left, y, right - left + 1, 1);
+    }
+    for (int s = 0; s < FB_VOLLEY_SLOTS; s++) shots[s].drawn = 0;
+}
 /* Restore a rect that is already clamped to the screen, row by row with
  * pointer arithmetic. The old per-pixel bounds-checked version, plus a
  * software division per ball per trail point, overran VBlank: balls were
@@ -7665,16 +7779,12 @@ static void draw_rock_candy_chunk(int cx, int cy, int hue, int rot, int cracked)
     }
 }
 
-/* Teardrop fireball missiles that spread out, then seek the target. Positions
- * come from a precomputed ease/curve table; the only divisions in a
- * frame are the two that aim each missile's body along its travel.
- * If drawing overruns VBlank into scanout, the frame is held
- * for one extra VBlank before being erased, guaranteeing one full
- * scanout. Returns the palette of the last ball for the impact burst,
- * or NULL if power <= 0. */
+/* Prismatic rock-candy chunk volley. Every point of ATK launches one
+ * faceted rainbow crystal that fans out, homes back to the target, then
+ * cracks and scatters small shards on impact. No arrow/teardrop fallback. */
 static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const int *from_ys,
                                                      const int *src_powers, int n_src,
-                                                     int to_x, int to_y, int power, int rock_candy) {
+                                                     int to_x, int to_y, int power) {
     if (power <= 0 || n_src <= 0) return NULL;
     if (n_src > ZONE_COUNT) n_src = ZONE_COUNT;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
@@ -7682,10 +7792,8 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     bgs_on = 0;
 
     int dist = abs_i(to_x - from_xs[0]) + abs_i(to_y - from_ys[0]);
-    /* Slower flight than the old spinning balls: the teardrop shape and
-     * its smoke trail need a few more frames to read instead of
-     * strobing past. Still capped so a big volley stays snappy and the
-     * number in the air stays inside FB_VOLLEY_SLOTS. */
+    /* Keep the crystal chunks readable in flight while capping the
+     * active volley so a large attack stays responsive. */
     int flight = 16 + dist / 80;
     if (flight > 20) flight = 20;
     if (power >= 46 && flight > 17) flight = 17;
@@ -7700,12 +7808,9 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     else if (power <= 8)  { gap_num = 7; gap_den = 2; }
     else if (power <= 12) { gap_num = 3; gap_den = 1; }
     else if (power <= 18) { gap_num = 5; gap_den = 2; }
-    else if (power <= 28) { gap_num = 2; gap_den = 1; }
-    else if (power <= 45) { gap_num = 3; gap_den = 2; }
-    else                  { gap_num = 1; gap_den = 1; }
+    else                  { gap_num = 3; gap_den = 1; }
     int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
-    int total = launch_span + flight + (rock_candy ? 7 : 3);
-    int rad = 1; /* skinny missile body, whatever the volley size */
+    int total = launch_span + flight + 7;
 
     /* ease: gentle launch, accelerating homing finish. curve: 0 at both
      * ends, peak mid-flight; drives the sideways fan-out and the bow. */
@@ -7718,15 +7823,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     static const int8_t spin_x[8] = { 0, 3, 4, 3, 0, -3, -4, -3 };
     static const int8_t spin_y[8] = { -4, -3, 0, 3, 4, 3, 0, -3 };
 
-    struct FbShot {
-        const uint16_t *pal;
-        int sx, sy, tx, ty, dx_n, dy_n;
-        int arc, spread, launch, spin, phase;
-        int bx, by, bw, bh, drawn;
-        int hue, shape;
-        uint32_t seed;
-    };
-    struct FbShot shots[FB_VOLLEY_SLOTS];
+    struct FbVolleyShot shots[FB_VOLLEY_SLOTS];
     for (int s = 0; s < FB_VOLLEY_SLOTS; s++) { shots[s].drawn = 0; shots[s].launch = -999; }
 
     static uint32_t fb_seed_state = 0xF17EB411u;
@@ -7756,28 +7853,23 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
 
     for (int f = 0; f < total; f++) {
         vsync();
+        restore_fb_volley_shots(shots);
         /* Launch every ball due this frame. */
         for (int k = 0; k < power; k++) {
             int launch_frame = (k * gap_num) / gap_den;
             if (launch_frame != f) continue;
-            struct FbShot *sh = &shots[next_slot];
+            struct FbVolleyShot *sh = &shots[next_slot];
             next_slot++;
             if (next_slot >= FB_VOLLEY_SLOTS) next_slot = 0;
-            if (sh->drawn) { restore_rect_fast(sh->bx, sh->by, sh->bw, sh->bh); sh->drawn = 0; }
             uint32_t r = lcg_next(&seed) ^ (uint32_t)(k * 0x9E3779B9u);
             sh->pal = fireball_pick_palette();
             last_pal = sh->pal;
             int src = (k < 256) ? src_of[k] : (k % n_src);
             sh->sx = from_xs[src] + (int)(r % 9u) - 4;
             sh->sy = from_ys[src] + (int)((r >> 4) % 9u) - 4;
-            if (rock_candy) {
-                /* Chunks land on the heart itself, not the number. */
-                sh->tx = to_x + (int)((r >> 8) % 5u) - 2;
-                sh->ty = to_y + (int)((r >> 12) % 3u) - 1;
-            } else {
-                sh->tx = to_x + (int)((r >> 8) % 7u) - 3;
-                sh->ty = to_y + (int)((r >> 12) % 7u) - 3;
-            }
+            /* Chunks land on the heart itself, not the number. */
+            sh->tx = to_x + (int)((r >> 8) % 5u) - 2;
+            sh->ty = to_y + (int)((r >> 12) % 3u) - 1;
             sh->hue = (int)((r >> 16) & 31u);
             sh->shape = (int)((r >> 21) & 3u);
             sh->seed = r;
@@ -7794,114 +7886,41 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             if (power <= 1) mag = 18;
             sh->spread = ((k & 1) || (power <= 1 && (r & 1u))) ? -mag : mag;
             sh->arc = 6 + (int)((r >> 24) % 9u);
-            sh->spin = ((r >> 28) & 1u) ? 1 : -1;
-            sh->phase = (int)((r >> 5) & 7u);
             sh->launch = f;
             sh->drawn = 0;
         }
-        /* Restore every previous fireball rect first so overlapping
-         * trails cannot erase each other mid-frame (this was the
-         * source of flicker on the way to the lifepoint counter). */
         for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
-            struct FbShot *sh = &shots[s];
-            if (sh->drawn) {
-                restore_rect_fast(sh->bx, sh->by, sh->bw, sh->bh);
-                sh->drawn = 0;
-            }
-        }
-        for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
-            struct FbShot *sh = &shots[s];
+            struct FbVolleyShot *sh = &shots[s];
             int age = f - sh->launch;
-            if (age < 0 || age > flight + (rock_candy ? 5 : 0)) continue;
-            const uint16_t *pal = sh->pal;
-            int perp_x = -sh->dy_n, perp_y = sh->dx_n;
-            /* Head plus recent positions along the same seeking curve.
-             * The older points are where the smoke was left behind. */
+            if (age < 0 || age > flight + 5) continue;
+            /* Head plus five recent path samples form the candy sparkle trail. */
             int px_arr[6], py_arr[6], p_ok[6];
-            int smx_arr[6], smy_arr[6];
             for (int t = 0; t < 6; t++) {
                 int a = age - t;
-                if (a < 0) { p_ok[t] = 0; px_arr[t] = 0; py_arr[t] = 0; smx_arr[t] = 0; smy_arr[t] = 0; continue; }
-                if (a > flight) a = flight; /* candy shattering in place */
+                if (a < 0) { p_ok[t] = 0; px_arr[t] = 0; py_arr[t] = 0; continue; }
+                if (a > flight) a = flight; /* hold at the heart while shards scatter */
                 p_ok[t] = 1;
                 int ease = ease_lut[a];
                 int curve = curve_lut[a];
                 int lateral = (sh->spread * curve) >> 8;
+                int perp_x = -sh->dy_n, perp_y = sh->dx_n;
                 px_arr[t] = sh->sx + (((sh->tx - sh->sx) * ease) >> 8)
                           + ((perp_x * lateral) >> 8);
                 py_arr[t] = sh->sy + (((sh->ty - sh->sy) * ease) >> 8)
                           + ((perp_y * lateral) >> 8)
                           - ((sh->arc * curve) >> 8);
-                /* Smoke drifts up as it ages. The drift depends only on
-                 * how old the puff is, never on the frame, so it trails
-                 * behind instead of orbiting and flickering. */
-                smx_arr[t] = px_arr[t];
-                smy_arr[t] = py_arr[t] - (t >> 1);
             }
             int cx = px_arr[0], cy = py_arr[0];
-            /* Direction of travel this frame, normalised to about 256
-             * (max + min/2 approximates the true length, so diagonal
-             * missiles come out the same length as straight ones).
-             * The teardrop is built along this axis, nose first. */
-            int vdx = p_ok[1] ? (px_arr[0] - px_arr[1]) : (sh->dx_n >> 5);
-            int vdy = p_ok[1] ? (py_arr[0] - py_arr[1]) : (sh->dy_n >> 5);
-            int avx = abs_i(vdx), avy = abs_i(vdy);
-            int vlen = (avx > avy ? avx : avy) + ((avx > avy ? avy : avx) >> 1);
-            if (vlen < 1) {
-                vdx = sh->dx_n; vdy = sh->dy_n;
-                avx = abs_i(vdx); avy = abs_i(vdy);
-                vlen = (avx > avy ? avx : avy) + ((avx > avy ? avy : avx) >> 1);
-                if (vlen < 1) vlen = 1;
-            }
-            int ux = (int)idiv_s32((int32_t)vdx * 256, vlen);
-            int uy = (int)idiv_s32((int32_t)vdy * 256, vlen);
-            /* One-pixel step sideways from the axis, rounded so diagonal
-             * flight still gets its side pixels. */
-            int pox = (-uy >= 0) ? ((-uy + 128) >> 8) : -((uy + 128) >> 8);
-            int poy = (ux >= 0) ? ((ux + 128) >> 8) : -(((-ux) + 128) >> 8);
-            int nose_x = cx + (ux * 3) / 256;
-            int nose_y = cy + (uy * 3) / 256;
-            int tail_x = cx - (ux * 7) / 256;
-            int tail_y = cy - (uy * 7) / 256;
-            /* Tight dirty rect: impact ring, nose, tail, and every smoke
-             * puff. Nothing drawn below falls outside it. */
-            int bx0 = cx - 3, bx1 = cx + 3, by0 = cy - 3, by1 = cy + 3;
-            if (nose_x - 1 < bx0) bx0 = nose_x - 1;
-            if (nose_x + 1 > bx1) bx1 = nose_x + 1;
-            if (nose_y - 1 < by0) by0 = nose_y - 1;
-            if (nose_y + 1 > by1) by1 = nose_y + 1;
-            if (tail_x - 1 < bx0) bx0 = tail_x - 1;
-            if (tail_x + 1 > bx1) bx1 = tail_x + 1;
-            if (tail_y - 1 < by0) by0 = tail_y - 1;
-            if (tail_y + 1 > by1) by1 = tail_y + 1;
+            /* Cover the chunk, impact crack, every sparkle trail point and
+             * all five frames of shatter shards with one compact dirty box. */
+            int bx0 = cx - 12, bx1 = cx + 12;
+            int by0 = cy - 12, by1 = cy + 14;
             for (int t = 1; t < 6; t++) {
                 if (!p_ok[t]) continue;
-                if (px_arr[t] - 1 < bx0) bx0 = px_arr[t] - 1;
-                if (px_arr[t] + 1 > bx1) bx1 = px_arr[t] + 1;
-                if (py_arr[t] - 1 < by0) by0 = py_arr[t] - 1;
-                if (py_arr[t] + 1 > by1) by1 = py_arr[t] + 1;
-                if (t >= 2) {
-                    if (smx_arr[t] - 2 < bx0) bx0 = smx_arr[t] - 2;
-                    if (smx_arr[t] + 2 > bx1) bx1 = smx_arr[t] + 2;
-                    if (smy_arr[t] - 2 < by0) by0 = smy_arr[t] - 2;
-                    if (smy_arr[t] + 2 > by1) by1 = smy_arr[t] + 2;
-                }
-            }
-            if (rock_candy) {
-                /* Tight: chunk/shatter box around the head, sparkle box
-                 * around each trail point -- no blanket expansion, so a
-                 * big volley's restores stay inside VBlank. */
-                if (cx - 12 < bx0) bx0 = cx - 12;
-                if (cx + 12 > bx1) bx1 = cx + 12;
-                if (cy - 12 < by0) by0 = cy - 12;
-                if (cy + 14 > by1) by1 = cy + 14;
-                for (int t = 1; t < 6; t++) {
-                    if (!p_ok[t]) continue;
-                    if (px_arr[t] - 3 < bx0) bx0 = px_arr[t] - 3;
-                    if (px_arr[t] + 3 > bx1) bx1 = px_arr[t] + 3;
-                    if (py_arr[t] - 3 < by0) by0 = py_arr[t] - 3;
-                    if (py_arr[t] + 3 > by1) by1 = py_arr[t] + 3;
-                }
+                if (px_arr[t] - 3 < bx0) bx0 = px_arr[t] - 3;
+                if (px_arr[t] + 3 > bx1) bx1 = px_arr[t] + 3;
+                if (py_arr[t] - 3 < by0) by0 = py_arr[t] - 3;
+                if (py_arr[t] + 3 > by1) by1 = py_arr[t] + 3;
             }
             if (bx0 < 0) bx0 = 0;
             if (by0 < 0) by0 = 0;
@@ -7912,8 +7931,8 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             sh->drawn = 1;
 
 
-            if (rock_candy) {
-                /* Normal monster projectile: a prismatic rock candy chunk
+            {
+                /* Prismatic rock-candy projectile: a faceted crystal chunk
                  * tumbling in with a sugar-sparkle trail. It cracks on the
                  * lifepoint heart, then shatters into faceted shards that
                  * spray out, fall, and fade -- one shatter per point of ATK. */
@@ -7978,87 +7997,13 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                 }
                 continue;
             }
-
-            /* Smoke trail: small and pale just behind the tail, wider,
-             * darker and dithered further back so it thins out like
-             * real smoke instead of ending in a solid grey ball. One
-             * faint pixel halfway between puffs keeps it one ribbon. */
-            {
-                static const uint16_t smoke_cols[6] = {
-                    0, 0, RGB15(17, 17, 18), RGB15(13, 13, 14),
-                    RGB15(10, 10, 11), RGB15(7, 7, 8)
-                };
-                for (int t = 5; t >= 2; t--) {
-                    if (!p_ok[t]) continue;
-                    int r = (t >= 4) ? 2 : 1;
-                    for (int dy = -r; dy <= r; dy++) {
-                        int span = r - abs_i(dy);
-                        for (int dx = -span; dx <= span; dx++) {
-                            if (r == 2 && ((dx + dy + 2) & 1)) continue;
-                            int px = smx_arr[t] + dx, py = smy_arr[t] + dy;
-                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                                VRAM[py * SCREEN_W + px] = smoke_cols[t];
-                        }
-                    }
-                    if (t < 5 && p_ok[t + 1]) {
-                        int mx = (smx_arr[t] + smx_arr[t + 1]) / 2;
-                        int my = (smy_arr[t] + smy_arr[t + 1]) / 2;
-                        if (mx >= 0 && mx < SCREEN_W && my >= 0 && my < SCREEN_H)
-                            VRAM[my * SCREEN_W + mx] = smoke_cols[t + 1];
-                    }
-                }
-                /* One ember still glowing inside the nearest smoke. */
-                if (p_ok[2] && px_arr[2] >= 0 && px_arr[2] < SCREEN_W &&
-                    py_arr[2] >= 0 && py_arr[2] < SCREEN_H)
-                    VRAM[py_arr[2] * SCREEN_W + px_arr[2]] = pal[4];
-            }
-
-            if (age == flight) {
-                /* Impact ring in the missile's own colour, smoke still
-                 * trailing behind it. */
-                int rr = rad + 2;
-                for (int k = 0; k < 8; k++) {
-                    int px = cx + (spin_x[k] * rr) / 4;
-                    int py = cy + (spin_y[k] * rr) / 4;
-                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                        VRAM[py * SCREEN_W + px] = (k & 1) ? pal[1] : pal[2];
-                }
-                if (cx >= 0 && cx < SCREEN_W && cy >= 0 && cy < SCREEN_H)
-                    VRAM[cy * SCREEN_W + cx] = pal[0];
-                continue;
-            }
-            /* Skinny teardrop missile: pointed white-hot nose, 3px wide
-             * for just two steps, then a long single-pixel taper to the
-             * tail. Colours come from this missile's own palette and
-             * never cycle, so the body holds still as it flies. */
-            {
-                static const int8_t body_d[11] = { -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7 };
-                static const int8_t body_c[11] = { 0, 0, 0, 1, 2, 2, 4, 5, 5, 6, 6 };
-                static const int8_t side_c[11] = { -1, -1, -1, 3, 3, -1, -1, -1, -1, -1, -1 };
-                for (int i = 0; i < 11; i++) {
-                    if (side_c[i] < 0) continue;
-                    int ax = cx - (ux * body_d[i]) / 256;
-                    int ay = cy - (uy * body_d[i]) / 256;
-                    int sx1 = ax + pox, sy1 = ay + poy;
-                    int sx2 = ax - pox, sy2 = ay - poy;
-                    if (sx1 >= 0 && sx1 < SCREEN_W && sy1 >= 0 && sy1 < SCREEN_H)
-                        VRAM[sy1 * SCREEN_W + sx1] = pal[side_c[i]];
-                    if (sx2 >= 0 && sx2 < SCREEN_W && sy2 >= 0 && sy2 < SCREEN_H)
-                        VRAM[sy2 * SCREEN_W + sx2] = pal[side_c[i]];
-                }
-                for (int i = 0; i < 11; i++) {
-                    int ax = cx - (ux * body_d[i]) / 256;
-                    int ay = cy - (uy * body_d[i]) / 256;
-                    if (ax >= 0 && ax < SCREEN_W && ay >= 0 && ay < SCREEN_H)
-                        VRAM[ay * SCREEN_W + ax] =
-                            (body_d[i] == -3) ? RGB15(31, 31, 31) : pal[body_c[i]];
-                }
-            }
         }
+        /* Do not restore these pixels until the completed chunk frame has
+         * crossed the display scan; this prevents disappearing projectiles. */
+        if (REG_VCOUNT < 160) vsync();
     }
     vsync();
-    for (int s = 0; s < FB_VOLLEY_SLOTS; s++)
-        if (shots[s].drawn) restore_rect_fast(shots[s].bx, shots[s].by, shots[s].bw, shots[s].bh);
+    restore_fb_volley_shots(shots);
     bgs_on = saved_bgs;
     return last_pal;
 }
@@ -8066,7 +8011,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power) {
     int xs[1], ys[1], ps[1];
     xs[0] = from_x; ys[0] = from_y; ps[0] = power;
-    return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power, 0);
+    return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power);
 }
 
 /* Prismatic monster attack, SMG style: the charge orb swells once at
@@ -8171,7 +8116,7 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
     /* Match HUD heart positions exactly — never draw a second heart style */
     int hx = 208, hy = is_ai_hp_target ? 3 : 150;
     /* Direct attack: prismatic monsters fire the continuous-damage
-     * beam; everyone else volleys teardrop fireball missiles. Volley size =
+     * beam; every other attacker volleys faceted rock-candy chunks. Volley size =
      * ATK / spell power exactly, even on overkill (power is passed
      * in, not derived from old_hp - new_hp). */
     int fxs[ZONE_COUNT], fys[ZONE_COUNT], fps[ZONE_COUNT];
@@ -8188,12 +8133,11 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
     }
     int heart_x = 201;
     int heart_y = is_ai_hp_target ? 5 : 152;
-    int candy = normal_monster && n_fire > 0;
+    (void)normal_monster;
+    int candy = (n_fire > 0);
     const uint16_t *fpal = (n_fire > 0)
         ? animate_fireball_volley_multi(fxs, fys, fps, n_fire,
-                                        candy ? heart_x : hx + 4,
-                                        candy ? heart_y : hy + 3,
-                                        fire_power, candy)
+                                        heart_x, heart_y, fire_power)
         : 0;
     static const uint16_t prismatic_exp_cols[4] = {
         RGB15(31, 31, 28), RGB15(31, 12, 28), RGB15(8, 20, 31), RGB15(20, 10, 31)
@@ -25595,6 +25539,13 @@ int main(void) {
     REG_WAITCNT = (uint16_t)((REG_WAITCNT & ~0x001Fu) | 0x4017u); /* 0x3 = safe SRAM timing */
     star_clock_init();
     bgs_init_tables();
+    /* Prewarm the hand, creature, trap, full-art and name-bar gradients so
+     * moving the cursor onto a foil card never pays the first-use build cost. */
+    (void)prismatic_lut_for((CARD_W - 1) + (CARD_H - 1));
+    (void)prismatic_lut_for((C_W - 1) + (C_H - 1));
+    (void)prismatic_lut_for((T_W - 1) + (T_H - 1));
+    (void)prismatic_lut_for(266);
+    (void)prismatic_lut_for(149);
     REG_BG2PA = 0x0100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x0100;
     REG_BG2X = 0; REG_BG2Y = 0;
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
@@ -27597,7 +27548,19 @@ reset_duel:
         }
 
         int b_end_turn = 0;
-        if (view_mode == VIEW_BOARD && armed_cre_idx < 0 && ((pressed & KEY_B) || select_tap_now)) {
+        if (duel_phase == PHASE_PLR_TURN && view_mode == VIEW_BOARD &&
+            armed_cre_idx < 0 && !pending_target) {
+            int no_ready_attack = !player_has_ready_attack(plr_cre);
+            int no_mana = (available_mana(plr_mana, plr_temp_mana) <= 0);
+            int no_legal_hand_action =
+                !player_has_playable_hand_action(hand, hand_count, plr_cre, plr_trap,
+                                                  opp_cre, plr_mana, plr_temp_mana);
+            /* Zero mana and no ready attacker passes immediately. With mana
+             * remaining, wait only while an affordable legal hand action exists. */
+            if (no_ready_attack && (no_mana || no_legal_hand_action))
+                b_end_turn = 1;
+        }
+        if (!b_end_turn && view_mode == VIEW_BOARD && armed_cre_idx < 0 && ((pressed & KEY_B) || select_tap_now)) {
             int has_ready_monster = 0;
             for (int ri = 0; ri < ZONE_COUNT; ri++)
                 if (plr_cre[ri].active && !plr_cre[ri].exhausted) { has_ready_monster = 1; break; }
