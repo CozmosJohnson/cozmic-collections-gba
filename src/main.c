@@ -6908,6 +6908,159 @@ static void animate_shield_summon_oval(int cx, int cy) {
     draw_shield_oval(cx, cy);
 }
 
+
+/* Rush forms on summon: wind streaks sweep across the landed card
+ * while little puffs billow out along its base, then everything is
+ * restored from the snapshot so the card (and shield oval, if any)
+ * underneath is left exactly as it was. All drawing is clipped to
+ * the restore rect, so no streak can leave pixels behind. */
+static void animate_rush_wind_puff(int cx, int cy) {
+    cy -= 3; /* card centre -> art-window centre, same as the shield oval */
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    static const int8_t row_y[5] = { -12, -6, 0, 6, 11 };
+    static const int8_t row_lag[5] = { 4, 0, 7, 2, 5 };
+    static const int8_t puff_x[3] = { -10, 0, 10 };
+    for (int f = 0; f < 14; f++) {
+        vsync();
+        restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+        int sweep = -12 + f * 2;
+        for (int r = 0; r < 5; r++) {
+            int head_x = cx + sweep - row_lag[r];
+            int len = 11 + ((r & 1) ? 4 : 0);
+            if (f > 10) len -= (f - 10) * 3;
+            if (len < 3) continue;
+            for (int dx = 0; dx < len; dx++) {
+                int px = head_x - dx;
+                int py = cy + row_y[r];
+                if (dx >= len - 3) py += dx - (len - 2); /* tail curls */
+                uint16_t col = (dx < 2) ? RGB15(31, 31, 31)
+                             : (dx < len / 2) ? RGB15(18, 29, 31)
+                                              : RGB15(6, 17, 24);
+                if (px >= cx - 21 && px <= cx + 21 && py >= cy - 23 && py <= cy + 23 &&
+                    px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = col;
+                if (dx >= 2 && dx < len - 2 &&
+                    px >= cx - 21 && px <= cx + 21 && py + 1 >= cy - 23 && py + 1 <= cy + 23 &&
+                    px >= 0 && px < SCREEN_W && py + 1 >= 0 && py + 1 < SCREEN_H)
+                    VRAM[(py + 1) * SCREEN_W + px] = RGB15(10, 22, 29);
+            }
+        }
+        int pr = 2 + f / 3;
+        if (pr > 5) pr = 5;
+        if (f > 11) pr = 5 - (f - 11);
+        for (int p = 0; p < 3; p++) {
+            int pcx = cx + puff_x[p];
+            int pcy = cy + 14 + ((p == 1) ? 2 : 0);
+            for (int dy = -pr; dy <= pr; dy++) {
+                for (int dx = -pr; dx <= pr; dx++) {
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 > pr * pr) continue;
+                    if (d2 < (pr - 1) * (pr - 1) && ((dx + dy + 8) & 1)) continue;
+                    int px = pcx + dx, py = pcy + dy;
+                    if (px >= cx - 21 && px <= cx + 21 && py >= cy - 23 && py <= cy + 23 &&
+                        px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                        VRAM[py * SCREEN_W + px] =
+                            (d2 > (pr - 1) * (pr - 1)) ? RGB15(24, 31, 31)
+                                                       : RGB15(13, 24, 29);
+                }
+            }
+        }
+    }
+    vsync();
+    restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+}
+
+/* Taunt forms on summon: an angry emoji pops over the landed card,
+ * shakes in place, then shrinks away. Restored from the snapshot at
+ * the end, so the card and any shield oval underneath survive it.
+ * All drawing is clipped to the restore rect. */
+static void animate_taunt_angry_emoji(int cx, int cy) {
+    cy -= 3; /* card centre -> art-window centre, same as the shield oval */
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    static const int8_t brow_x[10] = { -6, -5, -4, -3, -2, 2, 3, 4, 5, 6 };
+    static const int8_t brow_y[10] = { -5, -5, -4, -4, -3, -3, -4, -4, -5, -5 };
+    static const int8_t eye_x[6] = { -4, -3, -4, 3, 4, 4 };
+    static const int8_t eye_y[6] = { -1, -1, 0, -1, -1, 0 };
+    static const int8_t mouth_y[9] = { 6, 5, 5, 4, 4, 4, 5, 5, 6 };
+    for (int f = 0; f < 16; f++) {
+        vsync();
+        restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+        int r;
+        if (f < 5) r = 3 + (f * 3) / 2;
+        else if (f < 13) r = 9;
+        else r = 9 - (f - 12) * 2;
+        int ex = cx + ((f >= 5 && f < 13) ? ((f & 1) ? 1 : -1) : 0);
+        int ey = cy - 2;
+        for (int dy = -r; dy <= r; dy++) {
+            for (int dx = -r; dx <= r; dx++) {
+                int d2 = dx * dx + dy * dy;
+                if (d2 > r * r) continue;
+                int px = ex + dx, py = ey + dy;
+                if (px < cx - 21 || px > cx + 21 || py < cy - 23 || py > cy + 23) continue;
+                if (px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) continue;
+                VRAM[py * SCREEN_W + px] =
+                    (d2 > (r - 1) * (r - 1)) ? RGB15(21, 9, 2)
+                    : (dy < -r / 2) ? RGB15(31, 27, 8)
+                                    : RGB15(31, 21, 4);
+            }
+        }
+        if (r >= 7) {
+            for (int i = 0; i < 10; i++) {
+                int px = ex + (brow_x[i] * r) / 9;
+                int py = ey + (brow_y[i] * r) / 9;
+                for (int th = 0; th < 2; th++) {
+                    if (px >= cx - 21 && px <= cx + 21 && py + th >= cy - 23 && py + th <= cy + 23 &&
+                        px >= 0 && px < SCREEN_W && py + th >= 0 && py + th < SCREEN_H)
+                        VRAM[(py + th) * SCREEN_W + px] = RGB15(12, 5, 2);
+                }
+            }
+            for (int i = 0; i < 6; i++) {
+                int px = ex + (eye_x[i] * r) / 9;
+                int py = ey + (eye_y[i] * r) / 9;
+                if (px >= cx - 21 && px <= cx + 21 && py >= cy - 23 && py <= cy + 23 &&
+                    px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = RGB15(16, 2, 2);
+            }
+            for (int i = 0; i < 9; i++) {
+                int px = ex + ((i - 4) * r) / 9;
+                int py = ey + (mouth_y[i] * r) / 9;
+                if (px >= cx - 21 && px <= cx + 21 && py >= cy - 23 && py <= cy + 23 &&
+                    px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = RGB15(14, 5, 2);
+            }
+            /* Red anger vein at the top corner of the face. */
+            static const int8_t vein_x[5] = { 0, 1, -1, 1, -1 };
+            static const int8_t vein_y[5] = { 0, 1, 1, -1, -1 };
+            for (int i = 0; i < 5; i++) {
+                int px = ex + 8 + vein_x[i];
+                int py = ey - 8 + vein_y[i];
+                if (px >= cx - 21 && px <= cx + 21 && py >= cy - 23 && py <= cy + 23 &&
+                    px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                    VRAM[py * SCREEN_W + px] = RGB15(31, 4, 4);
+            }
+        }
+        if (f >= 4 && f < 13) {
+            int pr = 1 + f / 4;
+            if (pr > 3) pr = 3;
+            for (int side = -1; side <= 1; side += 2) {
+                int pcx = ex + side * 13, pcy = ey - 5;
+                for (int dy = -pr; dy <= pr; dy++) {
+                    for (int dx = -pr; dx <= pr; dx++) {
+                        if (dx * dx + dy * dy > pr * pr) continue;
+                        if (((dx + dy + 8) & 1)) continue;
+                        int px = pcx + dx, py = pcy + dy;
+                        if (px >= cx - 21 && px <= cx + 21 && py >= cy - 23 && py <= cy + 23 &&
+                            px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                            VRAM[py * SCREEN_W + px] = RGB15(19, 19, 20);
+                    }
+                }
+            }
+        }
+    }
+    vsync();
+    restore_rect_from_snapshot(cx - 22, cy - 24, 44, 48);
+}
+
 /* Pixel thought bubble with animated "..." while AI draws a card */
 EWRAM_BSS static uint16_t bubble_save_buf[58 * 32];
 static int bubble_saved = 0;
@@ -27023,6 +27176,10 @@ reset_duel:
                             draw_creature_slot_at(anim_tx, anim_ty, 0, 0, &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                             g_suppress_shield_oval = 0;
                             animate_shield_summon_oval(anim_tx + C_W / 2, anim_ty + C_H / 2);
+                        }
+                        if (played.kind == CARD_CREATURE && (played.flags & FLAG_RUSH)) {
+                            draw_creature_slot_at(anim_tx, anim_ty, 0, 0, &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                            animate_rush_wind_puff(anim_tx + C_W / 2, anim_ty + C_H / 2);
                         }
                         if (played.kind == CARD_CREATURE && (played.flags & FLAG_TAUNT)) {
                             draw_creature_slot_at(anim_tx, anim_ty, 0, 0, &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
