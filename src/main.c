@@ -3413,7 +3413,7 @@ static void rec_row_u32(int y, const char *label, uint32_t v) {
 static void records_draw_page(int page) {
     static const char *const tabs[4] = { "DUELS", "BATTLE", "CARDS", "MANA" };
     static const int tab_x[4] = { 26, 76, 132, 182 };
-    uint16_t bg = RGB15(0, 0, 1), cyan = RGB15(4, 30, 31), gold = RGB15(31, 26, 6);
+    uint16_t bg = RGB15(0, 0, 1), gold = RGB15(31, 26, 6);
     uint16_t white = RGB15(31, 31, 24), dim = RGB15(14, 18, 24);
     char buf[32];
     int y = 36;
@@ -9993,7 +9993,7 @@ static void draw_desc_centered(int px, int pw, int y, const char *s, uint16_t co
     if (len * 6 <= pw - 20) draw_text_5x7(px + (pw - len * 6) / 2, y, s, 1, col);
     else draw_text_fit(px + 10, y, s, pw - 20, col);
 }
-static void draw_desc_ability(int px, int y, uint8_t flag, uint16_t col,
+static __attribute__((unused)) void draw_desc_ability(int px, int y, uint8_t flag, uint16_t col,
                               const char *line1, const char *line2) {
     draw_flag_icon(px + 16, y, flag, 1); /* same icon as on the card */
     draw_text_5x7(px + 28, y, line1, 1, col);
@@ -10705,6 +10705,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
  * clear_interior (details only): 0 = same detail side, content boxes
  * repaint themselves; 1 = desc/stats flip, clear the panel interior;
  * 2 = coming from full art, paint the whole panel shell. */
+static void draw_full_art_custom_frame(int x, int y, int use_gold);
 static void draw_inspection_card_body_ex(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner, int inplace, int clear_interior) {
     uint16_t panel_bg = RGB15(1,2,4);
     if (mode == VIEW_FULL_ART) {
