@@ -2224,19 +2224,37 @@ static void draw_text_5x7_crystal(int x, int y, const char *str, int scale, int 
 }
 static void draw_crystal_rect_outline(int x, int y, int w, int h, int phase) {
     for (int i = 0; i < w; i++) {
-        uint16_t c1 = ui_crystal_col(phase, i >> 2);
-        uint16_t c2 = ui_crystal_col(phase, (i >> 2) + 8);
-        if (x + i >= 0 && x + i < SCREEN_W) {
-            if (y >= 0 && y < SCREEN_H) VRAM[y * SCREEN_W + x + i] = c1;
-            if (y + h - 1 >= 0 && y + h - 1 < SCREEN_H) VRAM[(y + h - 1) * SCREEN_W + x + i] = c2;
+        uint16_t b1 = ui_crystal_col(phase, i >> 2);
+        uint16_t b2 = ui_crystal_col(phase, (i >> 2) + 8);
+        uint16_t c1 = title_whiten(b1, ((i & 3) == 1) ? 8 : 3);
+        uint16_t c2 = title_darken(b2, ((i & 3) == 2) ? 14 : 11);
+        uint16_t g1 = title_darken(b1, 5);
+        uint16_t g2 = title_darken(b2, 5);
+        int px = x + i;
+        if (px >= 0 && px < SCREEN_W) {
+            if (y >= 0 && y < SCREEN_H) VRAM[y * SCREEN_W + px] = c1;
+            if (y + 1 >= 0 && y + 1 < SCREEN_H) VRAM[(y + 1) * SCREEN_W + px] = title_whiten(b1, 10);
+            if (y - 1 >= 0 && y - 1 < SCREEN_H) VRAM[(y - 1) * SCREEN_W + px] = g1;
+            if (y + h - 1 >= 0 && y + h - 1 < SCREEN_H) VRAM[(y + h - 1) * SCREEN_W + px] = c2;
+            if (y + h - 2 >= 0 && y + h - 2 < SCREEN_H) VRAM[(y + h - 2) * SCREEN_W + px] = title_whiten(b2, 6);
+            if (y + h >= 0 && y + h < SCREEN_H) VRAM[(y + h) * SCREEN_W + px] = g2;
         }
     }
     for (int i = 0; i < h; i++) {
-        uint16_t c1 = ui_crystal_col(phase, (i >> 2) + 16);
-        uint16_t c2 = ui_crystal_col(phase, (i >> 2) + 24);
-        if (y + i >= 0 && y + i < SCREEN_H) {
-            if (x >= 0 && x < SCREEN_W) VRAM[(y + i) * SCREEN_W + x] = c1;
-            if (x + w - 1 >= 0 && x + w - 1 < SCREEN_W) VRAM[(y + i) * SCREEN_W + x + w - 1] = c2;
+        uint16_t b1 = ui_crystal_col(phase, (i >> 2) + 16);
+        uint16_t b2 = ui_crystal_col(phase, (i >> 2) + 24);
+        uint16_t c1 = title_whiten(b1, ((i & 3) == 1) ? 8 : 3);
+        uint16_t c2 = title_darken(b2, ((i & 3) == 2) ? 14 : 11);
+        uint16_t g1 = title_darken(b1, 5);
+        uint16_t g2 = title_darken(b2, 5);
+        int py = y + i;
+        if (py >= 0 && py < SCREEN_H) {
+            if (x >= 0 && x < SCREEN_W) VRAM[py * SCREEN_W + x] = c1;
+            if (x + 1 >= 0 && x + 1 < SCREEN_W) VRAM[py * SCREEN_W + x + 1] = title_whiten(b1, 10);
+            if (x - 1 >= 0 && x - 1 < SCREEN_W) VRAM[py * SCREEN_W + x - 1] = g1;
+            if (x + w - 1 >= 0 && x + w - 1 < SCREEN_W) VRAM[py * SCREEN_W + x + w - 1] = c2;
+            if (x + w - 2 >= 0 && x + w - 2 < SCREEN_W) VRAM[py * SCREEN_W + x + w - 2] = title_whiten(b2, 6);
+            if (x + w >= 0 && x + w < SCREEN_W) VRAM[py * SCREEN_W + x + w] = g2;
         }
     }
 }
@@ -3466,7 +3484,8 @@ static void records_draw_page(int page) {
     bgs_off();
     clear_vram_fast(bg);
     draw_crystal_rect_outline(14, 8, SCREEN_W - 28, SCREEN_H - 16, (int)(g_coin_anim_frame & 0x7FFFu));
-    draw_text_5x7((SCREEN_W - 7 * 6) / 2, 13, "RECORDS", 1, gold);
+    (void)gold;
+    draw_text_5x7_crystal((SCREEN_W - 7 * 6) / 2, 13, "RECORDS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     draw_text_5x7(24, 13, "ALL TIME", 1, dim);
     for (int i = 0; i < 4; i++) {
         if (i == page) fill_rect(tab_x[i] - 4, 24, rec_text_w(tabs[i]) + 7, 10, RGB15(2, 12, 18));
@@ -13593,9 +13612,9 @@ static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
     uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
     int bw = 116, bh = 74, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     fill_rect(bx, by, bw, bh, box_bg);
-    draw_rect_outline(bx, by, bw, bh, rim_outer);
-    draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
-    draw_text_5x7(bx + (bw - 6 * 6) / 2, by + 8, pause_restart_confirm ? "RESTART?" : "PAUSED", 1, rim_inner);
+    (void)rim_inner;
+    draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
+    draw_text_5x7_crystal(bx + (bw - 6 * 6) / 2, by + 8, pause_restart_confirm ? "RESTART?" : "PAUSED", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     if (pause_restart_confirm) {
         draw_text_5x7(bx + 25, by + 34, pause_restart_yes ? "  NO" : "> NO", 1, RGB15(31,31,24));
         draw_text_5x7(bx + 66, by + 34, pause_restart_yes ? "> YES" : "  YES", 1, RGB15(31,26,6));
@@ -13609,9 +13628,14 @@ static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
         uint16_t bg = is_sel ? RGB15(4,16,20) : box_bg;
         uint16_t fg = is_disabled ? RGB15(9,10,12) : (is_sel ? RGB15(31,31,24) : RGB15(20,24,28));
         fill_rect(bx + 10, oy - 2, bw - 20, 11, bg);
-        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, rim_outer);
+        (void)rim_outer;
         const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
-        draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
+        if (is_sel) {
+            draw_crystal_rect_outline(bx + 10, oy - 2, bw - 20, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
+            draw_text_5x7_crystal(bx + (bw - len * 6) / 2, oy, lbl, 1, (int)(g_coin_anim_frame & 0x7FFFu), i * 4);
+        } else {
+            draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
+        }
     }
 }
 
@@ -17488,9 +17512,9 @@ static void draw_options_menu_overlay(int opt_sel) {
     int bw = 136, bh = 88, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     if (full) {
         fill_rect(bx, by, bw, bh, box_bg);
-        draw_rect_outline(bx, by, bw, bh, rim_outer);
-        draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
-        draw_text_5x7(bx + (bw - 7 * 6) / 2, by + 8, "OPTIONS", 1, rim_inner);
+        (void)rim_inner;
+        draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
+        draw_text_5x7_crystal(bx + (bw - 7 * 6) / 2, by + 8, "OPTIONS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     }
     for (int i = 0; i < 4; i++) {
         if (!full && i != opt_sel && i != opt_prev_sel) continue;
@@ -17499,9 +17523,14 @@ static void draw_options_menu_overlay(int opt_sel) {
         uint16_t bg = is_sel ? (i == 2 ? RGB15(20,6,8) : RGB15(4,12,20)) : box_bg;
         uint16_t fg = is_sel ? RGB15(31,31,24) : (i == 2 ? RGB15(31,14,14) : RGB15(20,24,28));
         fill_rect(bx + 10, oy - 2, bw - 20, 11, bg);
-        if (is_sel) draw_rect_outline(bx + 10, oy - 2, bw - 20, 11, i == 2 ? RGB15(31,10,12) : rim_outer);
+        (void)rim_outer;
         const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
-        draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
+        if (is_sel) {
+            draw_crystal_rect_outline(bx + 10, oy - 2, bw - 20, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
+            draw_text_5x7_crystal(bx + (bw - len * 6) / 2, oy, lbl, 1, (int)(g_coin_anim_frame & 0x7FFFu), i * 4);
+        } else {
+            draw_text_5x7(bx + (bw - len * 6) / 2, oy, lbl, 1, fg);
+        }
     }
     opt_prev_sel = opt_sel;
 }
@@ -17545,8 +17574,9 @@ static void draw_casino_wallet_right(void) {
 static void draw_casino_chrome(const char *title) {
     uint16_t cyan = RGB15(4, 30, 31);
     clear_vram_fast(RGB15(0, 0, 0));
-    draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, cyan);
-    draw_text_5x7(14, 8, title, 1, RGB15(31, 26, 6));
+    (void)cyan;
+    draw_crystal_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, (int)(g_coin_anim_frame & 0x7FFFu));
+    draw_text_5x7_crystal(14, 8, title, 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     casino_wallet_prev_width = 0;
     draw_casino_wallet_right();
 }
@@ -17566,10 +17596,15 @@ static void draw_casino_row_at(int opt_idx, int row_y, int cas_sel) {
     uint16_t neon = is_sel ? RGB15(4,30,31) : RGB15(2,15,16);
     uint16_t rim = is_sel ? RGB15(31,31,20) : dim_rgb15(neon, 1);
     fill_rect(bx, by, bw, bh, RGB15(0,0,0));
-    draw_rect_outline(bx, by, bw, bh, rim);
-    if (is_sel) draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, neon);
+    (void)neon; (void)rim;
     const char *lbl = opts[opt_idx]; int len = 0; while (lbl[len] != '\0') len++;
-    draw_text_5x7(bx + (bw - len * 6) / 2, by + 4, lbl, 1, is_sel ? RGB15(31,31,24) : RGB15(20,24,28));
+    if (is_sel) {
+        draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu) + (opt_idx << 5));
+        draw_text_5x7_crystal(bx + (bw - len * 6) / 2, by + 4, lbl, 1, (int)(g_coin_anim_frame & 0x7FFFu), opt_idx * 4);
+    } else {
+        draw_rect_outline(bx, by, bw, bh, title_darken(ui_crystal_col((int)(g_coin_anim_frame & 0x7FFFu), opt_idx * 4), 8));
+        draw_text_5x7(bx + (bw - len * 6) / 2, by + 4, lbl, 1, title_whiten(ui_crystal_col((int)(g_coin_anim_frame & 0x7FFFu), opt_idx * 4), 3));
+    }
 }
 static void draw_casino_menu(int cas_sel) {
     /* Keep selection visible by scrolling window of CASINO_VISIBLE rows */
@@ -17582,8 +17617,9 @@ static void draw_casino_menu(int cas_sel) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(bg_col);
-        draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, frame_col);
-        draw_text_5x7((SCREEN_W - 6 * 6 * 2) / 2, 20, "CASINO", 2, gold);
+        (void)frame_col; (void)gold;
+        draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, (int)(g_coin_anim_frame & 0x7FFFu));
+        draw_text_5x7_crystal((SCREEN_W - 6 * 6 * 2) / 2, 20, "CASINO", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_prismatic_mana_wallet(20, 12);
         for (int v = 0; v < CASINO_VISIBLE; v++) {
             int oi = cas_scroll + v;
@@ -22638,8 +22674,9 @@ static void draw_game_console_menu(int full) {
         return;
     }
     clear_vram_fast(bg);
-    draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, cyan);
-    draw_text_5x7((SCREEN_W - 12 * 6) / 2, 18, "GAME CONSOLE", 1, gold);
+    (void)gold;
+    draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, (int)(g_coin_anim_frame & 0x7FFFu));
+    draw_text_5x7_crystal((SCREEN_W - 12 * 6) / 2, 18, "GAME CONSOLE", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     for (int i = 0; i < 3; i++) draw_gc_card(i, gc_sel);
     draw_text_5x7((SCREEN_W - 14 * 6) / 2, 138, "A OPEN  B BACK", 1, RGB15(20,24,30));
     gc_drawn_sel = gc_sel;
@@ -22651,8 +22688,9 @@ static void draw_game_console_placeholder(void) {
     title_star_prev_valid = 0;
     if (bgs_on) bgs_off();
     clear_vram_fast(bg);
-    draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, cyan);
-    draw_text_5x7((SCREEN_W - 12 * 6) / 2, 18, "GAME CONSOLE", 1, gold);
+    (void)gold;
+    draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, (int)(g_coin_anim_frame & 0x7FFFu));
+    draw_text_5x7_crystal((SCREEN_W - 12 * 6) / 2, 18, "GAME CONSOLE", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     /* The placeholder menu card this button leads to. */
     fill_rect(50, 38, 140, 84, RGB15(1, 3, 6));
     draw_rect_outline(50, 38, 140, 84, cyan);
