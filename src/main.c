@@ -696,62 +696,12 @@ static uint16_t prismatic_frame_color(int t, int span) {
     int b = stops[seg][2] + ((stops[seg + 1][2] - stops[seg][2]) * local) / span;
     return RGB15(r, g, b);
 }
-/* Gradient LUT cache: prismatic_frame_color() divides 4x per call and
- * division is a software loop here, so painting a field frame pixel by
- * pixel cost thousands of divisions, spilled past VBlank, and the frame
- * visibly blinked/teared while the board lagged. The gradient depends
- * only on (rx + ry) and span, so cache it per span (field 54, trap 38,
- * hand 52, full art 266, name bar 149) and paint with plain lookups.
- * Identical pixels, no per-pixel division. */
-#define PRISM_LUT_MAX   400
-/* Eight round-robin entries are sufficient for the small set of frame
- * dimensions used by the UI, while halving this cache's EWRAM footprint. */
-#define PRISM_LUT_SLOTS 8
-EWRAM_BSS static uint16_t prism_lut[PRISM_LUT_SLOTS][PRISM_LUT_MAX];
-static int prism_lut_span[PRISM_LUT_SLOTS] = {
-    -1, -1, -1, -1, -1, -1, -1, -1
-};
-static int prism_lut_next = 0;
-static const uint16_t *prismatic_lut_for(int span) {
-    if (span < 1 || span >= PRISM_LUT_MAX) return (const uint16_t *)0;
-    for (int s = 0; s < PRISM_LUT_SLOTS; s++)
-        if (prism_lut_span[s] == span) return prism_lut[s];
-    int slot = prism_lut_next;
-    prism_lut_next = (prism_lut_next + 1) & (PRISM_LUT_SLOTS - 1);
-    for (int t = 0; t <= span; t++)
-        prism_lut[slot][t] = prismatic_frame_color(t, span);
-    prism_lut_span[slot] = span;
-    return prism_lut[slot];
-}
+/* All foil frames share the title-screen rock-candy crystal treatment.
+ * The facet layout is stable; only its hue/glow breathe, avoiding redraw
+ * sparkle or random pixel changes that could look like flicker. */
+static void draw_prismatic_candy_frame(int x, int y, int w, int h, int thick, uint32_t phase);
 static void draw_prismatic_frame(int x, int y, int w, int h, int thick) {
-    if (w <= 0 || h <= 0 || thick <= 0) return;
-    int span = (w - 1) + (h - 1);
-    if (span < 1) span = 1;
-    const uint16_t *lut = prismatic_lut_for(span);
-    for (int inset = 0; inset < thick; inset++) {
-        int rx0 = inset, ry0 = inset, rx1 = w - 1 - inset, ry1 = h - 1 - inset;
-        if (rx0 > rx1 || ry0 > ry1) break;
-        for (int rx = rx0; rx <= rx1; rx++) {
-            int px = x + rx, py0 = y + ry0, py1 = y + ry1;
-            if (px < 0 || px >= SCREEN_W) continue;
-            if (py0 >= 0 && py0 < SCREEN_H)
-                VRAM[py0 * SCREEN_W + px] = lut ? lut[rx + ry0]
-                                                : prismatic_frame_color(rx + ry0, span);
-            if (py1 >= 0 && py1 < SCREEN_H)
-                VRAM[py1 * SCREEN_W + px] = lut ? lut[rx + ry1]
-                                                : prismatic_frame_color(rx + ry1, span);
-        }
-        for (int ry = ry0 + 1; ry < ry1; ry++) {
-            int py = y + ry, px0 = x + rx0, px1 = x + rx1;
-            if (py < 0 || py >= SCREEN_H) continue;
-            if (px0 >= 0 && px0 < SCREEN_W)
-                VRAM[py * SCREEN_W + px0] = lut ? lut[rx0 + ry]
-                                                : prismatic_frame_color(rx0 + ry, span);
-            if (px1 >= 0 && px1 < SCREEN_W)
-                VRAM[py * SCREEN_W + px1] = lut ? lut[rx1 + ry]
-                                                : prismatic_frame_color(rx1 + ry, span);
-        }
-    }
+    draw_prismatic_candy_frame(x, y, w, h, thick, g_coin_anim_frame);
 }
 static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
     int dx = x1 - x0, dy = y1 - y0, sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
@@ -1837,6 +1787,8 @@ static uint32_t title_dust_seed = 0xFA12D057u;
 static int title_crystal_phase = 0;
 static int title_lit_cur = 0;
 static int title_redraw_letter = 0;
+static unsigned title_intro_tick = 0;
+static int title_letter_yoff = 0;
 
 static void build_title_text_mask(void) {
     for (int i = 0; i < (int)sizeof(title_fg_mask); i++) title_fg_mask[i] = 0;
@@ -1882,6 +1834,60 @@ static uint16_t title_darken(uint16_t col, int k) { /* k/16 of the colour */
     int g = (((col >> 5) & 31) * k) >> 4;
     int b = (((col >> 10) & 31) * k) >> 4;
     return RGB15(r, g, b);
+}
+/* Full-art prismatic cards use the title lettering's actual rock-candy
+ * palette and faceted colour treatment, but only in the two-pixel gutter
+ * OUTSIDE the card face. Each four-pixel crystal segment has a fixed facet
+ * pattern; only its hue and soft highlight breathe over time. No particles,
+ * clears, moving masks, or writes over card artwork/text are involved. */
+static uint16_t prismatic_candy_frame_pixel(int along, int depth, int side, uint32_t phase) {
+    uint32_t cell_hash = title_hash((along >> 2) + 701 + side * 37, 913 + side * 19);
+    int local = along & 3;
+    int hue = (((along >> 2) * 3) + (int)((cell_hash >> 12) & 7u) + (int)(phase >> 6)) & 31;
+    uint16_t base = title_crystal_pal[hue];
+    /* Slower, glass-like breathing: no rapid brightness flutter. */
+    int pulse_phase = (int)(((phase >> 3) + ((cell_hash >> 5) & 15u)) & 63u);
+    int pulse = (pulse_phase <= 31) ? pulse_phase : 63 - pulse_phase;
+    int glow = pulse >> 2; /* 0..7, a slow, smooth triangular breathe */
+    if (depth == 0) {
+        /* Dark, glass-like outer bevel that keeps the crystal silhouette crisp. */
+        int shade = 7 + (int)((cell_hash >> 9) & 2u);
+        return title_whiten(title_darken(base, shade), glow);
+    }
+    /* Bright inner sugar crystal with stable diagonal facets. */
+    {
+        int facet = (local + (int)((cell_hash >> 8) & 3u) + side) & 3;
+        if (facet == 0)
+            return title_whiten(base, 9 + glow);
+        if (facet == 1)
+            return title_whiten(base, 6 + glow);
+        if (facet == 2)
+            return title_whiten(base, 3 + (glow >> 1));
+        return title_darken(base, 12 + (glow >> 1));
+    }
+}
+static void draw_prismatic_candy_frame(int x, int y, int w, int h, int thick, uint32_t phase) {
+    if (w <= 0 || h <= 0 || thick <= 0) return;
+    for (int inset = 0; inset < thick; inset++) {
+        int rx0 = inset, ry0 = inset, rx1 = w - 1 - inset, ry1 = h - 1 - inset;
+        if (rx0 > rx1 || ry0 > ry1) break;
+        for (int rx = rx0; rx <= rx1; rx++) {
+            int px = x + rx, py0 = y + ry0, py1 = y + ry1;
+            if (px < 0 || px >= SCREEN_W) continue;
+            if (py0 >= 0 && py0 < SCREEN_H)
+                VRAM[py0 * SCREEN_W + px] = prismatic_candy_frame_pixel(rx, inset, 0, phase);
+            if (py1 >= 0 && py1 < SCREEN_H)
+                VRAM[py1 * SCREEN_W + px] = prismatic_candy_frame_pixel(rx, inset, 1, phase);
+        }
+        for (int ry = ry0 + 1; ry < ry1; ry++) {
+            int py = y + ry, px0 = x + rx0, px1 = x + rx1;
+            if (py < 0 || py >= SCREEN_H) continue;
+            if (px0 >= 0 && px0 < SCREEN_W)
+                VRAM[py * SCREEN_W + px0] = prismatic_candy_frame_pixel(ry, inset, 2, phase);
+            if (px1 >= 0 && px1 < SCREEN_W)
+                VRAM[py * SCREEN_W + px1] = prismatic_candy_frame_pixel(ry, inset, 3, phase);
+        }
+    }
 }
 static void title_build_luts(void) {
     static const uint8_t dust_level[8] = { 6, 7, 9, 10, 12, 13, 15, 16 };
@@ -1993,7 +1999,7 @@ static void title_candy_draw_letter(int li, int shift) {
     int gx, gy;
     char ch;
     title_letter_info(li, &gx, &gy, &ch);
-    volatile uint16_t *dst = VRAM + (gy - TITLE_PAD) * SCREEN_W + (gx - TITLE_PAD);
+    volatile uint16_t *dst = VRAM + (gy - TITLE_PAD + title_letter_yoff) * SCREEN_W + (gx - TITLE_PAD);
     const uint8_t *src = &TTL->candy[li][0][0];
     for (int y = 0; y < TITLE_CELL_H; y++) {
         for (int x = 0; x < TITLE_CELL_W; x++) {
@@ -2033,6 +2039,8 @@ static void draw_title_banner_solid(void) {
     title_dust_next = 0;
     title_lit_cur = 0;
     title_redraw_letter = 0;
+    title_intro_tick = 0;
+    title_letter_yoff = 44;
     title_dust_seed ^= (uint32_t)REG_VCOUNT * 2654435761u + 0x9E3779B9u;
     for (int i = 0; i < TITLE_DUST_COUNT; i++) {
         TTL->dust[i].age = 0;
@@ -2099,6 +2107,44 @@ static inline void title_dust_put(uint32_t *now, int x, int y, uint16_t col, int
 }
 static void title_crystal_dust_tick(void) {
     static const int8_t wobble[4] = { 0, 1, 0, -1 };
+    /* Sequential comet-like gemstone landings. The original candy lettering,
+     * palette and later shimmer/dust remain intact after the intro. */
+    if (title_intro_tick < (unsigned)(TITLE_LETTERS * 3 + 14)) {
+        fill_rect(0, 20, SCREEN_W, 88, RGB15(0,0,0));
+        for (int li = 0; li < TITLE_LETTERS; li++) {
+            int gx, gy; char ch;
+            title_letter_info(li, &gx, &gy, &ch); (void)ch;
+            int age = (int)title_intro_tick - li * 3;
+            int off = 44;
+            if (age > 0) off = 44 - age * 4;
+            if (off < 0) off = 0;
+            title_letter_yoff = off;
+            title_candy_draw_letter(li, 0);
+            if (age >= 0 && age < 12 && off > 0) {
+                int sx = gx + TITLE_CELL_W / 2 - TITLE_PAD;
+                int sy = gy - TITLE_PAD + off - 2;
+                for (int t = 0; t < 4; t++) {
+                    int py = sy - t * 3;
+                    if (sx >= 1 && sx < SCREEN_W-1 && py >= 20 && py < 108)
+                        VRAM[py * SCREEN_W + sx] = (t & 1) ? RGB15(12,24,31) : RGB15(31,27,31);
+                }
+            }
+            if (age >= 12 && age < 17) {
+                int cx = gx + TITLE_CELL_W / 2 - TITLE_PAD;
+                int cy = gy + 7 * TITLE_SCALE + 1;
+                uint16_t shard = (age & 1) ? RGB15(12,25,31) : RGB15(31,22,31);
+                if (cx > 1 && cx < SCREEN_W-1 && cy > 20 && cy < 108) {
+                    VRAM[cy * SCREEN_W + cx] = shard;
+                    VRAM[(cy-1) * SCREEN_W + cx-1] = RGB15(31,31,31);
+                    VRAM[(cy-1) * SCREEN_W + cx+1] = shard;
+                }
+            }
+        }
+        title_letter_yoff = 0;
+        title_intro_tick++;
+        return;
+    }
+    title_letter_yoff = 0;
     title_crystal_phase = (title_crystal_phase + 1) & 32767;
     int shift = (title_crystal_phase >> 3) & 31;
     /* One letter per step: the rainbow ripples through the candy. */
@@ -2285,9 +2331,12 @@ static void draw_prismatic_mana_wallet(int x, int y) {
     fill_rect(cx + 2, cy, cap_w - 4, cap_h, cyan_md);
     fill_rect(cx, cy + 2, cap_w, cap_h - 4, cyan_md);
     fill_rect(cx + 1, cy + 1, cap_w - 2, cap_h - 2, cyan_hi);
-    /* Bright rim matching menu border */
+    /* Bright inner rim plus the title-screen rock-candy crystal bezel.
+     * The crystal is drawn just outside the capsule so the number well
+     * and all digits remain completely unobstructed. */
     draw_rect_outline(cx, cy, cap_w, cap_h, rim_hi);
     draw_rect_outline(cx + 1, cy + 1, cap_w - 2, cap_h - 2, cyan_lo);
+    draw_prismatic_candy_frame(cx - 2, cy - 2, cap_w + 4, cap_h + 4, 2, g_coin_anim_frame);
     /* Dark well for digits */
     fill_rect(cx + 4, cy + 3, cap_w - 8, cap_h - 6, hole);
     /* Bold number: draw twice offset for thickness, bright cyan-white */
@@ -2353,7 +2402,8 @@ static inline const uint32_t *rc_cell_hashes(int cx0, int cy0) {
  * internal RGB-shifting LED crystal clusters, bright facet edges, and sugar glints. */
 static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist, int is_outer_glow) {
     if (!rc_candy_lut_ready) rc_ensure_lut();
-    int shift = (phase >> 3) & 31;
+    /* Slow spectral travel keeps the crystal material rich, not frantic. */
+    int shift = (phase >> 4) & 31;
     int cx0 = (px >> 2) - (((px & 3) < 2) ? 1 : 0);
     int cy0 = (py >> 2) - (((py & 3) < 2) ? 1 : 0);
     int d1 = 9999, d2 = 9999, bdx = 0, bdy = 0;
@@ -2373,8 +2423,11 @@ static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist,
     int hue = (((px + py) >> 3) + (int)((bh >> 12) & 7u) - 3 + shift) & 31;
 
     if (is_outer_glow) {
-        uint32_t shimmer = (title_hash(px >> 1, py >> 1) ^ (uint32_t)(phase >> 3)) & 15u;
-        int shade = (shimmer == 0u) ? 5 : (edge_dist <= 1 ? 1 : 2);
+        /* Stable glow texture: no phase-randomized pixels or twinkling noise. */
+        uint32_t shimmer = title_hash(px >> 1, py >> 1) & 15u;
+        int breathe = (int)((phase >> 3) & 31u);
+        if (breathe > 15) breathe = 31 - breathe;
+        int shade = (shimmer == 0u && breathe > 5) ? 5 : (edge_dist <= 1 ? 1 : 2);
         return rc_candy_lut[hue][shade];
     }
 
@@ -2383,61 +2436,18 @@ static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist,
     if (((bh >> 8) & 3u) == 0u) shade++;
     if (d2 - d1 <= 1) shade = (s <= 0) ? 6 : 3;              /* crisp crystal ridge */
     if (edge_dist == 0 && shade < 6) shade = 6;              /* lit outer bevel */
+    /* Permanent tiny inclusions give the crystal a cut-glass sparkle.
+     * Their positions never jump; only their brightness gently breathes. */
     if ((title_hash(px * 3 + 1, py * 5 + 2) & 15u) == 0u) shade += 2;
-    if (((title_hash(px + (phase >> 4), py * 3) & 31u) == 0u)) shade = 7; /* LED sparkle */
+    if ((title_hash(px + 17, py * 3 + 29) & 31u) == 0u) {
+        int glint = (int)((phase >> 2) & 31u);
+        if (glint > 15) glint = 31 - glint;
+        if (glint > 7) shade = 7;
+    }
     if (shade < 2) shade = 2;
     if (shade > 7) shade = 7;
     return rc_candy_lut[hue][shade];
 }
-
-/* Crisp, readable crystalline rock-candy text: dark drop shadow pass first, then bright faceted letters. */
-static void draw_text_small_crystal(int x, int y, const char *str, int scale, int phase, int offset) {
-    rc_ensure_lut();
-    /* Pass 1: subtle dark shadow so letters pop cleanly off any background */
-    int cx = x;
-    for (int i = 0; str[i] != '\0'; i++) {
-        const uint8_t *rows = glyph_5x7(str[i]);
-        for (int r = 0; r < 7; r++) {
-            uint8_t bits = rows[r];
-            for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
-                for (int sy = 0; sy < scale; sy++) {
-                    int py = y + r * scale + sy + 1;
-                    if (py < 0 || py >= SCREEN_H) continue;
-                    for (int sx = 0; sx < scale; sx++) {
-                        int px = cx + c * scale + sx + 1;
-                        if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = RGB15(1, 1, 2);
-                    }
-                }
-            }
-        }
-        cx += 6 * scale;
-    }
-    /* Pass 2: bright faceted prismatic rock-candy glyph core */
-    cx = x;
-    for (int i = 0; str[i] != '\0'; i++) {
-        const uint8_t *rows = glyph_5x7(str[i]);
-        for (int r = 0; r < 7; r++) {
-            uint8_t bits = rows[r];
-            for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
-                for (int sy = 0; sy < scale; sy++) {
-                    int py = y + r * scale + sy;
-                    if (py < 0 || py >= SCREEN_H) continue;
-                    for (int sx = 0; sx < scale; sx++) {
-                        int px = cx + c * scale + sx;
-                        if (px < 0 || px >= SCREEN_W) continue;
-                        uint16_t col = rock_candy_facet_color(px + offset * 2, py, phase, 0, 0);
-                        /* Keep scale-1 menu text bright and crystal-clear to read */
-                        if (scale == 1) col = title_whiten(col, 6);
-                        else if (r == 0 || c == 0) col = title_whiten(col, 10);
-                        VRAM[py * SCREEN_W + px] = col;
-                    }
-                }
-            }
-        }
-        cx += 6 * scale;
-    }
-}
-
 
 /* Small-font version of the crystal text, for labels inside frames. */
 static void draw_text_small_crystal(int x, int y, const char *str, int scale, int phase, int offset) {
@@ -2529,7 +2539,9 @@ static int rc_dim_shade(int shade, int dim) {
 static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, int dim) {
     if (w < 6 || h < 6) return;
     rc_ensure_lut();
-    int shift = (phase >> 3) & 31;
+    /* A slower spectral drift gives the crystal a premium glass feel
+     * and keeps large menus from looking electrically busy. */
+    int shift = (phase >> 4) & 31;
     int thick = dim ? 2 : 3;
 
     /* Most frames sit fully on screen (outline included): skip the
@@ -2688,17 +2700,18 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
         }
     }
 
-    /* Pass 4: Exact title_candy_glints() swelling 5-px cross glints (no fairy dust) */
+    /* Pass 4: fixed-position sugar glints.  They never pop in/out;
+     * each one breathes gently over the same facet, avoiding sparkle flicker. */
     int num_glints = dim ? 0 : ((w >= 100) ? 4 : 2);
     for (int g = 0; g < num_glints; g++) {
-        int t = (phase + g * 23 + ((x + y) & 15) * 41) & 63;
-        if (t > 16) continue;
-        int lv = (t <= 8) ? t : 16 - t;
+        int pulse_phase = ((phase >> 3) + g * 13 + ((x + y) & 15)) & 63;
+        int pulse = (pulse_phase <= 31) ? pulse_phase : 63 - pulse_phase;
+        int lv = 2 + (pulse >> 3); /* restrained 2..5 highlight */
         int gx, gy;
-        if (g == 0)      { gx = x + (w / 4);     gy = y + 1; }
-        else if (g == 1) { gx = x + (w * 3 / 4); gy = y + h - 2; }
-        else if (g == 2) { gx = x + 1;           gy = y + (h / 2); }
-        else             { gx = x + w - 2;       gy = y + (h / 2); }
+        if (g == 0)      { gx = x + (w / 4);      gy = y + 1; }
+        else if (g == 1) { gx = x + (w * 3 / 4);  gy = y + h - 2; }
+        else if (g == 2) { gx = x + 1;            gy = y + (h / 2); }
+        else             { gx = x + w - 2;        gy = y + (h / 2); }
         uint8_t cc = rc_title_facet_code(gx, gy, 0, 0);
         uint16_t base = rc_candy_lut[((cc & 31) + shift) & 31][cc >> 5];
         RC_PUT(gx, gy, title_whiten(base, lv * 2));
@@ -4673,6 +4686,13 @@ static int deck_selected_cat(int slot) {
         return (int)deck_pool_view[deck_pool_cursor];
     return -1;
 }
+static void draw_menu_crystal_finish(void) {
+    /* A restrained title-screen crystal bezel: confined to the outer safe
+       margin so menu labels, card art, counters and controls remain clear. */
+    int phase = (int)(g_coin_anim_frame & 0x7FFFu);
+    draw_crystal_rect_outline(5, 5, SCREEN_W - 10, SCREEN_H - 10, phase);
+}
+
 static void draw_card_list_screen(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     card_list_build_order();
@@ -4721,6 +4741,8 @@ static void draw_card_list_screen(void) {
             draw_text_small(190, y + 1, qbuf, 1, cnt ? (selected ? cyan : RGB15(14,20,24)) : RGB15(10,12,16));
         }
     }
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 /* Text-only number, 0..9999 */
@@ -4879,6 +4901,8 @@ static void draw_deck_builder_screen(int slot) {
     db_cache_focus = deck_focus_pane;
     db_cache_pool = deck_pool_count;
     db_cache_valid = 1;
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 static void draw_sub_menu_stub(enum SubMenuKind kind) {
@@ -5127,6 +5151,24 @@ static void draw_d20_die(int cx, int cy, int spin_phase, uint16_t rim_col, uint1
     draw_line_15(cx + (vx[t2]-cx)*r_inner/r, cy + (vy[t2]-cy)*r_inner/r, cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, rim_col);
     draw_line_15(cx + (vx[t4]-cx)*r_inner/r, cy + (vy[t4]-cy)*r_inner/r, cx + (vx[t0]-cx)*r_inner/r, cy + (vy[t0]-cy)*r_inner/r, rim_col);
     (void)center_bg;
+    /* Faceted candy-glass glints sit on the outer planes, clear of the
+     * number window. Their phase follows the roll, with no random redraw. */
+    {
+        static const uint16_t prism[6] = {
+            RGB15(5,30,31), RGB15(25,8,31), RGB15(31,13,25),
+            RGB15(31,25,7), RGB15(9,31,18), RGB15(22,24,31)
+        };
+        int p = (spin_phase >> 1) % 6;
+        uint16_t c0 = prism[p], c1 = prism[(p + 2) % 6];
+        draw_line_15(cx - 25, cy - 19, cx - 8, cy - 34, c0);
+        draw_line_15(cx + 25, cy - 19, cx + 8, cy - 34, c1);
+        draw_line_15(cx - 25, cy + 19, cx - 8, cy + 34, c1);
+        draw_line_15(cx + 25, cy + 19, cx + 8, cy + 34, c0);
+        VRAM[(cy - 31) * SCREEN_W + cx] = RGB15(31,31,31);
+        VRAM[(cy + 31) * SCREEN_W + cx] = c1;
+        VRAM[cy * SCREEN_W + cx - 30] = c0;
+        VRAM[cy * SCREEN_W + cx + 30] = c1;
+    }
     /* Cache the clean face/facet pixels underneath the changing number. */
     d20_capture_number_underlay(cx, cy, die_slot);
     /* Crisper number: soft shadow + bold double-draw at scale 2 */
@@ -5267,13 +5309,51 @@ static __attribute__((unused)) void animate_coin_to_second_player(int player_is_
     wait_frames(28);
 }
 
+/* Short crystalline duel entrance: a quiet prismatic portal assembles
+ * before the existing D20 reveal.  It is deliberately particle-free and
+ * uses deterministic geometry so it cannot flicker or leave trails. */
+static void draw_cosmic_duel_entrance(void) {
+    static const uint16_t c[4] = {
+        RGB15(4,30,31), RGB15(25,8,31), RGB15(31,25,7), RGB15(8,28,20)
+    };
+    const int cx = SCREEN_W / 2, cy = 78;
+    for (int f = 0; f < 14; f++) {
+        int r = 8 + f * 5;
+        uint16_t core = c[(f >> 1) & 3];
+        vsync();
+        fill_rect(0, 0, SCREEN_W, SCREEN_H, RGB15(0,0,2));
+        /* Four faceted rings, drawn as diamonds rather than circles. */
+        for (int ring = 0; ring < 3; ring++) {
+            int rr = r - ring * 5;
+            if (rr < 3) continue;
+            uint16_t col = c[(f + ring) & 3];
+            draw_line_15(cx, cy - rr, cx + rr, cy, col);
+            draw_line_15(cx + rr, cy, cx, cy + rr, col);
+            draw_line_15(cx, cy + rr, cx - rr, cy, col);
+            draw_line_15(cx - rr, cy, cx, cy - rr, col);
+        }
+        /* Energy seams point inward, leaving the center clear for the title. */
+        for (int k = 0; k < 8; k++) {
+            int ex = (k & 1) ? SCREEN_W - 8 : 8;
+            int ey = (k & 2) ? SCREEN_H - 8 : 8;
+            int ix = cx + ((k & 4) ? 1 : -1) * (r / 3);
+            int iy = cy + ((k & 2) ? 1 : -1) * (r / 4);
+            draw_line_15(ex, ey, ix, iy, c[(k + f) & 3]);
+        }
+        fill_rect(cx - 31, cy - 5, 62, 11, RGB15(0,0,2));
+        draw_text_small(cx - 24, cy - 2, "DUEL", 2, core);
+    }
+}
+
 static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum DuelPhase next_phase, uint32_t *seed) {
     (void)seed;
     const int menu_fade_frames = 120, dice_fade_frames = 60;
     title_star_prev_valid = 0;
     REG_BLDCNT = 0x00E4u;
     for (int frame = 0; frame < menu_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)((frame * 16) / (menu_fade_frames - 1)); }
-    REG_BLDY = 16u; draw_d20_static_shell(next_phase); draw_d20_dynamic_only(plr_final, ai_final, 76, 0, 0, 1, next_phase);
+    REG_BLDY = 16u;
+    draw_cosmic_duel_entrance();
+    draw_d20_static_shell(next_phase); draw_d20_dynamic_only(plr_final, ai_final, 76, 0, 0, 1, next_phase);
     REG_BLDCNT = 0x00E4u;
     for (int frame = 0; frame < dice_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)(16 - ((frame * 16) / (dice_fade_frames - 1))); }
     REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
@@ -7529,21 +7609,33 @@ __attribute__((unused)) static void draw_prismatic_heart_big(int x, int y, uint3
         }
     }
 }
-/* Simple solid heart (no prismatic / no flicker) */
+/* Faceted prismatic life crystal. The silhouette is unchanged, while
+ * colour motion is a slow deterministic phase (no random flicker). */
 static void draw_simple_heart(int x, int y) {
     static const char *const spr[7] = {
         ".##.##.", "#o#####", "#######", "#######", ".#####.", "..###..", "...#..."
     };
+    static const uint16_t gem[8] = {
+        RGB15(12,5,20), RGB15(24,7,24), RGB15(31,13,24), RGB15(31,23,29),
+        RGB15(16,24,31), RGB15(8,15,31), RGB15(24,12,31), RGB15(31,29,31)
+    };
+    unsigned phase = (unsigned)(g_coin_anim_frame >> 2);
     for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) {
         char ch = spr[r][c];
         if (ch == '.') continue;
-        uint16_t col = (ch == 'o') ? RGB15(31, 24, 26) : RGB15(31, 6, 10);
+        unsigned facet = (unsigned)((c * 3 + r * 5 + (phase >> 2)) & 7u);
+        uint16_t col = (ch == 'o') ? RGB15(31,31,31) : gem[(facet + (phase & 7u)) & 7u];
         int px = x + c, py = y + r;
         if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) VRAM[py * SCREEN_W + px] = col;
     }
+    /* restrained crystal edge glint */
+    if (((g_coin_anim_frame >> 3) & 7u) == 0u) {
+        if (x + 1 >= 0 && x + 1 < SCREEN_W && y >= 0 && y < SCREEN_H)
+            VRAM[y * SCREEN_W + x + 1] = RGB15(31,31,31);
+    }
 }
 static void animate_hud_hearts_tick(uint16_t bg_color) {
-    /* no animated prismatic hearts — static redraw only when needed */
+    /* Hit bursts are drawn by draw_hp_hud after the counter has been repainted. */
     (void)bg_color;
 }
 __attribute__((unused)) static void draw_mana_crystals(int x, int y, int cur, int mx) {
@@ -7569,6 +7661,9 @@ __attribute__((unused)) static void draw_mana_crystals(int x, int y, int cur, in
 static void draw_enemy_mana_hud(int ai_mana, int ai_max_mana, uint16_t bg_color) {
     /* Half-size mana counter (scale-1 glyphs, compact footprint) */
     fill_rect(2, 0, 38, 9, bg_color);
+    draw_rect_outline(1, 0, 40, 10, RGB15(5, 18, 31));
+    draw_rect_outline(2, 1, 38, 8, RGB15(10, 27, 31));
+    VRAM[0 * SCREEN_W + 3] = RGB15(20, 29, 31);
     int cur = ai_mana, mx = ai_max_mana;
     if (mx < 0) mx = 0;
     if (mx > MAX_MANA) mx = MAX_MANA;
@@ -7582,6 +7677,9 @@ static void draw_enemy_mana_hud(int ai_mana, int ai_max_mana, uint16_t bg_color)
 static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
     /* Half-size mana counter (scale-1 glyphs, compact footprint) */
     fill_rect(2, 150, 38, 9, bg_color);
+    draw_rect_outline(1, 149, 40, 10, RGB15(5, 18, 31));
+    draw_rect_outline(2, 150, 38, 8, RGB15(10, 27, 31));
+    VRAM[158 * SCREEN_W + 3] = RGB15(20, 29, 31);
     int cur = plr_mana, mx = plr_max_mana;
     if (mx < 0) mx = 0;
     if (mx > MAX_MANA) mx = MAX_MANA;
@@ -7593,9 +7691,16 @@ static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
 }
 
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
+    static int prev_p_hp = -9999, prev_a_hp = -9999;
+    static unsigned p_hit_ticks = 0, a_hit_ticks = 0;
     (void)phase; (void)ai_gy; (void)plr_gy; /* GY counter removed */
     int p_hp = (plr_hp < 0) ? 0 : ((plr_hp > g_duel_max_hp) ? g_duel_max_hp : plr_hp);
     int a_hp = (ai_hp < 0) ? 0 : ((ai_hp > g_duel_max_hp) ? g_duel_max_hp : ai_hp);
+    if (prev_p_hp != -9999 && p_hp < prev_p_hp) p_hit_ticks = 14;
+    if (prev_a_hp != -9999 && a_hp < prev_a_hp) a_hit_ticks = 14;
+    prev_p_hp = p_hp; prev_a_hp = a_hp;
+    if (p_hit_ticks) p_hit_ticks--;
+    if (a_hit_ticks) a_hit_ticks--;
 
     /* TOP-LEFT: enemy mana */
     draw_enemy_mana_hud(g_ai_mana + g_ai_temp_mana, g_ai_max_mana, bg_color);
@@ -7603,7 +7708,12 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     /* TOP-RIGHT: enemy HP — one heart only */
     fill_rect(196, 1, 42, 12, bg_color);
     draw_simple_heart(198, 2);
-    draw_hp_value(208, 3, a_hp, RGB15(31, 18, 18));
+    draw_hp_value(208, 3, a_hp, RGB15(31, 25, 31));
+    if (a_hit_ticks) for (int k = 0; k < 4; k++) {
+        int sx = 197 + ((k * 5 + (int)(g_coin_anim_frame & 3u)) % 11);
+        int sy = 1 + ((k * 3 + (int)(g_coin_anim_frame & 1u)) % 9);
+        VRAM[sy * SCREEN_W + sx] = (k & 1) ? RGB15(8,31,31) : RGB15(31,20,31);
+    }
 
     /* BOTTOM-LEFT: slim mana only (no GY) */
     draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
@@ -7611,7 +7721,12 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     /* BOTTOM-RIGHT: player HP — one heart only */
     fill_rect(196, 147, 42, 13, bg_color);
     draw_simple_heart(198, 149);
-    draw_hp_value(208, 150, p_hp, RGB15(18, 31, 22));
+    draw_hp_value(208, 150, p_hp, RGB15(31, 25, 31));
+    if (p_hit_ticks) for (int k = 0; k < 4; k++) {
+        int sx = 197 + ((k * 5 + (int)(g_coin_anim_frame & 3u)) % 11);
+        int sy = 148 + ((k * 3 + (int)(g_coin_anim_frame & 1u)) % 9);
+        VRAM[sy * SCREEN_W + sx] = (k & 1) ? RGB15(8,31,31) : RGB15(31,20,31);
+    }
 }
 
 static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_color) {
@@ -7661,6 +7776,52 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         else draw_digit_board(cx + 6, by + 2, (int)cost, RGB15(18, 26, 31));
     }
 }
+/* Quiet cosmic-crystal arena trim. It lives only in the gutters between
+ * rows and in the outer side rails, never beneath card faces or HUD text.
+ * The phase advances slowly and deterministically to avoid shimmer flicker. */
+static void draw_crystal_arena_backdrop(uint16_t bg_color) {
+    (void)bg_color;
+    unsigned phase = (unsigned)(g_coin_anim_frame >> 3);
+    int left_x = 4, right_x = SCREEN_W - 5;
+    for (int y = 14; y < 145; y++) {
+        unsigned h = (phase + (unsigned)(y >> 3)) & 31u;
+        uint16_t c = title_crystal_pal[h];
+        /* Fine dark bevel plus a single restrained crystal highlight. */
+        VRAM[y * SCREEN_W + left_x] = dim_rgb15(c, 2);
+        VRAM[y * SCREEN_W + left_x + 1] = dim_rgb15(c, 1);
+        VRAM[y * SCREEN_W + right_x] = dim_rgb15(c, 2);
+        VRAM[y * SCREEN_W + right_x - 1] = dim_rgb15(c, 1);
+    }
+    /* The three natural seams between trap/creature/hand rows. */
+    {
+        static const int seam_y[3] = { 55, 91, 111 };
+        for (int row = 0; row < 3; row++) {
+            int y = seam_y[row];
+            for (int x = 10; x < SCREEN_W - 10; x++) {
+                if ((x & 7) == 0) continue; /* broken crystal facets */
+                unsigned h = (phase + (unsigned)(x >> 3) + (unsigned)(row * 7)) & 31u;
+                uint16_t c = title_crystal_pal[h];
+                VRAM[y * SCREEN_W + x] = dim_rgb15(c, 2);
+            }
+            /* Small bright endpoint cuts make each seam read as a crystal rail. */
+            VRAM[y * SCREEN_W + 10] = title_crystal_pal[(phase + (unsigned)(row * 5)) & 31u];
+            VRAM[y * SCREEN_W + (SCREEN_W - 11)] = title_crystal_pal[(phase + 16u + (unsigned)(row * 5)) & 31u];
+        }
+    }
+    /* Four tiny faceted nodes in the side gutters. */
+    for (int n = 0; n < 4; n++) {
+        int cy = 24 + n * 34;
+        uint16_t a = title_crystal_pal[(phase + (unsigned)(n * 8)) & 31u];
+        uint16_t b = title_crystal_pal[(phase + 8u + (unsigned)(n * 8)) & 31u];
+        VRAM[(cy - 1) * SCREEN_W + left_x + 1] = a;
+        VRAM[cy * SCREEN_W + left_x] = b;
+        VRAM[cy * SCREEN_W + left_x + 1] = RGB15(31, 31, 31);
+        VRAM[cy * SCREEN_W + right_x - 1] = RGB15(31, 31, 31);
+        VRAM[cy * SCREEN_W + right_x] = b;
+        VRAM[(cy + 1) * SCREEN_W + right_x - 1] = a;
+    }
+}
+
 static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_sel, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
                                        int plr_trap_sel, int plr_cre_sel, int opp_cre_sel, int opp_trap_sel, int armed_cre_idx,
                                        const struct Card plr_cre[ZONE_COUNT], const struct Card plr_trap[TRAP_COUNT],
@@ -7674,6 +7835,7 @@ static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_
      * this is the start-of-turn redraw (mana just went up), and painting
      * HUD/zones first is what let scanout reach an erased hand band. */
     draw_hand_row_no_flash(hand_count, hand_sel, focus_row, lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
+    draw_crystal_arena_backdrop(bg_color);
     draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, phase, bg_color);
     for (int i = 0; i < ZONE_COUNT; i++) {
         int x = C_START_X + i * (C_W + C_GAP);
@@ -13210,6 +13372,82 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
     restore_rect_from_snapshot(prev_px - 3, prev_py - 3, C_W + 6, C_H + 6);
     bgs_on = saved_bgs;
 }
+
+/* THE ATOM: prismatic tectonic arrival.  The completed board is captured
+ * once, then each frame is composed over that stable image.  This avoids
+ * accumulating crack pixels or exposing a flickering/black underlay. */
+static void animate_atom_field_birth(int cx, int cy) {
+    static const uint16_t core_cols[8] = {
+        RGB15(31,31,31), RGB15(31,12,31), RGB15(12,31,31), RGB15(31,25,8),
+        RGB15(17,8,31), RGB15(8,31,20), RGB15(31,8,17), RGB15(20,25,31)
+    };
+    static const int8_t ray_x[16] = {18,16,12,7,0,-7,-12,-16,-18,-16,-12,-7,0,7,12,16};
+    static const int8_t ray_y[16] = {0,5,8,10,11,10,8,5,0,-5,-8,-10,-11,-10,-8,-5};
+    int saved_bgs = bgs_on;
+    bgs_on = 0;
+    for (int i = 0; i < SCREEN_W * SCREEN_H; ++i)
+        float_bg_snapshot[i] = VRAM[i];
+
+    /* Four outward echoes: crystalline seams grow from the Atom and
+     * branch into short facets, like prismatic fractures in dark space. */
+    for (int frame = 0; frame < 22; ++frame) {
+        for (int i = 0; i < SCREEN_W * SCREEN_H; ++i)
+            VRAM[i] = float_bg_snapshot[i];
+
+        int radius = 3 + frame * 3;
+        int pulse = (frame < 7) ? frame : (frame < 15 ? 7 : 22 - frame);
+        uint16_t bright = core_cols[(frame * 3) & 7];
+        for (int ray = 0; ray < 12; ++ray) {
+            int a = ray * 16 / 12;
+            int dx = ray_x[a], dy = ray_y[a];
+            int ex = cx + (dx * radius) / 8;
+            int ey = cy + (dy * radius) / 8;
+            if (ex < 2) ex = 2;
+            if (ex > SCREEN_W - 3) ex = SCREEN_W - 3;
+            if (ey < 2) ey = 2;
+            if (ey > SCREEN_H - 3) ey = SCREEN_H - 3;
+            uint16_t seam = core_cols[(ray + frame / 2) & 7];
+            draw_line_15(cx, cy, ex, ey, seam);
+            if (frame > 3) {
+                int bx = cx + (dx * (radius * 2 / 3)) / 8;
+                int by = cy + (dy * (radius * 2 / 3)) / 8;
+                int side = ((ray & 1) ? 1 : -1);
+                int fx = bx + side * (dy / 2);
+                int fy = by - side * (dx / 2);
+                draw_line_15(bx, by, fx, fy, bright);
+            }
+        }
+        /* A faceted core and two clean, expanding polygonal echoes. */
+        for (int ring = 0; ring < 3; ++ring) {
+            int rr = radius - ring * 5;
+            if (rr < 2) continue;
+            for (int v = 0; v < 8; ++v) {
+                int a0 = v * 2, a1 = ((v + 1) & 7) * 2;
+                int x0 = cx + (ray_x[a0] * rr) / 8;
+                int y0 = cy + (ray_y[a0] * rr) / 8;
+                int x1 = cx + (ray_x[a1] * rr) / 8;
+                int y1 = cy + (ray_y[a1] * rr) / 8;
+                draw_line_15(x0, y0, x1, y1,
+                    core_cols[(v + frame + ring * 2) & 7]);
+            }
+        }
+        if (pulse > 0) {
+            int cr = 2 + pulse / 2;
+            for (int yy = -cr; yy <= cr; ++yy)
+                for (int xx = -cr; xx <= cr; ++xx)
+                    if (xx * xx + yy * yy <= cr * cr)
+                        fill_rect(cx + xx, cy + yy, 1, 1,
+                                 core_cols[(frame + xx - yy) & 7]);
+        }
+        vsync();
+    }
+
+    /* Restore the pristine field exactly; no cracks or glow remain in play. */
+    for (int i = 0; i < SCREEN_W * SCREEN_H; ++i)
+        VRAM[i] = float_bg_snapshot[i];
+    bgs_on = saved_bgs;
+}
+
 /* ---- Description page (L button) ------------------------------------
  * One painter for every inspection path (duel, collection, deck and
  * pack opening), so the page can never disagree with itself.
@@ -13855,7 +14093,9 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             full_art_outer_colors(card, glow_outer, glow_inner, &outer_col, &inner_col);
             fill_rect(art_x, art_y, art_w, art_h, fa_bg);
             if (card_is_foil(card)) {
-                draw_prismatic_frame(art_x - 2, art_y - 2, art_w + 4, art_h + 4, 4);
+                /* The two-pixel crystal frame lives wholly outside the card face. */
+                draw_prismatic_candy_frame(art_x - 2, art_y - 2, art_w + 4, art_h + 4,
+                                           2, g_coin_anim_frame);
             } else {
                 draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
                 draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
@@ -14143,6 +14383,8 @@ static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
     }
     if (pause_sel >= 0 && pause_sel < 3 && !(is_game_over && pause_sel == 0))
         draw_crystal_rect_outline(bx + 10, by + 22 + pause_sel * 14, bw - 20, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (pause_sel << 5));
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 static int opt_reset_step = 0;      /* 0=normal, 1=first confirm, 2=second confirm, 3=done notice */
@@ -16687,6 +16929,8 @@ static void draw_shop_screen(int sel) {
         draw_text_small((SCREEN_W - p * 5) / 2, 101, cbuf, 1, RGB15(18, 28, 31));
     }
     (void)sel;
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 /* ---- Booster pack opening ----
@@ -17131,6 +17375,21 @@ static void pack_prismatic_energy(int cx, int cy, int half_w, int half_h,
         pack_lightning_arc_col(cx + (int)(pack_fx_rand() % 13u) - 6,
                                cy + (int)(pack_fx_rand() % 13u) - 6,
                                x1, y1, core_cols[ci], glow_cols[ci], 0);
+    }
+    /* A contained gemstone core: the pinpoint travels along a repeating
+     * set of pack seams instead of spraying extra particles over the cards. */
+    {
+        static const int8_t sx[8] = { -17, -9, 0, 11, 18, 8, -4, -14 };
+        static const int8_t sy[8] = { -25, -13, -28, -15, 4, 25, 28, 12 };
+        int phase = frame & 7;
+        int ex = cx + sx[phase], ey = cy + sy[phase];
+        uint16_t core = glow_cols[(frame >> 1) % 6];
+        pack_fx_line(cx, cy, ex, ey, core, RGB15(31,31,31));
+        pack_fx_plot(ex, ey, RGB15(31,31,31));
+        pack_fx_plot(ex - 1, ey, core);
+        pack_fx_plot(ex + 1, ey, core);
+        pack_fx_plot(ex, ey - 1, core);
+        pack_fx_plot(ex, ey + 1, core);
     }
 }
 /* Arcs between anchor points around the pack. The start anchor rotates
@@ -17748,6 +18007,38 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
             }
             if (is_new[i]) pack_draw_new_label(i, 0, 1);
             pack_dust_draw();
+            /* Legendary/prismatic reveal: a restrained gemstone corona
+             * grows just outside the card frame.  It never paints over
+             * artwork, text, or the card itself. */
+            if (rarity[i] >= RARITY_LEGENDARY) {
+                for (int gf = 0; gf < 5; gf++) {
+                    int spread = 2 + gf * 2;
+                    uint16_t gc = (rarity[i] == RARITY_PRISMATIC)
+                        ? spark_cols[(gf + i) & 3] : RGB15(31, 25, 8);
+                    vsync();
+                    if (pack_skip_pressed(&anim_prev)) goto browse;
+                    pack_fx_erase();
+                    pack_fx_line(tx - 2 - spread, PACK_ROW_Y - 2,
+                                 tx + PACK_CARD_W / 2, PACK_ROW_Y - 5 - spread, gc, RGB15(31,31,31));
+                    pack_fx_line(tx + PACK_CARD_W + 2 + spread, PACK_ROW_Y - 2,
+                                 tx + PACK_CARD_W / 2, PACK_ROW_Y - 5 - spread, gc, RGB15(31,31,31));
+                    pack_fx_line(tx - 2 - spread, PACK_ROW_Y + PACK_CARD_H + 2,
+                                 tx + PACK_CARD_W / 2, PACK_ROW_Y + PACK_CARD_H + 5 + spread, gc, RGB15(31,31,31));
+                    pack_fx_line(tx + PACK_CARD_W + 2 + spread, PACK_ROW_Y + PACK_CARD_H + 2,
+                                 tx + PACK_CARD_W / 2, PACK_ROW_Y + PACK_CARD_H + 5 + spread, gc, RGB15(31,31,31));
+                    draw_crystal_rect_outline(tx - 2, PACK_ROW_Y - 2,
+                                              PACK_CARD_W + 4, PACK_CARD_H + 4,
+                                              (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5) + gf * 7);
+                    pack_dust_draw();
+                }
+                pack_fx_erase();
+                draw_mini_full_card_frame(tx, PACK_ROW_Y, PACK_CARD_W, PACK_CARD_H, 0, 0,
+                                          &revealed[i], 0, RGB15(0,0,0),
+                                          card_neon_color(revealed[i].kind, RGB15(4,30,31)),
+                                          RGB15(4,30,31), RGB15(4,30,31));
+                if (is_new[i]) pack_draw_new_label(i, 0, 1);
+                pack_dust_draw();
+            }
         } else {
             for (int pf = 0; pf < pack_scaled_frames(1, has_prismatic); pf++) {
                 vsync();
@@ -17976,6 +18267,8 @@ static void draw_credits_screen(void) {
     clear_vram_fast(RGB15(0, 0, 0));
     draw_text_small((SCREEN_W - str_len_simple(msg) * 5) / 2,
                   (SCREEN_H - 6) / 2, msg, 1, RGB15(31, 31, 31));
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 static void draw_options_menu_overlay(int opt_sel) {
@@ -18039,6 +18332,8 @@ static void draw_options_menu_overlay(int opt_sel) {
     if (opt_sel >= 0 && opt_sel < 4)
         draw_crystal_rect_outline(bx + 10, by + 22 + opt_sel * 14, bw - 20, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (opt_sel << 5));
     opt_prev_sel = opt_sel;
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 /* Repaint menu + Options so no edge of a larger dialog is left behind
@@ -18149,6 +18444,8 @@ static void draw_casino_menu(int cas_sel) {
         if (cas_scroll + CASINO_VISIBLE < CASINO_OPT_COUNT) draw_text_small(SCREEN_W/2 - 2, 130, "v", 1, RGB15(4,30,31));
         casino_menu_prev_sel = cas_sel;
     }
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 static void draw_coin_sprite(int cx, int cy, int side, int spin_frame) {
@@ -18171,7 +18468,17 @@ static void draw_coin_sprite(int cx, int cy, int side, int spin_frame) {
             if (d2 <= limit) {
                 uint16_t col;
                 if (d2 >= rim_thresh) {
-                    col = (dy < 0) ? gold_hi : ((dy > 4) ? gold_lo : gold);
+                    /* Tiny rotating rainbow facets around the bevel; keep
+                     * the original gold coin face and readable H/T mark. */
+                    static const uint16_t rim_prism[6] = {
+                        RGB15(5,30,31), RGB15(24,8,31), RGB15(31,12,25),
+                        RGB15(31,25,7), RGB15(8,31,17), RGB15(22,24,31)
+                    };
+                    int sector = ((dx + 13) * 3 + (dy + 13) * 5 + spin_frame / 2) / 7;
+                    if (((dx + dy + spin_frame) & 3) == 0)
+                        col = rim_prism[(sector < 0 ? -sector : sector) % 6];
+                    else
+                        col = (dy < 0) ? gold_hi : ((dy > 4) ? gold_lo : gold);
                 } else {
                     col = (dx + dy < -6) ? gold_hi : ((dx + dy > 6) ? gold_lo : face);
                 }
@@ -18180,6 +18487,10 @@ static void draw_coin_sprite(int cx, int cy, int side, int spin_frame) {
         }
     }
     if (!thin) {
+        /* Three restrained crystal cuts on the face, kept away from H/T. */
+        draw_line_15(cx - 8, cy - 6, cx - 4, cy - 10, RGB15(20,28,31));
+        draw_line_15(cx + 8, cy + 6, cx + 4, cy + 10, RGB15(31,18,28));
+        VRAM[(cy - 10) * SCREEN_W + cx + 4] = RGB15(31,31,31);
         draw_text_small(cx - 2, cy - 3, (side == 0) ? "H" : "T", 1, RGB15(10, 5, 0));
     }
 }
@@ -18275,6 +18586,8 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
         }
     }
     last_phase = phase;
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 
@@ -18459,6 +18772,8 @@ static void draw_blackjack_screen(void) {
             }
         }
     }
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 
@@ -18661,6 +18976,8 @@ static void draw_holdem_screen(void) {
             }
         }
     }
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 
@@ -18790,6 +19107,8 @@ static void draw_war_screen(void) {
             }
         }
     }
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 /* === CASINO SLOT MACHINE WITH ATTACHED RETRO PIXEL ART === */
@@ -19068,6 +19387,8 @@ static void draw_slots_screen(void) {
         }
     }
     last_slot_phase = slot_phase;
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 /* === RETRO SCREENSAVER CALCULATOR (SELECT to summon / dismiss) === */
@@ -19840,6 +20161,8 @@ static void draw_button_tester_screen(uint16_t keys) {
     fill_rect(ax - 7, ay - 7, 14, 14, a_on ? RGB15(8, 31, 18) : btn_off);
     draw_rect_outline(ax - 7, ay - 7, 14, 14, a_on ? RGB15(31, 31, 31) : btn_rim);
     draw_text_small(ax - 2, ay - 3, "A", 1, a_on ? RGB15(0, 0, 0) : RGB15(24, 24, 28));
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 
@@ -20346,6 +20669,8 @@ static void draw_open_book(void) {
     }
     draw_open_book_page_numbers();
     book_drawn = 1;
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 
@@ -23175,6 +23500,8 @@ static void draw_widget_menu(int sel) {
     widget_menu_drawn_page = widget_menu_page;
     widget_menu_drawn_sel = sel;
     widget_menu_drawn_scroll = widget_menu_scroll;
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 /* === WIDGET: GAME CONSOLE (menu of placeholder mode cards) === */
@@ -23198,7 +23525,7 @@ static void draw_gc_card(int i, int sel) {
     if (is_sel) draw_text_small(38, y + 5, ">", 1, gold);
 }
 static void draw_game_console_menu(int full) {
-    uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
+    uint16_t bg = RGB15(0,0,1), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     if (bgs_on) bgs_off();
     if (!full && gc_drawn_sel >= 0) {
@@ -23214,6 +23541,8 @@ static void draw_game_console_menu(int full) {
     for (int i = 0; i < 3; i++) draw_gc_card(i, gc_sel);
     draw_text_small((SCREEN_W - 14 * 5) / 2, 139, "A OPEN  B BACK", 1, RGB15(20,24,30));
     gc_drawn_sel = gc_sel;
+
+    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 static void draw_game_console_placeholder(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
@@ -26149,13 +26478,7 @@ int main(void) {
     REG_WAITCNT = (uint16_t)((REG_WAITCNT & ~0x001Fu) | 0x4017u); /* 0x3 = safe SRAM timing */
     star_clock_init();
     bgs_init_tables();
-    /* Prewarm the hand, creature, trap, full-art and name-bar gradients so
-     * moving the cursor onto a foil card never pays the first-use build cost. */
-    (void)prismatic_lut_for((CARD_W - 1) + (CARD_H - 1));
-    (void)prismatic_lut_for((C_W - 1) + (C_H - 1));
-    (void)prismatic_lut_for((T_W - 1) + (T_H - 1));
-    (void)prismatic_lut_for(266);
-    (void)prismatic_lut_for(149);
+    /* Crystal frame facets are deterministic and require no LUT prewarm. */
     REG_BG2PA = 0x0100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x0100;
     REG_BG2X = 0; REG_BG2Y = 0;
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
@@ -26596,6 +26919,8 @@ reset_duel:
                             struct Card cc; get_catalog_card(card_list_order[card_list_cursor], &cc);
                             if (cc.card_id == 1)
                                 update_inspection_slot_only(VIEW_FULL_ART, ART_FRONT, DETAIL_STATS, FOCUS_HAND, 0, &cc, RGB15(4,30,31), RGB15(2,14,16));
+                            if (card_is_foil(&cc))
+                                draw_prismatic_candy_frame(FA_X - 2, FA_Y - 2, FA_W + 4, FA_H + 4, 2, g_coin_anim_frame);
                         }
                     }
                 } else if (pressed & KEY_B) {
@@ -26733,6 +27058,11 @@ reset_duel:
                         }
                     } else {
                         vsync();
+                        if (deck_insp_mode == 1 && deck_insp_art == ART_FRONT && cat >= 0) {
+                            struct Card ic; get_catalog_card(cat, &ic);
+                            if (card_is_foil(&ic))
+                                draw_prismatic_candy_frame(FA_X - 2, FA_Y - 2, FA_W + 4, FA_H + 4, 2, g_coin_anim_frame);
+                        }
                     }
                 } else if (pressed & KEY_B) {
                     deck_insp_mode = 0; deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
@@ -28597,7 +28927,7 @@ reset_duel:
                         redraw_hand_row_smooth(hand_count, hand_sel, focus_row, lift, prev_lift, hand, bg_color, card_fill, card_border, glow_outer, glow_inner);
                         /* Prismatic mini frame flying to a field slot
                          * trails fairy dust; cast-from-hand spells don't. */
-                        g_float_fairy_dust = card_is_foil(&played) &&
+                        g_float_fairy_dust = card_is_foil(&played) && played.card_id != 11001 &&
                             (played.kind == CARD_CREATURE || played.kind == CARD_GEAR ||
                              played.kind == CARD_TRAP ||
                              (played.kind == CARD_SPELL && played.spell_effect == SPELL_CONT));
@@ -28610,6 +28940,10 @@ reset_duel:
                              * second flight, only the added stats stay. */
                         } else if (!(played.kind == CARD_SPELL && played.spell_effect == SPELL_BLACKHOLE)) {
                             animate_card_float(start_card_x, start_card_y, anim_tx, anim_ty, anim_w, anim_h, &played, anim_is_cre, bg_color, anim_neon, glow_outer, glow_inner, 30);
+                        }
+                        if (played.kind == CARD_CREATURE && played.card_id == 11001 && touched_plr >= 0) {
+                            animate_atom_field_birth(anim_tx + C_W / 2, anim_ty + C_H / 2);
+                            draw_creature_slot_at(anim_tx, anim_ty, 1, 0, &plr_cre[touched_plr], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                         }
                         g_float_fairy_dust = 0;
                         vsync();
@@ -28933,6 +29267,14 @@ reset_duel:
             draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
         }
         bgs_draw_current();
+        /* Animate only the narrow exterior crystal gutter. Repainting the
+         * same border pixels directly (without clearing the screen or card)
+         * keeps the pulse smooth and prevents full-art flicker. */
+        if (view_mode == VIEW_FULL_ART && art_side == ART_FRONT &&
+            active_card && active_card->active && card_is_foil(active_card)) {
+            draw_prismatic_candy_frame(FA_X - 4, FA_Y - 4, FA_W + 8, FA_H + 8,
+                                       4, g_coin_anim_frame);
+        }
         prev_view_mode = view_mode; prev_focus_row = focus_row; prev_hand_sel = hand_sel; prev_plr_trap_sel = plr_trap_sel;
         prev_plr_cre_sel = plr_cre_sel; prev_opp_cre_sel = opp_cre_sel; prev_opp_trap_sel = opp_trap_sel;
     }
