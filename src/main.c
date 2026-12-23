@@ -1342,6 +1342,8 @@ static int hud_plr_mana = 0, hud_plr_max_mana = 0;
 static int g_ai_mana = 0, g_ai_max_mana = 0, g_ai_temp_mana = 0;
 static int g_ai_has_coin = 0; /* The Coin pending for AI as second player */
 static int g_plr_fatigue = 0; /* escalating damage when drawing from an empty deck */
+static int g_pending_plr_draws = 0; /* draw traps triggered during the AI turn */
+static int g_ai_bonus_plays = 0; /* AI has no hand: drawn cards become extra plays */
 #define MANA_MAX_DISPLAY 999999999u  /* 9 digits, as big as cleanly fits */
 
 static int star_qty_to_count(int pct) {
@@ -5474,7 +5476,7 @@ static void init_starter_cards(struct Card plr_deck[DECK_SIZE], int *plr_deck_po
                                struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, struct Card plr_cre[ZONE_COUNT], struct Card plr_trap[TRAP_COUNT],
                                struct Card opp_cre[ZONE_COUNT], struct Card opp_trap[TRAP_COUNT], uint32_t *rng_seed) {
     build_legal_40_card_decks(plr_deck, ai_deck, rng_seed);
-    g_plr_fatigue = 0;
+    g_plr_fatigue = 0; g_pending_plr_draws = 0; g_ai_bonus_plays = 0;
     *plr_deck_pos = 0; *ai_deck_pos = 0; *hand_count = 0;
     for (int i = 0; i < MAX_HAND; i++) hand[i].active = 0;
     for (int i = 0; i < OPENING_HAND; i++) draw_one_from_deck(plr_deck, plr_deck_pos, hand, &hand_count[0], plr_gy);
@@ -8325,6 +8327,8 @@ static void redraw_creature_rows(const struct Card plr_cre[ZONE_COUNT], const st
  *   HEAL TRAP:         heal the defending hero by hp (cap MAX_HP).
  *   LIFE TRAP:         heal the defending hero by hp and the weakest
  *                      defending creature by atk.
+ *   DRAW TRAP:         defending player draws atk cards (the AI, which
+ *                      has no hand, gets that many extra plays instead).
  * Shields pop instead of taking secret damage; wipes ignore shields.
  * Returns 1 if the attack may proceed, 0 if the attacker is gone. */
 static int resolve_secret_on_attack(struct Card def_trap[TRAP_COUNT], int def_trap_y, int *def_gy, int *def_hp,
@@ -8391,6 +8395,12 @@ static int resolve_secret_on_attack(struct Card def_trap[TRAP_COUNT], int def_tr
                 def_cre[weakest].hp = (int8_t)h;
             }
         }
+        wait_frames(12);
+    } else if (effect == SPELL_DRAW) {
+        int draws = (power > 0) ? power : 1;
+        if (draws > 3) draws = 3;
+        if (def_trap_y == PLR_TRAP_Y) g_pending_plr_draws += draws;
+        else g_ai_bonus_plays += draws;
         wait_frames(12);
     }
     return atk_cre[atk_idx].active ? 1 : 0;
@@ -8552,6 +8562,11 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
     if ((g_duel_difficulty == DIFF_EASY || g_duel_difficulty == DIFF_MEDIUM) &&
         count_active_creatures(opp_cre) > 0) {
         return;
+    }
+    if (g_ai_bonus_plays > 0) {
+        ai_max_plays += g_ai_bonus_plays;
+        if (ai_max_plays > 8) ai_max_plays = 8;
+        g_ai_bonus_plays = 0;
     }
     for (int ai_plays = 0; ai_plays < ai_max_plays; ai_plays++) {
     if (*ai_deck_pos >= AI_DECK_SIZE) {
@@ -8745,6 +8760,11 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                     animate_shield_shatter_dust(creature_center_x(t_cre), PLR_CREATURE_Y + C_H / 2);
                 if (plr_cre[t_cre].active && plr_cre[t_cre].hp <= 0) { rec_add(&g_records.monsters_lost, 1); destroy_creature_and_gear(plr_cre, t_cre, plr_trap, plr_gy); }
             }
+        } else if (c.spell_effect == SPELL_DRAW) {
+            int draws = (c.atk > 0) ? c.atk : 1;
+            if (draws > 3) draws = 3;
+            ai_max_plays += draws;
+            if (ai_max_plays > 8) ai_max_plays = 8;
         }
         restore_rect_from_snapshot(tx - 4, ty - 4, CARD_W + 8, CARD_H + 8);
         restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_col, trap_col, glow_outer, glow_inner);
@@ -9810,171 +9830,443 @@ static void draw_desc_ability(int px, int y, uint8_t flag, uint16_t col,
     draw_text_5x7(px + 28, y, line1, 1, col);
     draw_text_5x7(px + 28, y + 9, line2, 1, RGB15(26, 28, 31));
 }
+#define DESC_ROW_MAX 16
+#define DESC_VIEW_H 98
+#define DESC_ROW_PLAIN 0
+#define DESC_ROW_ABILITY 1
+#define DESC_ROW_DIVIDER 2
+struct DescRow {
+    const char *line1;
+    const char *line2;
+    uint16_t col;
+    uint8_t flag;
+    uint8_t kind;
+    uint8_t h;
+};
+static int g_desc_scroll = 0;
+static uint32_t g_desc_scroll_key = 0;
+static int g_desc_scroll_valid = 0;
+static void desc_scroll_reset(void) {
+    g_desc_scroll = 0;
+    g_desc_scroll_valid = 0;
+}
+static uint32_t desc_card_key(const struct Card *card) {
+    uint32_t k = (uint32_t)(uintptr_t)card;
+    if (!card) return k;
+    k ^= (uint32_t)card->card_id * 2654435761u;
+    k ^= ((uint32_t)card->kind << 24) ^ ((uint32_t)card->spell_effect << 16);
+    k ^= ((uint32_t)card->flags << 8) ^ (uint32_t)card->foil;
+    k ^= ((uint32_t)(uint8_t)card->atk << 20) ^ ((uint32_t)(uint8_t)card->hp << 12);
+    k ^= (uint32_t)card->cost << 4;
+    return k ? k : 1;
+}
+static int desc_add_row(struct DescRow rows[DESC_ROW_MAX], int n, int kind, int h,
+                        uint8_t flag, uint16_t col, const char *line1, const char *line2) {
+    if (n >= DESC_ROW_MAX) return n;
+    rows[n].line1 = line1;
+    rows[n].line2 = line2;
+    rows[n].col = col;
+    rows[n].flag = flag;
+    rows[n].kind = (uint8_t)kind;
+    rows[n].h = (uint8_t)h;
+    return n + 1;
+}
+static void desc_make_num_line(char *dst, int cap, const char *pre, int v, const char *post) {
+    int pos = 0;
+    dst[0] = '\0';
+    pos = desc_append_text(dst, pos, cap, pre);
+    pos = desc_append_num(dst, pos, cap, v);
+    desc_append_text(dst, pos, cap, post);
+}
+/* Build every description row for a card. dyn holds the generated lines;
+ * head_out is the fixed line under the name banner. Returns row count. */
+static int desc_build_rows(const struct Card *card, struct DescRow rows[DESC_ROW_MAX],
+                           char dyn[8][36], const char **head_out) {
+    uint16_t gold_txt = RGB15(31, 26, 6), soft_txt = RGB15(26, 28, 31);
+    int n = 0;
+    *head_out = "";
+    if (!card || !card->active || card->card_id == 1) return 0;
+    if (card->kind == CARD_CREATURE) {
+        int pos = 0;
+        int rush = card_rush_level(card);
+        int regen = card_regen_level(card);
+        int shield = card_shield_layers(card);
+        int abilities = 0;
+        if (rush > 3) rush = 3;
+        if (regen > 3) regen = 3;
+        if (shield > 3) shield = 3;
+        dyn[7][0] = '\0';
+        pos = desc_append_text(dyn[7], pos, 36, "ATK ");
+        pos = desc_append_num(dyn[7], pos, 36, card->atk);
+        pos = desc_append_text(dyn[7], pos, 36, "   HP ");
+        pos = desc_append_num(dyn[7], pos, 36, card->hp);
+        pos = desc_append_text(dyn[7], pos, 36, "   COST ");
+        pos = desc_append_num(dyn[7], pos, 36, card->cost);
+        desc_append_text(dyn[7], pos, 36, " MANA");
+        *head_out = dyn[7];
+        if (rush > 0) {
+            n = desc_add_row(rows, n, DESC_ROW_ABILITY, 24, FLAG_RUSH, RGB15(4, 30, 31),
+                (rush >= 3) ? "RUSH 3 - CAN ATTACK RIGHT AWAY" :
+                (rush == 2) ? "RUSH 2 - CAN ATTACK RIGHT AWAY" :
+                              "RUSH 1 - CAN ATTACK RIGHT AWAY",
+                (rush >= 3) ? "3 TIMES THE TURN IT IS PLAYED." :
+                (rush == 2) ? "2 TIMES THE TURN IT IS PLAYED." :
+                              "1 TIME THE TURN IT IS PLAYED.");
+            abilities++;
+        }
+        if (regen > 0) {
+            n = desc_add_row(rows, n, DESC_ROW_ABILITY, 24, FLAG_REGEN, RGB15(6, 31, 14),
+                (regen >= 3) ? "REGEN 3 - HEALS ITSELF 3 HP" :
+                (regen == 2) ? "REGEN 2 - HEALS ITSELF 2 HP" :
+                               "REGEN 1 - HEALS ITSELF 1 HP",
+                "WHEN ITS OWNER'S TURN STARTS.");
+            abilities++;
+        }
+        if (card->flags & FLAG_TAUNT) {
+            n = desc_add_row(rows, n, DESC_ROW_ABILITY, 24, FLAG_TAUNT, RGB15(31, 14, 4),
+                "TAUNT - ENEMIES MUST ATTACK IT",
+                "BEFORE OTHERS OR ITS OWNER.");
+            abilities++;
+        }
+        if (shield > 0) {
+            n = desc_add_row(rows, n, DESC_ROW_ABILITY, 24, FLAG_SHIELD, RGB15(31, 27, 2),
+                (shield >= 3) ? "SHIELD 3 - BLOCKS 3 HITS" :
+                (shield == 2) ? "SHIELD 2 - BLOCKS 2 HITS" :
+                                "SHIELD 1 - BLOCKS 1 HIT",
+                "NO DAMAGE. WIPES IGNORE IT.");
+            abilities++;
+        }
+        if (card->card_id == 11001) { /* The Atom: molecular fusion */
+            n = desc_add_row(rows, n, DESC_ROW_ABILITY, 24, 0, RGB15(31, 16, 31),
+                "FUSION - AT TURN START",
+                "ALL ALLIES +1 ATK, +1 HP.");
+            abilities++;
+        }
+        if (abilities == 0) {
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt,
+                             "NO SPECIAL ABILITIES.", "");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "IT WAITS 1 TURN, THEN CAN", "");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "ATTACK ONCE EACH TURN.", "");
+        }
+        if (abilities <= 3) {
+            static const char *const basics[3] = {
+                "ATK = DAMAGE IT DEALS.",
+                "HP = DAMAGE IT CAN TAKE.",
+                "COST = MANA TO PLAY IT."
+            };
+            int basics_n = (abilities == 3) ? 2 : 3;
+            n = desc_add_row(rows, n, DESC_ROW_DIVIDER, 8, 0, soft_txt, "", "");
+            for (int i = 0; i < basics_n; i++)
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 10, 0, RGB15(18, 22, 31),
+                                 basics[i], "");
+        }
+        return n;
+    }
+    {
+        const char *d1 = "", *d2 = "";
+        int pos = 0;
+        card_short_desc(card, &d1, &d2);
+        (void)d2;
+        *head_out = (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)
+                  ? "CONTINUOUS SPELL" : d1;
+        if (card->kind == CARD_GEAR) {
+            int gpos = 0;
+            dyn[0][0] = '\0';
+            if (card->atk > 0) {
+                gpos = desc_append_text(dyn[0], gpos, 36, "+");
+                gpos = desc_append_num(dyn[0], gpos, 36, card->atk);
+                gpos = desc_append_text(dyn[0], gpos, 36, " ATK");
+                if (card->hp > 0)
+                    gpos = desc_append_text(dyn[0], gpos, 36, " AND ");
+            }
+            if (card->hp > 0) {
+                gpos = desc_append_text(dyn[0], gpos, 36, "+");
+                gpos = desc_append_num(dyn[0], gpos, 36, card->hp);
+                gpos = desc_append_text(dyn[0], gpos, 36, " HP");
+            }
+            if (card->atk <= 0 && card->hp <= 0)
+                gpos = desc_append_text(dyn[0], gpos, 36, "NO BONUS");
+            desc_append_text(dyn[0], gpos, 36, ".");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "PICK ONE OF YOUR MONSTERS.", "");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "IT KEEPS THE BONUS.", "");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "GEAR GOES TO GRAVEYARD.", "");
+        } else if (card->kind == CARD_TRAP) {
+            int power = card->atk;
+            int heal = (card->hp > 0) ? card->hp : 3;
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "SET IT FACE DOWN. IT", "");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "TRIGGERS WHEN AN ENEMY", "");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "CREATURE ATTACKS.", "");
+            n = desc_add_row(rows, n, DESC_ROW_DIVIDER, 8, 0, soft_txt, "", "");
+            if (card->spell_effect == SPELL_DIRECT) {
+                desc_make_num_line(dyn[0], 36, "DEAL ", (power > 0) ? power : 2,
+                                   " DAMAGE TO THE");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "ATTACKING CREATURE.", "");
+            } else if (card->spell_effect == SPELL_FIREBOLT) {
+                desc_make_num_line(dyn[0], 36, "DEAL ", (power > 0) ? power : 2,
+                                   " DAMAGE TO EVERY");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "CREATURE ON ATTACKING SIDE.", "");
+            } else if (card->spell_effect == SPELL_BLACKHOLE) {
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt,
+                                 "DESTROY EVERY CREATURE", "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "AND EVERY SET CARD", "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "ON BOTH SIDES.", "");
+            } else if (card->spell_effect == SPELL_HEAL && power > 0) {
+                int p2 = 0;
+                desc_make_num_line(dyn[0], 36, "HEAL YOUR HERO ", heal, " HP AND");
+                dyn[1][0] = '\0';
+                p2 = desc_append_text(dyn[1], p2, 36, "YOUR WEAKEST CREATURE ");
+                p2 = desc_append_num(dyn[1], p2, 36, power);
+                desc_append_text(dyn[1], p2, 36, " HP.");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt, dyn[1], "");
+            } else if (card->spell_effect == SPELL_HEAL) {
+                desc_make_num_line(dyn[0], 36, "HEAL YOUR HERO ", heal, " HP.");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+            } else if (card->spell_effect == SPELL_DRAW) {
+                int draws = (power > 0) ? power : 1;
+                if (draws > 3) draws = 3;
+                desc_make_num_line(dyn[0], 36, "DRAW ", draws,
+                                   (draws == 1) ? " CARD." : " CARDS.");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+            } else {
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt,
+                                 "NO EFFECT.", "");
+            }
+        } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT) {
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "IT STAYS IN PLAY.", "");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "AT OWNER TURN START,", "");
+            if (card->flags == 0) {
+                desc_make_num_line(dyn[0], 36, "DEAL ",
+                                   (card->atk > 0) ? card->atk : 1,
+                                   " DAMAGE TO ENEMY");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "HERO.", "");
+            } else if (card->flags == 1) {
+                desc_make_num_line(dyn[0], 36, "HEAL OWNER FOR ",
+                                   (card->hp > 0) ? card->hp : 2, " HP.");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+            } else if (card->flags == 2) {
+                desc_make_num_line(dyn[0], 36, "DEAL ",
+                                   (card->atk > 0) ? card->atk : 1,
+                                   " DAMAGE TO EVERY");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "ENEMY CREATURE.", "");
+            } else if (card->flags == 3) {
+                desc_make_num_line(dyn[0], 36, "GIVE ALL ALLIES +",
+                                   (card->hp > 0) ? card->hp : 1, " HP.");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+            } else {
+                int p2 = 0;
+                desc_make_num_line(dyn[0], 36, "DRAIN ",
+                                   (card->atk > 0) ? card->atk : 1,
+                                   " HP FROM ENEMY");
+                dyn[1][0] = '\0';
+                p2 = desc_append_text(dyn[1], p2, 36, "HERO AND HEAL OWNER ");
+                p2 = desc_append_num(dyn[1], p2, 36, (card->hp > 0) ? card->hp : 1);
+                desc_append_text(dyn[1], p2, 36, ".");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt, dyn[1], "");
+            }
+        } else if (card->kind == CARD_SPELL) {
+            if (card->spell_effect == SPELL_FIREBOLT) {
+                desc_make_num_line(dyn[0], 36, "DEAL ", card->atk,
+                                   " DAMAGE TO ONE");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "ENEMY CREATURE.", "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "TAUNT CREATURES ARE HIT", "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "FIRST.", "");
+            } else if (card->spell_effect == SPELL_DIRECT) {
+                desc_make_num_line(dyn[0], 36, "DEAL ", card->atk,
+                                   " DAMAGE TO THE");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "ENEMY HERO.", "");
+            } else if (card->spell_effect == SPELL_HEAL && card->atk > 0) {
+                dyn[0][0] = '\0';
+                desc_append_text(dyn[0], 0, 36, "HEAL YOUR WEAKEST");
+                desc_make_num_line(dyn[1], 36, "CREATURE FOR ",
+                                   (card->hp > 0) ? card->hp : 2, " HP.");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt, dyn[1], "");
+            } else if (card->spell_effect == SPELL_HEAL) {
+                desc_make_num_line(dyn[1], 36, "FOR ",
+                                   (card->hp > 0) ? card->hp : 2, " HP EACH.");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt,
+                                 "HEAL ALL YOUR CREATURES", "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt, dyn[1], "");
+            } else if (card->spell_effect == SPELL_BLACKHOLE) {
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt,
+                                 "DESTROY EVERY CREATURE", "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "AND EVERY SET CARD", "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "ON BOTH SIDES.", "");
+            } else if (card->spell_effect == SPELL_DRAW) {
+                int draws = (card->atk > 0) ? card->atk : 1;
+                if (draws > 3) draws = 3;
+                desc_make_num_line(dyn[0], 36, "DRAW ", draws,
+                                   (draws == 1) ? " CARD." : " CARDS.");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[0], "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "IF YOUR HAND IS FULL,", "");
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                                 "DRAWN CARDS ARE LOST.", "");
+            } else {
+                n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt,
+                                 "NO EFFECT.", "");
+            }
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, soft_txt,
+                             "CAST ONCE, THEN IT IS GONE.", "");
+        } else {
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt,
+                             "NO EFFECT.", "");
+        }
+        if (card->kind == CARD_GEAR || card->kind == CARD_TRAP ||
+            card->kind == CARD_SPELL) {
+            dyn[6][0] = '\0';
+            pos = desc_append_text(dyn[6], pos, 36, "COST ");
+            pos = desc_append_num(dyn[6], pos, 36, card->cost);
+            pos = desc_append_text(dyn[6], pos, 36, " MANA TO ");
+            desc_append_text(dyn[6], pos, 36,
+                (card->kind == CARD_TRAP) ? "SET IT." :
+                (card->kind == CARD_SPELL && card->spell_effect != SPELL_CONT)
+                    ? "CAST IT." : "PLAY IT.");
+            n = desc_add_row(rows, n, DESC_ROW_DIVIDER, 8, 0, soft_txt, "", "");
+            n = desc_add_row(rows, n, DESC_ROW_PLAIN, 11, 0, gold_txt, dyn[6], "");
+        }
+        return n;
+    }
+}
+static int desc_rows_height(const struct DescRow rows[DESC_ROW_MAX], int start, int n) {
+    int h = 0;
+    for (int i = start; i < n; i++) h += rows[i].h;
+    return h;
+}
+static int desc_max_scroll(const struct DescRow rows[DESC_ROW_MAX], int n) {
+    for (int start = 0; start < n; start++)
+        if (desc_rows_height(rows, start, n) <= DESC_VIEW_H) return start;
+    return (n > 0) ? n - 1 : 0;
+}
+static void desc_scroll_sync(const struct Card *card,
+                             const struct DescRow rows[DESC_ROW_MAX], int n) {
+    uint32_t key = desc_card_key(card);
+    int max_scroll;
+    if (!g_desc_scroll_valid || g_desc_scroll_key != key) {
+        g_desc_scroll = 0;
+        g_desc_scroll_key = key;
+        g_desc_scroll_valid = 1;
+    }
+    max_scroll = desc_max_scroll(rows, n);
+    if (g_desc_scroll > max_scroll) g_desc_scroll = max_scroll;
+    if (g_desc_scroll < 0) g_desc_scroll = 0;
+}
+/* UP/DOWN on the description page: move one row, clamped at both ends. */
+static int desc_scroll_by(const struct Card *card, int dir) {
+    struct DescRow rows[DESC_ROW_MAX];
+    char dyn[8][36];
+    const char *head;
+    int n = desc_build_rows(card, rows, dyn, &head);
+    int max_scroll, old;
+    (void)head;
+    desc_scroll_sync(card, rows, n);
+    max_scroll = desc_max_scroll(rows, n);
+    old = g_desc_scroll;
+    g_desc_scroll += dir;
+    if (g_desc_scroll > max_scroll) g_desc_scroll = max_scroll;
+    if (g_desc_scroll < 0) g_desc_scroll = 0;
+    return g_desc_scroll != old;
+}
 static void draw_description_panel(const struct Card *card) {
     int px = 8, py = 6, pw = SCREEN_W - 16, ph = 148;
     uint16_t panel_bg = RGB15(1, 2, 4);
     uint16_t gold_txt = RGB15(31, 26, 6), soft_txt = RGB15(26, 28, 31);
     uint16_t dim_line = RGB15(7, 8, 12);
     const char *nm = card_name(card);
+    struct DescRow rows[DESC_ROW_MAX];
+    char dyn[8][36];
+    const char *head = "";
+    int n, max_scroll, total_h, y;
     fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26, 16, 4));
     draw_desc_centered(px, pw, py + 11, nm, 0x7FFF);
     fill_rect(px + 8, py + 24, pw - 16, ph - 32, panel_bg);
     if (!card || !card->active) {
+        desc_scroll_reset();
         draw_desc_centered(px, pw, py + 44, "EMPTY SLOT", gold_txt);
         draw_desc_centered(px, pw, py + 58, "NO CARD HERE", soft_txt);
         return;
     }
     if (card->card_id == 1) { /* Mana Coin keeps its flavour text */
+        desc_scroll_reset();
         draw_desc_centered(px, pw, py + 40, "A COIN OVERFLOWING WITH", gold_txt);
         draw_desc_centered(px, pw, py + 52, "MANA, WILL COME IN HANDY", gold_txt);
         draw_desc_centered(px, pw, py + 64, "LATER!", gold_txt);
         draw_desc_centered(px, pw, py + 88, "+1 MANA THIS TURN ONLY.", RGB15(8, 28, 31));
         return;
     }
-    if (card->kind == CARD_CREATURE) {
-        char buf[36];
-        int pos = 0;
-        int rush = card_rush_level(card);
-        int regen = card_regen_level(card);
-        int shield = card_shield_layers(card);
-        uint8_t flags[4];
-        uint16_t cols[4];
-        const char *line1[4];
-        const char *line2[4];
-        int n = 0, y = py + 44;
-        if (rush > 3) rush = 3;
-        if (regen > 3) regen = 3;
-        if (shield > 3) shield = 3;
-        buf[0] = '\0';
-        pos = desc_append_text(buf, pos, (int)sizeof(buf), "ATK ");
-        pos = desc_append_num(buf, pos, (int)sizeof(buf), card->atk);
-        pos = desc_append_text(buf, pos, (int)sizeof(buf), "   HP ");
-        pos = desc_append_num(buf, pos, (int)sizeof(buf), card->hp);
-        pos = desc_append_text(buf, pos, (int)sizeof(buf), "   COST ");
-        pos = desc_append_num(buf, pos, (int)sizeof(buf), card->cost);
-        pos = desc_append_text(buf, pos, (int)sizeof(buf), " MANA");
-        draw_desc_centered(px, pw, py + 27, buf, RGB15(31, 28, 18));
-        fill_rect(px + 16, py + 38, pw - 32, 1, dim_line);
-        if (rush > 0) {
-            flags[n] = FLAG_RUSH; cols[n] = RGB15(4, 30, 31);
-            line1[n] = (rush >= 3) ? "RUSH 3 - CAN ATTACK RIGHT AWAY"
-                     : (rush == 2) ? "RUSH 2 - CAN ATTACK RIGHT AWAY"
-                                   : "RUSH 1 - CAN ATTACK RIGHT AWAY";
-            line2[n] = (rush >= 3) ? "3 TIMES THE TURN IT IS PLAYED."
-                     : (rush == 2) ? "2 TIMES THE TURN IT IS PLAYED."
-                                   : "1 TIME THE TURN IT IS PLAYED.";
-            n++;
-        }
-        if (regen > 0) {
-            flags[n] = FLAG_REGEN; cols[n] = RGB15(6, 31, 14);
-            line1[n] = (regen >= 3) ? "REGEN 3 - HEALS ITSELF 3 HP"
-                     : (regen == 2) ? "REGEN 2 - HEALS ITSELF 2 HP"
-                                    : "REGEN 1 - HEALS ITSELF 1 HP";
-            line2[n] = "WHEN ITS OWNER'S TURN STARTS.";
-            n++;
-        }
-        if (card->flags & FLAG_TAUNT) {
-            flags[n] = FLAG_TAUNT; cols[n] = RGB15(31, 14, 4);
-            line1[n] = "TAUNT - ENEMIES MUST ATTACK IT";
-            line2[n] = "BEFORE OTHERS OR ITS OWNER.";
-            n++;
-        }
-        if (shield > 0) {
-            flags[n] = FLAG_SHIELD; cols[n] = RGB15(31, 27, 2);
-            line1[n] = (shield >= 3) ? "SHIELD 3 - BLOCKS 3 HITS"
-                     : (shield == 2) ? "SHIELD 2 - BLOCKS 2 HITS"
-                                     : "SHIELD 1 - BLOCKS 1 HIT";
-            line2[n] = "NO DAMAGE. WIPES IGNORE IT.";
-            n++;
-        }
-        if (n == 0) {
-            draw_text_5x7(px + 28, y, "NO SPECIAL ABILITIES.", 1, gold_txt);
-            draw_text_5x7(px + 28, y + 9, "IT WAITS 1 TURN, THEN CAN", 1, soft_txt);
-            draw_text_5x7(px + 28, y + 18, "ATTACK ONCE EACH TURN.", 1, soft_txt);
-            y += 28;
+    n = desc_build_rows(card, rows, dyn, &head);
+    desc_scroll_sync(card, rows, n);
+    max_scroll = desc_max_scroll(rows, n);
+    total_h = desc_rows_height(rows, 0, n);
+    draw_desc_centered(px, pw, py + 27, head,
+                       (card->kind == CARD_CREATURE) ? RGB15(31, 28, 18) : gold_txt);
+    fill_rect(px + 16, py + 38, pw - 32, 1, dim_line);
+    y = py + 42;
+    for (int i = g_desc_scroll; i < n; i++) {
+        if (y + rows[i].h > py + 42 + DESC_VIEW_H) break;
+        if (rows[i].kind == DESC_ROW_ABILITY) {
+            if (rows[i].flag) draw_flag_icon(px + 16, y + 2, rows[i].flag, 1);
+            else draw_filled_circle(px + 19, y + 5, 3, rows[i].col);
+            draw_text_5x7(px + 28, y + 2, rows[i].line1, 1, rows[i].col);
+            draw_text_5x7(px + 28, y + 11, rows[i].line2, 1, soft_txt);
+            if (i + 1 < n && rows[i + 1].kind == DESC_ROW_ABILITY &&
+                y + rows[i].h + rows[i + 1].h <= py + 42 + DESC_VIEW_H)
+                fill_rect(px + 16, y + rows[i].h - 4, pw - 32, 1, dim_line);
+        } else if (rows[i].kind == DESC_ROW_DIVIDER) {
+            fill_rect(px + 16, y + 3, pw - 32, 1, dim_line);
         } else {
-            for (int i = 0; i < n; i++) {
-                draw_desc_ability(px, y, flags[i], cols[i], line1[i], line2[i]);
-                y += 24;
-                if (i + 1 < n) fill_rect(px + 16, y - 4, pw - 32, 1, dim_line);
-            }
+            draw_text_5x7(px + 28, y + 1, rows[i].line1, 1, rows[i].col);
         }
-        if (n <= 3) { /* room left over: explain the numbers up top */
-            static const char *const basics[3] = {
-                "ATK = DAMAGE IT DEALS.",
-                "HP = DAMAGE IT CAN TAKE.",
-                "COST = MANA TO PLAY IT."
-            };
-            int basics_n = (n == 3) ? 2 : 3;
-            fill_rect(px + 16, y - 4, pw - 32, 1, dim_line);
-            for (int i = 0; i < basics_n; i++)
-                draw_text_5x7(px + 28, y + i * 10, basics[i], 1, RGB15(18, 22, 31));
-        }
-        return;
+        y += rows[i].h;
     }
-    {
-        const char *d1 = "", *d2 = "";
-        const char *head;
-        const char *plain[4];
-        int plain_n = 0, y = py + 66;
-        char gear_line[36];
-        char buf[36];
-        int pos = 0;
-        card_short_desc(card, &d1, &d2);
-        head = (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)
-             ? "CONTINUOUS SPELL" : d1;
-        draw_desc_centered(px, pw, py + 27, head, gold_txt);
-        fill_rect(px + 16, py + 38, pw - 32, 1, dim_line);
-        draw_desc_centered(px, pw, py + 46, d2, soft_txt);
-        if (card->kind == CARD_GEAR) {
-            int gpos = 0;
-            gear_line[0] = '\0';
-            if (card->atk > 0) {
-                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), "+");
-                gpos = desc_append_num(gear_line, gpos, (int)sizeof(gear_line), card->atk);
-                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), " ATK");
-                if (card->hp > 0)
-                    gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), " AND ");
-            }
-            if (card->hp > 0) {
-                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), "+");
-                gpos = desc_append_num(gear_line, gpos, (int)sizeof(gear_line), card->hp);
-                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), " HP");
-            }
-            if (card->atk <= 0 && card->hp <= 0)
-                gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), "NO BONUS");
-            gpos = desc_append_text(gear_line, gpos, (int)sizeof(gear_line), ".");
-            plain[plain_n++] = "PICK ONE OF YOUR";
-            plain[plain_n++] = "MONSTERS. IT KEEPS";
-            plain[plain_n++] = gear_line;
-            plain[plain_n++] = "GEAR GOES TO GRAVEYARD.";
-        } else if (card->kind == CARD_TRAP) {
-            plain[plain_n++] = "SET IT FACE DOWN. IT";
-            plain[plain_n++] = "TRIGGERS WHEN AN ENEMY";
-            plain[plain_n++] = "CREATURE ATTACKS.";
-        } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT) {
-            plain[plain_n++] = "IT STAYS IN PLAY AND WORKS";
-            plain[plain_n++] = "WHEN ITS OWNER'S TURN STARTS.";
-        } else if (card->kind == CARD_SPELL) {
-            plain[plain_n++] = "CAST IT ONCE FOR ITS EFFECT,";
-            plain[plain_n++] = "THEN IT IS GONE.";
-        }
-        for (int i = 0; i < plain_n; i++) {
-            draw_text_5x7(px + 28, y, plain[i], 1, soft_txt);
-            y += 11;
-        }
-        if (card->kind == CARD_GEAR || card->kind == CARD_TRAP ||
-            card->kind == CARD_SPELL) {
-            buf[0] = '\0';
-            pos = desc_append_text(buf, pos, (int)sizeof(buf), "COST ");
-            pos = desc_append_num(buf, pos, (int)sizeof(buf), card->cost);
-            pos = desc_append_text(buf, pos, (int)sizeof(buf), " MANA TO ");
-            pos = desc_append_text(buf, pos, (int)sizeof(buf),
-                (card->kind == CARD_TRAP) ? "SET IT." :
-                (card->kind == CARD_SPELL && card->spell_effect != SPELL_CONT)
-                    ? "CAST IT." : "PLAY IT.");
-            draw_text_5x7(px + 28, y + 6, buf, 1, gold_txt);
-        }
+    if (max_scroll > 0) {
+        int track_x = px + pw - 13, track_y = py + 48, track_h = 84;
+        int thumb_h = (total_h > 0) ? (track_h * DESC_VIEW_H) / total_h : track_h;
+        int thumb_y;
+        uint16_t up_col = (g_desc_scroll > 0) ? gold_txt : dim_line;
+        uint16_t down_col = (g_desc_scroll < max_scroll) ? gold_txt : dim_line;
+        if (thumb_h < 12) thumb_h = 12;
+        if (thumb_h > track_h) thumb_h = track_h;
+        thumb_y = track_y + ((track_h - thumb_h) * g_desc_scroll) / max_scroll;
+        fill_rect(track_x, track_y, 3, track_h, dim_line);
+        fill_rect(track_x, thumb_y, 3, thumb_h, gold_txt);
+        fill_rect(track_x + 1, py + 42, 1, 1, up_col);
+        fill_rect(track_x, py + 43, 3, 1, up_col);
+        fill_rect(track_x - 1, py + 44, 5, 1, up_col);
+        fill_rect(track_x - 1, py + 136, 5, 1, down_col);
+        fill_rect(track_x, py + 137, 3, 1, down_col);
+        fill_rect(track_x + 1, py + 138, 1, 1, down_col);
     }
 }
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
@@ -10191,6 +10483,9 @@ static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side,
  * next/prev card, front/back flip and desc/stats flip never blink.
  * prev_view_mode uses the collection encoding: 1 = full art, 2 = details. */
 static void draw_inspection_overlay_inplace(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int prev_view_mode, enum ArtSide prev_art_side, enum DetailSide prev_detail_side, const struct Card *card) {
+    if (mode == VIEW_DETAILS && detail_side == DETAIL_DESC &&
+        (prev_view_mode != 2 || prev_detail_side != DETAIL_DESC))
+        desc_scroll_reset();
     bgs_off();
     if (mode == VIEW_FULL_ART) {
         /* Next card while the back is showing: the back is identical for
@@ -10219,6 +10514,7 @@ static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, ui
     (void)mode; (void)bar_color; (void)glow_outer; /* tab bar removed */
 }
 static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
+    if (mode == VIEW_DETAILS && detail_side == DETAIL_DESC) desc_scroll_reset();
     bgs_off();
     clear_vram_fast(bg_color); draw_inspection_tabs_only(mode, bar_color, glow_outer);
     if (mode == VIEW_FULL_ART) {
@@ -11641,6 +11937,10 @@ browse:
                     art_side = ART_FRONT;
                     detail_side = DETAIL_DESC;
                     pack_draw_list(revealed, idx, rarity, is_new, sel, packs_left, pack_no, pack_total, new_flash_on);
+                } else if (view == 2 && detail_side == DETAIL_DESC &&
+                           (pressed & (KEY_UP | KEY_DOWN))) {
+                    desc_scroll_by(&revealed[sel], (pressed & KEY_DOWN) ? 1 : -1);
+                    draw_description_panel(&revealed[sel]);
                 } else if (pressed & (KEY_LEFT | KEY_RIGHT)) {
                     int dir = (pressed & KEY_RIGHT) ? 1 : -1;
                     sel = (sel + dir + PACK_SIZE) % PACK_SIZE;
@@ -14117,22 +14417,116 @@ static void sbg_blend_px(int x, int y, int alpha) {
 
 
 
+
+/* Chunky raw gemstones / prismatic stones, static paint only. Painted
+ * into a screensaver snapshot (beach sand, reef sand) so every mover
+ * erase restores them exactly and they can never flicker. A gem is a
+ * faceted main shard with a smaller side shard and a pebble shard,
+ * half-buried: dark outline, dark/mid/bright facets, one white glint,
+ * and a soft shadow under the cluster. w is the half-width. */
+static const uint16_t sbg_gem_cols[5][3] = {
+    { RGB15(14, 2, 5),  RGB15(26, 5, 10),  RGB15(31, 14, 18) }, /* ruby */
+    { RGB15(2, 14, 7),  RGB15(5, 26, 12),  RGB15(16, 31, 20) }, /* emerald */
+    { RGB15(3, 6, 20),  RGB15(7, 13, 31),  RGB15(18, 25, 31) }, /* sapphire */
+    { RGB15(13, 4, 22), RGB15(22, 9, 31),  RGB15(29, 18, 31) }, /* amethyst */
+    { RGB15(20, 10, 2), RGB15(31, 19, 4),  RGB15(31, 27, 12) }  /* amber */
+};
+static void sbg_gem_px(int x, int y, uint16_t col) {
+    if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
+        VRAM[y * SCREEN_W + x] = col;
+}
+static void sbg_paint_gem_shard(int cx, int base_y, int w, int h,
+                                uint16_t dark, uint16_t mid,
+                                uint16_t bright, int lean) {
+    if (w < 1) w = 1;
+    if (h < 2) h = 2;
+    for (int dy = 0; dy < h; dy++) {
+        int half = ((h - dy) * (w + 1)) / (h + 1);
+        if (half > w) half = w;
+        int ccx = cx + (lean * dy) / h;
+        int y = base_y - dy;
+        if (half < 0) half = 0;
+        for (int dx = -half; dx <= half; dx++) {
+            uint16_t col;
+            if (dx == -half || dx == half) col = RGB15(2, 2, 5);
+            else if (dx < 0) col = (dx < -half / 2) ? dark : mid;
+            else if (dx == 0) col = bright;
+            else col = (dx > half / 2) ? dark : mid;
+            if (dy == h / 2 && dx > 0 && dx < half) col = bright;
+            if (dy == 0 && dx != 0) col = dark;
+            sbg_gem_px(ccx + dx, y, col);
+        }
+    }
+}
+static void sbg_paint_raw_gem(int cx, int base_y, int w, int h, int kind) {
+    const uint16_t *c = sbg_gem_cols[kind % 5];
+    int lean = (cx & 1) ? 2 : -2;
+    for (int dx = -w - 3; dx <= w + 4; dx++) {
+        int adx = (dx < 0) ? -dx : dx;
+        if (adx <= w + 3) sbg_gem_px(cx + dx, base_y + 1, RGB15(3, 5, 8));
+        if (adx <= w + 1) sbg_gem_px(cx + dx, base_y + 2, RGB15(5, 6, 9));
+    }
+    sbg_paint_gem_shard(cx + w + 1, base_y, (w > 3) ? w - 2 : 2,
+                        (h * 2) / 3, c[0], c[1], c[2], -lean);
+    sbg_paint_gem_shard(cx - w - 1, base_y, 2, 3, c[0], c[0], c[1], lean);
+    sbg_paint_gem_shard(cx, base_y, w, h, c[0], c[1], c[2], lean);
+    sbg_gem_px(cx + (lean * (h - 2)) / h - 1, base_y - h + 2,
+               RGB15(31, 31, 31));
+    sbg_gem_px(cx + (lean * (h - 1)) / h, base_y - h + 1, c[2]);
+    /* Sand kicked up against the buried base. */
+    sbg_gem_px(cx - w - 1, base_y, RGB15(15, 14, 11));
+    sbg_gem_px(cx + w + 2, base_y, RGB15(13, 13, 11));
+}
+/* Rounded prismatic stone: domed, banded crystal facets, half-sunk. */
+static void sbg_paint_prism_stone(int cx, int base_y, int w, int h,
+                                  int hue) {
+    uint16_t mid = title_crystal_pal[hue & 31];
+    uint16_t dark = dim_rgb15(mid, 1);
+    uint16_t bright = title_crystal_pal[(hue + 3) & 31];
+    for (int dx = -w - 2; dx <= w + 2; dx++) {
+        int adx = (dx < 0) ? -dx : dx;
+        if (adx <= w + 2) sbg_gem_px(cx + dx, base_y + 1, RGB15(3, 5, 8));
+        if (adx <= w) sbg_gem_px(cx + dx, base_y + 2, RGB15(5, 6, 9));
+    }
+    for (int dy = 0; dy < h; dy++) {
+        int half = w - (dy * dy * w) / (h * h);
+        int y = base_y - dy;
+        if (half < 1) half = 1;
+        for (int dx = -half; dx <= half; dx++) {
+            uint16_t col;
+            if (dx == -half || dx == half || dy == h - 1)
+                col = RGB15(2, 3, 6);
+            else if (((dx + hue) & 3) == 0) col = bright;
+            else if (dx < -half / 2 || dy == 0) col = dark;
+            else col = mid;
+            sbg_gem_px(cx + dx, y, col);
+        }
+    }
+    sbg_gem_px(cx - w / 2, base_y - h + 2, RGB15(31, 31, 31));
+}
+
 /* === FULLMOON SCREENSAVER ===
  * Gleaming full moon with slowly twinkling stars over dark moonlit waters,
  * a prismatic sandshore, uneven palm groves with coloured grass at their
  * bases, waves splashing onto the shore, tiny prismatic crabs roaming the
  * sand, and a dolphin leaping in front of the moon every 30 seconds.
  *
- * Flicker fix: palm trunks, roots, grass and shadows are baked into the
- * static background snapshot, so restoring any moving part (foam, crab,
- * dolphin) restores the palms underneath exactly. Only the crowns sway,
- * one palm at a time on staggered frames, restoring just that crown's
- * small rect. Stars are kept out of every crown rect, so the star twinkle
- * can never erase a frond and force a whole-palm repaint (the old code
- * redrew all four palms whenever a star touched one). Front crowns are
- * simply overdrawn (never erased) after the waves, so foam crossing a
- * frond tip cannot leave a hole. Layer order every tick: erase movers,
- * sway one crown, stars, reflection, waves, front crowns, crabs, dolphin. */
+ * Flicker fix: palm trunks, roots, grass, shadows and the raw gems in
+ * the sand are baked into the static background snapshot. Crowns are
+ * NOT in the snapshot (they sway), so no mover may erase one: the
+ * dolphin and the shore foam record every pixel they plot, skip any
+ * pixel that is currently a frond/coconut (they pass behind the
+ * leaves), and erase only their own recorded pixels, again skipping
+ * leaf pixels. The old code restored a whole 52x42 rect around the
+ * dolphin and punched foam-shaped holes in the front fronds, then
+ * repainted whole crowns later in the tick; scanout caught those
+ * intermediate states where dolphin/foam crossed the leaves, which
+ * is exactly where it flickered. Now a leaf pixel is written only
+ * when its crown sways (one crown at a time, staggered) or a crab
+ * erase clips it. Stars are kept out of every crown rect. The moon
+ * reflection stops above the foam rows and is staggered against the
+ * waves, and crabs redraw on staggered frames, so no single tick
+ * stacks every mover's repaint into one VBlank spill. */
 static int fullmoon_active = 0;
 static uint32_t fullmoon_frame = 0;
 #define FM_STAR_COUNT 48
@@ -14180,14 +14574,31 @@ static int fm_wave_count = 0;
 #define FM_DOLPHIN_FRAMES 92
 static int fm_dolphin_t = -1;
 static uint32_t fm_dolphin_next = 300;
-static int fm_dolphin_prev_x = 0;
-static int fm_dolphin_prev_y = 0;
+#define FM_DOLPHIN_MAX 512
+EWRAM_BSS static int16_t fm_dolphin_px[FM_DOLPHIN_MAX];
+EWRAM_BSS static int16_t fm_dolphin_py[FM_DOLPHIN_MAX];
+static int fm_dolphin_count = 0;
 static int fm_dolphin_prev_valid = 0;
-static int fm_dolphin_prev_t = -1;
 
 static void fm_put_px(int x, int y, uint16_t col) {
     if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
         VRAM[y * SCREEN_W + x] = col;
+}
+/* Every colour fm_draw_crown can leave on screen (fronds, leaflets,
+ * neck, coconuts). None of them occur in the snapshot (sky, water,
+ * prismatic sand, grass, trunks), so a mover can test the live pixel
+ * and pass behind a leaf instead of erasing and repainting it. */
+static int fm_is_leaf_px(int x, int y) {
+    uint16_t c;
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return 0;
+    c = VRAM[y * SCREEN_W + x];
+    return c == RGB15(2, 8, 4) || c == RGB15(2, 7, 4) ||
+           c == RGB15(3, 9, 5) || c == RGB15(1, 4, 2) ||
+           c == RGB15(1, 5, 3) || c == RGB15(1, 3, 2) ||
+           c == RGB15(3, 2, 1) || c == RGB15(5, 4, 2) ||
+           c == RGB15(9, 5, 2) || c == RGB15(13, 8, 3) ||
+           c == RGB15(7, 4, 1) || c == RGB15(11, 7, 2) ||
+           c == RGB15(16, 11, 5);
 }
 static int fm_palm_top_x(int i) { return fm_palms[i].base_x + fm_palms[i].lean; }
 static int fm_palm_top_y(int i) { return fm_palms[i].base_y - fm_palms[i].height; }
@@ -14339,8 +14750,11 @@ static void fm_draw_stars(uint32_t fr) {
 }
 
 static void fm_draw_reflection(uint32_t fr) {
-    int moon_x = 120, horizon_y = 78, shore_y = 118;
-    for (int y = horizon_y; y < shore_y; y++) {
+    int moon_x = 120, horizon_y = 78;
+    /* Stops at y114, above the foam/droplet rows (114..125): the old
+     * bottom rows restored over wave droplets, forcing a wave redraw
+     * on every reflection frame and stacking both repaints together. */
+    for (int y = horizon_y; y < 114; y++) {
         int wy = y - horizon_y;
         int half_w = 5 + (wy / 3);
         int wob = (int)(((fr / 6u + (uint32_t)wy * 3u) & 7u)) - 3;
@@ -14372,18 +14786,25 @@ static void fm_draw_reflection(uint32_t fr) {
  * wet sand and retreats on a ~3.6s cycle, with a pale wash behind it
  * and droplets kicked up at the ends of each foam segment. Every foam
  * pixel is recorded and restored from the snapshot before the next
- * draw, so trunks and grass underneath come back exactly. */
+ * draw, so trunks, grass and gems underneath come back exactly, and
+ * foam never plots over (or erases) a front frond tip. */
 static void fm_wave_plot(int x, int y, uint16_t col) {
     if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
     if (fm_wave_count >= FM_WAVE_MAX) return;
+    if (fm_is_leaf_px(x, y)) return; /* foam passes behind frond tips */
     fm_wave_px[fm_wave_count] = (int16_t)x;
     fm_wave_py[fm_wave_count] = (int16_t)y;
     fm_wave_count++;
     VRAM[y * SCREEN_W + x] = col;
 }
 static void fm_waves_erase(void) {
-    for (int i = 0; i < fm_wave_count; i++)
-        sbg_restore_px(fm_wave_px[i], fm_wave_py[i]);
+    for (int i = 0; i < fm_wave_count; i++) {
+        int x = fm_wave_px[i], y = fm_wave_py[i];
+        /* A crown sway may have drawn a frond over a recorded foam
+         * pixel since; restoring it would punch a hole in the leaf. */
+        if (!fm_is_leaf_px(x, y))
+            VRAM[y * SCREEN_W + x] = float_bg_snapshot[y * SCREEN_W + x];
+    }
     fm_wave_count = 0;
 }
 static void fm_draw_waves(uint32_t fr) {
@@ -14492,22 +14913,33 @@ static int fm_isqrt(int v) {
     while ((r + 1) * (r + 1) <= v) r++;
     return r;
 }
+static void fm_dolphin_px_plot(int x, int y, uint16_t col) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    if (fm_dolphin_count >= FM_DOLPHIN_MAX) return;
+    if (fm_is_leaf_px(x, y)) return; /* dolphin passes behind fronds */
+    fm_dolphin_px[fm_dolphin_count] = (int16_t)x;
+    fm_dolphin_py[fm_dolphin_count] = (int16_t)y;
+    fm_dolphin_count++;
+    VRAM[y * SCREEN_W + x] = col;
+}
 static void fm_dolphin_plot(int cx, int cy, int hx, int hy,
                             int s, int o, uint16_t col) {
     int x = cx + (hx * s - hy * o) / 256;
     int y = cy + (hy * s + hx * o) / 256;
     if (y > 87) return; /* still under the surface */
-    fm_put_px(x, y, col);
+    fm_dolphin_px_plot(x, y, col);
 }
 static void fm_draw_dolphin_splash(int sx, int strength) {
     for (int dx = -10; dx <= 10; dx += 2) {
         int y = 80 + (dx * dx) / 40;
-        if (((dx + strength) & 3) != 0) fm_put_px(sx + dx, y, RGB15(20, 27, 30));
+        if (((dx + strength) & 3) != 0)
+            fm_dolphin_px_plot(sx + dx, y, RGB15(20, 27, 30));
     }
     for (int i = 0; i < 9; i++) {
         int dx = -8 + i * 2;
         int h = 2 + ((i * 3 + strength) % 4);
-        fm_put_px(sx + dx, 79 - h, (i & 1) ? RGB15(28, 31, 31) : RGB15(14, 26, 30));
+        fm_dolphin_px_plot(sx + dx, 79 - h,
+                           (i & 1) ? RGB15(28, 31, 31) : RGB15(14, 26, 30));
     }
 }
 static void fm_draw_dolphin(int t) {
@@ -14558,32 +14990,24 @@ static void fm_draw_dolphin(int t) {
     }
     if (t < 16) fm_draw_dolphin_splash(78, t);
     if (t > FM_DOLPHIN_FRAMES - 16) fm_draw_dolphin_splash(162, FM_DOLPHIN_FRAMES - t);
-    fm_dolphin_prev_x = cx;
-    fm_dolphin_prev_y = cy;
-    fm_dolphin_prev_t = t;
     fm_dolphin_prev_valid = 1;
 }
 static void fm_dolphin_erase(void) {
-    int x, y;
     if (!fm_dolphin_prev_valid) return;
-    x = fm_dolphin_prev_x - 26;
-    y = fm_dolphin_prev_y - 20;
-    sbg_restore_rect(x, y, 52, 42);
-    fm_redraw_crowns_in_rect(x, y, 52, 42);
-    /* Splash rows (y74..82) escape the body rect on the last splash
-     * frame at each end, when cy has already risen: those foam
-     * pixels were never erased and ghosted on the water. Erase the
-     * splash rect explicitly whenever the last draw had one. */
-    if (fm_dolphin_prev_t < 16) {
-        sbg_restore_rect(68, 74, 21, 9);
-        fm_redraw_crowns_in_rect(68, 74, 21, 9);
+    /* Only the pixels the dolphin/splash actually plotted, restored
+     * from the snapshot. No bounding rect (which erased fronds,
+     * stars and reflection wholesale) and no crown repaint after it:
+     * leaf pixels were never plotted over, and a sway-drawn frond
+     * over a recorded pixel is left alone. Stars under the leap are
+     * repainted by the caller; the reflection column never overlaps
+     * the leap or the splashes, so it needs no repaint for this. */
+    for (int i = 0; i < fm_dolphin_count; i++) {
+        int x = fm_dolphin_px[i], y = fm_dolphin_py[i];
+        if (!fm_is_leaf_px(x, y))
+            VRAM[y * SCREEN_W + x] = float_bg_snapshot[y * SCREEN_W + x];
     }
-    if (fm_dolphin_prev_t > FM_DOLPHIN_FRAMES - 16) {
-        sbg_restore_rect(152, 74, 21, 9);
-        fm_redraw_crowns_in_rect(152, 74, 21, 9);
-    }
+    fm_dolphin_count = 0;
     fm_dolphin_prev_valid = 0;
-    fm_dolphin_prev_t = -1;
 }
 
 /* Static scene: sky, cloud wisps, moon + halo, water, prismatic sand,
@@ -14702,6 +15126,31 @@ static void fm_paint_bg(void) {
     }
     for (int i = 0; i < FM_PALM_COUNT; i++) fm_paint_palm_static(i);
 
+    /* Chunky raw gemstones scattered in the prismatic sand, as if
+     * nobody has ever set foot here: clusters half-buried from the
+     * wet shore line to the foreground, plus a few prismatic stones.
+     * Baked into the snapshot, so foam and crabs pass over them and
+     * their erases restore the gems exactly. */
+    {
+        static const struct { uint8_t x, y, w, h, c; } gems[] = {
+            { 30, 128, 3, 6, 2 }, { 162, 130, 3, 6, 1 },
+            { 58, 132, 3, 6, 2 }, { 102, 136, 3, 7, 4 },
+            { 22, 138, 4, 8, 0 }, { 176, 138, 3, 6, 3 },
+            { 136, 140, 4, 8, 0 }, { 218, 140, 4, 8, 2 },
+            { 84, 146, 5, 9, 3 }, { 38, 150, 5, 10, 1 },
+            { 196, 150, 5, 10, 4 }, { 118, 152, 5, 10, 2 },
+            { 12, 154, 4, 7, 3 }, { 152, 154, 4, 8, 1 },
+            { 230, 154, 3, 6, 0 }, { 68, 157, 4, 7, 0 }
+        };
+        for (unsigned i = 0; i < sizeof(gems) / sizeof(gems[0]); i++)
+            sbg_paint_raw_gem(gems[i].x, gems[i].y, gems[i].w,
+                              gems[i].h, gems[i].c);
+        sbg_paint_prism_stone(206, 132, 5, 4, 27);
+        sbg_paint_prism_stone(128, 144, 6, 5, 9);
+        sbg_paint_prism_stone(48, 156, 5, 5, 17);
+        sbg_paint_prism_stone(222, 158, 4, 4, 23);
+    }
+
     sbg_capture();
 }
 
@@ -14754,16 +15203,14 @@ static void fullmoon_init(void) {
     fm_wave_count = 0;
     fm_dolphin_t = -1;
     fm_dolphin_next = 300;
+    fm_dolphin_count = 0;
     fm_dolphin_prev_valid = 0;
-    fm_dolphin_prev_t = -1;
     sbg_fade_begin();
     fm_paint_bg();
     fm_draw_reflection(0);
     fm_draw_stars(0);
-    for (int i = 0; i < 4; i++) fm_draw_crown(i);
-    fm_draw_waves(0);
-    fm_draw_crown(4);
-    fm_draw_crown(5);
+    for (int i = 0; i < FM_PALM_COUNT; i++) fm_draw_crown(i);
+    fm_draw_waves(0); /* foam skips the frond tips already on screen */
     fm_draw_crabs(0);
 }
 
@@ -14778,7 +15225,7 @@ static void fullmoon_tick(void) {
     int dolphin_erased, crown_restored = 0;
     int crown_rx = 0, crown_ry = 0, crown_rw = 0, crown_rh = 0;
     int crown_wave_hole = 0, crown_refl_hole = 0;
-    int front_crown_painted = 0, refl_drawn = 0, wave_due;
+    int front_crown_painted = 0, wave_due;
     int crab_prev_x[FM_CRAB_COUNT], crab_prev_y[FM_CRAB_COUNT];
     int crab_redraw[FM_CRAB_COUNT];
     if (!fullmoon_active) return;
@@ -14791,9 +15238,11 @@ static void fullmoon_tick(void) {
      * and dolphin erased-but-not-redrawn. Now each mover is erased
      * immediately before it is redrawn, top of screen first (the
      * dolphin, whose scanlines come earliest), shore waves and
-     * crabs last, and unchanged crabs / front crowns are not
-     * repainted at all. Layer order is unchanged: crowns, stars,
-     * reflection, dolphin, waves, front crowns, crabs. */
+     * crabs last. Crowns are never repainted for a mover at all
+     * (foam and dolphin pass behind the leaves, see fm_is_leaf_px),
+     * the reflection and the waves run on different frames of the
+     * 3-frame cycle, and crabs redraw staggered, so the repaints
+     * no longer stack into one spill. */
     /* One crown at a time, staggered five frames apart, and only when
      * its sway step actually changes: a single small rect restore.
      * Done first so every layer it wipes is repainted below. */
@@ -14823,23 +15272,15 @@ static void fullmoon_tick(void) {
      * any shore work. Twinkle only changes every 8 frames, so stars
      * no longer repaint on the in-between 4-frame marks. */
     dolphin_erased = fm_dolphin_prev_valid;
-    if (dolphin_erased) {
-        int dx = fm_dolphin_prev_x - 26, dy = fm_dolphin_prev_y - 20;
-        for (int k = 0; k < 2; k++) {
-            int fx, fy, fw, fh;
-            fm_crown_rect(4 + k, &fx, &fy, &fw, &fh);
-            if (fm_rects_overlap(dx, dy, 52, 42, fx, fy, fw, fh))
-                front_crown_painted = 1;
-        }
-    }
     fm_dolphin_erase();
     if ((fullmoon_frame & 7u) == 0 || dolphin_erased)
         fm_draw_stars(fullmoon_frame);
-    if ((fullmoon_frame % 3u) == 0 || dolphin_erased || crown_refl_hole ||
-        fm_dolphin_t >= 0) {
+    /* Reflection on frame 1 of the cycle, waves on frame 0: they
+     * used to repaint together (and every frame of a leap). The
+     * leap never overlaps the reflection column, so a dolphin
+     * erase does not force this either; only a crown sway does. */
+    if ((fullmoon_frame % 3u) == 1u || crown_refl_hole)
         fm_draw_reflection(fullmoon_frame);
-        refl_drawn = 1;
-    }
     if (fm_dolphin_t < 0 && fullmoon_frame >= fm_dolphin_next) {
         fm_dolphin_t = 0;
         fm_dolphin_next = fullmoon_frame + FM_DOLPHIN_PERIOD_FRAMES;
@@ -14849,19 +15290,14 @@ static void fullmoon_tick(void) {
         fm_dolphin_t++;
         if (fm_dolphin_t > FM_DOLPHIN_FRAMES) fm_dolphin_t = -1;
     }
-    /* Shore waves: erase and redraw back to back. Also repainted
-     * whenever the reflection was, because its row restores wipe
-     * wave droplets at y114..117, and whenever a crown restore
-     * wiped foam; both used to leave holes until the next 3-frame
-     * wave mark. Front crowns overdrawn only when waves were, so
-     * foam cannot clip a frond tip. */
-    wave_due = ((fullmoon_frame % 3u) == 0) || refl_drawn || crown_wave_hole;
+    /* Shore waves: erase and redraw back to back, and whenever a
+     * crown restore wiped foam. No front-crown overdraw after the
+     * foam any more: foam plots behind frond tips and its erase
+     * skips leaf pixels, so the leaves are never touched here. */
+    wave_due = ((fullmoon_frame % 3u) == 0) || crown_wave_hole;
     if (wave_due) {
         fm_waves_erase();
         fm_draw_waves(fullmoon_frame);
-        fm_draw_crown(4);
-        fm_draw_crown(5);
-        front_crown_painted = 1;
     }
     /* Crabs: logic first, then erase+redraw only the crabs whose
      * pixels actually change (moved, leg step, colour step) or that
@@ -14873,10 +15309,12 @@ static void fullmoon_tick(void) {
     }
     fm_crabs_update(fullmoon_frame);
     for (int i = 0; i < FM_CRAB_COUNT; i++) {
+        /* Leg/colour steps redraw one crab per frame in rotation
+         * instead of all four on the same frame; a moved crab
+         * still redraws at once. */
         crab_redraw[i] = (crab_prev_x[i] != fm_crab_x[i]) ||
                          (crab_prev_y[i] != fm_crab_y[i]) ||
-                         ((fullmoon_frame & 3u) == 0) ||
-                         ((fullmoon_frame & 7u) == 0);
+                         ((fullmoon_frame & 3u) == (uint32_t)(i & 3));
         if (crown_restored &&
             fm_rects_overlap(crown_rx, crown_ry, crown_rw, crown_rh,
                              crab_prev_x[i] - 7, crab_prev_y[i] - 3, 15, 8))
@@ -15556,18 +15994,24 @@ static void stairs_tick(void) {
 
 
 /* === CORAL REEF SCREENSAVER ===
- * Underwater gradient, soft caustic rays, coral silhouettes, rising bubbles
- * and simple swimming fish. The water / rays / coral bed are painted once
- * and snapshotted; per frame only bubbles and fish are erased from the
- * snapshot and redrawn, so nothing repaints the whole screen. */
+ * Deep-water gradient and distant reef ridge, soft god rays, then a
+ * decorated foreground: branching coral, sea fans, brain coral, tube
+ * sponges, anemones, kelp, rocks, starfish and shells on the same
+ * prismatic sand as the fullmoon beach, with chunky raw gemstones
+ * and prismatic stones half-buried in it. All of that is painted
+ * once and snapshotted; per frame only a few hollow bubbles (rising
+ * from the gem clusters) and seven properly shaped fish are erased
+ * from the snapshot and redrawn, so nothing repaints the screen. */
 static int coral_active = 0;
 static uint32_t coral_frame = 0;
-#define CORAL_BUBBLE_N 28
-#define CORAL_FISH_N   10
+#define CORAL_BUBBLE_N 9
+#define CORAL_FISH_N   7
 struct CoralBubble { int16_t x, y, bx, px, py; uint8_t speed, size, phase; };
 struct CoralFish { int16_t x, y, px, py; int8_t vx; uint8_t color, size, tail; };
 EWRAM_BSS static struct CoralBubble coral_bubbles[CORAL_BUBBLE_N];
 EWRAM_BSS static struct CoralFish coral_fish[CORAL_FISH_N];
+/* Bubble vents: the gem/coral clusters along the sand. */
+static const int16_t coral_vent_x[5] = { 30, 82, 128, 178, 218 };
 
 static void coral_put(int x, int y, uint16_t col) {
     if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
@@ -15586,95 +16030,369 @@ static void coral_draw_blob(int cx, int cy, int r, uint16_t col, uint16_t edge) 
     }
 }
 
+/* Hollow bubble: a pale ring with one glint, water showing through
+ * the middle. The old solid discs read as white blobs. */
 static void coral_draw_bubble(struct CoralBubble *b) {
     int s = b->size;
-    uint16_t col = RGB15(20, 28, 31);
-    for (int dy = -s; dy <= s; dy++)
-        for (int dx = -s; dx <= s; dx++)
-            if (dx * dx + dy * dy <= s * s)
-                coral_put(b->x + dx, b->y + dy, col);
-    coral_put(b->x - 1, b->y - 1, RGB15(28, 31, 31));
+    if (s <= 1) {
+        coral_put(b->x, b->y - 1, RGB15(16, 26, 30));
+        coral_put(b->x - 1, b->y, RGB15(13, 23, 28));
+        coral_put(b->x + 1, b->y, RGB15(10, 20, 26));
+        coral_put(b->x, b->y + 1, RGB15(8, 18, 24));
+        coral_put(b->x - 1, b->y - 1, RGB15(28, 31, 31));
+    } else {
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dx = -2; dx <= 2; dx++) {
+                int d2 = dx * dx + dy * dy;
+                if (d2 >= 3 && d2 <= 5)
+                    coral_put(b->x + dx, b->y + dy,
+                              (dy > 0) ? RGB15(9, 19, 25)
+                                       : RGB15(16, 26, 30));
+            }
+        coral_put(b->x - 1, b->y - 1, RGB15(31, 31, 31));
+    }
     b->px = b->x;
     b->py = b->y;
 }
 
+/* A fish, not a rectangle: tapered body profile (narrow tail
+ * peduncle, deep middle, pointed nose), darker back, pale belly,
+ * a vertical band, gill line, dorsal and pectoral fins, a forked
+ * tail that wags, and a proper eye. f->x/f->y are the body centre;
+ * px/py record the drawn centre (with the gentle bob) for erase. */
 static void coral_draw_fish(struct CoralFish *f) {
     static const uint16_t fish_pal[8] = {
         RGB15(31, 18, 4), RGB15(31, 8, 12), RGB15(8, 22, 28), RGB15(28, 28, 6),
         RGB15(20, 8, 28), RGB15(6, 28, 12), RGB15(31, 22, 18), RGB15(12, 16, 31)
     };
+    static const int8_t prof[11] = { 2, 4, 6, 8, 9, 10, 10, 9, 7, 4, 1 };
+    static const int8_t bob_lut[8] = { 0, -1, -1, 0, 0, 1, 1, 0 };
     int dir = (f->vx >= 0) ? 1 : -1;
-    int s = f->size;
+    int len = 8 + f->size * 2;          /* 14 / 16 / 18 */
+    int half_h = 2 + f->size / 2;       /* 3 / 4 / 4 */
+    int cy = f->y + bob_lut[((coral_frame >> 3) + f->tail) & 7u];
     uint16_t col = fish_pal[f->color & 7];
-    for (int dy = -s / 2; dy <= s / 2; dy++) {
-        int half = s - (dy < 0 ? -dy : dy) / 2;
-        for (int dx = 0; dx < half + s; dx++)
-            coral_put(f->x + dir * dx, f->y + dy, col);
+    uint16_t dark = dim_rgb15(col, 1);
+    uint16_t belly = RGB15(((col & 31) >> 1) + 14,
+                           (((col >> 5) & 31) >> 1) + 14,
+                           (((col >> 10) & 31) >> 1) + 13);
+    uint16_t band = (f->color & 1) ? RGB15(28, 29, 26) : dark;
+    for (int t = 0; t < len; t++) {
+        int half = (half_h * prof[(t * 10) / len]) / 10;
+        int x = f->x + dir * (t - len / 2);
+        for (int dy = -half; dy <= half; dy++) {
+            uint16_t c = col;
+            if (dy == -half) c = dark;
+            else if (dy > half / 2) c = belly;
+            if (t >= len / 3 && t < len / 3 + 2 && dy > -half) c = band;
+            if (t == (len * 3) / 4 && dy > -half && dy < half) c = dark;
+            coral_put(x, cy + dy, c);
+        }
+        /* Dorsal fin over the deep part of the back. */
+        if (t >= len / 3 && t < (len * 3) / 5) {
+            int fh = (t < len / 2) ? 2 : 1;
+            for (int k = 1; k <= fh; k++)
+                coral_put(x, cy - half - k, dark);
+        }
     }
-    int tail_w = 2 + (s / 2);
-    int tw = ((coral_frame + f->tail) & 4u) ? tail_w : tail_w - 1;
-    for (int t = 0; t < tw; t++) {
-        coral_put(f->x - dir * (s + t), f->y - t, dim_rgb15(col, 1));
-        coral_put(f->x - dir * (s + t), f->y + t, dim_rgb15(col, 1));
+    /* Forked tail, wagging against the swim direction. */
+    {
+        int wag = bob_lut[((coral_frame >> 2) + f->tail) & 7u];
+        int tail_len = 3 + f->size / 2;
+        int tx0 = f->x - dir * (len / 2);
+        for (int tt = 1; tt <= tail_len; tt++) {
+            int x = tx0 - dir * tt;
+            int spread = tt;
+            int wy = (wag * tt) / 3;
+            coral_put(x, cy + wy - spread, dark);
+            coral_put(x, cy + wy + spread, dark);
+            if (tt <= 2) {
+                coral_put(x, cy + wy - spread + 1, col);
+                coral_put(x, cy + wy + spread - 1, col);
+                coral_put(x, cy + wy, col);
+            }
+        }
     }
-    coral_put(f->x + dir * (s - 1), f->y - 1, RGB15(31, 31, 31));
-    coral_put(f->x + dir * s, f->y - 1, RGB15(0, 0, 0));
+    /* Pectoral fin, eye with glint. */
+    coral_put(f->x + dir * (len / 5), cy + half_h - 1, dark);
+    coral_put(f->x + dir * (len / 5 - 1), cy + half_h, dark);
+    coral_put(f->x + dir * (len / 2 - 3), cy - 1, RGB15(31, 31, 31));
+    coral_put(f->x + dir * (len / 2 - 2), cy - 1, RGB15(0, 0, 2));
     f->px = f->x;
-    f->py = f->y;
+    f->py = (int16_t)cy;
+}
+
+
+/* Static reef decorations, painted once into the snapshot. */
+static void coral_branch(int cx, int base_y, int h, int lean,
+                         uint16_t col, uint16_t tip) {
+    uint16_t dark = dim_rgb15(col, 1);
+    for (int s = 0; s <= h; s++) {
+        int x = cx + (lean * s) / h;
+        int y = base_y - s;
+        coral_put(x, y, col);
+        if (s < h / 2) coral_put(x + 1, y, dark);
+        if (s > 2 && (s % 7) == 0) coral_put(x - 1, y, tip);
+    }
+    for (int b = 0; b < 4; b++) {
+        int s0 = (h * (b + 2)) / 6;
+        int bx = cx + (lean * s0) / h;
+        int by = base_y - s0;
+        int dir = (b & 1) ? 1 : -1;
+        int blen = 6 + b * 2;
+        draw_line_15(bx, by, bx + dir * blen, by - blen, col);
+        if (b < 2) draw_line_15(bx, by + 1, bx + dir * blen, by - blen + 1, dark);
+        coral_put(bx + dir * blen, by - blen, tip);
+        coral_put(bx + dir * blen, by - blen - 1, tip);
+        coral_put(bx + dir * (blen - 2), by - blen + 1, tip);
+    }
+    coral_put(cx + lean, base_y - h - 1, tip);
+    coral_put(cx + lean - 1, base_y - h, tip);
+    coral_put(cx + lean + 1, base_y - h, tip);
+}
+static void coral_fan(int cx, int base_y, int r, uint16_t col) {
+    uint16_t dark = dim_rgb15(col, 1);
+    for (int a = -4; a <= 4; a++) {
+        int ex = cx + (a * r) / 4;
+        int adx = (a < 0) ? -a : a;
+        int ey = base_y - r + (adx * r) / 8;
+        draw_line_15(cx, base_y, ex, ey, (a & 1) ? dark : col);
+        coral_put(ex, ey, col);
+    }
+    for (int ring = 1; ring <= 2; ring++) {
+        int rr = (r * ring) / 3;
+        for (int a = -4; a <= 4; a++) {
+            int adx = (a < 0) ? -a : a;
+            coral_put(cx + (a * rr) / 4, base_y - rr + (adx * rr) / 8, dark);
+        }
+    }
+    coral_draw_blob(cx, base_y, 2, dark, dark);
+}
+static void coral_brain(int cx, int base_y, int r, uint16_t col) {
+    uint16_t dark = dim_rgb15(col, 1);
+    for (int dy = 0; dy <= r; dy++) {
+        int half = r - (dy * dy) / (r + 1);
+        if (half < 1) half = 1;
+        for (int dx = -half; dx <= half; dx++) {
+            uint16_t c = col;
+            if (dx == -half || dx == half) c = dark;
+            else if (((dx + dy * 2) % 7) == 0) c = dark;
+            else if (dy > r - 2 && dx < 0) c = RGB15(28, 29, 24);
+            coral_put(cx + dx, base_y - dy, c);
+        }
+    }
+}
+static void coral_sponge(int cx, int base_y, int h, int w, uint16_t col) {
+    uint16_t dark = dim_rgb15(col, 1);
+    for (int dy = 0; dy <= h; dy++) {
+        int half = w - dy / (h + 1);
+        for (int dx = -half; dx <= half; dx++) {
+            uint16_t c = (dx > 0) ? dark : col;
+            if (dx == -half) c = RGB15(28, 29, 24);
+            coral_put(cx + dx, base_y - dy, c);
+        }
+    }
+    for (int dx = -w; dx <= w; dx++)
+        coral_put(cx + dx, base_y - h - 1,
+                  (dx > -w && dx < w) ? RGB15(2, 5, 8) : col);
+}
+static void coral_anemone(int cx, int base_y, uint16_t col, uint16_t tip) {
+    coral_draw_blob(cx, base_y - 1, 4, dim_rgb15(col, 1), dim_rgb15(col, 1));
+    for (int i = -5; i <= 5; i++) {
+        int ai = (i < 0) ? -i : i;
+        int ex = cx + i * 2;
+        int ey = base_y - 8 + ai;
+        draw_line_15(cx + i / 2, base_y - 3, ex, ey, col);
+        coral_put(ex, ey, tip);
+        coral_put(ex, ey - 1, tip);
+    }
+}
+static void coral_kelp(int x, int base_y, int h, int lean, uint16_t col) {
+    uint16_t dark = dim_rgb15(col, 1);
+    for (int s = 0; s <= h; s++) {
+        int xx = x + (lean * s) / h + ((s / 6) % 3) - 1;
+        int y = base_y - s;
+        coral_put(xx, y, col);
+        coral_put(xx + 1, y, dark);
+        if (s > 6 && (s % 9) == 0) {
+            int dir = ((s / 9) & 1) ? 1 : -1;
+            draw_line_15(xx, y, xx + dir * 5, y - 3, col);
+            coral_put(xx + dir * 5, y - 4, col);
+        }
+    }
+}
+static void coral_rock(int cx, int base_y, int w, int h) {
+    for (int dy = 0; dy <= h; dy++) {
+        int half = w - (dy * w) / (h + 2);
+        for (int dx = -half; dx <= half; dx++) {
+            uint16_t c = RGB15(6, 10, 14);
+            uint32_t hash = sbg_hash(cx + dx, base_y - dy);
+            if (dy >= h - 1) c = RGB15(12, 20, 22);
+            else if (dx < -half / 2) c = RGB15(8, 14, 17);
+            else if (hash < 26u) c = RGB15(4, 16, 16);
+            else if (hash > 238u) c = RGB15(16, 24, 24);
+            coral_put(cx + dx, base_y - dy, c);
+        }
+    }
+}
+static void coral_starfish(int cx, int cy, uint16_t col) {
+    static const int8_t arm_x[5] = { 0, 4, 2, -2, -4 };
+    static const int8_t arm_y[5] = { -4, -1, 3, 3, -1 };
+    for (int a = 0; a < 5; a++) {
+        draw_line_15(cx, cy, cx + arm_x[a], cy + arm_y[a], col);
+        coral_put(cx + arm_x[a] / 2, cy + arm_y[a] / 2, RGB15(31, 28, 20));
+    }
+    coral_put(cx, cy, RGB15(31, 28, 20));
+    coral_put(cx, cy - 1, col);
+    coral_put(cx - 1, cy, col);
+    coral_put(cx + 1, cy, col);
+}
+static void coral_shell(int cx, int base_y, uint16_t col) {
+    uint16_t dark = dim_rgb15(col, 1);
+    for (int dy = 0; dy <= 4; dy++) {
+        int half = 5 - dy;
+        for (int dx = -half; dx <= half; dx++)
+            coral_put(cx + dx, base_y - dy,
+                      ((dx & 1) || dx == -half || dx == half) ? dark : col);
+    }
+    coral_put(cx, base_y - 5, col);
 }
 
 /* Static scene, painted once behind the fade, then snapshotted. */
 static void coral_paint_bg(void) {
+    /* Deep water, lighter toward the surface. */
     for (int y = 0; y < SCREEN_H; y++) {
         int t = (y * 31) / (SCREEN_H - 1);
-        int r = (t >> 3);
-        int g = 8 + ((22 * (31 - t)) / 31);
-        int b = 18 + ((12 * (31 - t)) / 31);
-        if (g > 31) g = 31;
-        if (b > 31) b = 31;
-        uint16_t row = RGB15(r, g, b);
+        uint16_t row = RGB15(t >> 4, 16 - t / 3, 24 - t / 4);
         uint32_t pair = ((uint32_t)row << 16) | row;
         volatile uint32_t *row32 = (volatile uint32_t *)(VRAM + y * SCREEN_W);
         for (int x = 0; x < SCREEN_W / 2; x++) row32[x] = pair;
     }
-    /* Caustic-ish sunbeams from upper left, fixed in the snapshot. */
-    for (int k = 0; k < 5; k++) {
-        int bx = 18 + k * 38 + ((k * 7) & 15) - 7;
-        for (int y = 0; y < 90; y++) {
-            int spread = 2 + y / 12;
-            int px = bx + (y * (k - 2)) / 18;
-            uint16_t col = RGB15(4, 18 + (k & 3), 26);
-            for (int dx = -spread; dx <= spread; dx++) {
-                int x = px + dx;
+    /* Distant reef ridge and coral heads, dark against the water. */
+    for (int x = 0; x < SCREEN_W; x++) {
+        int ridge = 106 + ((x / 28) % 3) * 5 + ((x >> 4) & 1) * 2;
+        for (int y = ridge; y < 134; y++)
+            coral_put(x, y, (sbg_hash(x, y) < 18u) ? RGB15(2, 12, 16)
+                                                   : RGB15(0, 7, 12));
+    }
+    coral_draw_blob(24, 112, 9, RGB15(1, 9, 14), RGB15(0, 6, 10));
+    coral_draw_blob(72, 108, 11, RGB15(1, 9, 14), RGB15(0, 6, 10));
+    coral_draw_blob(124, 114, 8, RGB15(1, 9, 14), RGB15(0, 6, 10));
+    coral_draw_blob(176, 109, 10, RGB15(1, 9, 14), RGB15(0, 6, 10));
+    coral_draw_blob(222, 113, 9, RGB15(1, 9, 14), RGB15(0, 6, 10));
+    /* Soft god rays, blended into whatever is behind them. */
+    for (int k = 0; k < 4; k++) {
+        int bx = 34 + k * 52;
+        for (int y = 0; y < 102; y++) {
+            int cx = bx + y / 7;
+            int width = 4 + y / 14;
+            for (int dx = -width; dx <= width; dx++) {
+                int x = cx + dx;
+                int adx, denom;
+                uint16_t c;
+                int r, g, b;
                 if (x < 0 || x >= SCREEN_W) continue;
-                if (dx == -spread || dx == spread)
-                    VRAM[y * SCREEN_W + x] = scale_rgb15_pct(VRAM[y * SCREEN_W + x], 85u);
-                else
-                    VRAM[y * SCREEN_W + x] = scale_rgb15_pct(col, 55u + (uint32_t)(30 - y / 3));
+                adx = (dx < 0) ? -dx : dx;
+                denom = 6 + adx + y / 24;
+                c = VRAM[y * SCREEN_W + x];
+                r = ((c & 31) * (denom - 1) + 12) / denom;
+                g = ((((c >> 5) & 31)) * (denom - 1) + 28) / denom;
+                b = ((((c >> 10) & 31)) * (denom - 1) + 30) / denom;
+                VRAM[y * SCREEN_W + x] = RGB15(r, g, b);
             }
         }
     }
-    static const int coral_x[8] = { 12, 38, 62, 95, 128, 162, 195, 222 };
-    static const int coral_h[8] = { 28, 42, 22, 48, 34, 40, 26, 36 };
-    static const uint16_t coral_col[4] = {
-        RGB15(28, 8, 14), RGB15(26, 12, 6), RGB15(8, 22, 12), RGB15(22, 6, 18)
-    };
-    for (int i = 0; i < 8; i++) {
-        int base = SCREEN_H - 4;
-        int h = coral_h[i];
-        uint16_t c = coral_col[i & 3];
-        uint16_t e = dim_rgb15(c, 1);
-        for (int y = 0; y < h; y++) {
-            int w = 3 + (y * 2) / (h + 1) + ((i + y) & 1);
-            fill_rect(coral_x[i] - w / 2, base - y, w, 1, (y < 3) ? e : c);
-        }
-        coral_draw_blob(coral_x[i] - 6, base - h + 4, 4 + (i & 2), c, e);
-        coral_draw_blob(coral_x[i] + 5, base - h + 8, 3 + (i & 1), c, e);
-        if (i & 1) coral_draw_blob(coral_x[i], base - h - 2, 3, RGB15(30, 16, 20), e);
+    /* Drifting motes caught in the light. */
+    for (int i = 0; i < 70; i++) {
+        uint32_t hash = sbg_hash(i * 19 + 3, 41);
+        int x = (int)((hash * 43u + (uint32_t)i * 67u) % (uint32_t)SCREEN_W);
+        int y = 8 + (int)(sbg_hash(i * 7 + 2, 23) % 116u);
+        coral_put(x, y, (i & 1) ? RGB15(10, 22, 26) : RGB15(7, 18, 23));
     }
-    fill_rect(0, SCREEN_H - 6, SCREEN_W, 6, RGB15(18, 16, 8));
-    for (int x = 0; x < SCREEN_W; x += 3)
-        coral_put(x, SCREEN_H - 7 - ((x >> 2) & 1), RGB15(14, 12, 6));
+    /* The prismatic sand from the fullmoon beach (same crystal
+     * palette and banding), blue-shifted by the water over it,
+     * with a wavy dune edge where it meets the reef. */
+    for (int x = 0; x < SCREEN_W; x++) {
+        int top = 134 + ((x >> 5) & 1) + (int)(sbg_hash(x >> 3, 7) % 3u) - 1;
+        for (int y = top; y < SCREEN_H; y++) {
+            int sy = y - 134;
+            int hue = (x / 10 + sy / 3) & 31;
+            uint16_t p = title_crystal_pal[hue];
+            int r = ((p & 31) >> 2) + 6;
+            int g = (((p >> 5) & 31) >> 2) + 6;
+            int b = (((p >> 10) & 31) >> 2) + 8;
+            uint32_t hash;
+            if (sy < 5) { r >>= 1; g >>= 1; b = (b >> 1) + 2; }
+            r = (r * 3) >> 2;
+            g += 1;
+            b += 3;
+            if (b > 31) b = 31;
+            hash = sbg_hash(x, y);
+            if (y == top) { r += 6; g += 8; b += 6; if (g > 31) g = 31; if (b > 31) b = 31; }
+            else if (hash < 16u) { r >>= 1; g >>= 1; }
+            else if (hash > 242u) { r += 8; g += 8; b += 6; if (r > 31) r = 31; if (g > 31) g = 31; if (b > 31) b = 31; }
+            coral_put(x, y, RGB15(r, g, b));
+        }
+    }
+    /* Rocks along the back of the sand, then the reef growing
+     * out of them: kelp at the edges, fans, branching coral. */
+    coral_rock(18, 140, 16, 9);
+    coral_rock(64, 142, 20, 10);
+    coral_rock(116, 140, 18, 8);
+    coral_rock(164, 142, 20, 10);
+    coral_rock(214, 140, 17, 9);
+    coral_kelp(8, 140, 64, 6, RGB15(4, 22, 10));
+    coral_kelp(18, 142, 48, -4, RGB15(3, 18, 12));
+    coral_kelp(232, 140, 58, -6, RGB15(4, 22, 10));
+    coral_kelp(222, 142, 44, 4, RGB15(3, 18, 12));
+    coral_kelp(96, 140, 34, 5, RGB15(3, 20, 11));
+    coral_kelp(148, 140, 30, -5, RGB15(3, 20, 11));
+    coral_fan(40, 140, 18, RGB15(24, 10, 28));
+    coral_fan(200, 140, 20, RGB15(28, 12, 20));
+    coral_fan(120, 142, 14, RGB15(6, 24, 26));
+    coral_branch(28, 138, 38, -6, RGB15(28, 12, 18), RGB15(31, 22, 24));
+    coral_branch(52, 140, 28, 7, RGB15(30, 16, 6), RGB15(31, 26, 14));
+    coral_branch(88, 138, 34, 5, RGB15(22, 10, 28), RGB15(29, 20, 31));
+    coral_branch(132, 140, 26, -7, RGB15(6, 26, 20), RGB15(18, 31, 26));
+    coral_branch(172, 138, 36, 6, RGB15(28, 12, 18), RGB15(31, 22, 24));
+    coral_branch(208, 140, 30, -5, RGB15(30, 16, 6), RGB15(31, 26, 14));
+    /* Brain coral, tube sponges and anemones on the sand. */
+    coral_brain(70, 146, 9, RGB15(10, 26, 14));
+    coral_brain(150, 148, 10, RGB15(26, 14, 24));
+    coral_brain(226, 148, 8, RGB15(28, 18, 8));
+    coral_sponge(44, 144, 18, 3, RGB15(30, 24, 6));
+    coral_sponge(104, 146, 14, 3, RGB15(22, 12, 28));
+    coral_sponge(188, 144, 20, 4, RGB15(6, 26, 26));
+    coral_sponge(14, 146, 12, 2, RGB15(28, 14, 22));
+    coral_anemone(96, 148, RGB15(28, 14, 22), RGB15(31, 24, 26));
+    coral_anemone(164, 150, RGB15(6, 26, 24), RGB15(20, 31, 28));
+    coral_anemone(34, 152, RGB15(22, 12, 28), RGB15(29, 22, 31));
+    /* Chunky raw gemstones and prismatic stones half-buried in
+     * the sand, clustered where the bubbles vent. */
+    {
+        static const struct { uint8_t x, y, w, h, c; } gems[] = {
+            { 30, 150, 4, 8, 0 }, { 82, 152, 5, 9, 1 },
+            { 128, 150, 4, 8, 3 }, { 178, 152, 5, 10, 2 },
+            { 218, 150, 4, 8, 4 }, { 58, 156, 3, 6, 3 },
+            { 108, 157, 4, 7, 0 }, { 148, 156, 3, 6, 4 },
+            { 198, 157, 4, 7, 1 }, { 12, 157, 3, 6, 2 }
+        };
+        for (unsigned i = 0; i < sizeof(gems) / sizeof(gems[0]); i++)
+            sbg_paint_raw_gem(gems[i].x, gems[i].y, gems[i].w,
+                              gems[i].h, gems[i].c);
+        sbg_paint_prism_stone(70, 140, 4, 3, 30);
+        sbg_paint_prism_stone(94, 144, 4, 4, 9);
+        sbg_paint_prism_stone(186, 146, 4, 4, 23);
+        sbg_paint_prism_stone(46, 158, 5, 4, 27);
+        sbg_paint_prism_stone(140, 158, 6, 5, 17);
+        sbg_paint_prism_stone(228, 158, 4, 4, 14);
+    }
+    coral_starfish(24, 156, RGB15(30, 16, 6));
+    coral_starfish(122, 154, RGB15(28, 12, 20));
+    coral_starfish(206, 156, RGB15(30, 22, 6));
+    coral_shell(76, 158, RGB15(29, 20, 22));
+    coral_shell(168, 158, RGB15(29, 26, 18));
+    coral_shell(118, 144, RGB15(26, 22, 26));
     sbg_capture();
 }
 
@@ -15683,23 +16401,28 @@ static void coral_init(void) {
     coral_frame = 0;
     bgs_off();
     title_star_prev_valid = 0;
-    uint32_t seed = 0xC0A1u ^ (uint32_t)REG_VCOUNT;
+    uint32_t seed = 0xC0A1u ^ (uint32_t)REG_VCOUNT
+                  ^ ((uint32_t)REG_TM0CNT_L << 8);
     for (int i = 0; i < CORAL_BUBBLE_N; i++) {
-        coral_bubbles[i].x = (int16_t)umod_u32(lcg_next(&seed), 240u);
-        coral_bubbles[i].bx = coral_bubbles[i].x;
-        coral_bubbles[i].y = (int16_t)umod_u32(lcg_next(&seed), 160u);
-        coral_bubbles[i].speed = (uint8_t)(1 + (lcg_next(&seed) & 1u));
-        coral_bubbles[i].size = (uint8_t)(1 + (lcg_next(&seed) & 1u));
-        coral_bubbles[i].phase = (uint8_t)(lcg_next(&seed) & 31u);
+        coral_bubbles[i].bx = (int16_t)(coral_vent_x[i % 5]
+                              + (int)umod_u32(lcg_next(&seed), 9u) - 4);
+        coral_bubbles[i].x = coral_bubbles[i].bx;
+        coral_bubbles[i].y = (int16_t)(16 + i * 15
+                             + (int)umod_u32(lcg_next(&seed), 9u));
+        coral_bubbles[i].speed = 1;
+        coral_bubbles[i].size = (uint8_t)(((i % 3) == 0) ? 2 : 1);
+        coral_bubbles[i].phase = (uint8_t)(i * 3);
     }
     for (int i = 0; i < CORAL_FISH_N; i++) {
-        coral_fish[i].x = (int16_t)umod_u32(lcg_next(&seed), 240u);
-        coral_fish[i].y = (int16_t)(20 + umod_u32(lcg_next(&seed), 110u));
-        coral_fish[i].vx = (int8_t)((lcg_next(&seed) & 1u) ? 1 : -1);
-        if ((lcg_next(&seed) & 3u) == 0) coral_fish[i].vx *= 2;
-        coral_fish[i].color = (uint8_t)(lcg_next(&seed) & 7u);
-        coral_fish[i].size = (uint8_t)(2 + (lcg_next(&seed) & 3u));
-        coral_fish[i].tail = (uint8_t)(lcg_next(&seed) & 7u);
+        int dir = (i & 1) ? -1 : 1;
+        coral_fish[i].x = (int16_t)(24 + i * 32
+                          + (int)umod_u32(lcg_next(&seed), 13u));
+        coral_fish[i].y = (int16_t)(26 + i * 13
+                          + (int)umod_u32(lcg_next(&seed), 7u));
+        coral_fish[i].vx = (int8_t)(dir * (1 + (i % 2)));
+        coral_fish[i].color = (uint8_t)((i * 3 + 1) & 7);
+        coral_fish[i].size = (uint8_t)(3 + (i % 3));
+        coral_fish[i].tail = (uint8_t)(i * 2);
     }
     sbg_fade_begin();
     coral_paint_bg();
@@ -15708,47 +16431,66 @@ static void coral_init(void) {
 }
 
 static void coral_tick(void) {
+    static const int8_t wobble_lut[8] = { 0, 1, 2, 1, 0, -1, -2, -1 };
     if (!coral_active) return;
     coral_frame++;
     sbg_fade_tick();
     static uint32_t seed = 0xC0A2u;
-    /* Erase everything that moves, back to the snapshot. */
+    /* Erase everything that moves, back to the snapshot, using
+     * each mover's exact drawn bounds. Fish first, so a bubble
+     * erase cannot punch a hole in a fish that is still on screen;
+     * bubbles are redrawn before the fish, so fish swim in front. */
+    for (int i = 0; i < CORAL_FISH_N; i++) {
+        int hw = 10 + coral_fish[i].size;
+        sbg_restore_rect(coral_fish[i].px - hw, coral_fish[i].py - 7,
+                         hw * 2 + 1, 15);
+    }
     for (int i = 0; i < CORAL_BUBBLE_N; i++)
         sbg_restore_rect(coral_bubbles[i].px - 3, coral_bubbles[i].py - 3, 7, 7);
-    for (int i = 0; i < CORAL_FISH_N; i++)
-        sbg_restore_rect(coral_fish[i].px - 12, coral_fish[i].py - 6, 25, 13);
 
+    /* A few hollow bubbles, rising slowly from the gem clusters
+     * with a gentle wobble, respawning at a vent. */
     for (int i = 0; i < CORAL_BUBBLE_N; i++) {
         struct CoralBubble *b = &coral_bubbles[i];
-        b->y -= b->speed;
-        int tri = (int)(((coral_frame >> 2) + b->phase) & 15u);
-        b->x = (int16_t)(b->bx + ((tri < 8) ? (tri - 4) : (12 - tri)));
-        if (b->y < -4) {
-            b->y = (int16_t)(150 + (int)umod_u32(lcg_next(&seed), 20u));
-            b->bx = (int16_t)umod_u32(lcg_next(&seed), 240u);
+        if (((coral_frame + (uint32_t)i) & 1u) == 0) b->y -= b->speed;
+        b->x = (int16_t)(b->bx
+               + wobble_lut[((coral_frame >> 3) + b->phase) & 7u]);
+        if (b->y < 6) {
+            b->y = (int16_t)(140 + (int)umod_u32(lcg_next(&seed), 9u));
+            b->bx = (int16_t)(coral_vent_x[umod_u32(lcg_next(&seed), 5u)]
+                    + (int)umod_u32(lcg_next(&seed), 9u) - 4);
             b->x = b->bx;
-            b->speed = (uint8_t)(1 + (lcg_next(&seed) & 1u));
-            b->size = (uint8_t)(1 + (lcg_next(&seed) & 1u));
+            b->size = (uint8_t)((umod_u32(lcg_next(&seed), 3u) == 0) ? 2 : 1);
         }
         coral_draw_bubble(b);
     }
 
+    /* Fish cruise at a lazy pace (a pixel every 2-3 frames,
+     * staggered), bobbing as they go, and wrap with a new lane,
+     * colour and size. */
     for (int i = 0; i < CORAL_FISH_N; i++) {
         struct CoralFish *f = &coral_fish[i];
-        f->x += f->vx;
-        f->y += (int16_t)(((coral_frame + i * 3) & 31u) < 4 ? ((i & 1) ? 1 : -1) : 0);
-        if (f->y < 12) f->y = 12;
-        if (f->y > 130) f->y = 130;
-        if (f->x < -16) {
-            f->x = SCREEN_W + 8;
-            f->y = (int16_t)(18 + umod_u32(lcg_next(&seed), 110u));
+        int dir = (f->vx >= 0) ? 1 : -1;
+        int pace = (f->vx == 2 || f->vx == -2) ? 2 : 3;
+        if (((coral_frame + (uint32_t)i) % (uint32_t)pace) == 0)
+            f->x = (int16_t)(f->x + dir);
+        if (((coral_frame + (uint32_t)i * 37u) % 240u) == 0) {
+            f->y = (int16_t)(f->y + ((i & 1) ? 2 : -2));
+            if (f->y < 20) f->y = 20;
+            if (f->y > 116) f->y = 116;
+        }
+        if (f->x < -18) {
+            f->x = SCREEN_W + 10;
+            f->y = (int16_t)(22 + umod_u32(lcg_next(&seed), 92u));
             f->vx = (int8_t)(1 + (lcg_next(&seed) & 1u));
             f->color = (uint8_t)(lcg_next(&seed) & 7u);
-        } else if (f->x > SCREEN_W + 16) {
-            f->x = -8;
-            f->y = (int16_t)(18 + umod_u32(lcg_next(&seed), 110u));
+            f->size = (uint8_t)(3 + umod_u32(lcg_next(&seed), 3u));
+        } else if (f->x > SCREEN_W + 18) {
+            f->x = -10;
+            f->y = (int16_t)(22 + umod_u32(lcg_next(&seed), 92u));
             f->vx = (int8_t)-(1 + (lcg_next(&seed) & 1u));
             f->color = (uint8_t)(lcg_next(&seed) & 7u);
+            f->size = (uint8_t)(3 + umod_u32(lcg_next(&seed), 3u));
         }
         coral_draw_fish(f);
     }
@@ -19509,12 +20251,20 @@ reset_duel:
                             card_list_detail_side = (card_list_detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC;
                             vsync(); draw_inspection_overlay_inplace(VIEW_DETAILS, card_list_art_side, card_list_detail_side, prev_mode, prev_art, prev_detail, &cc);
                         }
-                    } else if (pressed & (KEY_UP | KEY_DOWN)) {
+                    } else if (pressed & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT)) {
+                        if (card_list_view_mode == 2 &&
+                            card_list_detail_side == DETAIL_DESC &&
+                            (pressed & (KEY_UP | KEY_DOWN))) {
+                            struct Card cc;
+                            get_catalog_card(card_list_order[card_list_cursor], &cc);
+                            desc_scroll_by(&cc, (pressed & KEY_DOWN) ? 1 : -1);
+                            vsync(); draw_description_panel(&cc);
+                        } else {
                         int prev_mode = card_list_view_mode;
                         enum ArtSide prev_art = card_list_art_side;
                         enum DetailSide prev_detail = card_list_detail_side;
                         int max_idx = CARD_CATALOG_SIZE - 2;
-                        int dir = (pressed & KEY_DOWN) ? 1 : -1;
+                        int dir = (pressed & (KEY_DOWN | KEY_RIGHT)) ? 1 : -1;
                         int next = card_list_cursor;
                         /* Undiscovered cards stay ???????: inspection
                          * browsing only lands on revealed cards. */
@@ -19532,6 +20282,7 @@ reset_duel:
                             vsync(); draw_inspection_overlay_inplace(VIEW_FULL_ART, card_list_art_side, card_list_detail_side, prev_mode, prev_art, prev_detail, &cc);
                         } else {
                             vsync(); draw_inspection_overlay_inplace(VIEW_DETAILS, card_list_art_side, card_list_detail_side, prev_mode, prev_art, prev_detail, &cc);
+                        }
                         }
                     } else {
                         vsync();
@@ -19640,14 +20391,21 @@ reset_duel:
                             draw_inspection_overlay_inplace(VIEW_DETAILS, deck_insp_art, deck_insp_detail,
                                 prev_mode, prev_art, prev_detail, &ic);
                         }
-                    } else if (pressed & (KEY_UP | KEY_DOWN)) {
+                    } else if (pressed & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT)) {
+                        if (deck_insp_mode == 2 && deck_insp_detail == DETAIL_DESC &&
+                            (pressed & (KEY_UP | KEY_DOWN))) {
+                            struct Card ic;
+                            get_catalog_card(cat, &ic);
+                            desc_scroll_by(&ic, (pressed & KEY_DOWN) ? 1 : -1);
+                            vsync(); draw_description_panel(&ic);
+                        } else {
                         int prev_mode = deck_insp_mode;
                         enum ArtSide prev_art = deck_insp_art;
                         enum DetailSide prev_detail = deck_insp_detail;
                         int total = deck_focus_pane ? deck_pool_count : deck_row_count(deck_view_slot);
                         int *cur = deck_focus_pane ? &deck_pool_cursor : &deck_list_cursor;
                         if (total > 0) {
-                            if (pressed & KEY_DOWN) *cur = (*cur >= total - 1) ? 0 : (*cur + 1);
+                            if (pressed & (KEY_DOWN | KEY_RIGHT)) *cur = (*cur >= total - 1) ? 0 : (*cur + 1);
                             else *cur = (*cur <= 0) ? (total - 1) : (*cur - 1);
                             int ncat = deck_selected_cat(deck_view_slot);
                             if (ncat >= 0) {
@@ -19664,6 +20422,7 @@ reset_duel:
                             }
                         } else {
                             vsync();
+                        }
                         }
                     } else {
                         vsync();
@@ -21029,6 +21788,18 @@ reset_duel:
             vsync(); draw_hp_hud(plr_hp, ai_hp, plr_gy, ai_gy, duel_phase, bg_color); bgs_draw_current();
             ai_take_turn(ai_deck, &ai_deck_pos, opp_cre, opp_trap, plr_cre, plr_trap, &plr_hp, &ai_hp, &plr_gy, &ai_gy,
                          bg_color, creature_color, trap_color, glow_outer, glow_inner);
+            while (g_pending_plr_draws > 0 && plr_hp > 0 && ai_hp > 0) {
+                g_pending_plr_draws--;
+                if (plr_deck_pos >= g_plr_deck_count) {
+                    g_plr_fatigue++;
+                    rec_add(&g_records.fatigue_damage, g_plr_fatigue < plr_hp ? g_plr_fatigue : plr_hp);
+                    rec_damage_taken(g_plr_fatigue < plr_hp ? g_plr_fatigue : plr_hp);
+                    plr_hp -= g_plr_fatigue; if (plr_hp < 0) plr_hp = 0;
+                } else {
+                    draw_one_from_deck(plr_deck, &plr_deck_pos, hand, &hand_count, &plr_gy);
+                }
+            }
+            g_pending_plr_draws = 0;
             if (plr_hp <= 0 || ai_hp <= 0) {
                 int won = (ai_hp <= 0);
                 rec_duel_end(won, plr_hp, g_duel_difficulty);
@@ -21067,17 +21838,29 @@ reset_duel:
             prev_plr_trap_sel = plr_trap_sel; prev_plr_cre_sel = plr_cre_sel;
             prev_opp_cre_sel = opp_cre_sel; prev_opp_trap_sel = opp_trap_sel;
         } else if ((pressed & KEY_R) && !(focus_row == FOCUS_OPP_TRAP && opp_trap[opp_trap_sel].active && opp_trap[opp_trap_sel].kind == CARD_TRAP)) {
+            desc_scroll_reset();
             if (view_mode == VIEW_FULL_ART) { art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT; need_body_flip = 1; }
             else { view_mode = VIEW_FULL_ART; art_side = ART_FRONT; need_full_overlay = 1; }
         } else if ((pressed & KEY_L) && !(focus_row == FOCUS_OPP_TRAP && opp_trap[opp_trap_sel].active && opp_trap[opp_trap_sel].kind == CARD_TRAP)) {
+            desc_scroll_reset();
             if (view_mode == VIEW_DETAILS) { detail_side = (detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC; need_body_flip = 1; }
             else if (view_mode == VIEW_FULL_ART) { view_mode = VIEW_DETAILS; detail_side = DETAIL_DESC; need_tab_and_body = 1; }
             else { view_mode = VIEW_DETAILS; detail_side = DETAIL_DESC; need_full_overlay = 1; }
         } else if ((pressed & KEY_B) && view_mode != VIEW_BOARD) {
+            desc_scroll_reset();
             view_mode = VIEW_BOARD; art_side = ART_FRONT; detail_side = DETAIL_DESC;
         } else if (view_mode != VIEW_BOARD) {
-            int dir = (pressed & KEY_RIGHT) ? +1 : ((pressed & KEY_LEFT) ? -1 : 0);
-            if (dir != 0) { step_active_row_wrap(focus_row, hand_count, dir, &hand_sel, &mem_hand_sel, &plr_trap_sel, &mem_plr_trap_sel, &plr_cre_sel, &mem_plr_cre_sel, &opp_cre_sel, &mem_opp_cre_sel, &opp_trap_sel, &mem_opp_trap_sel, plr_cre, plr_trap, opp_cre, opp_trap); need_slot_only = 1; }
+            if (view_mode == VIEW_DETAILS && detail_side == DETAIL_DESC &&
+                (pressed & (KEY_UP | KEY_DOWN))) {
+                desc_scroll_by(resolve_focused_card(focus_row, hand_count, hand, hand_sel,
+                                                    plr_trap, plr_trap_sel, plr_cre, plr_cre_sel,
+                                                    opp_cre, opp_cre_sel, opp_trap, opp_trap_sel),
+                               (pressed & KEY_DOWN) ? 1 : -1);
+                need_slot_only = 1;
+            } else {
+                int dir = (pressed & KEY_RIGHT) ? +1 : ((pressed & KEY_LEFT) ? -1 : 0);
+                if (dir != 0) { step_active_row_wrap(focus_row, hand_count, dir, &hand_sel, &mem_hand_sel, &plr_trap_sel, &mem_plr_trap_sel, &plr_cre_sel, &mem_plr_cre_sel, &opp_cre_sel, &mem_opp_cre_sel, &opp_trap_sel, &mem_opp_trap_sel, plr_cre, plr_trap, opp_cre, opp_trap); need_slot_only = 1; }
+            }
             /* Idle Mana Coin full art ticks in the post-vsync draw below,
              * not here: drawing it pre-vsync made it wait for VBlank and
              * then the loop vsync() waited a second frame. */
