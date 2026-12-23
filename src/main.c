@@ -518,6 +518,7 @@ static void draw_filled_circle(int cx, int cy, int r, uint16_t col);
 static void animate_regen_green_mist(int cx, int cy);
 static void animate_regen_green_mist_multi(const int *cxs, const int *cys, int count);
 static void animate_molecular_fusion_prismatic(int src_x, int src_y, const int *cxs, const int *cys, int count);
+static void animate_prismatic_pulse(int src_x, int src_y);
 static void animate_shield_shatter_dust(int cx, int cy);
 static void draw_color_slash(int x0, int y0, int x1, int y1, int pal_idx, int half_thick, int dim);
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power);
@@ -4906,23 +4907,6 @@ static int pick_leftmost_taunt_creature(const struct Card slots[ZONE_COUNT]) {
     for (int i = 0; i < ZONE_COUNT; i++) if (slots[i].active && (slots[i].flags & FLAG_TAUNT)) return i;
     return -1;
 }
-/* Easy AI: one uniformly random legal attack target. Taunts are the
- * only legal monster targets while one is up; otherwise every active
- * monster plus face (-1) is in the pool. */
-static int pick_random_attack_target(const struct Card slots[ZONE_COUNT]) {
-    int legal[ZONE_COUNT + 1]; int n = 0;
-    int has_taunt = (pick_leftmost_taunt_creature(slots) >= 0);
-    for (int i = 0; i < ZONE_COUNT; i++) {
-        if (!slots[i].active) continue;
-        if (has_taunt && !(slots[i].flags & FLAG_TAUNT)) continue;
-        legal[n++] = i;
-    }
-    if (!has_taunt) legal[n++] = -1;
-    if (n <= 0) return -1;
-    static uint32_t easy_atk_seed = 0xEA51A77Cu;
-    easy_atk_seed ^= (uint32_t)REG_VCOUNT * 2654435761u;
-    return legal[(int)umod_u32(lcg_next(&easy_atk_seed), (uint32_t)n)];
-}
 /* PICK TARGET landing spot: closest taunt if any taunt is up, else leftmost enemy. */
 static int pick_prompt_target_start(const struct Card slots[ZONE_COUNT], int src_idx) {
     if (pick_leftmost_taunt_creature(slots) >= 0) return pick_taunt_or_nearest_creature(slots, src_idx);
@@ -5072,9 +5056,11 @@ static void apply_regen_to_side(struct Card cre[ZONE_COUNT], int cre_y) {
         int h = cre[z].hp + (int)regen;
         if (h > 35) h = 35;
         cre[z].hp = (int8_t)h;
-        mxs[mcnt] = C_START_X + z * (C_W + C_GAP) + C_W / 2;
-        mys[mcnt] = cre_y + C_H / 2;
-        mcnt++;
+        if (cre[z].card_id != 11001) {
+            mxs[mcnt] = C_START_X + z * (C_W + C_GAP) + C_W / 2;
+            mys[mcnt] = cre_y + C_H / 2;
+            mcnt++;
+        }
     }
     animate_regen_green_mist_multi(mxs, mys, mcnt);
 }
@@ -6147,15 +6133,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 fill_rect(x + 2, y + 2, 7, 7, RGB15(2, 3, 6));
             draw_flag_icon(icon_x, icon_y, card->flags, 1);
         }
-        if (card->kind != CARD_NONE && !is_field_card && h >= 16 && w >= 18 && !is_coin) {
-            /* Cost: hand / gallery / pack only, never on the field. */
-            if (is_prismatic) {
-                fill_rect(x + w - 9, y + 2, 7, 7, RGB15(2, 3, 6));
-                draw_digit_board(x + w - 7, y + 2, (int)card->cost, RGB15(18, 26, 31));
-            } else {
-                draw_digit_board(x + w - 6, y + 1, (int)card->cost, RGB15(18, 26, 31));
-            }
-        }
+        (void)is_field_card; (void)is_coin;
         if (is_prismatic && !is_trap_row_slot && w >= 22 && h >= 16 &&
             (card->kind == CARD_SPELL || card->kind == CARD_TRAP) &&
             card->spell_effect != SPELL_BLACKHOLE) {
@@ -6434,189 +6412,69 @@ static void animate_regen_green_mist(int cx, int cy) {
     animate_regen_green_mist_multi(&cx, &cy, 1);
 }
 
-/* Prismatic mist copy of healing mist + slight screen shake + super thin prismatic beams to all affected allies */
+/* Unified Cozmic Ripple: flicker-free expanding prismatic pulse outward from (src_x, src_y).
+ * Restores only the pixels drawn on the previous frame (never the full 240x160 VRAM),
+ * eliminating blinking/flickering on GBA hardware. */
+#define PRISM_PULSE_MAX_PX 1024
+static void animate_prismatic_pulse(int src_x, int src_y) {
+    static uint16_t prev_idx[PRISM_PULSE_MAX_PX];
+    static uint16_t prev_col[PRISM_PULSE_MAX_PX];
+    int prev_cnt = 0;
+    screen_shake(6, 1);
+    for (int f = 0; f < 22; f++) {
+        vsync();
+        /* Restore only the pixels modified last frame */
+        for (int i = 0; i < prev_cnt; i++) {
+            VRAM[prev_idx[i]] = prev_col[i];
+        }
+        prev_cnt = 0;
+        /* Two concentric expanding prismatic rings (cozmic ripple) */
+        for (int ring = 0; ring < 2; ring++) {
+            int rf = f - ring * 5;
+            if (rf < 0 || rf > 16) continue;
+            int r = 4 + rf * 3;
+            uint16_t base = title_crystal_pal[(f * 2 + ring * 10) & 31];
+            uint16_t col = (rf < 4) ? RGB15(31, 31, 31) : ((rf < 10) ? base : dim_rgb15(base, 1));
+            int x = r, y = 0, err = 1 - x;
+            while (x >= y) {
+                int pts[8][2] = {
+                    { src_x + x, src_y + y }, { src_x + y, src_y + x },
+                    { src_x - y, src_y + x }, { src_x - x, src_y + y },
+                    { src_x - x, src_y - y }, { src_x - y, src_y - x },
+                    { src_x + y, src_y - x }, { src_x + x, src_y - y }
+                };
+                for (int p = 0; p < 8; p++) {
+                    int px = pts[p][0], py = pts[p][1];
+                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H && prev_cnt < PRISM_PULSE_MAX_PX) {
+                        uint16_t vi = (uint16_t)(py * SCREEN_W + px);
+                        prev_idx[prev_cnt] = vi;
+                        prev_col[prev_cnt] = VRAM[vi];
+                        prev_cnt++;
+                        VRAM[vi] = col;
+                    }
+                }
+                y++;
+                if (err < 0) {
+                    err += 2 * y + 1;
+                } else {
+                    x--;
+                    err += 2 * (y - x) + 1;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < prev_cnt; i++) {
+        VRAM[prev_idx[i]] = prev_col[i];
+    }
+}
+
+/* Unified special animation wrapper: prismatic ripple outward from source */
 static void animate_molecular_fusion_prismatic(int src_x, int src_y, const int *cxs, const int *cys, int count) {
+    (void)cxs; (void)cys;
     if (count <= 0) return;
-    if (count > 12) count = 12;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    static const int8_t px_off[20] = { -11,-8,-5,-2,1,4,7,10,-9,-4,0,5,9,-7,-1,3,8,-10,2,6 };
-    static const int8_t py_off[20] = { 12,9,14,7,13,8,10,15,4,6,3,7,2,-1,1,-2,4,0,-3,5 };
-    screen_shake(8, 1);
-    for (int f = 0; f < 18; f++) {
-        vsync();
-        restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-        /* Crackling prismatic lightning arcs from The Atom to all affected allies at once */
-        if (f < 14) {
-            for (int k = 0; k < count; k++) {
-                int tx = cxs[k], ty = cys[k];
-                if (tx == src_x && ty == src_y) continue;
-                int ddx = tx - src_x, ddy = ty - src_y;
-                int dist = abs_i(ddx) + abs_i(ddy);
-                if (dist < 1) dist = 1;
-                int perp_x = -ddy, perp_y = ddx;
-                int lx0 = src_x, ly0 = src_y;
-                int segs = 6;
-                int arc_dir = (k & 1) ? 1 : -1;
-                uint16_t bcol = title_crystal_pal[(f * 3 + k * 5) & 31];
-                uint16_t core = (f < 8) ? RGB15(31, 31, 31) : title_whiten(bcol, 6);
-                if (f >= 10) bcol = dim_rgb15(bcol, 1);
-                for (int sg = 1; sg <= segs; sg++) {
-                    int bx = src_x + (ddx * sg) / segs;
-                    int by = src_y + (ddy * sg) / segs;
-                    int nx = bx, ny = by;
-                    if (sg < segs) {
-                        int bow = (sg * (segs - sg) * 2) / segs;
-                        int jitter = (int)(((f * 13 + k * 17 + sg * 23) & 15) - 7);
-                        int off = arc_dir * bow * 2 + jitter;
-                        nx += (perp_x * off) / dist;
-                        ny += (perp_y * off) / dist;
-                    }
-                    draw_line_15(lx0, ly0, nx, ny, bcol);
-                    if (f < 10 && (sg & 1)) {
-                        draw_line_15(lx0, ly0, nx, ny, core);
-                    }
-                    /* Crackling side spark off mid-arc joints */
-                    if (sg >= 2 && sg <= segs - 1 && ((f + k + sg) & 1) == 0 && f < 11) {
-                        int s_jit = (((f * 7 + sg * 11 + k * 5) & 7) - 3);
-                        int sx = nx + s_jit;
-                        int sy = ny + (((f * 5 + sg * 13 + k * 3) & 7) - 3);
-                        draw_line_15(nx, ny, sx, sy, title_crystal_pal[(f * 5 + sg * 7 + k) & 31]);
-                    }
-                    lx0 = nx;
-                    ly0 = ny;
-                }
-            }
-        }
-        /* Prismatic mist puffs and rising particles across every affected ally */
-        for (int k = 0; k < count; k++) {
-            int cx = cxs[k], cy = cys[k];
-            int rx = cx - 18, ry = cy - 22, rw = 36, rh = 44;
-            for (int i = 0; i < 6; i++) {
-                int drift = ((f + i * 3) & 3) - 1;
-                int mx = cx + (i - 2) * 4 + drift;
-                int my = cy + 10 - (f * 3) / 2 - (i & 1) * 4;
-                uint16_t pcol = title_crystal_pal[(f * 2 + i * 5 + k * 3) & 31];
-                uint16_t mid  = (f < 6) ? pcol : ((f < 12) ? dim_rgb15(pcol, 0) : dim_rgb15(pcol, 1));
-                uint16_t soft = dim_rgb15(mid, 1);
-                if (mx - 1 >= rx && mx + 2 < rx + rw && my >= ry && my + 1 < ry + rh) {
-                    if (mx - 1 >= 0 && mx + 2 < SCREEN_W && my >= 0 && my + 1 < SCREEN_H) {
-                        VRAM[my * SCREEN_W + mx] = soft;
-                        VRAM[my * SCREEN_W + mx + 1] = mid;
-                        if (f < 13) {
-                            VRAM[(my + 1) * SCREEN_W + mx - 1] = soft;
-                            VRAM[(my + 1) * SCREEN_W + mx] = mid;
-                            VRAM[(my + 1) * SCREEN_W + mx + 1] = soft;
-                        }
-                    }
-                }
-            }
-            for (int i = 0; i < 20; i++) {
-                int sway = (((f + i) & 3) == 0) ? -1 : ((((f + i) & 3) == 2) ? 1 : 0);
-                int px = cx + px_off[i] + sway;
-                int py = cy + py_off[i] - ((f * 5) / 4);
-                if (px >= rx && px < rx + rw && py >= ry && py < ry + rh &&
-                    px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
-                    uint16_t base = title_crystal_pal[(f * 2 + i * 2 + k * 4) & 31];
-                    uint16_t hi = (f < 6) ? title_whiten(base, 6) : ((f < 12) ? base : dim_rgb15(base, 1));
-                    uint16_t mid = (f < 6) ? base : dim_rgb15(base, 1);
-                    uint16_t soft = dim_rgb15(mid, 1);
-                    VRAM[py * SCREEN_W + px] = (i & 1) ? hi : mid;
-                    if (f < 12 && px + 1 < rx + rw && px + 1 < SCREEN_W) {
-                        VRAM[py * SCREEN_W + px + 1] = soft;
-                    }
-                    if (f < 11 && py + 1 < ry + rh && py + 1 < SCREEN_H) {
-                        VRAM[(py + 1) * SCREEN_W + px] = soft;
-                    }
-                }
-            }
-        }
-    }
-    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+    animate_prismatic_pulse(src_x, src_y);
 }
 
-/* Cyan puffs of air swooshing from all sides when a Rush card is summoned */
-static void animate_rush_wind_puff(int cx, int cy) {
-    const int rx = cx - 24, ry = cy - 26, rw = 48, rh = 52;
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    static const int8_t dir_x[8] = {  1, -1,  0,  0,  1, -1,  1, -1 };
-    static const int8_t dir_y[8] = {  0,  0,  1, -1,  1,  1, -1, -1 };
-    for (int f = 0; f < 16; f++) {
-        vsync();
-        restore_rect_from_snapshot(rx, ry, rw, rh);
-        uint16_t hi  = (f < 5) ? RGB15(18, 31, 31) : ((f < 11) ? RGB15(6, 29, 31) : RGB15(2, 18, 22));
-        uint16_t mid = (f < 6) ? RGB15(4, 28, 31)  : ((f < 11) ? RGB15(2, 20, 24) : RGB15(1, 10, 14));
-        int dist = 8 + (f * 3) / 4;
-        int trail = (f < 8) ? 4 : 3;
-        for (int d = 0; d < 8; d++) {
-            int ox = dir_x[d];
-            int oy = dir_y[d];
-            int base_d = (d < 4) ? dist : (dist * 3) / 4;
-            int px = cx + ox * base_d;
-            int py = cy + oy * base_d;
-            /* Swoosh tail leading outward from card edge */
-            int tx = cx + ox * (base_d - trail);
-            int ty = cy + oy * (base_d - trail);
-            if (px >= rx + 1 && px < rx + rw - 1 && py >= ry + 1 && py < ry + rh - 1 &&
-                tx >= rx + 1 && tx < rx + rw - 1 && ty >= ry + 1 && ty < ry + rh - 1) {
-                draw_line_15(tx, ty, px, py, mid);
-            }
-            /* Cyan puff cluster at tip */
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    if (dx * dx + dy * dy > 1) continue;
-                    int qx = px + dx;
-                    int qy = py + dy;
-                    if (qx >= rx && qx < rx + rw && qy >= ry && qy < ry + rh &&
-                        qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H) {
-                        VRAM[qy * SCREEN_W + qx] = (dx == 0 && dy == 0) ? hi : mid;
-                    }
-                }
-            }
-        }
-    }
-    restore_rect_from_snapshot(rx, ry, rw, rh);
-}
-
-/* Red angry emoji face with steaming ears, dispersing into particles */
-static void animate_taunt_angry_emoji(int cx, int cy) {
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
-    for (int f = 0; f < 18; f++) {
-        vsync();
-        restore_rect_from_snapshot(cx - 22, cy - 22, 44, 44);
-        if (f < 10) {
-            /* Red angry circle face */
-            for (int dy = -6; dy <= 6; dy++) for (int dx = -6; dx <= 6; dx++) {
-                if (dx * dx + dy * dy <= 36) {
-                    int px = cx + dx, py = cy + dy;
-                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                        VRAM[py * SCREEN_W + px] = RGB15(31, 4, 4);
-                }
-            }
-            /* Angry slanted eyes */
-            draw_line_15(cx - 4, cy - 2, cx - 2, cy - 1, RGB15(31, 31, 24));
-            draw_line_15(cx + 4, cy - 2, cx + 2, cy - 1, RGB15(31, 31, 24));
-            /* Frown */
-            draw_line_15(cx - 3, cy + 3, cx + 3, cy + 3, RGB15(4, 0, 0));
-            /* Steaming white puffs out both ears */
-            int st = (f & 3);
-            fill_rect(cx - 10 - st, cy - 2 - st, 3, 3, RGB15(31, 31, 31));
-            fill_rect(cx + 8 + st, cy - 2 - st, 3, 3, RGB15(31, 31, 31));
-        } else {
-            int p = f - 10;
-            uint16_t col = (p < 4) ? RGB15(31, 10, 8) : RGB15(18, 4, 4);
-            for (int i = 0; i < 8; i++) {
-                int ox = ((i & 1) ? 1 : -1) * (2 + p * 2);
-                int oy = ((i & 2) ? 1 : -1) * (1 + p);
-                int px = cx + ox, py = cy + oy;
-                if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) VRAM[py * SCREEN_W + px] = col;
-            }
-        }
-    }
-    restore_rect_from_snapshot(cx - 22, cy - 22, 44, 44);
-}
-
-/* The yellow oval shatters into yellow pixel dust: particles start
- * on the oval rim, fly outward, then drift down and fade. */
 static void animate_shield_shatter_dust(int cx, int cy) {
     /* Snapshot once so every frame restores cleanly — prevents leftover pixels */
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
@@ -6877,14 +6735,18 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static const struct Card *last_card = (const struct Card *)-1;
     static uint8_t last_active = 255;
     static uint16_t last_id = 0xFFFF;
+    static uint8_t last_cost = 255;
     /* Name bar shortened ~10% so it no longer collides with bottom HP */
     const int bw = 140, bh = 11;
     const int bx = (SCREEN_W - bw) / 2, by = 148;
+    const int cw = 18;
+    const int cx = bx + bw + 2;
     uint8_t act = (card && card->active) ? 1 : 0;
     uint16_t cid = act ? card->card_id : 0;
-    if (card == last_card && act == last_active && cid == last_id) return;
-    last_card = card; last_active = act; last_id = cid;
-    fill_rect(bx - 2, by, bw + 4, bh, bg_color);
+    uint8_t cost = act ? card->cost : 0;
+    if (card == last_card && act == last_active && cid == last_id && cost == last_cost) return;
+    last_card = card; last_active = act; last_id = cid; last_cost = cost;
+    fill_rect(bx - 2, by, bw + cw + 6, bh, bg_color);
     if (act) {
         uint16_t rim = card_neon_color(card->kind, RGB15(4, 30, 31));
         uint16_t name_col = RGB15(31, 31, 24);
@@ -6905,6 +6767,13 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         if (tx < bx + 3) tx = bx + 3;
         draw_text_fit(tx, by + 2, nm, 120, name_col);
         if (card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
+
+        /* Mana cost badge on the right side of the name bar */
+        fill_rect(cx, by, cw, bh, RGB15(1, 3, 7));
+        draw_rect_outline(cx, by, cw, bh, dim_rgb15(RGB15(10, 26, 31), 1));
+        if (card_is_foil(card)) draw_prismatic_frame(cx, by, cw, bh, 1);
+        if (cost >= 10) draw_two_digits_3x5(cx + 5, by + 3, (int)cost, RGB15(18, 26, 31));
+        else draw_digit_board(cx + 6, by + 2, (int)cost, RGB15(18, 26, 31));
     }
 }
 static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_sel, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
@@ -7187,7 +7056,7 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
 
 /* Single diagonal slash in one rolled colour: bright core of that
  * colour, main colour beside it, dark shade on the tapered edges.
- * Used for monster-vs-monster attacks only; spinning fireballs
+ * Used for monster-vs-monster attacks only; fireball missiles
  * (animate_fireball_volley) are reserved for direct HP attacks and
  * spell/trap damage. half_thick 1 = thin cut, 2 = full cut.
  * dim fades the whole segment for the after-cut.
@@ -7266,9 +7135,11 @@ static const uint16_t *fireball_pick_palette(void) {
 }
 
 
-/* EPIC VOLLEY: exactly `power` spinning fireballs, one per point of
- * ATK / spell power (35 ATK = 35 fireballs). Every ball rolls its own
- * random colour, fans out sideways, then tracks back onto the target.
+/* EPIC VOLLEY: exactly `power` fireball missiles, one per point of
+ * ATK / spell power (35 ATK = 35 fireballs). Every missile rolls its own
+ * colour family, fans out sideways, then tracks back onto the target.
+ * Each one is a skinny teardrop with a smoke trail, and its colours
+ * stay fixed for the whole flight so it does not flicker.
  * Launch spacing starts wide and smooth and tightens as the count
  * grows, so 70 balls stream much faster per ball than 35.
  * Returns the last ball's palette so the caller's big explosion can
@@ -7299,9 +7170,10 @@ static void restore_rect_fast(int x, int y, int w, int h) {
         if (n > 0) *(volatile uint16_t *)dst32 = *src;
     }
 }
-/* Spinning fireballs that spread out, then seek the target. Positions
- * come from a precomputed ease/curve table, so a frame costs no
- * divisions. If drawing overruns VBlank into scanout, the frame is held
+/* Teardrop fireball missiles that spread out, then seek the target. Positions
+ * come from a precomputed ease/curve table; the only divisions in a
+ * frame are the two that aim each missile's body along its travel.
+ * If drawing overruns VBlank into scanout, the frame is held
  * for one extra VBlank before being erased, guaranteeing one full
  * scanout. Returns the palette of the last ball for the impact burst,
  * or NULL if power <= 0. */
@@ -7315,10 +7187,14 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     bgs_on = 0;
 
     int dist = abs_i(to_x - from_xs[0]) + abs_i(to_y - from_ys[0]);
-    int flight = 11 + dist / 110;
-    if (flight > 15) flight = 15;
-    if (power >= 46 && flight > 12) flight = 12;
-    else if (power >= 29 && flight > 13) flight = 13;
+    /* Slower flight than the old spinning balls: the teardrop shape and
+     * its smoke trail need a few more frames to read instead of
+     * strobing past. Still capped so a big volley stays snappy and the
+     * number in the air stays inside FB_VOLLEY_SLOTS. */
+    int flight = 16 + dist / 80;
+    if (flight > 20) flight = 20;
+    if (power >= 46 && flight > 17) flight = 17;
+    else if (power >= 29 && flight > 18) flight = 18;
 
     /* Frames between launches, as a fraction so spacing can tighten
      * smoothly past one ball every two frames. */
@@ -7334,7 +7210,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     else                  { gap_num = 1; gap_den = 1; }
     int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
     int total = launch_span + flight + 3;
-    int rad = (power >= 29) ? 1 : 2;
+    int rad = 1; /* skinny missile body, whatever the volley size */
 
     /* ease: gentle launch, accelerating homing finish. curve: 0 at both
      * ends, peak mid-flight; drives the sideways fan-out and the bow. */
@@ -7404,7 +7280,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             if (dlen < 1) dlen = 1;
             sh->dx_n = (int)idiv_s32((int32_t)ddx * 256, dlen);
             sh->dy_n = (int)idiv_s32((int32_t)ddy * 256, dlen);
-            /* Wide prismatic arc out: alternate sides so missiles fan far out,
+            /* Wide arc out: alternate sides so missiles fan far out,
              * then the curve term snaps every missile back onto the target. */
             int mag = 22 + (int)((r >> 20) % 21u);
             if (power >= 19) mag += 6;
@@ -7433,10 +7309,11 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             if (age < 0 || age > flight) continue;
             const uint16_t *pal = sh->pal;
             int perp_x = -sh->dy_n, perp_y = sh->dx_n;
-            /* Head plus trail samples along the same seeking curve. */
-            int px_arr[5], py_arr[5], p_ok[5];
-            int smx_arr[5], smy_arr[5]; /* spiral smoke puff per trail step */
-            for (int t = 0; t < 5; t++) {
+            /* Head plus recent positions along the same seeking curve.
+             * The older points are where the smoke was left behind. */
+            int px_arr[6], py_arr[6], p_ok[6];
+            int smx_arr[6], smy_arr[6];
+            for (int t = 0; t < 6; t++) {
                 int a = age - t;
                 if (a < 0) { p_ok[t] = 0; px_arr[t] = 0; py_arr[t] = 0; smx_arr[t] = 0; smy_arr[t] = 0; continue; }
                 p_ok[t] = 1;
@@ -7448,29 +7325,60 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                 py_arr[t] = sh->sy + (((sh->ty - sh->sy) * ease) >> 8)
                           + ((perp_y * lateral) >> 8)
                           - ((sh->arc * curve) >> 8);
-                /* Spiral smoke: each trail step's puff orbits the path,
-                 * the orbit widening the further back it sits, so the
-                 * greyish smoke corkscrews behind the ball. */
-                {
-                    int ai = (sh->phase + sh->spin * (age - t * 2)) & 7;
-                    int sr = t + 2;
-                    smx_arr[t] = px_arr[t] + (spin_x[ai] * sr) / 4;
-                    smy_arr[t] = py_arr[t] + (spin_y[ai] * sr) / 4;
-                }
+                /* Smoke drifts up as it ages. The drift depends only on
+                 * how old the puff is, never on the frame, so it trails
+                 * behind instead of orbiting and flickering. */
+                smx_arr[t] = px_arr[t];
+                smy_arr[t] = py_arr[t] - (t >> 1);
             }
             int cx = px_arr[0], cy = py_arr[0];
-            int bx0 = cx - rad - 5, bx1 = cx + rad + 5;
-            int by0 = cy - rad - 5, by1 = cy + rad + 5;
-            for (int t = 1; t < 5; t++) {
+            /* Direction of travel this frame, normalised to about 256
+             * (max + min/2 approximates the true length, so diagonal
+             * missiles come out the same length as straight ones).
+             * The teardrop is built along this axis, nose first. */
+            int vdx = p_ok[1] ? (px_arr[0] - px_arr[1]) : (sh->dx_n >> 5);
+            int vdy = p_ok[1] ? (py_arr[0] - py_arr[1]) : (sh->dy_n >> 5);
+            int avx = abs_i(vdx), avy = abs_i(vdy);
+            int vlen = (avx > avy ? avx : avy) + ((avx > avy ? avy : avx) >> 1);
+            if (vlen < 1) {
+                vdx = sh->dx_n; vdy = sh->dy_n;
+                avx = abs_i(vdx); avy = abs_i(vdy);
+                vlen = (avx > avy ? avx : avy) + ((avx > avy ? avy : avx) >> 1);
+                if (vlen < 1) vlen = 1;
+            }
+            int ux = (int)idiv_s32((int32_t)vdx * 256, vlen);
+            int uy = (int)idiv_s32((int32_t)vdy * 256, vlen);
+            /* One-pixel step sideways from the axis, rounded so diagonal
+             * flight still gets its side pixels. */
+            int pox = (-uy >= 0) ? ((-uy + 128) >> 8) : -((uy + 128) >> 8);
+            int poy = (ux >= 0) ? ((ux + 128) >> 8) : -(((-ux) + 128) >> 8);
+            int nose_x = cx + (ux * 3) / 256;
+            int nose_y = cy + (uy * 3) / 256;
+            int tail_x = cx - (ux * 7) / 256;
+            int tail_y = cy - (uy * 7) / 256;
+            /* Tight dirty rect: impact ring, nose, tail, and every smoke
+             * puff. Nothing drawn below falls outside it. */
+            int bx0 = cx - 3, bx1 = cx + 3, by0 = cy - 3, by1 = cy + 3;
+            if (nose_x - 1 < bx0) bx0 = nose_x - 1;
+            if (nose_x + 1 > bx1) bx1 = nose_x + 1;
+            if (nose_y - 1 < by0) by0 = nose_y - 1;
+            if (nose_y + 1 > by1) by1 = nose_y + 1;
+            if (tail_x - 1 < bx0) bx0 = tail_x - 1;
+            if (tail_x + 1 > bx1) bx1 = tail_x + 1;
+            if (tail_y - 1 < by0) by0 = tail_y - 1;
+            if (tail_y + 1 > by1) by1 = tail_y + 1;
+            for (int t = 1; t < 6; t++) {
                 if (!p_ok[t]) continue;
-                if (px_arr[t] - 3 < bx0) bx0 = px_arr[t] - 3;
-                if (px_arr[t] + 3 > bx1) bx1 = px_arr[t] + 3;
-                if (py_arr[t] - 3 < by0) by0 = py_arr[t] - 3;
-                if (py_arr[t] + 3 > by1) by1 = py_arr[t] + 3;
-                if (smx_arr[t] - 2 < bx0) bx0 = smx_arr[t] - 2;
-                if (smx_arr[t] + 2 > bx1) bx1 = smx_arr[t] + 2;
-                if (smy_arr[t] - 2 < by0) by0 = smy_arr[t] - 2;
-                if (smy_arr[t] + 2 > by1) by1 = smy_arr[t] + 2;
+                if (px_arr[t] - 1 < bx0) bx0 = px_arr[t] - 1;
+                if (px_arr[t] + 1 > bx1) bx1 = px_arr[t] + 1;
+                if (py_arr[t] - 1 < by0) by0 = py_arr[t] - 1;
+                if (py_arr[t] + 1 > by1) by1 = py_arr[t] + 1;
+                if (t >= 2) {
+                    if (smx_arr[t] - 2 < bx0) bx0 = smx_arr[t] - 2;
+                    if (smx_arr[t] + 2 > bx1) bx1 = smx_arr[t] + 2;
+                    if (smy_arr[t] - 2 < by0) by0 = smy_arr[t] - 2;
+                    if (smy_arr[t] + 2 > by1) by1 = smy_arr[t] + 2;
+                }
             }
             if (bx0 < 0) bx0 = 0;
             if (by0 < 0) by0 = 0;
@@ -7480,9 +7388,44 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             sh->bw = bx1 - bx0 + 1; sh->bh = by1 - by0 + 1;
             sh->drawn = 1;
 
+            /* Smoke trail: small and pale just behind the tail, wider,
+             * darker and dithered further back so it thins out like
+             * real smoke instead of ending in a solid grey ball. One
+             * faint pixel halfway between puffs keeps it one ribbon. */
+            {
+                static const uint16_t smoke_cols[6] = {
+                    0, 0, RGB15(17, 17, 18), RGB15(13, 13, 14),
+                    RGB15(10, 10, 11), RGB15(7, 7, 8)
+                };
+                for (int t = 5; t >= 2; t--) {
+                    if (!p_ok[t]) continue;
+                    int r = (t >= 4) ? 2 : 1;
+                    for (int dy = -r; dy <= r; dy++) {
+                        int span = r - abs_i(dy);
+                        for (int dx = -span; dx <= span; dx++) {
+                            if (r == 2 && ((dx + dy + 2) & 1)) continue;
+                            int px = smx_arr[t] + dx, py = smy_arr[t] + dy;
+                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                                VRAM[py * SCREEN_W + px] = smoke_cols[t];
+                        }
+                    }
+                    if (t < 5 && p_ok[t + 1]) {
+                        int mx = (smx_arr[t] + smx_arr[t + 1]) / 2;
+                        int my = (smy_arr[t] + smy_arr[t + 1]) / 2;
+                        if (mx >= 0 && mx < SCREEN_W && my >= 0 && my < SCREEN_H)
+                            VRAM[my * SCREEN_W + mx] = smoke_cols[t + 1];
+                    }
+                }
+                /* One ember still glowing inside the nearest smoke. */
+                if (p_ok[2] && px_arr[2] >= 0 && px_arr[2] < SCREEN_W &&
+                    py_arr[2] >= 0 && py_arr[2] < SCREEN_H)
+                    VRAM[py_arr[2] * SCREEN_W + px_arr[2]] = pal[4];
+            }
+
             if (age == flight) {
-                /* Impact ring in the ball's own colour. */
-                int rr = rad + 3;
+                /* Impact ring in the missile's own colour, smoke still
+                 * trailing behind it. */
+                int rr = rad + 2;
                 for (int k = 0; k < 8; k++) {
                     int px = cx + (spin_x[k] * rr) / 4;
                     int py = cy + (spin_y[k] * rr) / 4;
@@ -7493,91 +7436,31 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                     VRAM[cy * SCREEN_W + cx] = pal[0];
                 continue;
             }
-            /* Spiral greyish smoke puffs, darkest and widest at the
-             * back of the trail, drawn under the embers. */
+            /* Skinny teardrop missile: pointed white-hot nose, 3px wide
+             * for just two steps, then a long single-pixel taper to the
+             * tail. Colours come from this missile's own palette and
+             * never cycle, so the body holds still as it flies. */
             {
-                static const uint16_t smoke_cols[5] = {
-                    0, RGB15(19, 19, 20), RGB15(15, 15, 16), RGB15(11, 11, 12), RGB15(8, 8, 9)
-                };
-                for (int t = 4; t >= 1; t--) {
-                    if (!p_ok[t]) continue;
-                    int sz = (t >= 3) ? 2 : 1;
-                    fill_rect(smx_arr[t], smy_arr[t], sz, sz, smoke_cols[t]);
-                    if (t == 4) fill_rect(smx_arr[t] - 1, smy_arr[t] + 1, 1, 1, smoke_cols[t]);
+                static const int8_t body_d[11] = { -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7 };
+                static const int8_t body_c[11] = { 0, 0, 0, 1, 2, 2, 4, 5, 5, 6, 6 };
+                static const int8_t side_c[11] = { -1, -1, -1, 3, 3, -1, -1, -1, -1, -1, -1 };
+                for (int i = 0; i < 11; i++) {
+                    if (side_c[i] < 0) continue;
+                    int ax = cx - (ux * body_d[i]) / 256;
+                    int ay = cy - (uy * body_d[i]) / 256;
+                    int sx1 = ax + pox, sy1 = ay + poy;
+                    int sx2 = ax - pox, sy2 = ay - poy;
+                    if (sx1 >= 0 && sx1 < SCREEN_W && sy1 >= 0 && sy1 < SCREEN_H)
+                        VRAM[sy1 * SCREEN_W + sx1] = pal[side_c[i]];
+                    if (sx2 >= 0 && sx2 < SCREEN_W && sy2 >= 0 && sy2 < SCREEN_H)
+                        VRAM[sy2 * SCREEN_W + sx2] = pal[side_c[i]];
                 }
-            }
-            /* Ember trail in the ball's colour family. */
-            for (int t = 4; t >= 1; t--) {
-                if (!p_ok[t]) continue;
-                int tx = px_arr[t], ty = py_arr[t];
-                uint16_t tc = (t <= 2) ? pal[4] : pal[5];
-                if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H)
-                    VRAM[ty * SCREEN_W + tx] = tc;
-                if (t == 1 && tx + 1 < SCREEN_W && tx >= 0 && ty >= 0 && ty < SCREEN_H)
-                    VRAM[ty * SCREEN_W + tx + 1] = pal[3];
-            }
-            /* Fast-spiraling prismatic magic missile teardrop body. */
-            {
-                int vdx = p_ok[1] ? (px_arr[0] - px_arr[1]) : (sh->dx_n >> 6);
-                int vdy = p_ok[1] ? (py_arr[0] - py_arr[1]) : (sh->dy_n >> 6);
-                int vlen = abs_i(vdx) + abs_i(vdy);
-                if (vlen < 1) { vdx = sh->dx_n; vdy = sh->dy_n; vlen = abs_i(vdx) + abs_i(vdy); if (vlen < 1) vlen = 1; }
-                int p_base = (sh->phase * 4 + age * 5) & 31;
-                /* Teardrop core: bright nose, widening mid-body, tapering tail */
-                uint16_t c_nose = RGB15(31, 31, 31);
-                uint16_t c_body = title_crystal_pal[p_base];
-                uint16_t c_rim  = title_crystal_pal[(p_base + 8) & 31];
-                uint16_t c_tail = title_crystal_pal[(p_base + 16) & 31];
-                /* Nose pixel */
-                if (cx >= 0 && cx < SCREEN_W && cy >= 0 && cy < SCREEN_H)
-                    VRAM[cy * SCREEN_W + cx] = c_nose;
-                /* Mid-body bulb */
-                for (int dy = -rad; dy <= rad; dy++) {
-                    int py = cy + dy;
-                    if (py < 0 || py >= SCREEN_H) continue;
-                    for (int dx = -rad; dx <= rad; dx++) {
-                        int d2 = dx * dx + dy * dy;
-                        if (d2 > rad * rad + rad / 2) continue;
-                        int px = cx + dx;
-                        if (px < 0 || px >= SCREEN_W) continue;
-                        VRAM[py * SCREEN_W + px] = (d2 <= 1) ? c_nose : ((d2 <= rad) ? c_body : c_rim);
-                    }
-                }
-                /* Tapering teardrop tail pulling back along the velocity vector */
-                for (int st = 1; st <= 4; st++) {
-                    int tx = cx - (vdx * st) / vlen;
-                    int ty = cy - (vdy * st) / vlen;
-                    uint16_t tc = (st == 1) ? c_body : ((st == 2) ? c_rim : c_tail);
-                    if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H)
-                        VRAM[ty * SCREEN_W + tx] = tc;
-                    if (st <= 2) {
-                        int ox = (-vdy * 1) / vlen;
-                        int oy = (vdx * 1) / vlen;
-                        if (tx + ox >= 0 && tx + ox < SCREEN_W && ty + oy >= 0 && ty + oy < SCREEN_H)
-                            VRAM[(ty + oy) * SCREEN_W + (tx + ox)] = c_rim;
-                        if (tx - ox >= 0 && tx - ox < SCREEN_W && ty - oy >= 0 && ty - oy < SCREEN_H)
-                            VRAM[(ty - oy) * SCREEN_W + (tx - ox)] = c_rim;
-                    }
-                }
-            }
-            /* Fast-orbiting small energy particles showing contained power. */
-            {
-                static const int8_t orb_off[4] = { 0, 2, 4, 6 };
-                int fast_a = sh->phase + sh->spin * (age * 3);
-                for (int k = 0; k < 4; k++) {
-                    int ai = (fast_a + orb_off[k]) & 7;
-                    int dist_o = rad + ((k & 1) ? 2 : 3);
-                    int mx = cx + (spin_x[ai] * dist_o) / 4;
-                    int my = cy + (spin_y[ai] * dist_o) / 4;
-                    uint16_t ocol = title_crystal_pal[(sh->phase * 3 + age * 4 + k * 7) & 31];
-                    if (mx >= 0 && mx < SCREEN_W && my >= 0 && my < SCREEN_H)
-                        VRAM[my * SCREEN_W + mx] = (k & 1) ? RGB15(31, 31, 31) : ocol;
-                    /* Tiny trailing spark behind each orbiting mote */
-                    int ai_prev = (ai - sh->spin) & 7;
-                    int qx = cx + (spin_x[ai_prev] * dist_o) / 4;
-                    int qy = cy + (spin_y[ai_prev] * dist_o) / 4;
-                    if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H)
-                        VRAM[qy * SCREEN_W + qx] = dim_rgb15(ocol, 1);
+                for (int i = 0; i < 11; i++) {
+                    int ax = cx - (ux * body_d[i]) / 256;
+                    int ay = cy - (uy * body_d[i]) / 256;
+                    if (ax >= 0 && ax < SCREEN_W && ay >= 0 && ay < SCREEN_H)
+                        VRAM[ay * SCREEN_W + ax] =
+                            (body_d[i] == -3) ? RGB15(31, 31, 31) : pal[body_c[i]];
                 }
             }
         }
@@ -7696,7 +7579,7 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
     /* Match HUD heart positions exactly — never draw a second heart style */
     int hx = 208, hy = is_ai_hp_target ? 3 : 150;
     /* Direct attack: prismatic monsters fire the continuous-damage
-     * beam; everyone else volleys spinning fireballs. Volley size =
+     * beam; everyone else volleys teardrop fireball missiles. Volley size =
      * ATK / spell power exactly, even on overkill (power is passed
      * in, not derived from old_hp - new_hp). */
     int fxs[ZONE_COUNT], fys[ZONE_COUNT], fps[ZONE_COUNT];
@@ -8847,7 +8730,9 @@ static void player_creature_attack_target(int atk_idx, int target,
          * attacker survives (or a shield layer pops), its attack lands
          * and there is no second trade hit. Counter damage never
          * triggers another Counter. */
-        if (card_is_foil(&opp_cre[target]))
+        if (opp_cre[target].card_id == 11001)
+            animate_prismatic_pulse(creature_center_x(target), OPP_CREATURE_Y + C_H / 2);
+        else if (card_is_foil(&opp_cre[target]))
             animate_prismatic_beam(creature_center_x(target), OPP_CREATURE_Y + C_H / 2,
                                    creature_center_x(atk_idx), PLR_CREATURE_Y + C_H / 2, def_dmg, target + 3);
         else
@@ -9003,25 +8888,34 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
     if (*ai_deck_pos == 0) ai_fatigue = 0;
     /* Extra safety: if mana was never started this match, force clean state */
     if (g_ai_max_mana == 0 && *ai_deck_pos == 0) ai_fatigue = 0;
-    /* Limit total cards played this turn by difficulty:
-     * EASY=1, MEDIUM=2, HARD=3, NIGHTMARE=4. Still also respects per-type caps. */
+    /* EASY plays normally again: no play-count cap and no per-type cap,
+     * so he keeps playing every affordable legal card until mana, board
+     * space, targets, or the deck run out (the loop breaks on its own
+     * when nothing is playable). The other difficulties keep their caps:
+     * MEDIUM=2, HARD=3, NIGHTMARE=4, one card of each type. */
+    int ai_ez_normal = (g_duel_difficulty == DIFF_EASY);
     int ai_played_cre = 0, ai_played_spell = 0, ai_played_gear = 0, ai_played_trap = 0;
-    int ai_max_plays = 1;
+    int ai_max_plays = ai_ez_normal ? AI_DECK_SIZE : 1;
     if (g_duel_difficulty == DIFF_MEDIUM) ai_max_plays = 2;
     else if (g_duel_difficulty == DIFF_HARD) ai_max_plays = 3;
     else if (g_duel_difficulty == DIFF_NIGHTMARE) ai_max_plays = 4;
-    /* EZ and Medium AI: if they already have a Monster on the field, play no cards and end turn. */
-    if ((g_duel_difficulty == DIFF_EASY || g_duel_difficulty == DIFF_MEDIUM) &&
+    /* Medium AI only: if it already has a Monster on the field, play no
+     * cards and end turn. EASY no longer does this: he plays his cards
+     * and then attacks with everything that can attack. */
+    if (g_duel_difficulty == DIFF_MEDIUM &&
         count_active_creatures(opp_cre) > 0) {
         return;
     }
     if (g_ai_bonus_plays > 0) {
         ai_max_plays += g_ai_bonus_plays;
-        if (ai_max_plays > 8) ai_max_plays = 8;
+        if (!ai_ez_normal && ai_max_plays > 8) ai_max_plays = 8;
         g_ai_bonus_plays = 0;
     }
     for (int ai_plays = 0; ai_plays < ai_max_plays; ai_plays++) {
     if (*ai_deck_pos >= AI_DECK_SIZE) {
+        /* EASY playing the last card of his deck just ends his plays;
+         * fatigue is for starting a turn with an empty deck. */
+        if (ai_ez_normal && ai_plays > 0) break;
         ai_fatigue++;
         *ai_hp -= ai_fatigue; if (*ai_hp < 0) *ai_hp = 0;
         draw_hp_hud(*plr_hp, *ai_hp, *plr_gy, *ai_gy, PHASE_AI_TURN, bg_color);
@@ -9040,10 +8934,10 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             copy_card(&trial, &ai_deck[*ai_deck_pos + look]);
             if ((int)trial.cost > available_mana(g_ai_mana, g_ai_temp_mana)) continue;
             if ((int)trial.cost <= best_cost) continue;
-            if (trial.kind == CARD_CREATURE && (ai_played_cre || pick_center_outward_creature_slot(opp_cre) < 0)) continue;
-            if (trial.kind == CARD_GEAR && (ai_played_gear || pick_aligned_creature(opp_cre, SCREEN_W / 2, -1) < 0)) continue;
-            if (trial.kind == CARD_TRAP && (ai_played_trap || pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0)) continue;
-            if (trial.kind == CARD_SPELL && (ai_played_spell || !can_play_spell(&trial, opp_cre, plr_cre))) continue;
+            if (trial.kind == CARD_CREATURE && ((ai_played_cre && !ai_ez_normal) || pick_center_outward_creature_slot(opp_cre) < 0)) continue;
+            if (trial.kind == CARD_GEAR && ((ai_played_gear && !ai_ez_normal) || pick_aligned_creature(opp_cre, SCREEN_W / 2, -1) < 0)) continue;
+            if (trial.kind == CARD_TRAP && ((ai_played_trap && !ai_ez_normal) || pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0)) continue;
+            if (trial.kind == CARD_SPELL && ((ai_played_spell && !ai_ez_normal) || !can_play_spell(&trial, opp_cre, plr_cre))) continue;
             if (trial.kind == CARD_SPELL && trial.spell_effect == SPELL_CONT &&
                 pick_corresponding_open_trap_slot(opp_trap, SCREEN_W / 2) < 0) continue;
             best_cost = (int)trial.cost; found = look;
@@ -9240,7 +9134,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             int draws = (c.atk > 0) ? c.atk : 1;
             if (draws > 3) draws = 3;
             ai_max_plays += draws;
-            if (ai_max_plays > 8) ai_max_plays = 8;
+            if (!ai_ez_normal && ai_max_plays > 8) ai_max_plays = 8;
         }
         restore_rect_from_snapshot(tx - 4, ty - 4, CARD_W + 8, CARD_H + 8);
         restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_col, trap_col, glow_outer, glow_inner);
@@ -9320,9 +9214,10 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                 int total_ai_atk = 0;
                 for (int tz = 0; tz < ZONE_COUNT; tz++) if (opp_cre[tz].active) total_ai_atk += opp_cre[tz].atk;
                 int target = -1;
-                if (g_duel_difficulty == DIFF_EASY) {
-                    target = pick_random_attack_target(plr_cre);
-                } else if (g_duel_difficulty == DIFF_MEDIUM) {
+                if (g_duel_difficulty == DIFF_EASY || g_duel_difficulty == DIFF_MEDIUM) {
+                    /* EASY attacks the lifepoints whenever he can: face
+                     * unless a taunt forces him into a monster. No more
+                     * random target. */
                     target = has_taunt ? pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1) : -1;
                 } else if (g_duel_difficulty == DIFF_HARD) {
                     if (has_taunt) target = pick_taunt_or_aligned_creature(plr_cre, creature_center_x(i), -1);
@@ -9348,7 +9243,9 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                          * enemy continuous spell. A dead attacker never
                          * lands its attack; a survivor attacks with no
                          * second trade hit. No Counter chains. */
-                        if (card_is_foil(&plr_cre[target]))
+                        if (plr_cre[target].card_id == 11001)
+                            animate_prismatic_pulse(creature_center_x(target), PLR_CREATURE_Y + C_H / 2);
+                        else if (card_is_foil(&plr_cre[target]))
                             animate_prismatic_beam(creature_center_x(target), PLR_CREATURE_Y + C_H / 2,
                                                    ax + C_W / 2, OPP_CREATURE_Y + C_H / 2,
                                                    def_dmg, target + 3);
