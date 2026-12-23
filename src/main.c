@@ -48,10 +48,6 @@ const uint8_t gba_header[0xC0] = {
 #define REG_TM0CNT_L (*(volatile uint16_t *)0x04000100)
 #define REG_TM0CNT_H (*(volatile uint16_t *)0x04000102)
 #define REG_WAITCNT  (*(volatile uint16_t *)0x04000204)
-/* Cartridge GPIO port, in the ROM window at 0x080000C4 (see _start) */
-#define REG_GPIO_DATA (*(volatile uint16_t *)0x080000C4)
-#define REG_GPIO_DIR  (*(volatile uint16_t *)0x080000C6)
-#define REG_GPIO_CTRL (*(volatile uint16_t *)0x080000C8)
 
 #define MODE_3      0x0003
 #define BG2_ENABLE  0x0400
@@ -615,44 +611,7 @@ static uint32_t g_coin_anim_frame = 0;
  * ever written inside VBlank (from vsync), decays over its last two
  * frames, and is always restored to exactly 0, so no screen can be
  * left shifted. Retriggering (a beam volley) extends the shake
- * instead of stacking it.
- *
- * Shake rumble: a ROM cannot fake a host keypress. KEYINPUT is
- * read-only and an invented internal "pressed" bit never leaves the
- * game, so it can never trip an emulator's vibrate-on-keypress
- * haptics; it could only risk feeding the game a phantom input.
- * The channel that does leave the ROM is cartridge GPIO rumble
- * (Drill Dozer / WarioWare Twisted): bit 3 of the port at
- * 0x080000C4, direction at C6, control at C8. Emulators and rumble
- * carts map that motor to phone/controller vibration (their
- * rumble/vibration option, separate from keypress haptics), and
- * hardware without it ignores the writes. It is wholly separate
- * from KEYINPUT, so it cannot move a cursor, confirm a prompt, or
- * be seen by any input path. All accesses are 16-bit: byte writes
- * to the Game Pak port are ignored. The motor is binary, so shake
- * duration carries the feel; retriggering extends the buzz exactly
- * as it extends the visual shake, with no off/on flicker between. */
-#define GPIO_RUMBLE_BIT (1u << 3)
-static int g_shake_rumble_on = 0;
-static void shake_rumble_set(int on) {
-    if (on == g_shake_rumble_on) return;
-    g_shake_rumble_on = on;
-    if (on) {
-        REG_GPIO_CTRL = 1;
-        REG_GPIO_DIR = (uint16_t)GPIO_RUMBLE_BIT;
-        REG_GPIO_DATA = (uint16_t)GPIO_RUMBLE_BIT;
-    } else {
-        REG_GPIO_DATA = 0;
-    }
-}
-/* Once at boot: claim bit 3 as an output and leave the motor off,
- * so the first shake is a clean off-to-on edge. */
-static void shake_rumble_prepare(void) {
-    g_shake_rumble_on = 0;
-    REG_GPIO_CTRL = 1;
-    REG_GPIO_DIR = (uint16_t)GPIO_RUMBLE_BIT;
-    REG_GPIO_DATA = 0;
-}
+ * instead of stacking it. */
 static int g_screen_shake_frames = 0;
 static int g_screen_shake_strength = 0;
 static int g_screen_shake_phase = 0;
@@ -673,7 +632,6 @@ static void screen_shake_tick(void) {
             g_screen_shake_active = 0;
             g_screen_shake_strength = 0;
         }
-        shake_rumble_set(0);
         return;
     }
     int strength = g_screen_shake_strength;
@@ -683,7 +641,6 @@ static void screen_shake_tick(void) {
     g_screen_shake_phase++;
     g_screen_shake_frames--;
     g_screen_shake_active = 1;
-    shake_rumble_set(1);
 }
 static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
@@ -2261,13 +2218,16 @@ static void draw_crystal_rect_outline(int x, int y, int w, int h, int phase) {
 }
 
 static void draw_main_menu_shell(void) {
-    uint16_t bg_col = RGB15(0,0,0);
+    uint16_t bg_col = RGB15(0,0,1);
     int phase = (int)(g_coin_anim_frame & 0x7FFFu);
     title_star_prev_valid = 0;
     bgs_off(); /* starfield removed from behind the main menu */
     clear_vram_fast(bg_col);
-    draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
-    draw_prismatic_mana_wallet(20, 12);
+    /* Dual crystal + gold outer frame for cohesive cosmic chrome */
+    draw_crystal_rect_outline(18, 10, SCREEN_W - 36, SCREEN_H - 20, phase);
+    draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, RGB15(24, 18, 4));
+    draw_rect_outline(21, 13, SCREEN_W - 42, SCREEN_H - 26, RGB15(4, 22, 28));
+    draw_prismatic_mana_wallet(22, 14);
 }
 
 static int menu_fill_width_px(int fill_val) {
@@ -4360,6 +4320,8 @@ static void draw_sub_menu_stub(enum SubMenuKind kind) {
     title_star_prev_valid = 0;
     bgs_set(RGB15(0,0,1));
     clear_vram_fast(RGB15(0,0,1));
+    /* Matching dual gold/cyan frame */
+    draw_rect_outline(16, 14, SCREEN_W - 32, SCREEN_H - 28, RGB15(24, 18, 4));
     draw_rect_outline(18, 16, SCREEN_W - 36, SCREEN_H - 32, accent);
     draw_rect_outline(20, 18, SCREEN_W - 40, SCREEN_H - 36, RGB15(2,14,16));
     int tlen = 0; while (title[tlen] != '\0') tlen++;
@@ -10470,16 +10432,27 @@ static void desc_shift_view(int dy) {
 }
 static void draw_description_panel(const struct Card *card) {
     int px = 8, py = 6, pw = SCREEN_W - 16, ph = 148;
-    uint16_t panel_bg = RGB15(1, 2, 4);
+    uint16_t panel_bg = RGB15(1, 1, 6);
     uint16_t gold_txt = RGB15(31, 26, 6), soft_txt = RGB15(26, 28, 31);
-    uint16_t dim_line = RGB15(7, 8, 12);
+    uint16_t dim_line = RGB15(10, 8, 18);
+    uint16_t frame_gold = RGB15(28, 22, 6);
+    uint16_t frame_cyan = RGB15(4, 24, 28);
+    /* Ornate dual-tone outer frame for cohesive cosmic feel */
+    draw_rect_outline(px, py, pw, ph, frame_gold);
+    draw_rect_outline(px + 1, py + 1, pw - 2, ph - 2, frame_cyan);
+    draw_rect_outline(px + 2, py + 2, pw - 4, ph - 4, RGB15(2, 4, 10));
+    /* corner accents */
+    fill_rect(px + 3, py + 3, 4, 1, frame_gold); fill_rect(px + 3, py + 3, 1, 4, frame_gold);
+    fill_rect(px + pw - 7, py + 3, 4, 1, frame_gold); fill_rect(px + pw - 4, py + 3, 1, 4, frame_gold);
+    fill_rect(px + 3, py + ph - 4, 4, 1, frame_gold); fill_rect(px + 3, py + ph - 7, 1, 4, frame_gold);
+    fill_rect(px + pw - 7, py + ph - 4, 4, 1, frame_gold); fill_rect(px + pw - 4, py + ph - 7, 1, 4, frame_gold);
     struct DescRow rows[DESC_ROW_MAX];
     char dyn[8][36];
     const char *head = "";
     int n, max_scroll, total_h, y;
     if (!card || !card->active || card->card_id == 1) {
         desc_scroll_reset();
-        fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26, 16, 4));
+        fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(20, 12, 4));
         draw_desc_centered(px, pw, py + 11, card_name(card), 0x7FFF);
         fill_rect(px + 8, py + 24, pw - 16, ph - 32, panel_bg);
         if (!card || !card->active) {
@@ -10560,7 +10533,7 @@ static void draw_description_panel(const struct Card *card) {
             return;
         }
     }
-    fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26, 16, 4));
+    fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(20, 12, 4));
     draw_desc_centered(px, pw, py + 11, card_name(card), 0x7FFF);
     fill_rect(px + 8, py + 24, pw - 16, ph - 32, panel_bg);
     draw_desc_centered(px, pw, py + 27, head,
@@ -10832,8 +10805,18 @@ static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_si
         uint16_t outer_col = glow_outer, inner_col = glow_inner;
         if (art_side == ART_FRONT)
             full_art_outer_colors(card, glow_outer, glow_inner, &outer_col, &inner_col);
-        draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
+        /* Thicker ornate gold + cyan frame matching card template */
+        uint16_t gold_o = RGB15(28, 22, 6);
+        uint16_t gold_i = RGB15(31, 28, 12);
+        draw_rect_outline(art_x - 4, art_y - 4, art_w + 8, art_h + 8, gold_o);
+        draw_rect_outline(art_x - 3, art_y - 3, art_w + 6, art_h + 6, outer_col);
+        draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, gold_i);
         draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
+        /* small corner studs */
+        fill_rect(art_x - 3, art_y - 3, 3, 3, gold_i);
+        fill_rect(art_x + art_w, art_y - 3, 3, 3, gold_i);
+        fill_rect(art_x - 3, art_y + art_h, 3, 3, gold_i);
+        fill_rect(art_x + art_w, art_y + art_h, 3, 3, gold_i);
     }
     draw_inspection_card_body(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner);
 }
@@ -10993,28 +10976,49 @@ static void draw_booster_card_back_logo(int cx, int cy, int to_ram) {
 }
 
 static void draw_shop_booster_pack(int cx, int cy, int open_top) {
-    /* Simple prismatic booster pack graphic */
+    /* Cosmic neon booster pack — inspired by prismatic swirl foil pouch */
     int pw = 52, ph = 70;
     int px = cx - pw / 2, py = cy - ph / 2;
-    uint16_t body = RGB15(4, 8, 18), rim = RGB15(4, 30, 31), gold = RGB15(31, 26, 6);
+    uint16_t body = RGB15(2, 0, 10);
+    uint16_t rim_hi = RGB15(20, 8, 31);
+    uint16_t rim_cy = RGB15(4, 28, 31);
+    uint16_t gold = RGB15(31, 26, 6);
+    uint16_t neon_p = RGB15(28, 4, 28);
+    uint16_t neon_c = RGB15(4, 26, 31);
+    /* body */
     fill_rect(px, py + (open_top ? 8 : 0), pw, ph - (open_top ? 8 : 0), body);
-    draw_rect_outline(px, py + (open_top ? 8 : 0), pw, ph - (open_top ? 8 : 0), rim);
+    /* double neon rim */
+    draw_rect_outline(px, py + (open_top ? 8 : 0), pw, ph - (open_top ? 8 : 0), rim_hi);
+    draw_rect_outline(px + 1, py + (open_top ? 9 : 1), pw - 2, ph - (open_top ? 10 : 2), rim_cy);
     if (!open_top) {
-        fill_rect(px, py, pw, 10, RGB15(8, 4, 16));
-        draw_rect_outline(px, py, pw, 10, gold);
-        draw_text_5x7(px + 8, py + 2, "PACK", 1, gold);
+        /* sealed top ridge */
+        fill_rect(px, py, pw, 9, RGB15(6, 2, 14));
+        draw_rect_outline(px, py, pw, 9, gold);
+        /* serrated seal dots */
+        for (int sx = 3; sx < pw - 2; sx += 3)
+            VRAM[(py + 2) * SCREEN_W + (px + sx)] = RGB15(12, 6, 22);
+        draw_text_5x7(px + 10, py + 1, "PACK", 1, gold);
     } else {
         /* torn top flaps */
-        fill_rect(px - 2, py, 12, 8, RGB15(8, 4, 16));
-        fill_rect(px + pw - 10, py, 12, 8, RGB15(8, 4, 16));
+        fill_rect(px - 2, py, 12, 8, RGB15(8, 2, 16));
+        fill_rect(px + pw - 10, py, 12, 8, RGB15(8, 2, 16));
         draw_line_15(px, py + 8, px + 14, py, gold);
         draw_line_15(px + pw, py + 8, px + pw - 14, py, gold);
     }
-    /* foil stripe */
-    fill_rect(px + 6, py + 18, pw - 12, 4, RGB15(18, 8, 28));
-    fill_rect(px + 6, py + 24, pw - 12, 32, RGB15(2, 4, 10));
+    /* cosmic foil band + deep window */
+    fill_rect(px + 5, py + 16, pw - 10, 5, neon_p);
+    fill_rect(px + 5, py + 17, pw - 10, 3, neon_c);
+    fill_rect(px + 6, py + 22, pw - 12, 34, RGB15(1, 0, 6));
+    /* simple swirl suggestion (concentric arcs) */
+    draw_rect_outline(px + 14, py + 30, 24, 20, RGB15(16, 4, 28));
+    draw_rect_outline(px + 18, py + 34, 16, 12, RGB15(8, 18, 31));
+    draw_rect_outline(px + 22, py + 38, 8, 6, RGB15(28, 28, 31));
+    /* star sparkles */
+    VRAM[(py + 28) * SCREEN_W + (px + 10)] = RGB15(28, 28, 31);
+    VRAM[(py + 48) * SCREEN_W + (px + 40)] = RGB15(20, 30, 31);
+    VRAM[(py + 36) * SCREEN_W + (px + 42)] = RGB15(31, 12, 28);
     draw_booster_card_back_logo(px + pw / 2, py + 40, 0);
-    draw_text_5x7(px + 20, py + 59, "x5", 1, RGB15(28, 31, 31));
+    draw_text_5x7(px + 18, py + 58, "x5", 1, RGB15(28, 31, 31));
 }
 
 static void draw_card_back_mini(int x, int y, int w, int h) {
@@ -11659,17 +11663,18 @@ static void pack_ram_card_back(int x, int y, int w, int h) {
 static void pack_ram_open_pack(int cx, int cy) {
     int pw = 52, ph = 70;
     int px = cx - pw / 2, py = cy - ph / 2;
-    uint16_t body = RGB15(4, 8, 18), rim = RGB15(4, 30, 31), gold = RGB15(31, 26, 6);
+    uint16_t body = RGB15(2, 0, 10), rim = RGB15(20, 8, 31), gold = RGB15(31, 26, 6);
     pack_ram_fill(px, py + 8, pw, ph - 8, body);
     pack_ram_outline(px, py + 8, pw, ph - 8, rim);
-    pack_ram_fill(px - 2, py, 12, 8, RGB15(8, 4, 16));
-    pack_ram_fill(px + pw - 10, py, 12, 8, RGB15(8, 4, 16));
+    pack_ram_outline(px + 1, py + 9, pw - 2, ph - 10, RGB15(4, 28, 31));
+    pack_ram_fill(px - 2, py, 12, 8, RGB15(8, 2, 16));
+    pack_ram_fill(px + pw - 10, py, 12, 8, RGB15(8, 2, 16));
     pack_ram_line(px, py + 8, px + 14, py, gold);
     pack_ram_line(px + pw, py + 8, px + pw - 14, py, gold);
-    pack_ram_fill(px + 6, py + 18, pw - 12, 4, RGB15(18, 8, 28));
-    pack_ram_fill(px + 6, py + 24, pw - 12, 32, RGB15(2, 4, 10));
+    pack_ram_fill(px + 5, py + 16, pw - 10, 5, RGB15(28, 4, 28));
+    pack_ram_fill(px + 6, py + 22, pw - 12, 34, RGB15(1, 0, 6));
     draw_booster_card_back_logo(px + pw / 2, py + 40, 1);
-    pack_ram_text(px + 20, py + 59, "x5", RGB15(28, 31, 31));
+    pack_ram_text(px + 18, py + 58, "x5", RGB15(28, 31, 31));
 }
 static void pack_blit_rise_stage(void) {
     for (int ry = 0; ry < PACK_RISE_H; ry++) {
@@ -11719,10 +11724,11 @@ static void pack_snapshot_rect_fast(int x, int y, int w, int h) {
 }
 
 static int pack_scaled_frames(int base, int prism) {
-    return prism ? (base * 5) / 2 : base;
+    /* Prismatic packs now ~1.25x base length (was 2.5x) for smoother, shorter feel */
+    return prism ? (base * 5) / 4 : base;
 }
 static int pack_virtual_frame(int f, int prism) {
-    return prism ? (f * 2) / 5 : f;
+    return prism ? (f * 4) / 5 : f;
 }
 static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[PACK_SIZE],
                           const int rarity[PACK_SIZE], const int is_new[PACK_SIZE],
@@ -11794,7 +11800,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
      * from the tear point and the mouth behind it while lightning
      * encircles the pack and forks off the rip itself. */
     {
-        int tear_steps = has_prismatic ? 37 : 14;
+        int tear_steps = has_prismatic ? 20 : 14;
         for (int step = 0; step <= tear_steps; step++) {
             int tear_px;
             vsync();
@@ -12009,7 +12015,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                 }
             }
             {
-            int fly_steps = has_prismatic ? 28 : 11;
+            int fly_steps = has_prismatic ? 15 : 11;
             for (int f = 1; f <= fly_steps; f++) {
                 int num = f * (2 * fly_steps - f), den = fly_steps * fly_steps;
                 int cx = (start_x + PACK_CARD_W / 2) +
@@ -18697,13 +18703,11 @@ static void pr_view(int zoom, int sx, int sy) {
        Stargate surge itself supplies the motion, so a stable viewport is cleaner. */
     (void)zoom; (void)sx; (void)sy;
     g_screen_shake_frames = 0; g_screen_shake_active = 0; g_screen_shake_strength = 0;
-    shake_rumble_set(0);
     REG_BG2PA = 0x0100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x0100;
     REG_BG2X = 0; REG_BG2Y = 0;
 }
 static void portal_stop(void) {
     portal_active = 0;
-    shake_rumble_set(0);
     pr_fade_frames = 60;
     REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
     REG_BG2PA = 0x100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x100;
@@ -20198,7 +20202,6 @@ int main(void) {
     REG_BG2X = 0; REG_BG2Y = 0;
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
     sfx_init();
-    shake_rumble_prepare();
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
     uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
     uint16_t card_fill = RGB15(1,2,4), card_border = RGB15(4,30,31), glow_outer = RGB15(4,30,31), glow_inner = RGB15(4,30,31);
@@ -22780,18 +22783,10 @@ reset_duel:
     }
 }
 
-/* Entry point placed at 0x080000C0 by gba.ld. The first branch hops
- * over 0x080000C4..0x080000CB: that window is the cartridge GPIO
- * port (above), so it stays zero-filled in the ROM image and no
- * instruction is ever fetched from it once GPIO reads are enabled.
- * Real entry code starts at 0x080000CC. */
+/* Entry point placed at 0x080000C0 by gba.ld */
 __attribute__((section(".text.start"), naked, used))
 void _start(void) {
     __asm__ volatile (
-        "b 1f\n"
-        ".word 0\n"
-        ".word 0\n"
-        "1:\n"
         "mov sp, #0x03000000\n"
         "add sp, sp, #0x7F00\n"
         "b main\n"
