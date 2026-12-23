@@ -652,7 +652,14 @@ static void screen_shake_tick(void) {
 }
 static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
+/* Menu crystal bezel (draw_menu_crystal_finish) state: 1 while the
+ * 5,5,230x150 bezel is intact on screen. A full clear erases it;
+ * screens that paint over its edges repair just those strips with
+ * draw_menu_crystal_finish_clip instead of repainting the whole
+ * bezel (thousands of facet lookups) on every cursor move. */
+static int g_menu_bezel_on_screen = 0;
 static void clear_vram_fast(uint16_t color) {
+    g_menu_bezel_on_screen = 0;
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
     for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
 }
@@ -2547,7 +2554,8 @@ static int rc_dim_shade(int shade, int dim) {
  * outline pass and the nub pass (they used to hash every pair twice). */
 static uint8_t rc_nub_top[SCREEN_W], rc_nub_bot[SCREEN_W];
 static uint8_t rc_nub_left[SCREEN_H], rc_nub_right[SCREEN_H];
-static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, int dim) {
+static void draw_crystal_rect_outline_ex_clip(int x, int y, int w, int h, int phase, int dim,
+                                              int clip_x0, int clip_y0, int clip_x1, int clip_y1) {
     if (w < 6 || h < 6) return;
     if (w > SCREEN_W) w = SCREEN_W;
     if (h > SCREEN_H) h = SCREEN_H;
@@ -2559,34 +2567,48 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
 
     /* Most frames sit fully on screen (outline included): skip the
      * per-pixel bounds checks for those, keep them for clipped ones. */
-    int rc_fast = (x >= 2 && y >= 2 && x + w + 1 < SCREEN_W && y + h + 1 < SCREEN_H);
+    int rc_fast = (x >= 2 && y >= 2 && x + w + 1 < SCREEN_W && y + h + 1 < SCREEN_H &&
+                   clip_x0 <= x - 2 && clip_y0 <= y - 2 &&
+                   clip_x1 >= x + w + 2 && clip_y1 >= y + h + 2);
     #define RC_PUT(px, py, col) do { \
         if (rc_fast) VRAM[(py) * SCREEN_W + (px)] = (col); \
-        else if ((px) >= 0 && (px) < SCREEN_W && (py) >= 0 && (py) < SCREEN_H) \
+        else if ((px) >= clip_x0 && (px) < clip_x1 && (py) >= clip_y0 && (py) < clip_y1 && \
+                 (px) >= 0 && (px) < SCREEN_W && (py) >= 0 && (py) < SCREEN_H) \
             VRAM[(py) * SCREEN_W + (px)] = (col); \
     } while (0)
+    /* Index ranges whose writes can land inside the clip rect, so a
+     * narrow bezel-strip repair does not even hash the other edges.
+     * Nub parity is a pure function of the pixel pair, so starting
+     * mid-edge gives the same nubs as starting at i = 0. */
+    int i0 = clip_x0 - 1 - x; if (i0 < 0) i0 = 0;
+    int i1 = clip_x1 - x + 1; if (i1 > w) i1 = w;
+    int j0 = clip_y0 - 1 - y; if (j0 < 0) j0 = 0;
+    int j1 = clip_y1 - y + 1; if (j1 > h) j1 = h;
+    int wi0 = clip_x0 - x; if (wi0 < 0) wi0 = 0;
+    int wi1 = clip_x1 - x; if (wi1 > w) wi1 = w;
+    int hj0 = clip_y0 - y; if (hj0 < 0) hj0 = 0;
+    int hj1 = clip_y1 - y; if (hj1 > h) hj1 = h;
+    int clip_top = (clip_y1 > y - 2 && clip_y0 < y);
+    int clip_bot = (clip_y1 > y + h && clip_y0 < y + h + 2);
+    int clip_left = (clip_x1 > x - 2 && clip_x0 < x);
+    int clip_right = (clip_x1 > x + w && clip_x0 < x + w + 2);
 
     {
-        int nub = 0;
-        for (int i = 0; i < w; i++) {
+        if (clip_top) for (int i = i0; i < i1; i++) {
             int px = x + i;
-            if (i == 0 || (px & 1) == 0) nub = ((title_hash(px >> 1, (y - 1) >> 1) & 7u) < 3u);
-            rc_nub_top[i] = (uint8_t)nub;
+            rc_nub_top[i] = (uint8_t)((title_hash((px & ~1) >> 1, (y - 1) >> 1) & 7u) < 3u);
         }
-        for (int i = 0; i < w; i++) {
+        if (clip_bot) for (int i = i0; i < i1; i++) {
             int px = x + i;
-            if (i == 0 || (px & 1) == 0) nub = ((title_hash(px >> 1, (y + h) >> 1) & 7u) < 3u);
-            rc_nub_bot[i] = (uint8_t)nub;
+            rc_nub_bot[i] = (uint8_t)((title_hash((px & ~1) >> 1, (y + h) >> 1) & 7u) < 3u);
         }
-        for (int j = 0; j < h; j++) {
+        if (clip_left) for (int j = j0; j < j1; j++) {
             int py = y + j;
-            if (j == 0 || (py & 1) == 0) nub = ((title_hash((x - 1) >> 1, py >> 1) & 7u) < 3u);
-            rc_nub_left[j] = (uint8_t)nub;
+            rc_nub_left[j] = (uint8_t)((title_hash((x - 1) >> 1, (py & ~1) >> 1) & 7u) < 3u);
         }
-        for (int j = 0; j < h; j++) {
+        if (clip_right) for (int j = j0; j < j1; j++) {
             int py = y + j;
-            if (j == 0 || (py & 1) == 0) nub = ((title_hash((x + w) >> 1, py >> 1) & 7u) < 3u);
-            rc_nub_right[j] = (uint8_t)nub;
+            rc_nub_right[j] = (uint8_t)((title_hash((x + w) >> 1, (py & ~1) >> 1) & 7u) < 3u);
         }
     }
 
@@ -2595,7 +2617,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
      * cell cache stays hot; write order between overlapping outline
      * pixels is the same as the old interleaved loops. */
     {
-        for (int i = 0; i < w; i++) {
+        if (clip_top) for (int i = i0; i < i1; i++) {
             int px = x + i;
             int nub = rc_nub_top[i];
             if (nub) {
@@ -2609,7 +2631,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
                 RC_PUT(px, y - 1, rc_candy_lut[((c & 31) + shift) & 31][1]);
             }
         }
-        for (int i = 0; i < w; i++) {
+        if (clip_bot) for (int i = i0; i < i1; i++) {
             int px = x + i;
             int nub = rc_nub_bot[i];
             if (nub) {
@@ -2623,7 +2645,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
                 RC_PUT(px, y + h, rc_candy_lut[((c & 31) + shift) & 31][1]);
             }
         }
-        for (int j = 0; j < h; j++) {
+        if (clip_left) for (int j = j0; j < j1; j++) {
             int py = y + j;
             int nub = rc_nub_left[j];
             if (nub) {
@@ -2637,7 +2659,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
                 RC_PUT(x - 1, py, rc_candy_lut[((c & 31) + shift) & 31][1]);
             }
         }
-        for (int j = 0; j < h; j++) {
+        if (clip_right) for (int j = j0; j < j1; j++) {
             int py = y + j;
             int nub = rc_nub_right[j];
             if (nub) {
@@ -2655,7 +2677,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
 
     /* Pass 2: Jagged crystal nubs (0xFE) using exact title facet math */
     {
-        for (int i = 0; i < w; i++) {
+        if (clip_top) for (int i = i0; i < i1; i++) {
             int px = x + i;
             int nub = rc_nub_top[i];
             if (nub) {
@@ -2663,7 +2685,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
                 RC_PUT(px, y - 1, rc_candy_lut[((c & 31) + shift) & 31][rc_dim_shade(c >> 5, dim)]);
             }
         }
-        for (int i = 0; i < w; i++) {
+        if (clip_bot) for (int i = i0; i < i1; i++) {
             int px = x + i;
             int nub = rc_nub_bot[i];
             if (nub) {
@@ -2671,7 +2693,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
                 RC_PUT(px, y + h, rc_candy_lut[((c & 31) + shift) & 31][rc_dim_shade(c >> 5, dim)]);
             }
         }
-        for (int j = 0; j < h; j++) {
+        if (clip_left) for (int j = j0; j < j1; j++) {
             int py = y + j;
             int nub = rc_nub_left[j];
             if (nub) {
@@ -2679,7 +2701,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
                 RC_PUT(x - 1, py, rc_candy_lut[((c & 31) + shift) & 31][rc_dim_shade(c >> 5, dim)]);
             }
         }
-        for (int j = 0; j < h; j++) {
+        if (clip_right) for (int j = j0; j < j1; j++) {
             int py = y + j;
             int nub = rc_nub_right[j];
             if (nub) {
@@ -2692,22 +2714,24 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
     /* Pass 3: Main rock-candy walls (exact TITLE_SCALE = 3 thickness & facets) */
     for (int t = 0; t < thick; t++) {
         int py0 = y + t, py1 = y + h - 1 - t;
-        for (int i = 0; i < w; i++) {
+        if (py0 >= clip_y0 && py0 < clip_y1) for (int i = wi0; i < wi1; i++) {
             int px = x + i;
             uint8_t c0 = rc_title_facet_code_cached(px, py0, (t == 0), (t == thick - 1));
             RC_PUT(px, py0, rc_candy_lut[((c0 & 31) + shift) & 31][rc_dim_shade(c0 >> 5, dim)]);
         }
-        for (int i = 0; i < w; i++) {
+        if (py1 >= clip_y0 && py1 < clip_y1) for (int i = wi0; i < wi1; i++) {
             int px = x + i;
             uint8_t c1 = rc_title_facet_code_cached(px, py1, (t == thick - 1), (t == 0));
             RC_PUT(px, py1, rc_candy_lut[((c1 & 31) + shift) & 31][rc_dim_shade(c1 >> 5, dim)]);
         }
-        for (int j = thick; j < h - thick; j++) {
+        int sj0 = hj0 < thick ? thick : hj0;
+        int sj1 = hj1 > h - thick ? h - thick : hj1;
+        if (x + t >= clip_x0 && x + t < clip_x1) for (int j = sj0; j < sj1; j++) {
             int py = y + j;
             uint8_t c0 = rc_title_facet_code_cached(x + t, py, 0, 0);
             RC_PUT(x + t, py, rc_candy_lut[((c0 & 31) + shift) & 31][rc_dim_shade(c0 >> 5, dim)]);
         }
-        for (int j = thick; j < h - thick; j++) {
+        if (x + w - 1 - t >= clip_x0 && x + w - 1 - t < clip_x1) for (int j = sj0; j < sj1; j++) {
             int py = y + j;
             uint8_t c1 = rc_title_facet_code_cached(x + w - 1 - t, py, 0, 0);
             RC_PUT(x + w - 1 - t, py, rc_candy_lut[((c1 & 31) + shift) & 31][rc_dim_shade(c1 >> 5, dim)]);
@@ -2759,10 +2783,14 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
     #undef RC_PUT
 }
 static void draw_crystal_rect_outline(int x, int y, int w, int h, int phase) {
-    draw_crystal_rect_outline_ex(x, y, w, h, phase, 0);
+    draw_crystal_rect_outline_ex_clip(x, y, w, h, phase, 0, 0, 0, SCREEN_W, SCREEN_H);
+}
+static void draw_crystal_rect_outline_clip(int x, int y, int w, int h, int phase,
+                                           int clip_x0, int clip_y0, int clip_x1, int clip_y1) {
+    draw_crystal_rect_outline_ex_clip(x, y, w, h, phase, 0, clip_x0, clip_y0, clip_x1, clip_y1);
 }
 static void draw_crystal_rect_outline_dim(int x, int y, int w, int h, int phase) {
-    draw_crystal_rect_outline_ex(x, y, w, h, phase, 1);
+    draw_crystal_rect_outline_ex_clip(x, y, w, h, phase, 1, 0, 0, SCREEN_W, SCREEN_H);
 }
 
 static void draw_main_menu_shell(void) {
@@ -4304,6 +4332,18 @@ static int deck_pool_count = 0;
 static int card_list_hold_frames = 0;
 static int card_list_hold_dir = 0;
 static int card_list_shell_drawn = 0;
+/* Card Index repaint cache: stable window (scrolls only when the
+ * cursor leaves it) + per-row identity, so a one-row cursor move
+ * repaints the old/new selected rows instead of all 8 rows. */
+static int card_list_first = 0;
+static int cl_row_pos[8];
+static uint16_t cl_row_id[8];
+static uint16_t cl_row_cnt[8];
+static uint8_t cl_row_sel[8];
+static uint8_t cl_row_disc[8];
+static int cl_cache_valid = 0;
+static int cl_cache_sort = -1;
+static int cl_cache_cursor = -1;
 static int card_list_view_mode = 0; /* 0=list, 1=full art (R), 2=description (L) */
 
 /* Extensible card type tracker for sorting up to 10,000+ cards */
@@ -4721,17 +4761,30 @@ static int deck_selected_cat(int slot) {
         return (int)deck_pool_view[deck_pool_cursor];
     return -1;
 }
+/* Repair only the part of the menu bezel inside the clip rect.
+ * Screens whose rows/header paint over the bezel edges call this
+ * for just those strips; the rest of the bezel is left untouched. */
+static void draw_menu_crystal_finish_clip(int clip_x0, int clip_y0, int clip_x1, int clip_y1) {
+    int phase = (int)(g_coin_anim_frame & 0x7FFFu);
+    draw_crystal_rect_outline_clip(5, 5, SCREEN_W - 10, SCREEN_H - 10, phase,
+                                   clip_x0, clip_y0, clip_x1, clip_y1);
+    g_menu_bezel_on_screen = 1;
+}
 static void draw_menu_crystal_finish(void) {
     /* A restrained title-screen crystal bezel: confined to the outer safe
-       margin so menu labels, card art, counters and controls remain clear. */
-    int phase = (int)(g_coin_anim_frame & 0x7FFFu);
-    draw_crystal_rect_outline(5, 5, SCREEN_W - 10, SCREEN_H - 10, phase);
+       margin so menu labels, card art, counters and controls remain clear.
+       Drawn once: while it is intact on screen (no full clear since,
+       and the caller's content stays inside it) repainting it every
+       cursor move/animation frame only burned VBlank and tore. */
+    if (g_menu_bezel_on_screen) return;
+    draw_menu_crystal_finish_clip(0, 0, SCREEN_W, SCREEN_H);
 }
 
 static void draw_card_list_screen(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     card_list_build_order();
-    if (!card_list_shell_drawn) {
+    int shell_new = !card_list_shell_drawn;
+    if (shell_new) {
         clear_vram_fast(bg);
         draw_crystal_rect_outline(4, 4, 232, 152, (int)(g_coin_anim_frame & 0x7FFFu));
         draw_text_small_crystal(10, 9, "CARD INDEX", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
@@ -4739,33 +4792,62 @@ static void draw_card_list_screen(void) {
         draw_text_small(10, 139, "R ART  L DESC  SELECT SORT", 1, RGB15(15,19,24));
         draw_text_small(10, 147, "B BACK", 1, cyan);
         card_list_shell_drawn = 1;
+        cl_cache_valid = 0;
+        cl_cache_cursor = -1;
     }
-    /* Update sort mode label & cursor counter only (zero screen blink) */
-    fill_rect(10, 19, 70, 9, bg);
-    draw_text_small(10, 21, card_sort_labels[card_list_sort], 1, cyan);
-    fill_rect(164, 19, 34, 9, bg);
-    int v = card_list_cursor + 1, rev[6], n = 0;
-    do { rev[n++] = v % 10; v /= 10; } while (v && n < 6);
-    { char b[8]; int q=0; while(n) b[q++] = (char)('0'+rev[--n]); b[q]=0; draw_text_small(198 - q * 5,21,b,1,gold); }
-    /* Update 8 visible rows in-place (no full clear -> no flicker) */
+    /* Sort label & cursor counter only when they actually changed */
+    if (shell_new || cl_cache_sort != card_list_sort) {
+        fill_rect(10, 19, 70, 9, bg);
+        draw_text_small(10, 21, card_sort_labels[card_list_sort], 1, cyan);
+    }
+    if (shell_new || cl_cache_cursor != card_list_cursor) {
+        fill_rect(164, 19, 34, 9, bg);
+        int v = card_list_cursor + 1, rev[6], n = 0;
+        do { rev[n++] = v % 10; v /= 10; } while (v && n < 6);
+        { char b[8]; int q=0; while(n) b[q++] = (char)('0'+rev[--n]); b[q]=0; draw_text_small(198 - q * 5,21,b,1,gold); }
+    }
+    /* Stable window: scroll only when the cursor leaves the page,
+     * so ordinary moves keep every other row's card in place. */
+    {
+        int max_first = SORTABLE_COUNT - 8;
+        if (max_first < 0) max_first = 0;
+        if (card_list_first > max_first) card_list_first = max_first;
+        if (card_list_first < 0) card_list_first = 0;
+        if (card_list_cursor < card_list_first) card_list_first = card_list_cursor;
+        if (card_list_cursor >= card_list_first + 8) card_list_first = card_list_cursor - 7;
+    }
+    int rows_dirty = 0;
     for (int row = 0; row < 8; row++) {
-        int pos = card_list_cursor - 3 + row;
+        int pos = card_list_first + row;
         int y = 34 + row * 13;
+        int in_range = (pos >= 0 && pos < SORTABLE_COUNT);
+        int selected = in_range && (pos == card_list_cursor);
+        uint16_t id = in_range ? card_list_order[pos] : (uint16_t)0xFFFFu;
+        uint16_t cnt = in_range ? card_inv_count(id) : 0;
+        int discovered = in_range ? card_is_discovered(id) : 0;
+        if (cl_cache_valid && cl_cache_sort == card_list_sort &&
+            cl_row_pos[row] == pos && cl_row_id[row] == id &&
+            cl_row_cnt[row] == cnt && cl_row_sel[row] == selected &&
+            cl_row_disc[row] == discovered)
+            continue; /* row already on screen: do not blank/redraw it */
+        rows_dirty = 1;
+        cl_row_pos[row] = pos;
+        cl_row_id[row] = id;
+        cl_row_cnt[row] = cnt;
+        cl_row_sel[row] = (uint8_t)selected;
+        cl_row_disc[row] = (uint8_t)discovered;
         fill_rect(8, y - 3, 224, 14, bg);
-        if (pos < 0 || pos >= SORTABLE_COUNT) continue;
-        int selected = (pos == card_list_cursor);
+        if (!in_range) continue;
         if (selected) {
             fill_rect(8, y - 2, 224, 12, RGB15(2,10,16));
             draw_crystal_rect_outline(8, y - 2, 224, 12, (int)(g_coin_anim_frame & 0x7FFFu));
         }
         char line[24];
-        int discovered = card_is_discovered(card_list_order[pos]);
-        card_display_name(card_list_order[pos], line, 24);
+        card_display_name(id, line, 24);
         draw_text_small(12, y + 1, line, 1, discovered
-            ? (selected ? gold : (card_list_order[pos] >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,23,27)))
+            ? (selected ? gold : (id >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,23,27)))
             : (selected ? RGB15(24,24,18) : RGB15(13,15,19)));
         {
-            uint16_t cnt = card_inv_count(card_list_order[pos]);
             char qbuf[8]; int qp = 0;
             qbuf[qp++] = 'X';
             int qv = (int)cnt, qrev[5], qn = 0;
@@ -4776,8 +4858,18 @@ static void draw_card_list_screen(void) {
             draw_text_small(190, y + 1, qbuf, 1, cnt ? (selected ? cyan : RGB15(14,20,24)) : RGB15(10,12,16));
         }
     }
+    cl_cache_valid = 1;
+    cl_cache_sort = card_list_sort;
+    cl_cache_cursor = card_list_cursor;
 
-    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
+    /* Row fills/outlines only nick the bezel's side walls (selected
+     * outline nubs at x 6-7 and 232-233); repair just those strips
+     * instead of repainting the whole bezel every step. */
+    if (!g_menu_bezel_on_screen) draw_menu_crystal_finish();
+    else if (rows_dirty) {
+        draw_menu_crystal_finish_clip(3, 28, 8, 138);
+        draw_menu_crystal_finish_clip(232, 28, 237, 138);
+    }
 }
 
 /* Text-only number, 0..9999 */
@@ -4854,8 +4946,9 @@ static void draw_deck_builder_screen(int slot) {
 
     /* Header: deck number, size, status, sort mode (only when changed) */
     int cnt = deck_counts[slot];
-    if (!db_cache_valid || db_cache_slot != slot || db_cache_cnt != cnt ||
-        db_cache_active != active_deck_slot || db_cache_sort != deck_sort_mode) {
+    int header_dirty = (!db_cache_valid || db_cache_slot != slot || db_cache_cnt != cnt ||
+        db_cache_active != active_deck_slot || db_cache_sort != deck_sort_mode);
+    if (header_dirty) {
         fill_rect(0, 0, SCREEN_W, 12, bg_col);
         (void)gold;
         draw_text_small_crystal(3, 4, "DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
@@ -4870,7 +4963,8 @@ static void draw_deck_builder_screen(int slot) {
         draw_text_small(171, 4, card_sort_labels[deck_sort_mode], 1, cyan);
     }
 
-    if (!db_cache_valid || db_cache_focus != deck_focus_pane || db_cache_pool != deck_pool_count) {
+    int pane_dirty = (!db_cache_valid || db_cache_focus != deck_focus_pane || db_cache_pool != deck_pool_count);
+    if (pane_dirty) {
         fill_rect(0, 14, 117, 10, bg_col);
         fill_rect(123, 14, 117, 10, bg_col);
         if (deck_focus_pane == 0) draw_text_small_crystal(2, 16, ">DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
@@ -4881,6 +4975,7 @@ static void draw_deck_builder_screen(int slot) {
         draw_number(171, 16, deck_pool_count, dim);
     }
 
+    int row_dirty[2] = { 0, 0 };
     for (int pane = 0; pane < 2; pane++) {
         int x = pane ? 122 : 1;
         int total = pane ? deck_pool_count : deck_row_count(slot);
@@ -4913,6 +5008,7 @@ static void draw_deck_builder_screen(int slot) {
                 db_row_id[pane][r] == id && db_row_copies[pane][r] == copies &&
                 db_row_selected[pane][r] == selected)
                 continue; /* row already on screen: do not blank/redraw it */
+            row_dirty[pane] = 1;
             fill_rect(x, y - 1, DB_PANE_W, DB_ROW_H - 1, selected ? RGB15(2,8,14) : bg_col);
             if (id >= 0) draw_deck_row(x, y, id, copies, selected);
             if (selected) {
@@ -4937,50 +5033,78 @@ static void draw_deck_builder_screen(int slot) {
     db_cache_pool = deck_pool_count;
     db_cache_valid = 1;
 
-    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
+    /* Bezel: full draw only when it is not on screen yet (shell
+     * clear). Otherwise repair just the strips this repaint
+     * damaged: header fill hits the top wall, pane/row fills hit
+     * the side walls. A normal cursor move now repairs two short
+     * side strips instead of repainting the whole bezel. */
+    int bezel_full = !g_menu_bezel_on_screen;
+    if (bezel_full) {
+        draw_menu_crystal_finish();
+    } else {
+        if (header_dirty) {
+            draw_menu_crystal_finish_clip(3, 3, 237, 8);
+            draw_menu_crystal_finish_clip(3, 8, 8, 12);
+            draw_menu_crystal_finish_clip(232, 8, 237, 12);
+        }
+        if (pane_dirty || row_dirty[0]) draw_menu_crystal_finish_clip(3, 14, 8, 137);
+        if (pane_dirty || row_dirty[1]) draw_menu_crystal_finish_clip(232, 14, 237, 137);
+    }
 
-    /* The finish frame's walls sit over this screen's edge text
-     * (header, pane titles, hints, first letters of left-pane names,
-     * right-pane copy counts), so repaint just those glyphs on top
-     * of the frame. Row repaints are clipped to the frame band, so
-     * this stays a handful of pixels, not a list redraw. */
-    draw_text_small_crystal(3, 4, "DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
-    draw_number(33, 4, slot + 1, cyan);
-    {
-        int hx = draw_number(54, 4, cnt, (cnt >= DECK_MIN) ? RGB15(8,31,14) : RGB15(31,20,6));
-        draw_text_small(hx, 4, "/100", 1, dim);
+    /* The bezel walls sit over this screen's edge text (header,
+     * pane titles, hints, first letters of left-pane names,
+     * right-pane copy counts), so repaint just the glyphs the
+     * repair above painted over. */
+    if (bezel_full || header_dirty) {
+        draw_text_small_crystal(3, 4, "DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        draw_number(33, 4, slot + 1, cyan);
+        {
+            int hx = draw_number(54, 4, cnt, (cnt >= DECK_MIN) ? RGB15(8,31,14) : RGB15(31,20,6));
+            draw_text_small(hx, 4, "/100", 1, dim);
+        }
+        if (cnt < DECK_MIN) draw_text_small(102, 4, "NEED 40", 1, RGB15(31,20,6));
+        else if (slot == active_deck_slot) draw_text_small(102, 4, "ACTIVE", 1, RGB15(8,31,18));
+        else draw_text_small(102, 4, "START=USE", 1, dim);
+        draw_text_small(171, 4, card_sort_labels[deck_sort_mode], 1, cyan);
     }
-    if (cnt < DECK_MIN) draw_text_small(102, 4, "NEED 40", 1, RGB15(31,20,6));
-    else if (slot == active_deck_slot) draw_text_small(102, 4, "ACTIVE", 1, RGB15(8,31,18));
-    else draw_text_small(102, 4, "START=USE", 1, dim);
-    draw_text_small(171, 4, card_sort_labels[deck_sort_mode], 1, cyan);
-    if (deck_focus_pane == 0) draw_text_small_crystal(2, 16, ">DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
-    else draw_text_small(2, 16, " DECK", 1, pane_lo);
-    if (deck_focus_pane == 1) draw_text_small_crystal(123, 16, ">CARDS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 4);
-    else draw_text_small(123, 16, " CARDS", 1, pane_lo);
-    draw_number(171, 16, deck_pool_count, dim);
-    draw_text_small(3, 142, "A ADD/RM  L SLOT  SELECT SORT", 1, hint);
-    draw_text_small(3, 152, "R ART/DESC  <> LIST  START USE", 1, hint);
-    text_clip_x0 = 0; text_clip_x1 = 9;
-    for (int r = 0; r < DB_ROWS; r++) {
-        int id = db_row_id[0][r];
-        if (id < 0) continue;
-        char nm[24];
-        card_display_name(id, nm, 24);
-        draw_text_small_fit(3, DB_LIST_Y + r * DB_ROW_H + 1, nm, 92,
-            card_is_discovered(id)
-                ? (db_row_selected[0][r] ? RGB15(31,31,24)
-                   : (id >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,22,26)))
-                : (db_row_selected[0][r] ? RGB15(24,24,18) : RGB15(13,15,19)));
+    if (bezel_full || pane_dirty || row_dirty[0]) {
+        if (deck_focus_pane == 0) draw_text_small_crystal(2, 16, ">DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        else draw_text_small(2, 16, " DECK", 1, pane_lo);
     }
-    text_clip_x0 = 231; text_clip_x1 = SCREEN_W;
-    for (int r = 0; r < DB_ROWS; r++) {
-        int copies = db_row_copies[1][r];
-        if (db_row_id[1][r] >= 0 && copies > 0)
-            draw_number(231, DB_LIST_Y + r * DB_ROW_H + 1, copies,
-                        (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,12,8) : RGB15(4,30,31));
+    if (bezel_full || pane_dirty) {
+        if (deck_focus_pane == 1) draw_text_small_crystal(123, 16, ">CARDS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 4);
+        else draw_text_small(123, 16, " CARDS", 1, pane_lo);
+        draw_number(171, 16, deck_pool_count, dim);
     }
-    text_clip_x0 = 0; text_clip_x1 = SCREEN_W;
+    if (bezel_full) {
+        draw_text_small(3, 142, "A ADD/RM  L SLOT  SELECT SORT", 1, hint);
+        draw_text_small(3, 152, "R ART/DESC  <> LIST  START USE", 1, hint);
+    }
+    if (bezel_full || pane_dirty || row_dirty[0]) {
+        text_clip_x0 = 0; text_clip_x1 = 9;
+        for (int r = 0; r < DB_ROWS; r++) {
+            int id = db_row_id[0][r];
+            if (id < 0) continue;
+            char nm[24];
+            card_display_name(id, nm, 24);
+            draw_text_small_fit(3, DB_LIST_Y + r * DB_ROW_H + 1, nm, 92,
+                card_is_discovered(id)
+                    ? (db_row_selected[0][r] ? RGB15(31,31,24)
+                       : (id >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,22,26)))
+                    : (db_row_selected[0][r] ? RGB15(24,24,18) : RGB15(13,15,19)));
+        }
+        text_clip_x0 = 0; text_clip_x1 = SCREEN_W;
+    }
+    if (bezel_full || pane_dirty || row_dirty[1]) {
+        text_clip_x0 = 231; text_clip_x1 = SCREEN_W;
+        for (int r = 0; r < DB_ROWS; r++) {
+            int copies = db_row_copies[1][r];
+            if (db_row_id[1][r] >= 0 && copies > 0)
+                draw_number(231, DB_LIST_Y + r * DB_ROW_H + 1, copies,
+                            (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,12,8) : RGB15(4,30,31));
+        }
+        text_clip_x0 = 0; text_clip_x1 = SCREEN_W;
+    }
 }
 
 static void draw_sub_menu_stub(enum SubMenuKind kind) {
