@@ -12781,7 +12781,7 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 9;
+    if (widget_menu_page == 1) return 13;
     if (widget_menu_page == 2) return 9;
     return 2;
 }
@@ -14012,18 +14012,20 @@ static void fullmoon_render(uint32_t fr) {
         }
     }
 
-    /* 4. Dark waters with shimmering moon reflection */
+    /* 4. Dark waters with shimmering moon reflection (pair fill + sparse shimmer) */
     for (int y = horizon_y; y < shore_y; y++) {
         int wy = y - horizon_y;
         uint16_t water = RGB15(0, 1 + (wy / 22), 3 + (wy / 12));
-        volatile uint16_t *row = VRAM + y * SCREEN_W;
-        for (int x = 0; x < SCREEN_W; x++) row[x] = water;
+        uint32_t pair = ((uint32_t)water << 16) | water;
+        volatile uint32_t *row32 = (volatile uint32_t *)(VRAM + y * SCREEN_W);
+        for (int x = 0; x < SCREEN_W / 2; x++) row32[x] = pair;
         /* Shimmering reflection column */
         int half_w = 5 + (wy / 2);
         int wob = (int)(((fr / 6u + (uint32_t)wy * 3u) & 7u)) - 3;
         int rx0 = moon_x - half_w + wob;
         int rx1 = moon_x + half_w + wob;
         if (((wy + (int)(fr / 5u)) & 3) != 0) {
+            volatile uint16_t *row = VRAM + y * SCREEN_W;
             for (int x = rx0; x <= rx1; x++) {
                 if (x < 0 || x >= SCREEN_W) continue;
                 int dist = x - (moon_x + wob);
@@ -14034,22 +14036,32 @@ static void fullmoon_render(uint32_t fr) {
         }
     }
 
-    /* 5. Prismatic sandshore */
-    for (int y = shore_y; y < SCREEN_H; y++) {
-        int sy = y - shore_y;
-        volatile uint16_t *row = VRAM + y * SCREEN_W;
-        for (int x = 0; x < SCREEN_W; x++) {
-            int wave = ((x / 18) & 1) ? 1 : 0;
-            if (sy == 0 + wave) {
-                row[x] = RGB15(20, 24, 28); /* soft moonlit foam edge */
-            } else {
-                int hue = (x / 10 + sy / 3 + (int)(fr / 24u)) & 31;
-                uint16_t p = title_crystal_pal[hue];
-                int r = (p & 31) / 3 + 6;
-                int g = ((p >> 5) & 31) / 3 + 6;
-                int b = ((p >> 10) & 31) / 3 + 8;
-                if (r > 31) r = 31; if (g > 31) g = 31; if (b > 31) b = 31;
-                row[x] = RGB15(r, g, b);
+    /* 5. Prismatic sandshore (cheap cycle, pair writes to stay inside VBlank) */
+    {
+        int hue_base = (int)(fr / 24u);
+        for (int y = shore_y; y < SCREEN_H; y++) {
+            int sy = y - shore_y;
+            volatile uint32_t *row32 = (volatile uint32_t *)(VRAM + y * SCREEN_W);
+            int wave = (sy == 0 || sy == 1) ? 1 : 0;
+            for (int x = 0; x < SCREEN_W; x += 2) {
+                uint16_t c0, c1;
+                if (wave && (sy == ((x / 18) & 1))) {
+                    c0 = c1 = RGB15(20, 24, 28);
+                } else {
+                    int hue = (x / 10 + sy / 3 + hue_base) & 31;
+                    uint16_t p = title_crystal_pal[hue];
+                    int r = ((p & 31) >> 2) + 6;
+                    int g = (((p >> 5) & 31) >> 2) + 6;
+                    int b = (((p >> 10) & 31) >> 2) + 8;
+                    c0 = RGB15(r, g, b);
+                    hue = ((x + 1) / 10 + sy / 3 + hue_base) & 31;
+                    p = title_crystal_pal[hue];
+                    r = ((p & 31) >> 2) + 6;
+                    g = (((p >> 5) & 31) >> 2) + 6;
+                    b = (((p >> 10) & 31) >> 2) + 8;
+                    c1 = RGB15(r, g, b);
+                }
+                row32[x / 2] = ((uint32_t)c1 << 16) | c0;
             }
         }
     }
@@ -14082,12 +14094,659 @@ static void fullmoon_init(void) {
 static void fullmoon_tick(void) {
     if (!fullmoon_active) return;
     fullmoon_frame++;
+    /* Full redraw is intentional for the living scene; the previous
+     * path could tear because heavy per-pixel sand/water loops spilled
+     * past VBlank. We now wait for VBlank first, then paint, and the
+     * sand uses a cheap palette cycle instead of full crystal math. */
     fullmoon_render(fullmoon_frame);
 }
 
+/* === WINDOWS 95 3D PIPES SCREENSAVER ===
+ * Classic flying pipes: segments grow, turn randomly, new pipes spawn.
+ * Simple orthographic 3D with depth shading. */
+static int pipes_active = 0;
+static uint32_t pipes_frame = 0;
+#define PIPES_MAX 6
+#define PIPE_SEG_MAX 48
+struct PipeSeg { int16_t x, y, z; int8_t dx, dy, dz; };
+struct Pipe {
+    struct PipeSeg segs[PIPE_SEG_MAX];
+    int len;
+    int8_t dir; /* 0=+x 1=-x 2=+y 3=-y 4=+z 5=-z */
+    uint16_t col;
+    int alive;
+};
+static struct Pipe g_pipes[PIPES_MAX];
+static uint32_t pipes_seed = 0x915E5EEDu;
+
+static void pipes_spawn(int i) {
+    struct Pipe *p = &g_pipes[i];
+    uint32_t r = lcg_next(&pipes_seed);
+    p->len = 1;
+    p->segs[0].x = (int16_t)((int)umod_u32(r, 80u) - 40);
+    p->segs[0].y = (int16_t)((int)umod_u32(r >> 8, 60u) - 30);
+    p->segs[0].z = (int16_t)(20 + umod_u32(r >> 16, 40u));
+    p->dir = (int8_t)umod_u32(r >> 24, 6u);
+    p->segs[0].dx = p->segs[0].dy = p->segs[0].dz = 0;
+    static const uint16_t pals[8] = {
+        RGB15(31,8,8), RGB15(8,31,8), RGB15(8,12,31), RGB15(31,28,4),
+        RGB15(28,8,28), RGB15(4,28,28), RGB15(31,18,6), RGB15(18,31,18)
+    };
+    p->col = pals[umod_u32(r, 8u)];
+    p->alive = 1;
+}
+
+static void pipes_init(void) {
+    bgs_off();
+    title_screensaver_mode = 0;
+    title_star_prev_valid = 0;
+    clear_vram_fast(RGB15(0, 0, 0));
+    pipes_seed ^= ((uint32_t)REG_TM0CNT_L << 16) ^ (uint32_t)REG_VCOUNT;
+    pipes_frame = 0;
+    for (int i = 0; i < PIPES_MAX; i++) pipes_spawn(i);
+    pipes_active = 1;
+}
+
+static void pipes_project(int x, int y, int z, int *sx, int *sy, int *sc) {
+    /* Simple perspective: focal ~90, center screen */
+    int zz = z + 40;
+    if (zz < 8) zz = 8;
+    *sx = 120 + (x * 90) / zz;
+    *sy = 80 + (y * 90) / zz;
+    *sc = 4 + (40 - (zz / 3));
+    if (*sc < 1) *sc = 1;
+    if (*sc > 7) *sc = 7;
+}
+
+static void pipes_draw_seg(int x0, int y0, int z0, int x1, int y1, int z1, uint16_t col) {
+    int sx0, sy0, sc0, sx1, sy1, sc1;
+    pipes_project(x0, y0, z0, &sx0, &sy0, &sc0);
+    pipes_project(x1, y1, z1, &sx1, &sy1, &sc1);
+    /* Thick line approx by multiple passes */
+    int steps = 8;
+    for (int s = 0; s <= steps; s++) {
+        int px = sx0 + ((sx1 - sx0) * s) / steps;
+        int py = sy0 + ((sy1 - sy0) * s) / steps;
+        int rad = (sc0 + ((sc1 - sc0) * s) / steps) / 2;
+        if (rad < 1) rad = 1;
+        for (int dy = -rad; dy <= rad; dy++)
+            for (int dx = -rad; dx <= rad; dx++)
+                if (dx*dx + dy*dy <= rad*rad) {
+                    int xx = px + dx, yy = py + dy;
+                    if (xx >= 0 && xx < SCREEN_W && yy >= 0 && yy < SCREEN_H)
+                        VRAM[yy * SCREEN_W + xx] = col;
+                }
+    }
+}
+
+static void pipes_tick(void) {
+    if (!pipes_active) return;
+    pipes_frame++;
+    /* Fade trail: dim whole screen lightly every few frames */
+    if ((pipes_frame & 3u) == 0) {
+        for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+            uint16_t c = VRAM[i];
+            int r = (c & 31) >> 1;
+            int g = ((c >> 5) & 31) >> 1;
+            int b = ((c >> 10) & 31) >> 1;
+            VRAM[i] = RGB15(r, g, b);
+        }
+    }
+    for (int i = 0; i < PIPES_MAX; i++) {
+        struct Pipe *p = &g_pipes[i];
+        if (!p->alive) { pipes_spawn(i); continue; }
+        /* Advance head */
+        if (p->len >= PIPE_SEG_MAX) {
+            /* Drop oldest */
+            for (int k = 0; k < PIPE_SEG_MAX - 1; k++) p->segs[k] = p->segs[k + 1];
+            p->len = PIPE_SEG_MAX - 1;
+        }
+        struct PipeSeg *head = &p->segs[p->len - 1];
+        int nx = head->x, ny = head->y, nz = head->z;
+        static const int8_t ddx[6] = { 4, -4, 0, 0, 0, 0 };
+        static const int8_t ddy[6] = { 0, 0, 4, -4, 0, 0 };
+        static const int8_t ddz[6] = { 0, 0, 0, 0, 4, -4 };
+        /* Occasional turn */
+        uint32_t r = lcg_next(&pipes_seed);
+        if (umod_u32(r, 12u) == 0) {
+            int nd = (int)umod_u32(r >> 8, 6u);
+            /* Avoid 180 reverse */
+            if (!((p->dir == 0 && nd == 1) || (p->dir == 1 && nd == 0) ||
+                  (p->dir == 2 && nd == 3) || (p->dir == 3 && nd == 2) ||
+                  (p->dir == 4 && nd == 5) || (p->dir == 5 && nd == 4)))
+                p->dir = (int8_t)nd;
+        }
+        nx += ddx[p->dir]; ny += ddy[p->dir]; nz += ddz[p->dir];
+        /* Bounds bounce */
+        if (nx < -50 || nx > 50 || ny < -40 || ny > 40 || nz < 10 || nz > 80) {
+            p->alive = 0;
+            continue;
+        }
+        p->segs[p->len].x = (int16_t)nx;
+        p->segs[p->len].y = (int16_t)ny;
+        p->segs[p->len].z = (int16_t)nz;
+        p->len++;
+        /* Draw newest segment */
+        if (p->len >= 2) {
+            struct PipeSeg *a = &p->segs[p->len - 2];
+            struct PipeSeg *b = &p->segs[p->len - 1];
+            pipes_draw_seg(a->x, a->y, a->z, b->x, b->y, b->z, p->col);
+        }
+    }
+}
+
+/* === INFINITE STAIRCASES SCREENSAVER (procedural Escher-ish zoom) ===
+ * Generates new staircase modules as camera slowly zooms/dives into
+ * the structure so the pattern never repeats the same set. */
+static int stairs_active = 0;
+static uint32_t stairs_frame = 0;
+static uint32_t stairs_seed = 0x5A115A15u;
+static int stairs_cam_z = 0; /* fixed-point 8.8 zoom depth */
+#define STAIR_MOD 12
+struct StairMod {
+    int16_t ox, oy;   /* module origin in world */
+    int8_t kind;      /* 0=up-right 1=up-left 2=twist */
+    uint8_t steps;
+    uint16_t col;
+};
+static struct StairMod g_stairs[STAIR_MOD];
+static int stairs_mod_count = 0;
+
+static void stairs_gen_module(struct StairMod *m, int base_x, int base_y) {
+    uint32_t r = lcg_next(&stairs_seed);
+    m->ox = (int16_t)base_x;
+    m->oy = (int16_t)base_y;
+    m->kind = (int8_t)umod_u32(r, 3u);
+    m->steps = (uint8_t)(4 + umod_u32(r >> 8, 6u));
+    static const uint16_t scols[6] = {
+        RGB15(22, 20, 18), RGB15(18, 16, 14), RGB15(26, 22, 16),
+        RGB15(14, 16, 20), RGB15(20, 18, 22), RGB15(16, 20, 18)
+    };
+    m->col = scols[umod_u32(r >> 16, 6u)];
+}
+
+static void stairs_init(void) {
+    bgs_off();
+    title_screensaver_mode = 0;
+    title_star_prev_valid = 0;
+    clear_vram_fast(RGB15(2, 2, 4));
+    stairs_seed ^= ((uint32_t)REG_TM0CNT_L << 12) ^ ((uint32_t)REG_VCOUNT * 0x9E37u);
+    stairs_frame = 0;
+    stairs_cam_z = 0;
+    stairs_mod_count = 0;
+    /* Seed a few modules at different depths */
+    for (int i = 0; i < 6; i++) {
+        int bx = (int)umod_u32(lcg_next(&stairs_seed), 120u) - 60;
+        int by = (int)umod_u32(lcg_next(&stairs_seed), 80u) - 40;
+        stairs_gen_module(&g_stairs[stairs_mod_count++], bx, by);
+    }
+    stairs_active = 1;
+}
+
+static void stairs_draw_step(int x, int y, int w, int h, uint16_t col, uint16_t edge) {
+    fill_rect(x, y, w, h, col);
+    draw_rect_outline(x, y, w, h, edge);
+    /* riser shadow */
+    if (h > 2) fill_rect(x + 1, y + h - 2, w - 2, 1, dim_rgb15(col, 1));
+}
+
+static void stairs_tick(void) {
+    if (!stairs_active) return;
+    stairs_frame++;
+    /* Slow continuous zoom-in (camera advances) */
+    stairs_cam_z += 3;
+    if (stairs_cam_z > (256 * 8)) {
+        /* Recycle: shift modules and spawn new ones farther "in" */
+        stairs_cam_z -= 256;
+        for (int i = 0; i < stairs_mod_count; i++) {
+            g_stairs[i].ox = (int16_t)(g_stairs[i].ox * 3 / 4);
+            g_stairs[i].oy = (int16_t)(g_stairs[i].oy * 3 / 4);
+        }
+        /* Add a new procedural module near the vanishing area */
+        if (stairs_mod_count < STAIR_MOD) {
+            int bx = (int)umod_u32(lcg_next(&stairs_seed), 40u) - 20;
+            int by = (int)umod_u32(lcg_next(&stairs_seed), 30u) - 15;
+            stairs_gen_module(&g_stairs[stairs_mod_count++], bx, by);
+        } else {
+            /* Replace oldest */
+            int bx = (int)umod_u32(lcg_next(&stairs_seed), 40u) - 20;
+            int by = (int)umod_u32(lcg_next(&stairs_seed), 30u) - 15;
+            stairs_gen_module(&g_stairs[stairs_frame % STAIR_MOD], bx, by);
+        }
+    }
+    /* Clear with deep void */
+    clear_vram_fast(RGB15(1, 1, 3));
+    int zoom = 128 + (stairs_cam_z >> 2);
+    for (int mi = 0; mi < stairs_mod_count; mi++) {
+        struct StairMod *m = &g_stairs[mi];
+        int cx = 120 + (m->ox * zoom) / 128;
+        int cy = 80 + (m->oy * zoom) / 128;
+        int step_w = 10 + (zoom / 32);
+        int step_h = 4 + (zoom / 48);
+        if (step_w > 28) step_w = 28;
+        if (step_h > 10) step_h = 10;
+        uint16_t edge = RGB15(8, 8, 10);
+        for (int s = 0; s < m->steps; s++) {
+            int sx, sy;
+            if (m->kind == 0) { /* up-right */
+                sx = cx + s * (step_w * 2 / 3);
+                sy = cy - s * (step_h + 1);
+            } else if (m->kind == 1) { /* up-left */
+                sx = cx - s * (step_w * 2 / 3);
+                sy = cy - s * (step_h + 1);
+            } else { /* twist / spiral-ish */
+                sx = cx + ((s & 1) ? step_w / 2 : -step_w / 2);
+                sy = cy - s * (step_h + 2);
+            }
+            /* Perspective scale with depth of this step */
+            int local_z = 20 + s * 3 + (mi * 5);
+            int sc = 256 + (stairs_cam_z - local_z * 8);
+            if (sc < 64) continue;
+            int sw = (step_w * sc) / 256;
+            int sh = (step_h * sc) / 256;
+            if (sw < 2 || sh < 1) continue;
+            int draw_x = sx - sw / 2;
+            int draw_y = sy;
+            if (draw_x + sw < 0 || draw_x >= SCREEN_W || draw_y + sh < 0 || draw_y >= SCREEN_H) continue;
+            stairs_draw_step(draw_x, draw_y, sw, sh, m->col, edge);
+            /* Side face for 3d feel */
+            if (m->kind != 2) {
+                int side_w = sw / 4;
+                fill_rect(draw_x + sw, draw_y + 1, side_w, sh, dim_rgb15(m->col, 1));
+            }
+        }
+    }
+    /* Soft vignette / depth cue at edges */
+    for (int y = 0; y < 8; y++) {
+        uint16_t c = RGB15(0, 0, 1);
+        for (int x = 0; x < SCREEN_W; x++) {
+            VRAM[y * SCREEN_W + x] = c;
+            VRAM[(SCREEN_H - 1 - y) * SCREEN_W + x] = c;
+        }
+    }
+}
+
+
+/* === CORAL REEF SCREENSAVER ===
+ * Underwater gradient, soft caustic rays, coral silhouettes, rising bubbles
+ * and simple swimming fish. Full redraw each tick; work stays light for GBA. */
+static int coral_active = 0;
+static uint32_t coral_frame = 0;
+#define CORAL_BUBBLE_N 28
+#define CORAL_FISH_N   10
+struct CoralBubble { int16_t x, y; uint8_t speed, size, phase; };
+struct CoralFish { int16_t x, y; int8_t vx; uint8_t color, size, tail; };
+EWRAM_BSS static struct CoralBubble coral_bubbles[CORAL_BUBBLE_N];
+EWRAM_BSS static struct CoralFish coral_fish[CORAL_FISH_N];
+
+static void coral_put(int x, int y, uint16_t col) {
+    if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
+        VRAM[y * SCREEN_W + x] = col;
+}
+
+static void coral_draw_blob(int cx, int cy, int r, uint16_t col, uint16_t edge) {
+    int r2 = r * r;
+    for (int dy = -r; dy <= r; dy++) {
+        for (int dx = -r; dx <= r; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 > r2) continue;
+            uint16_t c = (d2 > r2 - (r + r)) ? edge : col;
+            coral_put(cx + dx, cy + dy, c);
+        }
+    }
+}
+
+static void coral_init(void) {
+    coral_active = 1;
+    coral_frame = 0;
+    bgs_off();
+    title_star_prev_valid = 0;
+    uint32_t seed = 0xC0A1u ^ (uint32_t)REG_VCOUNT;
+    for (int i = 0; i < CORAL_BUBBLE_N; i++) {
+        coral_bubbles[i].x = (int16_t)umod_u32(lcg_next(&seed), 240u);
+        coral_bubbles[i].y = (int16_t)umod_u32(lcg_next(&seed), 160u);
+        coral_bubbles[i].speed = (uint8_t)(1 + (lcg_next(&seed) & 1u));
+        coral_bubbles[i].size = (uint8_t)(1 + (lcg_next(&seed) & 1u));
+        coral_bubbles[i].phase = (uint8_t)(lcg_next(&seed) & 31u);
+    }
+    for (int i = 0; i < CORAL_FISH_N; i++) {
+        coral_fish[i].x = (int16_t)umod_u32(lcg_next(&seed), 240u);
+        coral_fish[i].y = (int16_t)(20 + umod_u32(lcg_next(&seed), 110u));
+        coral_fish[i].vx = (int8_t)((lcg_next(&seed) & 1u) ? 1 : -1);
+        if ((lcg_next(&seed) & 3u) == 0) coral_fish[i].vx *= 2;
+        coral_fish[i].color = (uint8_t)(lcg_next(&seed) & 7u);
+        coral_fish[i].size = (uint8_t)(2 + (lcg_next(&seed) & 3u));
+        coral_fish[i].tail = (uint8_t)(lcg_next(&seed) & 7u);
+    }
+    clear_vram_fast(RGB15(0, 6, 14));
+}
+
+static void coral_tick(void) {
+    if (!coral_active) return;
+    coral_frame++;
+    static uint32_t seed = 0xC0A2u;
+    /* Water depth gradient + soft top light */
+    for (int y = 0; y < SCREEN_H; y++) {
+        int t = (y * 31) / (SCREEN_H - 1);
+        int r = 0 + (t >> 3);
+        int g = 8 + ((22 * (31 - t)) / 31);
+        int b = 18 + ((12 * (31 - t)) / 31);
+        if (g > 31) g = 31;
+        if (b > 31) b = 31;
+        uint16_t row = RGB15(r, g, b);
+        for (int x = 0; x < SCREEN_W; x++)
+            VRAM[y * SCREEN_W + x] = row;
+    }
+    /* Caustic-ish sunbeams from upper left */
+    int beam_phase = (int)(coral_frame >> 1);
+    for (int k = 0; k < 5; k++) {
+        int bx = 18 + k * 38 + ((beam_phase + k * 7) & 15) - 7;
+        for (int y = 0; y < 90; y++) {
+            int spread = 2 + y / 12;
+            int px = bx + (y * (k - 2)) / 18;
+            uint16_t col = RGB15(4, 18 + (k & 3), 26);
+            for (int dx = -spread; dx <= spread; dx++) {
+                int x = px + dx;
+                if (x < 0 || x >= SCREEN_W) continue;
+                /* Soften edges */
+                if (dx == -spread || dx == spread)
+                    VRAM[y * SCREEN_W + x] = scale_rgb15_pct(VRAM[y * SCREEN_W + x], 85u);
+                else
+                    VRAM[y * SCREEN_W + x] = scale_rgb15_pct(col, 55u + (uint32_t)(30 - y / 3));
+            }
+        }
+    }
+    /* Coral / rock bed along the bottom */
+    static const int coral_x[8] = { 12, 38, 62, 95, 128, 162, 195, 222 };
+    static const int coral_h[8] = { 28, 42, 22, 48, 34, 40, 26, 36 };
+    static const uint16_t coral_col[4] = {
+        RGB15(28, 8, 14), RGB15(26, 12, 6), RGB15(8, 22, 12), RGB15(22, 6, 18)
+    };
+    for (int i = 0; i < 8; i++) {
+        int base = SCREEN_H - 4;
+        int h = coral_h[i];
+        uint16_t c = coral_col[i & 3];
+        uint16_t e = dim_rgb15(c, 1);
+        /* Trunk */
+        for (int y = 0; y < h; y++) {
+            int w = 3 + (y * 2) / (h + 1) + ((i + y) & 1);
+            int cy = base - y;
+            fill_rect(coral_x[i] - w / 2, cy, w, 1, (y < 3) ? e : c);
+        }
+        /* Branch tips */
+        coral_draw_blob(coral_x[i] - 6, base - h + 4, 4 + (i & 2), c, e);
+        coral_draw_blob(coral_x[i] + 5, base - h + 8, 3 + (i & 1), c, e);
+        if (i & 1) coral_draw_blob(coral_x[i], base - h - 2, 3, RGB15(30, 16, 20), e);
+    }
+    /* Sandy floor strip */
+    fill_rect(0, SCREEN_H - 6, SCREEN_W, 6, RGB15(18, 16, 8));
+    for (int x = 0; x < SCREEN_W; x += 3)
+        coral_put(x, SCREEN_H - 7 - ((x >> 2) & 1), RGB15(14, 12, 6));
+
+    /* Bubbles */
+    for (int i = 0; i < CORAL_BUBBLE_N; i++) {
+        struct CoralBubble *b = &coral_bubbles[i];
+        b->y -= b->speed;
+        b->x += ((int)((coral_frame + b->phase) & 15u) < 8) ? 1 : -1;
+        if (b->y < -4) {
+            b->y = (int16_t)(150 + (int)umod_u32(lcg_next(&seed), 20u));
+            b->x = (int16_t)umod_u32(lcg_next(&seed), 240u);
+            b->speed = (uint8_t)(1 + (lcg_next(&seed) & 1u));
+            b->size = (uint8_t)(1 + (lcg_next(&seed) & 1u));
+        }
+        int s = b->size;
+        uint16_t col = RGB15(20, 28, 31);
+        for (int dy = -s; dy <= s; dy++)
+            for (int dx = -s; dx <= s; dx++)
+                if (dx * dx + dy * dy <= s * s)
+                    coral_put(b->x + dx, b->y + dy, col);
+        coral_put(b->x - 1, b->y - 1, RGB15(28, 31, 31)); /* highlight */
+    }
+
+    /* Fish */
+    static const uint16_t fish_pal[8] = {
+        RGB15(31, 18, 4), RGB15(31, 8, 12), RGB15(8, 22, 28), RGB15(28, 28, 6),
+        RGB15(20, 8, 28), RGB15(6, 28, 12), RGB15(31, 22, 18), RGB15(12, 16, 31)
+    };
+    for (int i = 0; i < CORAL_FISH_N; i++) {
+        struct CoralFish *f = &coral_fish[i];
+        f->x += f->vx;
+        f->y += (int16_t)(((coral_frame + i * 3) & 31u) < 4 ? ((i & 1) ? 1 : -1) : 0);
+        if (f->y < 12) f->y = 12;
+        if (f->y > 130) f->y = 130;
+        if (f->x < -16) {
+            f->x = SCREEN_W + 8;
+            f->y = (int16_t)(18 + umod_u32(lcg_next(&seed), 110u));
+            f->vx = (int8_t)(1 + (lcg_next(&seed) & 1u));
+            f->color = (uint8_t)(lcg_next(&seed) & 7u);
+        } else if (f->x > SCREEN_W + 16) {
+            f->x = -8;
+            f->y = (int16_t)(18 + umod_u32(lcg_next(&seed), 110u));
+            f->vx = (int8_t)-(1 + (lcg_next(&seed) & 1u));
+            f->color = (uint8_t)(lcg_next(&seed) & 7u);
+        }
+        int dir = (f->vx >= 0) ? 1 : -1;
+        int s = f->size;
+        uint16_t col = fish_pal[f->color & 7];
+        /* Body */
+        for (int dy = -s / 2; dy <= s / 2; dy++) {
+            int half = s - (dy < 0 ? -dy : dy) / 2;
+            for (int dx = 0; dx < half + s; dx++)
+                coral_put(f->x + dir * dx, f->y + dy, col);
+        }
+        /* Tail */
+        int tail_w = 2 + (s / 2);
+        int tw = ((coral_frame + f->tail) & 4u) ? tail_w : tail_w - 1;
+        for (int t = 0; t < tw; t++) {
+            coral_put(f->x - dir * (s + t), f->y - t, dim_rgb15(col, 1));
+            coral_put(f->x - dir * (s + t), f->y + t, dim_rgb15(col, 1));
+        }
+        /* Eye */
+        coral_put(f->x + dir * (s - 1), f->y - 1, RGB15(31, 31, 31));
+        coral_put(f->x + dir * s, f->y - 1, RGB15(0, 0, 0));
+    }
+}
+
+/* === FALL TIME SCREENSAVER ===
+ * Looking down a long autumn road: perspective path, layered fall trees
+ * from foreground to horizon, sunbeams, and drifting leaves. */
+static int fall_active = 0;
+static uint32_t fall_frame = 0;
+#define FALL_LEAF_N 40
+#define FALL_TREE_N 18
+struct FallLeaf { int16_t x, y; int8_t vx, vy; uint8_t col, spin; };
+struct FallTree { int16_t base_x; uint8_t depth, height, tone; };
+EWRAM_BSS static struct FallLeaf fall_leaves[FALL_LEAF_N];
+EWRAM_BSS static struct FallTree fall_trees[FALL_TREE_N];
+
+static void fall_put(int x, int y, uint16_t col) {
+    if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
+        VRAM[y * SCREEN_W + x] = col;
+}
+
+static void fall_init(void) {
+    fall_active = 1;
+    fall_frame = 0;
+    bgs_off();
+    title_star_prev_valid = 0;
+    uint32_t seed = 0xFA11u ^ (uint32_t)REG_VCOUNT;
+    for (int i = 0; i < FALL_LEAF_N; i++) {
+        fall_leaves[i].x = (int16_t)umod_u32(lcg_next(&seed), 240u);
+        fall_leaves[i].y = (int16_t)umod_u32(lcg_next(&seed), 160u);
+        fall_leaves[i].vx = (int8_t)((int)(lcg_next(&seed) & 3u) - 1);
+        fall_leaves[i].vy = (int8_t)(1 + (lcg_next(&seed) & 1u));
+        fall_leaves[i].col = (uint8_t)(lcg_next(&seed) & 7u);
+        fall_leaves[i].spin = (uint8_t)(lcg_next(&seed) & 15u);
+    }
+    for (int i = 0; i < FALL_TREE_N; i++) {
+        /* depth 0 = near (bottom), higher = farther toward horizon */
+        fall_trees[i].depth = (uint8_t)(i);
+        int side = (i & 1) ? 1 : -1;
+        int lane = 28 + (i / 2) * 9;
+        fall_trees[i].base_x = (int16_t)(120 + side * lane);
+        fall_trees[i].height = (uint8_t)(18 + (FALL_TREE_N - i) * 2);
+        fall_trees[i].tone = (uint8_t)(lcg_next(&seed) & 7u);
+    }
+    clear_vram_fast(RGB15(12, 16, 22));
+}
+
+static void fall_tick(void) {
+    if (!fall_active) return;
+    fall_frame++;
+    static uint32_t seed = 0xFA12u;
+    static const uint16_t leaf_pal[8] = {
+        RGB15(28, 10, 2), RGB15(31, 18, 4), RGB15(26, 8, 4), RGB15(31, 24, 6),
+        RGB15(22, 6, 2), RGB15(30, 14, 8), RGB15(24, 12, 2), RGB15(18, 8, 2)
+    };
+    static const uint16_t canopy_pal[8] = {
+        RGB15(26, 8, 2), RGB15(30, 16, 4), RGB15(22, 10, 2), RGB15(28, 20, 6),
+        RGB15(20, 6, 2), RGB15(24, 12, 4), RGB15(18, 8, 2), RGB15(31, 22, 8)
+    };
+
+    /* Sky gradient: cool top -> warm near horizon */
+    for (int y = 0; y < 70; y++) {
+        int t = (y * 31) / 69;
+        uint16_t row = RGB15(10 + t / 3, 14 + t / 2, 24 - t / 3);
+        for (int x = 0; x < SCREEN_W; x++)
+            VRAM[y * SCREEN_W + x] = row;
+    }
+    /* Distant hills / mist band */
+    for (int y = 70; y < 92; y++) {
+        int t = y - 70;
+        uint16_t row = RGB15(14 + t / 4, 12 + t / 5, 10 + t / 6);
+        for (int x = 0; x < SCREEN_W; x++)
+            VRAM[y * SCREEN_W + x] = row;
+    }
+    /* Ground / road shoulder */
+    for (int y = 92; y < SCREEN_H; y++) {
+        int t = y - 92;
+        uint16_t row = RGB15(10 + t / 10, 12 + t / 12, 6);
+        for (int x = 0; x < SCREEN_W; x++)
+            VRAM[y * SCREEN_W + x] = row;
+    }
+
+    /* Perspective road: narrow at horizon (y~88), wide at bottom */
+    int horizon = 88;
+    for (int y = horizon; y < SCREEN_H; y++) {
+        int t = y - horizon;
+        int max_t = SCREEN_H - 1 - horizon;
+        int half = 8 + (t * 70) / max_t;
+        int cx = 120 + ((int)(fall_frame / 3) & 1); /* tiny sway */
+        int x0 = cx - half;
+        int x1 = cx + half;
+        if (x0 < 0) x0 = 0;
+        if (x1 > SCREEN_W) x1 = SCREEN_W;
+        uint16_t road = RGB15(8, 7, 6);
+        uint16_t edge = RGB15(14, 12, 8);
+        for (int x = x0; x < x1; x++)
+            VRAM[y * SCREEN_W + x] = road;
+        if (x0 > 0) VRAM[y * SCREEN_W + x0] = edge;
+        if (x1 - 1 < SCREEN_W) VRAM[y * SCREEN_W + (x1 - 1)] = edge;
+        /* Center dashed line */
+        if (((y + (int)(fall_frame >> 1)) & 7) < 4) {
+            int mx = cx;
+            if (mx >= 0 && mx < SCREEN_W)
+                VRAM[y * SCREEN_W + mx] = RGB15(22, 20, 10);
+        }
+    }
+
+    /* Sunbeams from upper-right */
+    for (int k = 0; k < 4; k++) {
+        int bx = 160 + k * 18;
+        for (int y = 0; y < 100; y++) {
+            int spread = 1 + y / 20;
+            int px = bx - y / 3 + ((fall_frame / 4 + k * 5) & 7) - 3;
+            for (int dx = -spread; dx <= spread; dx++) {
+                int x = px + dx;
+                if (x < 0 || x >= SCREEN_W) continue;
+                uint16_t cur = VRAM[y * SCREEN_W + x];
+                VRAM[y * SCREEN_W + x] = scale_rgb15_pct(cur, 108u);
+                /* Warm tint */
+                int r = (cur & 31) + 2; if (r > 31) r = 31;
+                int g = ((cur >> 5) & 31) + 1; if (g > 31) g = 31;
+                int b = ((cur >> 10) & 31);
+                if ((dx + spread) % 2 == 0)
+                    VRAM[y * SCREEN_W + x] = RGB15(r, g, b);
+            }
+        }
+    }
+
+    /* Trees: draw far to near so near overwrites */
+    for (int i = FALL_TREE_N - 1; i >= 0; i--) {
+        struct FallTree *tr = &fall_trees[i];
+        int depth = tr->depth;
+        int max_d = FALL_TREE_N - 1;
+        /* Map depth to screen Y of trunk base (near = lower) */
+        int base_y = 95 + ((max_d - depth) * (SCREEN_H - 100)) / (max_d + 1);
+        if (base_y > SCREEN_H - 4) base_y = SCREEN_H - 4;
+        int scale = 4 + ((max_d - depth) * 10) / (max_d + 1);
+        int trunk_h = 6 + scale * 2;
+        int trunk_w = 1 + scale / 4;
+        int canopy_r = 3 + scale;
+        int bx = tr->base_x;
+        /* Slight perspective pull toward center with distance */
+        bx = 120 + ((bx - 120) * (8 + max_d - depth)) / (8 + max_d);
+        uint16_t bark = RGB15(10, 6, 3);
+        uint16_t leafc = canopy_pal[tr->tone & 7];
+        /* Trunk */
+        fill_rect(bx - trunk_w / 2, base_y - trunk_h, trunk_w, trunk_h, bark);
+        /* Canopy blobs */
+        int cy = base_y - trunk_h - canopy_r / 2;
+        for (int dy = -canopy_r; dy <= canopy_r; dy++) {
+            for (int dx = -canopy_r; dx <= canopy_r; dx++) {
+                int d2 = dx * dx + dy * dy;
+                if (d2 > canopy_r * canopy_r) continue;
+                int ox = ((dx * 3) / 4);
+                fall_put(bx + ox, cy + dy, (d2 > canopy_r * canopy_r - 6) ? dim_rgb15(leafc, 1) : leafc);
+            }
+        }
+        /* Second lobe for fuller crown on nearer trees */
+        if (scale > 8) {
+            int cy2 = cy - canopy_r / 3;
+            int r2 = canopy_r - 2;
+            for (int dy = -r2; dy <= r2; dy++)
+                for (int dx = -r2; dx <= r2; dx++)
+                    if (dx * dx + dy * dy <= r2 * r2)
+                        fall_put(bx + dx + 2, cy2 + dy, leafc);
+        }
+    }
+
+    /* Falling leaves */
+    for (int i = 0; i < FALL_LEAF_N; i++) {
+        struct FallLeaf *lf = &fall_leaves[i];
+        lf->y += lf->vy;
+        lf->x += lf->vx;
+        if (((fall_frame + lf->spin) & 7u) == 0u)
+            lf->vx = (int8_t)((int)lf->vx + ((int)(lcg_next(&seed) & 2u) - 1));
+        if (lf->vx > 2) lf->vx = 2;
+        if (lf->vx < -2) lf->vx = -2;
+        if (lf->y > SCREEN_H + 4 || lf->x < -6 || lf->x > SCREEN_W + 6) {
+            lf->y = (int16_t)(-4 - (int)umod_u32(lcg_next(&seed), 30u));
+            lf->x = (int16_t)umod_u32(lcg_next(&seed), 240u);
+            lf->vy = (int8_t)(1 + (lcg_next(&seed) & 1u));
+            lf->vx = (int8_t)((int)(lcg_next(&seed) & 3u) - 1);
+            lf->col = (uint8_t)(lcg_next(&seed) & 7u);
+        }
+        uint16_t c = leaf_pal[lf->col & 7];
+        int spin = (int)((fall_frame + lf->spin) & 3u);
+        /* Tiny diamond / rotated leaf */
+        fall_put(lf->x, lf->y, c);
+        if (spin == 0 || spin == 2) {
+            fall_put(lf->x - 1, lf->y, c);
+            fall_put(lf->x + 1, lf->y, c);
+            fall_put(lf->x, lf->y - 1, dim_rgb15(c, 1));
+        } else {
+            fall_put(lf->x, lf->y - 1, c);
+            fall_put(lf->x, lf->y + 1, c);
+            fall_put(lf->x - 1, lf->y, dim_rgb15(c, 1));
+        }
+    }
+}
+
+
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[9] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE", "FULLMOON" };
+    static const char *const ss_labels[13] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE", "FULLMOON", "3D PIPES", "STAIRCASES", "CORAL REEF", "FALL TIME" };
     static const char *const w_labels[9] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "+1 MANA" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
@@ -15239,8 +15898,13 @@ static char matrix_grid[MATRIX_COLS][MATRIX_ROWS];
 static uint32_t matrix_seed = 0x1337C0DEu;
 
 static char matrix_rand_char(void) {
+    /* Mix Latin/digits with "Japanese" codes (0x80-0x8F) drawn as simple katakana strokes */
     static const char chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-=<>%!?./";
     uint32_t r = lcg_next(&matrix_seed);
+    if ((r & 7u) < 3u) {
+        /* ~37% chance of a katakana-style glyph */
+        return (char)(0x80 + umod_u32(r >> 8, 16u));
+    }
     return chars[umod_u32(r >> 16, sizeof(chars) - 1)];
 }
 
@@ -15277,7 +15941,31 @@ static void matrix_draw_cell(int c, int row, char ch, uint16_t col) {
     int y = row * MATRIX_CELL_H;
     fill_rect(x, y, MATRIX_CELL_W, MATRIX_CELL_H, RGB15(0, 0, 0));
     if (ch == ' ') return;
-    const uint8_t *rows = glyph_5x7(ch);
+    /* Custom 5x7 stroke patterns for half-width katakana-ish (0x80-0x8F) */
+    static const uint8_t kata[16][7] = {
+        {0x0E,0x11,0x01,0x0E,0x10,0x11,0x0E}, /* ア-ish */
+        {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, /* イ */
+        {0x0E,0x11,0x01,0x06,0x01,0x11,0x0E}, /* ウ */
+        {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, /* エ */
+        {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, /* オ */
+        {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, /* カ */
+        {0x1F,0x04,0x04,0x0E,0x04,0x04,0x04}, /* キ */
+        {0x0E,0x11,0x10,0x0C,0x02,0x11,0x0E}, /* ク */
+        {0x1F,0x08,0x08,0x0E,0x08,0x08,0x08}, /* ケ */
+        {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, /* コ */
+        {0x0E,0x11,0x10,0x1C,0x10,0x11,0x0E}, /* サ */
+        {0x04,0x04,0x1F,0x04,0x04,0x04,0x04}, /* シ */
+        {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, /* ス */
+        {0x11,0x11,0x11,0x0E,0x04,0x04,0x04}, /* セ */
+        {0x1F,0x10,0x08,0x04,0x08,0x10,0x1F}, /* ソ */
+        {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}  /* タ-ish */
+    };
+    const uint8_t *rows;
+    if ((unsigned char)ch >= 0x80 && (unsigned char)ch <= 0x8F) {
+        rows = kata[(unsigned char)ch - 0x80];
+    } else {
+        rows = glyph_5x7(ch);
+    }
     for (int r = 0; r < 7; r++) {
         uint8_t bits = rows[r];
         int py = y + r;
@@ -18276,6 +18964,10 @@ reset_duel:
                     best_card_active = 0;
                     matrix_active = 0;
                     fullmoon_active = 0;
+                    pipes_active = 0;
+                    stairs_active = 0;
+                    coral_active = 0;
+                    fall_active = 0;
                     dvd_stop_logo();
                     if (widget_menu_sel == 0) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -18304,6 +18996,18 @@ reset_duel:
                     } else if (widget_menu_sel == 8) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); fullmoon_init();
+                    } else if (widget_menu_sel == 9) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); pipes_init();
+                    } else if (widget_menu_sel == 10) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); stairs_init();
+                    } else if (widget_menu_sel == 11) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); coral_init();
+                    } else if (widget_menu_sel == 12) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); fall_init();
                     }
                 }
             } else vsync();
@@ -18621,6 +19325,10 @@ reset_duel:
                 best_card_active = 0;
                 matrix_active = 0;
                 fullmoon_active = 0;
+                pipes_active = 0;
+                stairs_active = 0;
+                coral_active = 0;
+                fall_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -18640,6 +19348,10 @@ reset_duel:
                 else if (best_card_active) best_card_tick();
                 else if (matrix_active) matrix_tick();
                 else if (fullmoon_active) fullmoon_tick();
+                else if (pipes_active) pipes_tick();
+                else if (stairs_active) stairs_tick();
+                else if (coral_active) coral_tick();
+                else if (fall_active) fall_tick();
             }
             prev_keys = keys; continue;
         }
