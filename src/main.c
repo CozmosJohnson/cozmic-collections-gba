@@ -10849,10 +10849,12 @@ static int pause_restart_confirm = 0;
 static int pause_restart_yes = 0;
 static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
     static const char *opts[3] = { "RESUME", "RESTART", "MAIN MENU" };
-    uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
+    uint16_t box_bg = RGB15(1,1,6), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
     int bw = 116, bh = 74, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     fill_rect(bx, by, bw, bh, box_bg);
+    draw_rect_outline(bx - 2, by - 2, bw + 4, bh + 4, RGB15(24, 18, 4));
     draw_rect_outline(bx, by, bw, bh, rim_outer);
+    draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, RGB15(4, 22, 28));
     draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
     draw_text_5x7(bx + (bw - 6 * 6) / 2, by + 8, pause_restart_confirm ? "RESTART?" : "PAUSED", 1, rim_inner);
     if (pause_restart_confirm) {
@@ -11067,12 +11069,14 @@ static void animate_card_float_face_down(int sx, int sy, int tx, int ty, int w, 
 
 static void draw_shop_screen(int sel) {
     static const int mults[3] = { 1, 3, 5 };
-    uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(4, 30, 31);
+    uint16_t bg_col = RGB15(0, 0, 1), gold = RGB15(4, 30, 31);
     if (!shop_shell_drawn) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(bg_col);
+        draw_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 8, RGB15(24, 18, 4));
         draw_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, gold);
+        draw_rect_outline(11, 7, SCREEN_W - 22, SCREEN_H - 14, RGB15(4, 22, 28));
         draw_text_5x7(16, 10, "SHOP", 2, RGB15(31, 26, 6));
         draw_prismatic_mana_wallet(SCREEN_W - 60, 8);
         draw_shop_booster_pack(SCREEN_W / 2, 70, 0);
@@ -12335,13 +12339,15 @@ static void animate_shop_pack_open(int mult) {
 }
 
 static void draw_options_menu_overlay(int opt_sel) {
-    uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
+    uint16_t box_bg = RGB15(1,1,6), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
     int full = (opt_reset_step != opt_prev_step) || (opt_prev_sel < 0);
     opt_prev_step = opt_reset_step;
     if (opt_reset_step == 1 || opt_reset_step == 2) {
         int bw = 168, bh = 74, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
         fill_rect(bx, by, bw, bh, box_bg);
+        draw_rect_outline(bx - 2, by - 2, bw + 4, bh + 4, RGB15(24, 18, 4));
         draw_rect_outline(bx, by, bw, bh, RGB15(31, 10, 12));
+        draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, RGB15(4, 22, 28));
         draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(14, 4, 5));
         const char *hdr = (opt_reset_step == 1) ? "RESET SAVE?" : "REALLY RESET?";
         const char *sub = (opt_reset_step == 1) ? "STEP 1 OF 2" : "FINAL CONFIRM 2/2";
@@ -12360,7 +12366,9 @@ static void draw_options_menu_overlay(int opt_sel) {
     if (opt_reset_step == 3) {
         int bw = 168, bh = 58, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
         fill_rect(bx, by, bw, bh, box_bg);
+        draw_rect_outline(bx - 2, by - 2, bw + 4, bh + 4, RGB15(24, 18, 4));
         draw_rect_outline(bx, by, bw, bh, rim_outer);
+        draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, RGB15(4, 22, 28));
         draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 16, "SAVE RESET", 1, RGB15(31, 28, 12));
         draw_text_5x7(bx + (bw - 10 * 6) / 2, by + 34, "A OR B OK", 1, RGB15(20, 24, 28));
         return;
@@ -12369,7 +12377,9 @@ static void draw_options_menu_overlay(int opt_sel) {
     int bw = 136, bh = 88, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     if (full) {
         fill_rect(bx, by, bw, bh, box_bg);
+        draw_rect_outline(bx - 2, by - 2, bw + 4, bh + 4, RGB15(24, 18, 4));
         draw_rect_outline(bx, by, bw, bh, rim_outer);
+        draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, RGB15(4, 22, 28));
         draw_rect_outline(bx + 2, by + 2, bw - 4, bh - 4, RGB15(2,14,16));
         draw_text_5x7(bx + (bw - 7 * 6) / 2, by + 8, "OPTIONS", 1, rim_inner);
     }
