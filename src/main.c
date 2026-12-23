@@ -10965,9 +10965,7 @@ static void draw_inspection_card_body_ex(enum ViewMode mode, enum ArtSide art_si
         }
     }
     (void)bar_color; (void)glow_inner;
-    if (mode == VIEW_FULL_ART && card && card->active) {
-        draw_full_art_custom_frame(FA_X, FA_Y, card_is_foil(card) || card->kind == CARD_CREATURE);
-    }
+    /* Custom frame overlay removed so full arts and card backs are not covered up */
 }
 static void draw_inspection_card_body(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     draw_inspection_card_body_ex(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner, 0, 0);
@@ -21911,7 +21909,7 @@ static void best_card_render_source(const struct Card *c, int show_back) {
     draw_rect_outline(x + 2, y + 2, w - 4, h - 4, inner_col);
     if (card_is_foil(c)) draw_prismatic_frame(x, y, w, h, 3);
     if (show_back) {
-        draw_prismatic_card_back(x + 3, y + 3, w - 6, h - 6);
+        draw_prismatic_card_back(x, y, w, h);
     } else {
         const char *nm = card_name(c);
         uint16_t title_col = gold;
