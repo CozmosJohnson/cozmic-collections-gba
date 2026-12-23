@@ -5746,21 +5746,12 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_TRAP, 119, 0, 6, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
         { 1, CARD_SPELL, 114, 0, 0, -1, 0, 0, -1, SPELL_BLACKHOLE, 4, 1 }
     };
+    /* All difficulty modes use the normal, balanced starter deck for now.
+     * Difficulty is expressed by turn limits, not by secretly upgrading cards. */
     const struct Card *chosen_ai_deck = ai_starter;
-    if (g_duel_difficulty == DIFF_EASY) chosen_ai_deck = ai_ez_starter;
-    else if (g_duel_difficulty == DIFF_NIGHTMARE) chosen_ai_deck = ai_nightmare_starter;
     for (int i = 0; i < AI_DECK_SIZE; i++) {
         copy_card(&ai_deck_pool[i], &chosen_ai_deck[i]);
-        if (g_duel_difficulty == DIFF_NIGHTMARE) {
-            if (ai_deck_pool[i].kind == CARD_CREATURE)
-                card_set_ability_levels(&ai_deck_pool[i],
-                    (ai_deck_pool[i].flags & FLAG_RUSH) ? 2 : 0,
-                    (ai_deck_pool[i].flags & FLAG_REGEN) ? 2 : 0,
-                    (ai_deck_pool[i].flags & FLAG_SHIELD) ? 2 : 0);
-            if (ai_deck_pool[i].cost > MAX_MANA) ai_deck_pool[i].cost = MAX_MANA;
-        } else {
-            ai_deck_pool[i].cost = compute_balanced_mana_cost(&ai_deck_pool[i]);
-        }
+        ai_deck_pool[i].cost = compute_balanced_mana_cost(&ai_deck_pool[i]);
     }
     /* Prefer the player's ACTIVE saved deck (DECK_MIN..DECK_SIZE cards) */
     init_deck_slots();
@@ -9041,27 +9032,21 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
     if (*ai_deck_pos == 0) ai_fatigue = 0;
     /* Extra safety: if mana was never started this match, force clean state */
     if (g_ai_max_mana == 0 && *ai_deck_pos == 0) ai_fatigue = 0;
-    /* EASY plays normally again: no play-count cap and no per-type cap,
-     * so he keeps playing every affordable legal card until mana, board
-     * space, targets, or the deck run out (the loop breaks on its own
-     * when nothing is playable). The other difficulties keep their caps:
-     * MEDIUM=2, HARD=3, NIGHTMARE=4, one card of each type. */
-    int ai_ez_normal = (g_duel_difficulty == DIFF_EASY);
+    /* Keep Easy fair and predictable: one normal card play per turn.
+     * Mana is still checked and spent for every play. Bonus-play effects
+     * must never let the Easy opponent dump its deck in a single turn. */
+    int ai_ez_normal = 0;
     int ai_played_cre = 0, ai_played_spell = 0, ai_played_gear = 0, ai_played_trap = 0;
-    int ai_max_plays = ai_ez_normal ? AI_DECK_SIZE : 1;
+    int ai_max_plays = 1;
     if (g_duel_difficulty == DIFF_MEDIUM) ai_max_plays = 2;
     else if (g_duel_difficulty == DIFF_HARD) ai_max_plays = 3;
     else if (g_duel_difficulty == DIFF_NIGHTMARE) ai_max_plays = 4;
-    /* Medium AI only: if it already has a Monster on the field, play no
-     * cards and end turn. EASY no longer does this: he plays his cards
-     * and then attacks with everything that can attack. */
-    if (g_duel_difficulty == DIFF_MEDIUM &&
-        count_active_creatures(opp_cre) > 0) {
-        return;
-    }
+    /* Consume bonus plays, but do not let them bypass the Easy turn cap. */
     if (g_ai_bonus_plays > 0) {
-        ai_max_plays += g_ai_bonus_plays;
-        if (!ai_ez_normal && ai_max_plays > 8) ai_max_plays = 8;
+        if (g_duel_difficulty != DIFF_EASY) {
+            ai_max_plays += g_ai_bonus_plays;
+            if (ai_max_plays > 8) ai_max_plays = 8;
+        }
         g_ai_bonus_plays = 0;
     }
     for (int ai_plays = 0; ai_plays < ai_max_plays; ai_plays++) {
@@ -9077,10 +9062,8 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
     struct Card c;
     int played_card = 0;
     {
-        /* Search the remaining deck for the best affordable legal play.
-         * This prevents the AI from passing just because its next five cards
-         * are too expensive or temporarily lack a target while a playable
-         * card is farther down the deck. Unchosen cards stay in the deck. */
+        /* Search for the best affordable legal play. Unchosen cards stay
+         * in the deck; mana and the per-turn play limit control pacing. */
         int found = -1, best_cost = -1;
         for (int look = 0; (*ai_deck_pos + look) < AI_DECK_SIZE; look++) {
             struct Card trial;
@@ -18194,7 +18177,7 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 13;
+    if (widget_menu_page == 1) return 14;
     if (widget_menu_page == 2) return 10;
     return 2;
 }
@@ -21809,10 +21792,268 @@ static void fall_tick(void) {
 }
 
 
+/* === I AM GROOT SCREENSAVER ===
+ * Baby Groot dances in a flower pot. The dance advances on the same
+ * 30-300 BPM visual metronome used by the Metronome widget. A toggles
+ * the beat, Left/Right fine-tune BPM, and L/R move it by ten. */
+static int groot_active = 0;
+static uint32_t groot_frame = 0;
+static int groot_pose = 0;
+
+static void groot_draw_pot(void) {
+    const int cx = 120;
+    uint16_t shadow = RGB15(0, 0, 0);
+    uint16_t clay_dark = RGB15(13, 4, 3);
+    uint16_t clay = RGB15(23, 8, 5);
+    uint16_t clay_hi = RGB15(31, 15, 8);
+    uint16_t clay_light = RGB15(31, 22, 12);
+    uint16_t soil = RGB15(7, 5, 3);
+
+    draw_filled_circle(cx, 138, 45, shadow);
+    /* Tapered terracotta pot body. */
+    for (int y = 113; y <= 139; y++) {
+        int half = 32 + (y - 113) / 4;
+        fill_rect(cx - half, y, half * 2, 1, clay_dark);
+        if (half > 3) fill_rect(cx - half + 2, y, half * 2 - 4, 1, clay);
+        fill_rect(cx - half + 4, y, 3, 1, clay_hi);
+        fill_rect(cx + half - 7, y, 2, 1, clay_dark);
+    }
+    fill_rect(cx - 38, 111, 76, 7, clay_dark);
+    fill_rect(cx - 35, 112, 70, 4, clay_hi);
+    fill_rect(cx - 34, 115, 68, 2, clay);
+    fill_rect(cx - 33, 117, 66, 2, soil);
+    /* Pot rim glint and two simple hand-painted bands. */
+    fill_rect(cx - 34, 122, 68, 2, clay_light);
+    fill_rect(cx - 34, 124, 68, 1, clay_dark);
+    fill_rect(cx - 37, 134, 74, 2, clay_hi);
+    fill_rect(cx - 38, 136, 76, 2, clay_dark);
+    draw_filled_circle(cx - 17, 128, 2, RGB15(31, 23, 10));
+    draw_filled_circle(cx + 17, 128, 2, RGB15(31, 23, 10));
+}
+
+static void groot_draw_background(void) {
+    clear_vram_fast(RGB15(0, 1, 4));
+    /* Quiet midnight greenhouse / space-garden background. */
+    draw_filled_circle(120, 76, 57, RGB15(1, 4, 8));
+    draw_filled_circle(120, 76, 43, RGB15(1, 5, 8));
+    for (int i = 0; i < 42; i++) {
+        uint32_t h = sbg_hash(i * 23 + 7, i * 41 + 19);
+        int x = (int)((h * 37u + (uint32_t)i * 53u) % 236u) + 2;
+        int y = 34 + (int)((sbg_hash(i * 13 + 3, 91) * 107u) / 256u);
+        uint16_t c = (i % 5 == 0) ? RGB15(10, 25, 17) : RGB15(7, 14, 18);
+        fill_rect(x, y, (i % 7 == 0) ? 2 : 1, 1, c);
+    }
+    /* Fireflies around the plant. */
+    draw_filled_circle(43, 69, 2, RGB15(16, 25, 8));
+    draw_filled_circle(193, 57, 2, RGB15(16, 25, 8));
+    draw_filled_circle(202, 91, 1, RGB15(25, 20, 7));
+    draw_filled_circle(34, 108, 1, RGB15(25, 20, 7));
+    groot_draw_pot();
+}
+
+static void groot_draw_character(void) {
+    static const int8_t sway[4] = { 0, -3, 1, 3 };
+    static const int8_t bob[4] = { 0, -2, 0, -1 };
+    static const int8_t arm_lx[4] = { -25, -21, -27, -20 };
+    static const int8_t arm_ly[4] = { 92, 85, 96, 88 };
+    static const int8_t arm_rx[4] = { 25, 20, 27, 21 };
+    static const int8_t arm_ry[4] = { 88, 96, 85, 93 };
+    int pose = groot_pose & 3;
+    int cx = 120 + sway[pose];
+    int hy = 55 + bob[pose];
+    int body_y = 77 + bob[pose];
+    uint16_t outline = RGB15(5, 3, 2);
+    uint16_t bark_dark = RGB15(13, 7, 3);
+    uint16_t bark = RGB15(22, 12, 5);
+    uint16_t bark_mid = RGB15(27, 17, 8);
+    uint16_t bark_hi = RGB15(31, 23, 12);
+    uint16_t leaf_dark = RGB15(3, 13, 5);
+    uint16_t leaf = RGB15(8, 24, 7);
+    uint16_t leaf_hi = RGB15(18, 31, 10);
+    uint16_t eye = RGB15(1, 2, 2);
+    uint16_t eye_glint = RGB15(31, 31, 27);
+
+    /* Crown twigs and leaves behind the head. */
+    draw_line_15(cx - 8, hy - 14, cx - 13, hy - 27, outline);
+    draw_line_15(cx - 7, hy - 14, cx - 12, hy - 26, bark_dark);
+    draw_line_15(cx + 7, hy - 16, cx + 12, hy - 29, outline);
+    draw_line_15(cx + 8, hy - 16, cx + 13, hy - 28, bark_dark);
+    draw_line_15(cx + 1, hy - 17, cx + 2, hy - 31, outline);
+    draw_line_15(cx + 2, hy - 17, cx + 3, hy - 30, bark);
+    draw_filled_circle(cx - 15, hy - 27, 4, leaf_dark);
+    draw_filled_circle(cx - 14, hy - 29, 3, leaf);
+    draw_line_15(cx - 15, hy - 30, cx - 12, hy - 28, leaf_hi);
+    draw_filled_circle(cx + 13, hy - 29, 4, leaf_dark);
+    draw_filled_circle(cx + 14, hy - 31, 3, leaf);
+    draw_line_15(cx + 12, hy - 31, cx + 16, hy - 30, leaf_hi);
+    draw_filled_circle(cx + 3, hy - 32, 3, leaf_dark);
+    draw_filled_circle(cx + 4, hy - 33, 2, leaf_hi);
+
+    /* Trunk-shaped head with a broad, soft baby face. */
+    draw_filled_circle(cx, hy, 23, outline);
+    draw_filled_circle(cx, hy - 1, 20, bark_dark);
+    draw_filled_circle(cx - 1, hy - 2, 18, bark);
+    draw_filled_circle(cx - 10, hy + 7, 9, bark_mid);
+    draw_filled_circle(cx + 10, hy + 7, 9, bark_mid);
+    fill_rect(cx - 15, hy - 3, 30, 20, bark_mid);
+    draw_filled_circle(cx - 7, hy + 12, 5, bark_hi);
+    draw_filled_circle(cx + 8, hy + 12, 5, bark_hi);
+    /* Bark grooves on the crown. */
+    draw_line_15(cx - 14, hy - 12, cx - 10, hy - 18, bark_hi);
+    draw_line_15(cx - 3, hy - 16, cx - 1, hy - 20, bark_dark);
+    draw_line_15(cx + 10, hy - 15, cx + 13, hy - 19, bark_hi);
+    draw_filled_circle(cx - 16, hy - 1, 3, bark_dark);
+    draw_filled_circle(cx + 16, hy - 2, 3, bark_dark);
+
+    /* Big, friendly eyes. */
+    draw_filled_circle(cx - 8, hy + 3, 5, bark_dark);
+    draw_filled_circle(cx + 8, hy + 3, 5, bark_dark);
+    draw_filled_circle(cx - 8, hy + 3, 4, eye);
+    draw_filled_circle(cx + 8, hy + 3, 4, eye);
+    fill_rect(cx - 9, hy + 1, 2, 2, eye_glint);
+    fill_rect(cx + 7, hy + 1, 2, 2, eye_glint);
+    draw_line_15(cx - 13, hy - 4, cx - 5, hy - 5, bark_dark);
+    draw_line_15(cx + 5, hy - 5, cx + 13, hy - 4, bark_dark);
+    draw_line_15(cx - 3, hy + 15, cx + 3, hy + 15, bark_dark);
+    draw_filled_circle(cx - 15, hy + 12, 2, RGB15(31, 14, 10));
+    draw_filled_circle(cx + 15, hy + 12, 2, RGB15(31, 14, 10));
+
+    /* Tiny trunk body. */
+    draw_filled_circle(cx, body_y + 7, 12, outline);
+    fill_rect(cx - 10, body_y + 2, 20, 31, bark_dark);
+    fill_rect(cx - 8, body_y + 3, 16, 29, bark);
+    fill_rect(cx - 5, body_y + 4, 4, 25, bark_mid);
+    fill_rect(cx + 4, body_y + 9, 3, 17, bark_dark);
+    draw_line_15(cx - 6, body_y + 13, cx - 2, body_y + 18, bark_hi);
+    draw_line_15(cx + 4, body_y + 21, cx + 7, body_y + 25, bark_mid);
+    draw_filled_circle(cx + 1, body_y + 8, 2, bark_dark);
+    draw_filled_circle(cx + 1, body_y + 8, 1, bark_hi);
+
+    /* Dancing branch arms. Thick pixels keep them readable on the GBA. */
+    {
+        int lx = cx + arm_lx[pose], ly = body_y + arm_ly[pose] - 77;
+        int rx = cx + arm_rx[pose], ry = body_y + arm_ry[pose] - 77;
+        draw_line_15(cx - 8, body_y + 9, lx, ly, outline);
+        draw_line_15(cx - 7, body_y + 9, lx + 1, ly, bark_dark);
+        draw_line_15(cx - 6, body_y + 10, lx + 2, ly + 1, bark_mid);
+        draw_line_15(cx + 8, body_y + 9, rx, ry, outline);
+        draw_line_15(cx + 7, body_y + 9, rx - 1, ry, bark_dark);
+        draw_line_15(cx + 6, body_y + 10, rx - 2, ry + 1, bark_mid);
+        draw_filled_circle(lx, ly, 3, bark_dark);
+        draw_filled_circle(lx, ly - 1, 2, bark_mid);
+        draw_filled_circle(rx, ry, 3, bark_dark);
+        draw_filled_circle(rx, ry - 1, 2, bark_mid);
+        draw_filled_circle(lx - 3, ly - 4, 3, leaf_dark);
+        draw_filled_circle(lx - 3, ly - 5, 2, leaf);
+        draw_filled_circle(rx + 3, ry - 4, 3, leaf_dark);
+        draw_filled_circle(rx + 3, ry - 5, 2, leaf);
+    }
+
+    /* Two little leaves at the soil line. */
+    draw_line_15(cx - 5, 109, cx - 12, 101, bark_dark);
+    draw_filled_circle(cx - 14, 100, 4, leaf_dark);
+    draw_filled_circle(cx - 15, 99, 2, leaf_hi);
+    draw_line_15(cx + 5, 109, cx + 12, 102, bark_dark);
+    draw_filled_circle(cx + 14, 101, 4, leaf_dark);
+    draw_filled_circle(cx + 15, 100, 2, leaf_hi);
+}
+
+static void groot_draw_hud(void) {
+    char bpm_buf[4];
+    int v = metro_bpm, n = 0;
+    if (v >= 100) { bpm_buf[n++] = (char)('0' + v / 100); v %= 100; bpm_buf[n++] = (char)('0' + v / 10); bpm_buf[n++] = (char)('0' + v % 10); }
+    else if (v >= 10) { bpm_buf[n++] = (char)('0' + v / 10); bpm_buf[n++] = (char)('0' + v % 10); }
+    else bpm_buf[n++] = (char)('0' + v);
+    bpm_buf[n] = '\0';
+    /* Keep the title and BPM readout in the side gutters so Groot's
+     * highest twigs are never erased by a BPM refresh. */
+    sbg_restore_rect(4, 4, 69, 32);
+    sbg_restore_rect(166, 4, 70, 32);
+    draw_text_5x7(8, 9, "I AM GROOT", 1, RGB15(18, 31, 12));
+    draw_text_5x7(8, 23, "DANCE MODE", 1, RGB15(8, 23, 18));
+    draw_text_5x7(174, 7, "BPM", 1, RGB15(7, 25, 31));
+    draw_text_5x7(174, 17, bpm_buf, 2, RGB15(31, 27, 10));
+    draw_text_5x7(174, 30, metro_running ? "ON" : "OFF", 1,
+                  metro_running ? RGB15(8, 31, 13) : RGB15(31, 13, 7));
+    draw_filled_circle(222, 29, metro_flash > 0 ? 6 : 3,
+                       metro_flash > 0 ? RGB15(31, 28, 9) : RGB15(3, 12, 10));
+    if (metro_flash > 0) draw_filled_circle(222, 29, 2, RGB15(31, 31, 23));
+}
+
+static void groot_draw_controls(void) {
+    draw_text_5x7((SCREEN_W - 19 * 6) / 2, 145, "A PLAY/STOP  B BACK", 1, RGB15(20, 25, 30));
+    draw_text_5x7((SCREEN_W - 25 * 6) / 2, 153, "LEFT/RIGHT BPM  L/R +/-10", 1, RGB15(8, 23, 25));
+}
+
+static void groot_init(void) {
+    groot_active = 1;
+    groot_frame = 0;
+    groot_pose = 0;
+    metro_calc_interval();
+    metro_running = 1;
+    metro_tick_acc = (int)udiv_u32(3600u, (uint32_t)metro_bpm);
+    if (metro_tick_acc < 4) metro_tick_acc = 4;
+    metro_flash = 8;
+    metro_beat_count = 0;
+    bgs_off();
+    title_screensaver_mode = 0;
+    title_star_prev_valid = 0;
+    REG_BLDCNT = 0x0000u;
+    REG_BLDY = 0x0000u;
+    sbg_fade_begin();
+    groot_draw_background();
+    sbg_capture();
+    groot_draw_controls();
+    groot_draw_hud();
+    groot_draw_character();
+}
+
+static void groot_set_bpm(int change) {
+    int next = metro_bpm + change;
+    if (next < 30) next = 30;
+    if (next > 300) next = 300;
+    if (next == metro_bpm) return;
+    metro_bpm = next;
+    metro_calc_interval();
+    if (metro_running) {
+        metro_tick_acc = (int)udiv_u32(3600u, (uint32_t)metro_bpm);
+        if (metro_tick_acc < 4) metro_tick_acc = 4;
+    }
+}
+
+static void groot_tick(void) {
+    if (!groot_active) return;
+    groot_frame++;
+    sbg_fade_tick();
+    if (metro_running) {
+        metro_tick_acc--;
+        if (metro_tick_acc <= 0) {
+            metro_tick_acc = (int)udiv_u32(3600u, (uint32_t)metro_bpm);
+            if (metro_tick_acc < 4) metro_tick_acc = 4;
+            metro_beat_count++;
+            metro_flash = 8;
+            groot_pose = (groot_pose + 1) & 3;
+            sbg_restore_rect(76, 22, 88, 94);
+            groot_draw_character();
+            sbg_restore_rect(215, 17, 18, 22);
+            draw_filled_circle(222, 29, 6, RGB15(31, 28, 9));
+            draw_filled_circle(222, 29, 2, RGB15(31, 31, 23));
+        }
+    }
+    if (metro_flash > 0) {
+        metro_flash--;
+        if (metro_flash == 0) {
+            sbg_restore_rect(215, 17, 18, 22);
+            draw_filled_circle(222, 29, 3, RGB15(3, 12, 10));
+        }
+    }
+}
+
+
 
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[13] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE", "FULLMOON", "3D PIPES", "INFINITY CASTLE", "CORAL REEF", "FALL TIME" };
+    static const char *const ss_labels[14] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE", "FULLMOON", "3D PIPES", "INFINITY CASTLE", "CORAL REEF", "FALL TIME", "I AM GROOT" };
     static const char *const w_labels[10] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "CASINO", "MANA+" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
@@ -24917,6 +25158,10 @@ reset_duel:
 
     uint16_t prev_keys = ~REG_KEYINPUT;
     int repeat_timer = 0, load_frame = 0, active_load_frames = LOAD_MIN_FRAMES, load_prev_fill_w = -1;
+    int select_discard_hold_frames = 0;
+    int select_discard_last_hand_sel = -1;
+    int select_discard_latched = 0;
+    int select_was_down = 0;
     int menu_sel = 0, prev_menu_sel = -1;
     int duel_paused = 0, pause_sel = 0, ui_hidden_ss = 0;
     int opt_sel = 0, cas_sel = 0, coin_bet = 0, coin_side = 0, coin_phase = 0, coin_result = 0, coin_won = 0, coin_flip_timer = 0;
@@ -24962,6 +25207,37 @@ reset_duel:
         rng_seed += 0x01010101u;
         uint16_t keys = ~REG_KEYINPUT, pressed = keys & ~prev_keys;
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
+        int select_discard_now = 0;
+        int select_tap_now = 0;
+        if (!(keys & KEY_SELECT)) {
+            /* A quick SELECT tap keeps its old B/attack-menu behavior;
+             * holding for 1.25 seconds consumes it as a discard instead. */
+            if (select_was_down && !select_discard_latched) select_tap_now = 1;
+            select_was_down = 0;
+            select_discard_hold_frames = 0;
+            select_discard_last_hand_sel = -1;
+            select_discard_latched = 0;
+        } else {
+            if (!(prev_keys & KEY_SELECT)) select_was_down = 1;
+            if (duel_phase == PHASE_PLR_TURN && view_mode == VIEW_BOARD &&
+                focus_row == FOCUS_HAND && hand_count > 0 && hand_sel >= 0 &&
+                hand_sel < hand_count && armed_cre_idx < 0 && !pending_target) {
+                if (!select_discard_latched) {
+                    if (select_discard_last_hand_sel != hand_sel) {
+                        select_discard_last_hand_sel = hand_sel;
+                        select_discard_hold_frames = 0;
+                    }
+                    if (select_discard_hold_frames < 75) select_discard_hold_frames++;
+                    if (select_discard_hold_frames >= 75) {
+                        select_discard_now = 1;
+                        select_discard_latched = 1;
+                    }
+                }
+            } else {
+                select_discard_hold_frames = 0;
+                select_discard_last_hand_sel = -1;
+            }
+        }
 
         if (ui_hidden_ss) {
             if (pressed & KEY_SELECT) {
@@ -26094,6 +26370,7 @@ reset_duel:
                     stairs_stop();
                     coral_active = 0;
                     fall_active = 0;
+                    groot_active = 0;
                     dvd_stop_logo();
                     if (widget_menu_sel == 0) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -26134,6 +26411,10 @@ reset_duel:
                     } else if (widget_menu_sel == 12) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); fall_init();
+                    } else if (widget_menu_sel == 13) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        prev_keys = ~REG_KEYINPUT;
+                        vsync(); groot_init();
                     }
                 }
             } else vsync();
@@ -26455,12 +26736,37 @@ reset_duel:
                 stairs_stop();
                 coral_active = 0;
                 fall_active = 0;
+                groot_active = 0;
+                metro_running = 0;
+                metro_flash = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
                 prev_keys = ~REG_KEYINPUT;
                 bgs_off();
                 vsync(); draw_widget_menu(widget_menu_sel);
+            } else if (groot_active && (pressed & KEY_A)) {
+                metro_running = !metro_running;
+                if (metro_running) {
+                    metro_tick_acc = (int)udiv_u32(3600u, (uint32_t)metro_bpm);
+                    if (metro_tick_acc < 4) metro_tick_acc = 4;
+                    metro_flash = 8;
+                } else {
+                    metro_flash = 0;
+                }
+                vsync(); groot_draw_hud();
+            } else if (groot_active && (pressed & KEY_LEFT)) {
+                groot_set_bpm(-1);
+                vsync(); groot_draw_hud();
+            } else if (groot_active && (pressed & KEY_RIGHT)) {
+                groot_set_bpm(1);
+                vsync(); groot_draw_hud();
+            } else if (groot_active && (pressed & KEY_L)) {
+                groot_set_bpm(-10);
+                vsync(); groot_draw_hud();
+            } else if (groot_active && (pressed & KEY_R)) {
+                groot_set_bpm(10);
+                vsync(); groot_draw_hud();
             } else {
                 if (snow_active || mana_rain_active || fairy_dust_active)
                     ss_cam_update(keys); /* D-pad: Left/Right rotate, Up/Down look */
@@ -26478,6 +26784,7 @@ reset_duel:
                 else if (stairs_active) stairs_tick();
                 else if (coral_active) coral_tick();
                 else if (fall_active) fall_tick();
+                else if (groot_active) groot_tick();
             }
             prev_keys = keys; continue;
         }
@@ -26735,8 +27042,56 @@ reset_duel:
             need_hand_redraw = 1;
             need_hud_refresh = 1;
         }
+        if (select_discard_now && duel_phase == PHASE_PLR_TURN &&
+            view_mode == VIEW_BOARD && focus_row == FOCUS_HAND &&
+            hand_count > 0 && hand_sel >= 0 && hand_sel < hand_count &&
+            armed_cre_idx < 0 && !pending_target) {
+            /* A 75-frame SELECT hold discards the focused hand card. As with
+             * every other card sent from the hand to the graveyard, the GY
+             * is a count; no mana is spent and no card effect is activated. */
+            plr_gy++;
+            for (int di = hand_sel; di < hand_count - 1; di++)
+                copy_card(&hand[di], &hand[di + 1]);
+            hand_count--;
+            if (hand_count <= 0) {
+                hand_count = 0;
+                hand_sel = mem_hand_sel = 0;
+                int first_ready = -1;
+                for (int ri = 0; ri < ZONE_COUNT; ri++) {
+                    if (plr_cre[ri].active && !plr_cre[ri].exhausted) { first_ready = ri; break; }
+                }
+                if (first_ready < 0) first_ready = pick_leftmost_creature(plr_cre);
+                if (first_ready < 0) first_ready = 0;
+                plr_cre_sel = mem_plr_cre_sel = first_ready;
+                focus_row = FOCUS_PLR_CREATURE;
+            } else {
+                if (hand_sel >= hand_count) hand_sel = hand_count - 1;
+                mem_hand_sel = hand_sel;
+                focus_row = FOCUS_HAND;
+            }
+            for (int di = 0; di < MAX_HAND; di++) {
+                lift[di] = (di < hand_count && focus_row == FOCUS_HAND && di == hand_sel) ? ELEVATE_PX : 0;
+                prev_lift[di] = lift[di];
+            }
+            vsync();
+            draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand,
+                                   plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                   plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy,
+                                   duel_phase, bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill,
+                                   mid_color, card_fill, card_border, glow_outer, glow_inner);
+            prev_view_mode = VIEW_BOARD;
+            prev_focus_row = focus_row;
+            prev_hand_sel = hand_sel;
+            prev_plr_trap_sel = plr_trap_sel;
+            prev_plr_cre_sel = plr_cre_sel;
+            prev_opp_cre_sel = opp_cre_sel;
+            prev_opp_trap_sel = opp_trap_sel;
+            prev_keys = keys;
+            continue;
+        }
+
         int b_end_turn = 0;
-        if (view_mode == VIEW_BOARD && armed_cre_idx < 0 && (pressed & (KEY_B | KEY_SELECT))) {
+        if (view_mode == VIEW_BOARD && armed_cre_idx < 0 && ((pressed & KEY_B) || select_tap_now)) {
             int has_ready_monster = 0;
             for (int ri = 0; ri < ZONE_COUNT; ri++)
                 if (plr_cre[ri].active && !plr_cre[ri].exhausted) { has_ready_monster = 1; break; }
