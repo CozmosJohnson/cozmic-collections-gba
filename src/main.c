@@ -6032,14 +6032,46 @@ static void animate_molecular_fusion_prismatic(int src_x, int src_y, const int *
     for (int f = 0; f < 18; f++) {
         vsync();
         restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
-        /* Super thin 1px prismatic beams from The Atom to all affected allies at once */
+        /* Crackling prismatic lightning arcs from The Atom to all affected allies at once */
         if (f < 14) {
             for (int k = 0; k < count; k++) {
                 int tx = cxs[k], ty = cys[k];
                 if (tx == src_x && ty == src_y) continue;
+                int ddx = tx - src_x, ddy = ty - src_y;
+                int dist = abs_i(ddx) + abs_i(ddy);
+                if (dist < 1) dist = 1;
+                int perp_x = -ddy, perp_y = ddx;
+                int lx0 = src_x, ly0 = src_y;
+                int segs = 6;
+                int arc_dir = (k & 1) ? 1 : -1;
                 uint16_t bcol = title_crystal_pal[(f * 3 + k * 5) & 31];
+                uint16_t core = (f < 8) ? RGB15(31, 31, 31) : title_whiten(bcol, 6);
                 if (f >= 10) bcol = dim_rgb15(bcol, 1);
-                draw_line_15(src_x, src_y, tx, ty, bcol);
+                for (int sg = 1; sg <= segs; sg++) {
+                    int bx = src_x + (ddx * sg) / segs;
+                    int by = src_y + (ddy * sg) / segs;
+                    int nx = bx, ny = by;
+                    if (sg < segs) {
+                        int bow = (sg * (segs - sg) * 2) / segs;
+                        int jitter = (int)(((f * 13 + k * 17 + sg * 23) & 15) - 7);
+                        int off = arc_dir * bow * 2 + jitter;
+                        nx += (perp_x * off) / dist;
+                        ny += (perp_y * off) / dist;
+                    }
+                    draw_line_15(lx0, ly0, nx, ny, bcol);
+                    if (f < 10 && (sg & 1)) {
+                        draw_line_15(lx0, ly0, nx, ny, core);
+                    }
+                    /* Crackling side spark off mid-arc joints */
+                    if (sg >= 2 && sg <= segs - 1 && ((f + k + sg) & 1) == 0 && f < 11) {
+                        int s_jit = (((f * 7 + sg * 11 + k * 5) & 7) - 3);
+                        int sx = nx + s_jit;
+                        int sy = ny + (((f * 5 + sg * 13 + k * 3) & 7) - 3);
+                        draw_line_15(nx, ny, sx, sy, title_crystal_pal[(f * 5 + sg * 7 + k) & 31]);
+                    }
+                    lx0 = nx;
+                    ly0 = ny;
+                }
             }
         }
         /* Prismatic mist puffs and rising particles across every affected ally */
@@ -6964,14 +6996,14 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             if (dlen < 1) dlen = 1;
             sh->dx_n = (int)idiv_s32((int32_t)ddx * 256, dlen);
             sh->dy_n = (int)idiv_s32((int32_t)ddy * 256, dlen);
-            /* Fan out: alternate sides so the volley spreads wide, then
-             * the curve term pulls every ball back onto the target. */
-            int mag = 12 + (int)((r >> 20) % 17u);
-            if (power >= 19) mag += 4;
-            if (mag > 30) mag = 30;
-            if (power <= 1) mag = 10;
+            /* Wide prismatic arc out: alternate sides so missiles fan far out,
+             * then the curve term snaps every missile back onto the target. */
+            int mag = 22 + (int)((r >> 20) % 21u);
+            if (power >= 19) mag += 6;
+            if (mag > 48) mag = 48;
+            if (power <= 1) mag = 18;
             sh->spread = ((k & 1) || (power <= 1 && (r & 1u))) ? -mag : mag;
-            sh->arc = 2 + (int)((r >> 24) % 5u);
+            sh->arc = 6 + (int)((r >> 24) % 9u);
             sh->spin = ((r >> 28) & 1u) ? 1 : -1;
             sh->phase = (int)((r >> 5) & 7u);
             sh->launch = f;
@@ -7066,76 +7098,71 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                 if (t == 1 && tx + 1 < SCREEN_W && tx >= 0 && ty >= 0 && ty < SCREEN_H)
                     VRAM[ty * SCREEN_W + tx + 1] = pal[3];
             }
-            /* Spinning flame tongues whipping around the ball. */
+            /* Fast-spiraling prismatic magic missile teardrop body. */
             {
-                static const int8_t tongue_off[3] = { 0, 3, 5 };
-                int base_a = sh->phase + sh->spin * age;
-                for (int k = 0; k < 3; k++) {
-                    int ai = (base_a + tongue_off[k]) & 7;
-                    int dist_o = rad + 2;
-                    int px = cx + (spin_x[ai] * dist_o) / 4;
-                    int py = cy + (spin_y[ai] * dist_o) / 4;
-                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                        VRAM[py * SCREEN_W + px] = pal[2];
-                    int qx = cx + (spin_x[ai] * (dist_o - 1)) / 4;
-                    int qy = cy + (spin_y[ai] * (dist_o - 1)) / 4;
-                    if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H)
-                        VRAM[qy * SCREEN_W + qx] = pal[3];
-                }
-            }
-            /* The ball itself: round, hot core, swirling highlight. */
-            for (int dy = -rad; dy <= rad; dy++) {
-                int py = cy + dy;
-                if (py < 0 || py >= SCREEN_H) continue;
-                for (int dx = -rad; dx <= rad; dx++) {
-                    int d2 = dx * dx + dy * dy;
-                    if (d2 > rad * rad + rad / 2) continue;
-                    int px = cx + dx;
-                    if (px < 0 || px >= SCREEN_W) continue;
-                    uint16_t col = (d2 <= 2) ? pal[0]
-                                 : ((d2 <= rad) ? pal[1]
-                                 : ((d2 <= rad * rad - rad) ? pal[2] : pal[3]));
-                    VRAM[py * SCREEN_W + px] = col;
-                }
-            }
-            {
-                int ai = (sh->phase + sh->spin * age) & 7;
-                int hx = cx + spin_x[ai] / 4;
-                int hy = cy + spin_y[ai] / 4;
-                if (hx >= 0 && hx < SCREEN_W && hy >= 0 && hy < SCREEN_H)
-                    VRAM[hy * SCREEN_W + hx] = pal[0];
-            }
-            /* Little bitty fireballs orbiting every single ball, in
-             * the ball's own colours and spinning the same way as
-             * its flame tongues (which now read as each mini's tail),
-             * so the spin is visible at a glance. Orbit radius
-             * rad+3 plus the mini's own 1px rim stays inside the
-             * cx/cy +- (rad+5) dirty box above, so each frame's
-             * restore erases them cleanly with no leftover dots. */
-            {
-                static const int8_t mini_off[3] = { 0, 3, 5 };
-                static const int8_t mini_dx[5] = { 0, 1, -1, 0, 0 };
-                static const int8_t mini_dy[5] = { 0, 0, 0, 1, -1 };
-                int mini_base = sh->phase + sh->spin * age;
-                for (int k = 0; k < 3; k++) {
-                    int ai = (mini_base + mini_off[k]) & 7;
-                    int mx = cx + (spin_x[ai] * (rad + 3)) / 4;
-                    int my = cy + (spin_y[ai] * (rad + 3)) / 4;
-                    for (int p = 0; p < 5; p++) {
-                        int px = mx + mini_dx[p];
-                        int py = my + mini_dy[p];
-                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                            VRAM[py * SCREEN_W + px] = (p == 0) ? pal[0] : pal[1];
+                int vdx = p_ok[1] ? (px_arr[0] - px_arr[1]) : (sh->dx_n >> 6);
+                int vdy = p_ok[1] ? (py_arr[0] - py_arr[1]) : (sh->dy_n >> 6);
+                int vlen = abs_i(vdx) + abs_i(vdy);
+                if (vlen < 1) { vdx = sh->dx_n; vdy = sh->dy_n; vlen = abs_i(vdx) + abs_i(vdy); if (vlen < 1) vlen = 1; }
+                int p_base = (sh->phase * 4 + age * 5) & 31;
+                /* Teardrop core: bright nose, widening mid-body, tapering tail */
+                uint16_t c_nose = RGB15(31, 31, 31);
+                uint16_t c_body = title_crystal_pal[p_base];
+                uint16_t c_rim  = title_crystal_pal[(p_base + 8) & 31];
+                uint16_t c_tail = title_crystal_pal[(p_base + 16) & 31];
+                /* Nose pixel */
+                if (cx >= 0 && cx < SCREEN_W && cy >= 0 && cy < SCREEN_H)
+                    VRAM[cy * SCREEN_W + cx] = c_nose;
+                /* Mid-body bulb */
+                for (int dy = -rad; dy <= rad; dy++) {
+                    int py = cy + dy;
+                    if (py < 0 || py >= SCREEN_H) continue;
+                    for (int dx = -rad; dx <= rad; dx++) {
+                        int d2 = dx * dx + dy * dy;
+                        if (d2 > rad * rad + rad / 2) continue;
+                        int px = cx + dx;
+                        if (px < 0 || px >= SCREEN_W) continue;
+                        VRAM[py * SCREEN_W + px] = (d2 <= 1) ? c_nose : ((d2 <= rad) ? c_body : c_rim);
                     }
-                    /* Flame tip on the mini's outer side. */
-                    int tip_x = mx + ((spin_x[ai] > 0) ? 1 : ((spin_x[ai] < 0) ? -1 : 0));
-                    int tip_y = my + ((spin_y[ai] > 0) ? 1 : ((spin_y[ai] < 0) ? -1 : 0));
-                    if (tip_x >= 0 && tip_x < SCREEN_W && tip_y >= 0 && tip_y < SCREEN_H)
-                        VRAM[tip_y * SCREEN_W + tip_x] = pal[2];
+                }
+                /* Tapering teardrop tail pulling back along the velocity vector */
+                for (int st = 1; st <= 4; st++) {
+                    int tx = cx - (vdx * st) / vlen;
+                    int ty = cy - (vdy * st) / vlen;
+                    uint16_t tc = (st == 1) ? c_body : ((st == 2) ? c_rim : c_tail);
+                    if (tx >= 0 && tx < SCREEN_W && ty >= 0 && ty < SCREEN_H)
+                        VRAM[ty * SCREEN_W + tx] = tc;
+                    if (st <= 2) {
+                        int ox = (-vdy * 1) / vlen;
+                        int oy = (vdx * 1) / vlen;
+                        if (tx + ox >= 0 && tx + ox < SCREEN_W && ty + oy >= 0 && ty + oy < SCREEN_H)
+                            VRAM[(ty + oy) * SCREEN_W + (tx + ox)] = c_rim;
+                        if (tx - ox >= 0 && tx - ox < SCREEN_W && ty - oy >= 0 && ty - oy < SCREEN_H)
+                            VRAM[(ty - oy) * SCREEN_W + (tx - ox)] = c_rim;
+                    }
+                }
+            }
+            /* Fast-orbiting small energy particles showing contained power. */
+            {
+                static const int8_t orb_off[4] = { 0, 2, 4, 6 };
+                int fast_a = sh->phase + sh->spin * (age * 3);
+                for (int k = 0; k < 4; k++) {
+                    int ai = (fast_a + orb_off[k]) & 7;
+                    int dist_o = rad + ((k & 1) ? 2 : 3);
+                    int mx = cx + (spin_x[ai] * dist_o) / 4;
+                    int my = cy + (spin_y[ai] * dist_o) / 4;
+                    uint16_t ocol = title_crystal_pal[(sh->phase * 3 + age * 4 + k * 7) & 31];
+                    if (mx >= 0 && mx < SCREEN_W && my >= 0 && my < SCREEN_H)
+                        VRAM[my * SCREEN_W + mx] = (k & 1) ? RGB15(31, 31, 31) : ocol;
+                    /* Tiny trailing spark behind each orbiting mote */
+                    int ai_prev = (ai - sh->spin) & 7;
+                    int qx = cx + (spin_x[ai_prev] * dist_o) / 4;
+                    int qy = cy + (spin_y[ai_prev] * dist_o) / 4;
+                    if (qx >= 0 && qx < SCREEN_W && qy >= 0 && qy < SCREEN_H)
+                        VRAM[qy * SCREEN_W + qx] = dim_rgb15(ocol, 1);
                 }
             }
         }
-        if (REG_VCOUNT < 160) vsync();
     }
     vsync();
     for (int s = 0; s < FB_VOLLEY_SLOTS; s++)
@@ -12749,7 +12776,7 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 7;
+    if (widget_menu_page == 1) return 8;
     if (widget_menu_page == 2) return 9;
     return 2;
 }
@@ -13867,7 +13894,7 @@ static void draw_open_book(void) {
 
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[7] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS" };
+    static const char *const ss_labels[8] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE" };
     static const char *const w_labels[9] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "+1 MANA" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
@@ -15004,6 +15031,108 @@ static void fireplace_tick(void) {
 }
 
 
+
+/* === MATRIX CODE SCREENSAVER === */
+#define MATRIX_COLS 40
+#define MATRIX_ROWS 20
+#define MATRIX_CELL_W 6
+#define MATRIX_CELL_H 8
+static int matrix_active = 0;
+static int16_t matrix_head[MATRIX_COLS];
+static uint8_t matrix_len[MATRIX_COLS];
+static uint8_t matrix_speed[MATRIX_COLS];
+static uint8_t matrix_acc[MATRIX_COLS];
+static char matrix_grid[MATRIX_COLS][MATRIX_ROWS];
+static uint32_t matrix_seed = 0x1337C0DEu;
+
+static char matrix_rand_char(void) {
+    static const char chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-=<>%!?./";
+    uint32_t r = lcg_next(&matrix_seed);
+    return chars[umod_u32(r >> 16, sizeof(chars) - 1)];
+}
+
+static void matrix_reset_col(int c, int random_start) {
+    uint32_t r = lcg_next(&matrix_seed);
+    matrix_len[c] = (uint8_t)(5 + umod_u32(r >> 16, 12u));
+    matrix_speed[c] = (uint8_t)(1 + umod_u32(r >> 24, 3u));
+    matrix_acc[c] = 0;
+    if (random_start) {
+        matrix_head[c] = (int16_t)((int)umod_u32(r >> 8, MATRIX_ROWS + 10) - 10);
+    } else {
+        matrix_head[c] = (int16_t)(-(int)umod_u32(r >> 8, 8u) - 1);
+    }
+    for (int row = 0; row < MATRIX_ROWS; row++) {
+        matrix_grid[c][row] = matrix_rand_char();
+    }
+}
+
+static void matrix_init(void) {
+    bgs_off();
+    title_screensaver_mode = 0;
+    title_star_prev_valid = 0;
+    clear_vram_fast(RGB15(0, 0, 0));
+    matrix_seed ^= ((uint32_t)REG_TM0CNT_L << 16) ^ ((uint32_t)REG_VCOUNT * 2654435761u);
+    for (int c = 0; c < MATRIX_COLS; c++) {
+        matrix_reset_col(c, 1);
+    }
+    matrix_active = 1;
+}
+
+static void matrix_draw_cell(int c, int row, char ch, uint16_t col) {
+    if (row < 0 || row >= MATRIX_ROWS) return;
+    int x = c * MATRIX_CELL_W;
+    int y = row * MATRIX_CELL_H;
+    fill_rect(x, y, MATRIX_CELL_W, MATRIX_CELL_H, RGB15(0, 0, 0));
+    if (ch == ' ') return;
+    const uint8_t *rows = glyph_5x7(ch);
+    for (int r = 0; r < 7; r++) {
+        uint8_t bits = rows[r];
+        int py = y + r;
+        if (py < 0 || py >= SCREEN_H) continue;
+        for (int cx = 0; cx < 5; cx++) {
+            if (bits & (1 << (4 - cx))) {
+                int px = x + cx;
+                if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = col;
+            }
+        }
+    }
+}
+
+static void matrix_tick(void) {
+    if (!matrix_active) return;
+    for (int c = 0; c < MATRIX_COLS; c++) {
+        matrix_acc[c]++;
+        if (matrix_acc[c] < matrix_speed[c]) continue;
+        matrix_acc[c] = 0;
+
+        int h = matrix_head[c];
+        int len = matrix_len[c];
+
+        if (h >= 0 && h < MATRIX_ROWS) {
+            matrix_draw_cell(c, h, matrix_grid[c][h], RGB15(4, 31, 8));
+        }
+        if (h - 1 >= 0 && h - 1 < MATRIX_ROWS) {
+            matrix_draw_cell(c, h - 1, matrix_grid[c][h - 1], RGB15(2, 24, 5));
+        }
+        if (h - (len / 2) >= 0 && h - (len / 2) < MATRIX_ROWS) {
+            matrix_draw_cell(c, h - (len / 2), matrix_grid[c][h - (len / 2)], RGB15(1, 14, 3));
+        }
+        if (h - len >= 0 && h - len < MATRIX_ROWS) {
+            matrix_draw_cell(c, h - len, ' ', RGB15(0, 0, 0));
+        }
+
+        h++;
+        matrix_head[c] = (int16_t)h;
+
+        if (h >= 0 && h < MATRIX_ROWS) {
+            matrix_grid[c][h] = matrix_rand_char();
+            matrix_draw_cell(c, h, matrix_grid[c][h], RGB15(24, 31, 24));
+        }
+        if (h - len > MATRIX_ROWS) {
+            matrix_reset_col(c, 0);
+        }
+    }
+}
 
 /* === SCREENSAVER CAMERA (snow / mana rain / fairy dust) ===
  * D-pad Left/Right rotates the view (yaw, wraps all the way around),
@@ -17952,6 +18081,7 @@ reset_duel:
                     mana_rain_active = 0;
                     fairy_dust_active = 0;
                     best_card_active = 0;
+                    matrix_active = 0;
                     dvd_stop_logo();
                     if (widget_menu_sel == 0) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -17974,6 +18104,9 @@ reset_duel:
                     } else if (widget_menu_sel == 6) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); best_card_init();
+                    } else if (widget_menu_sel == 7) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); matrix_init();
                     }
                 }
             } else vsync();
@@ -18289,6 +18422,7 @@ reset_duel:
                 mana_rain_active = 0;
                 fairy_dust_active = 0;
                 best_card_active = 0;
+                matrix_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -18306,6 +18440,7 @@ reset_duel:
                 else if (mana_rain_active) mana_rain_tick();
                 else if (fairy_dust_active) fairy_dust_tick();
                 else if (best_card_active) best_card_tick();
+                else if (matrix_active) matrix_tick();
             }
             prev_keys = keys; continue;
         }
