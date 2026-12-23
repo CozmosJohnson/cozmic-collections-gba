@@ -48,6 +48,10 @@ const uint8_t gba_header[0xC0] = {
 #define REG_TM0CNT_L (*(volatile uint16_t *)0x04000100)
 #define REG_TM0CNT_H (*(volatile uint16_t *)0x04000102)
 #define REG_WAITCNT  (*(volatile uint16_t *)0x04000204)
+/* Cartridge GPIO port, in the ROM window at 0x080000C4 (see _start) */
+#define REG_GPIO_DATA (*(volatile uint16_t *)0x080000C4)
+#define REG_GPIO_DIR  (*(volatile uint16_t *)0x080000C6)
+#define REG_GPIO_CTRL (*(volatile uint16_t *)0x080000C8)
 
 #define MODE_3      0x0003
 #define BG2_ENABLE  0x0400
@@ -611,7 +615,44 @@ static uint32_t g_coin_anim_frame = 0;
  * ever written inside VBlank (from vsync), decays over its last two
  * frames, and is always restored to exactly 0, so no screen can be
  * left shifted. Retriggering (a beam volley) extends the shake
- * instead of stacking it. */
+ * instead of stacking it.
+ *
+ * Shake rumble: a ROM cannot fake a host keypress. KEYINPUT is
+ * read-only and an invented internal "pressed" bit never leaves the
+ * game, so it can never trip an emulator's vibrate-on-keypress
+ * haptics; it could only risk feeding the game a phantom input.
+ * The channel that does leave the ROM is cartridge GPIO rumble
+ * (Drill Dozer / WarioWare Twisted): bit 3 of the port at
+ * 0x080000C4, direction at C6, control at C8. Emulators and rumble
+ * carts map that motor to phone/controller vibration (their
+ * rumble/vibration option, separate from keypress haptics), and
+ * hardware without it ignores the writes. It is wholly separate
+ * from KEYINPUT, so it cannot move a cursor, confirm a prompt, or
+ * be seen by any input path. All accesses are 16-bit: byte writes
+ * to the Game Pak port are ignored. The motor is binary, so shake
+ * duration carries the feel; retriggering extends the buzz exactly
+ * as it extends the visual shake, with no off/on flicker between. */
+#define GPIO_RUMBLE_BIT (1u << 3)
+static int g_shake_rumble_on = 0;
+static void shake_rumble_set(int on) {
+    if (on == g_shake_rumble_on) return;
+    g_shake_rumble_on = on;
+    if (on) {
+        REG_GPIO_CTRL = 1;
+        REG_GPIO_DIR = (uint16_t)GPIO_RUMBLE_BIT;
+        REG_GPIO_DATA = (uint16_t)GPIO_RUMBLE_BIT;
+    } else {
+        REG_GPIO_DATA = 0;
+    }
+}
+/* Once at boot: claim bit 3 as an output and leave the motor off,
+ * so the first shake is a clean off-to-on edge. */
+static void shake_rumble_prepare(void) {
+    g_shake_rumble_on = 0;
+    REG_GPIO_CTRL = 1;
+    REG_GPIO_DIR = (uint16_t)GPIO_RUMBLE_BIT;
+    REG_GPIO_DATA = 0;
+}
 static int g_screen_shake_frames = 0;
 static int g_screen_shake_strength = 0;
 static int g_screen_shake_phase = 0;
@@ -632,6 +673,7 @@ static void screen_shake_tick(void) {
             g_screen_shake_active = 0;
             g_screen_shake_strength = 0;
         }
+        shake_rumble_set(0);
         return;
     }
     int strength = g_screen_shake_strength;
@@ -641,6 +683,7 @@ static void screen_shake_tick(void) {
     g_screen_shake_phase++;
     g_screen_shake_frames--;
     g_screen_shake_active = 1;
+    shake_rumble_set(1);
 }
 static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
@@ -18654,11 +18697,13 @@ static void pr_view(int zoom, int sx, int sy) {
        Stargate surge itself supplies the motion, so a stable viewport is cleaner. */
     (void)zoom; (void)sx; (void)sy;
     g_screen_shake_frames = 0; g_screen_shake_active = 0; g_screen_shake_strength = 0;
+    shake_rumble_set(0);
     REG_BG2PA = 0x0100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x0100;
     REG_BG2X = 0; REG_BG2Y = 0;
 }
 static void portal_stop(void) {
     portal_active = 0;
+    shake_rumble_set(0);
     pr_fade_frames = 60;
     REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
     REG_BG2PA = 0x100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x100;
@@ -20153,6 +20198,7 @@ int main(void) {
     REG_BG2X = 0; REG_BG2Y = 0;
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
     sfx_init();
+    shake_rumble_prepare();
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
     uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
     uint16_t card_fill = RGB15(1,2,4), card_border = RGB15(4,30,31), glow_outer = RGB15(4,30,31), glow_inner = RGB15(4,30,31);
@@ -22734,10 +22780,18 @@ reset_duel:
     }
 }
 
-/* Entry point placed at 0x080000C0 by gba.ld */
+/* Entry point placed at 0x080000C0 by gba.ld. The first branch hops
+ * over 0x080000C4..0x080000CB: that window is the cartridge GPIO
+ * port (above), so it stays zero-filled in the ROM image and no
+ * instruction is ever fetched from it once GPIO reads are enabled.
+ * Real entry code starts at 0x080000CC. */
 __attribute__((section(".text.start"), naked, used))
 void _start(void) {
     __asm__ volatile (
+        "b 1f\n"
+        ".word 0\n"
+        ".word 0\n"
+        "1:\n"
         "mov sp, #0x03000000\n"
         "add sp, sp, #0x7F00\n"
         "b main\n"
