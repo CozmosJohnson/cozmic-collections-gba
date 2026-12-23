@@ -6510,9 +6510,26 @@ static void animate_regen_green_mist(int cx, int cy) {
  * Restores only the pixels drawn on the previous frame (never the full 240x160 VRAM),
  * eliminating blinking/flickering on GBA hardware. */
 #define PRISM_PULSE_MAX_PX 1024
+/* Shared pixel-deduplication map for the non-nested Atom and Counter
+ * prismatic effects. Reusing it avoids another 4.8 KB EWRAM allocation. */
+EWRAM_BSS static uint8_t atom_fx_seen[(SCREEN_W * SCREEN_H + 7) / 8];
+static void prism_pulse_put(int x, int y, uint16_t col, int *cnt) {
+    if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H) return;
+    uint16_t vi = (uint16_t)(y * SCREEN_W + x);
+    uint8_t mask = (uint8_t)(1u << (vi & 7u));
+    uint8_t *seen = &atom_fx_seen[vi >> 3];
+    if (*seen & mask) {
+        VRAM[vi] = col;
+        return;
+    }
+    if (*cnt >= PRISM_PULSE_MAX_PX) return;
+    *seen |= mask;
+    cont_bolt_prev_idx[*cnt] = vi;
+    cont_bolt_prev_col[*cnt] = VRAM[vi];
+    (*cnt)++;
+    VRAM[vi] = col;
+}
 static void animate_prismatic_pulse(int src_x, int src_y) {
-    static uint16_t prev_idx[PRISM_PULSE_MAX_PX];
-    static uint16_t prev_col[PRISM_PULSE_MAX_PX];
     int prev_cnt = 0;
     int saved_bgs = bgs_on;
     bgs_on = 0; /* bgs_tick must not replace the underlay mid-pulse */
@@ -6520,8 +6537,10 @@ static void animate_prismatic_pulse(int src_x, int src_y) {
     for (int f = 0; f < 22; f++) {
         vsync();
         /* Restore only the pixels modified last frame */
-        for (int i = 0; i < prev_cnt; i++) {
-            VRAM[prev_idx[i]] = prev_col[i];
+        for (int i = prev_cnt - 1; i >= 0; i--) {
+            uint16_t vi = cont_bolt_prev_idx[i];
+            VRAM[vi] = cont_bolt_prev_col[i];
+            atom_fx_seen[vi >> 3] &= (uint8_t)~(1u << (vi & 7u));
         }
         prev_cnt = 0;
         /* Two concentric expanding prismatic rings (cozmic ripple) */
@@ -6541,13 +6560,7 @@ static void animate_prismatic_pulse(int src_x, int src_y) {
                 };
                 for (int p = 0; p < 8; p++) {
                     int px = pts[p][0], py = pts[p][1];
-                    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H && prev_cnt < PRISM_PULSE_MAX_PX) {
-                        uint16_t vi = (uint16_t)(py * SCREEN_W + px);
-                        prev_idx[prev_cnt] = vi;
-                        prev_col[prev_cnt] = VRAM[vi];
-                        prev_cnt++;
-                        VRAM[vi] = col;
-                    }
+                    prism_pulse_put(px, py, col, &prev_cnt);
                 }
                 y++;
                 if (err < 0) {
@@ -6559,8 +6572,10 @@ static void animate_prismatic_pulse(int src_x, int src_y) {
             }
         }
     }
-    for (int i = 0; i < prev_cnt; i++) {
-        VRAM[prev_idx[i]] = prev_col[i];
+    for (int i = prev_cnt - 1; i >= 0; i--) {
+        uint16_t vi = cont_bolt_prev_idx[i];
+        VRAM[vi] = cont_bolt_prev_col[i];
+        atom_fx_seen[vi >> 3] &= (uint8_t)~(1u << (vi & 7u));
     }
     bgs_on = saved_bgs;
 }
@@ -6583,7 +6598,6 @@ static void animate_prismatic_pulse(int src_x, int src_y) {
  * segments do not consume the restore list repeatedly. */
 #define atom_pulse_prev_idx cont_bolt_prev_idx
 #define atom_pulse_prev_col cont_bolt_prev_col
-EWRAM_BSS static uint8_t atom_fx_seen[(SCREEN_W * SCREEN_H + 7) / 8];
 _Static_assert(ATOM_PULSE_MAX_PX <= CONT_BOLT_MAX_PX,
                "atom pulse scratch outgrew cont bolt scratch");
 static const int8_t atom_cos32[32] = {
@@ -8253,6 +8267,15 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
     }
     /* final settle */
     vsync();
+    fill_rect(196, is_ai_hp_target ? 1 : 147, 42, is_ai_hp_target ? 12 : 13, bg_color);
+    draw_simple_heart(198, is_ai_hp_target ? 2 : 149);
+    draw_hp_value(208, is_ai_hp_target ? 3 : 150, new_hp, RGB15(31, 20, 22));
+
+    /* Final impact cleanup: crystal tails, impact shards and the splash
+     * ring can extend beyond the tiny animation boxes. Restore a generous
+     * HUD-local rectangle from the pre-volley frame, then repaint the live
+     * counter so no coloured pixels remain stuck around the life points. */
+    restore_rect_from_snapshot(176, heart_y - 24, 64, 48);
     fill_rect(196, is_ai_hp_target ? 1 : 147, 42, is_ai_hp_target ? 12 : 13, bg_color);
     draw_simple_heart(198, is_ai_hp_target ? 2 : 149);
     draw_hp_value(208, is_ai_hp_target ? 3 : 150, new_hp, RGB15(31, 20, 22));
@@ -12539,7 +12562,11 @@ static void draw_prismatic_crackling_arc(int x0, int y0, int x1, int y1, int see
 static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int ally_y,
                                         const struct Card *heart, const struct Card *ally,
                                         uint16_t bg_color, uint16_t glow_outer, uint16_t glow_inner) {
-    /* Snapshot current board once before animation */
+    /* Freeze the underlay for the complete sequence. A background tick
+     * between the snapshot restore and card redraw made the foil Atom
+     * appear to blink and could expose a dark rectangular patch. */
+    int saved_bgs = bgs_on;
+    bgs_on = 0;
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
     /* 1. Heartbeat screen shake (two rhythmic thumps) */
@@ -12573,6 +12600,7 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
         prev_hx = h_x; prev_hy = h_y;
         prev_ax = a_x; prev_ay = a_y;
         have_prev = 1;
+        if (REG_VCOUNT < 160) vsync();
     }
 
     /* 3. Spin / orbit into each other with crackling prismatic arcs between them */
@@ -12607,6 +12635,7 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
                 VRAM[sy * SCREEN_W + sx] = title_whiten(title_crystal_pal[(f * 4 + s * 9) & 31], 8);
             }
         }
+        if (REG_VCOUNT < 160) vsync();
     }
 
     /* 4. Localized prismatic burst with crackling lightning lights (no harsh fullscreen flash) */
@@ -12633,6 +12662,7 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
         /* Keep the fused ally visible at the center of the burst */
         uint16_t border_col = title_crystal_pal[(f * 4 + 8) & 31];
         draw_mini_full_card_frame(cx, cy, C_W, C_H, 1, 0, ally, 1, bg_color, border_col, glow_outer, glow_inner);
+        if (REG_VCOUNT < 160) vsync();
     }
     restore_rect_from_snapshot(burst_rx, burst_ry, burst_rw, burst_rh);
 
@@ -12657,8 +12687,10 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
         }
         prev_px = px;
         prev_py = py;
+        if (REG_VCOUNT < 160) vsync();
     }
     restore_rect_from_snapshot(prev_px - 3, prev_py - 3, C_W + 6, C_H + 6);
+    bgs_on = saved_bgs;
 }
 /* ---- Description page (L button) ------------------------------------
  * One painter for every inspection path (duel, collection, deck and
@@ -27893,6 +27925,14 @@ reset_duel:
                                                     plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                                     bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
                                     draw_creature_slot_at(anim_tx, anim_ty, 0, 0, &plr_cre[ally], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
+                                } else {
+                                    /* Normal Cozmic Heart fusion: refresh every
+                                     * board layer after the animation so no
+                                     * dark restore patch can remain on the field. */
+                                    vsync();
+                                    draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                                    plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
+                                                    bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
                                 }
                             }
                             plr_gy++;
