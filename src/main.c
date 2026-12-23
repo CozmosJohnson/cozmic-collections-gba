@@ -796,11 +796,11 @@ static const uint8_t *glyph_4x6(char ch) {
         g_d[6]={14,9,9,9,9,14},g_e[6]={15,8,14,8,8,15},g_f[6]={15,8,14,8,8,8},
         g_g[6]={7,8,8,11,9,7},g_h[6]={9,9,15,9,9,9},g_i[6]={6,4,4,4,4,6},
         g_j[6]={3,1,1,1,9,6},g_k[6]={9,10,12,10,9,9},g_l[6]={8,8,8,8,8,15},
-        g_m[6]={9,15,15,9,9,9},g_n[6]={9,13,11,9,9,9},g_o[6]={6,9,9,9,9,6},
+        g_m[6]={9,15,9,9,9,9},g_n[6]={9,13,11,9,9,9},g_o[6]={6,9,9,9,9,6},
         g_p[6]={14,9,14,8,8,8},g_q[6]={6,9,9,11,10,5},g_r[6]={14,9,14,10,9,9},
-        g_s[6]={7,8,6,1,1,14},g_t[6]={15,6,6,6,6,6},g_u[6]={9,9,9,9,9,6},
-        g_v[6]={9,9,9,9,10,4},g_w[6]={9,9,9,11,13,9},g_x[6]={9,6,6,6,6,9},
-        g_y[6]={9,9,6,6,6,6},g_z[6]={15,1,2,4,8,15},
+        g_s[6]={7,8,6,1,1,14},g_t[6]={15,4,4,4,4,4},g_u[6]={9,9,9,9,9,6},
+        g_v[6]={9,9,9,9,10,4},g_w[6]={9,9,11,15,9,9},g_x[6]={9,9,6,6,9,9},
+        g_y[6]={9,9,6,4,4,4},g_z[6]={15,1,2,4,8,15},
         g_0[6]={6,9,11,13,9,6},g_1[6]={2,6,2,2,2,7},g_2[6]={6,9,1,2,4,15},
         g_3[6]={14,1,6,1,1,14},g_4[6]={2,6,10,15,2,2},g_5[6]={15,8,14,1,1,14},
         g_6[6]={6,8,14,9,9,6},g_7[6]={15,1,2,2,4,4},g_8[6]={6,9,6,9,9,6},
@@ -840,22 +840,31 @@ static const uint8_t *glyph_4x6(char ch) {
         case '~':return g_tilde;default:return g_space;
     }
 }
+/* Horizontal clip for small text, full screen by default. The deck
+ * builder narrows it to repaint just the glyphs its outer frame
+ * covers, instead of redrawing whole rows. */
+static int text_clip_x0 = 0;
+static int text_clip_x1 = SCREEN_W;
 static void draw_text_small(int x, int y, const char *str, int scale, uint16_t color) {
     int cx = x;
     for (int i = 0; str[i] != '\0'; i++) {
-        const uint8_t *rows = glyph_4x6(str[i]);
-        for (int r = 0; r < 6; r++) {
-            uint8_t bits = rows[r];
-            if (!bits) continue;
-            for (int c = 0; c < 4; c++) if (bits & (1 << (3 - c)))
-                for (int sy = 0; sy < scale; sy++) {
-                    int py = y + r * scale + sy;
-                    if (py < 0 || py >= SCREEN_H) continue;
-                    for (int sx = 0; sx < scale; sx++) {
-                        int px = cx + c * scale + sx;
-                        if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = color;
+        if (cx >= text_clip_x1) break;
+        if (cx + 4 * scale > text_clip_x0) {
+            const uint8_t *rows = glyph_4x6(str[i]);
+            for (int r = 0; r < 6; r++) {
+                uint8_t bits = rows[r];
+                if (!bits) continue;
+                for (int c = 0; c < 4; c++) if (bits & (1 << (3 - c)))
+                    for (int sy = 0; sy < scale; sy++) {
+                        int py = y + r * scale + sy;
+                        if (py < 0 || py >= SCREEN_H) continue;
+                        for (int sx = 0; sx < scale; sx++) {
+                            int px = cx + c * scale + sx;
+                            if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W)
+                                VRAM[py * SCREEN_W + px] = color;
+                        }
                     }
-                }
+            }
         }
         cx += 5 * scale;
     }
@@ -864,6 +873,7 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
 static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16_t color) {
     int len = 0;
     if (!str || max_w <= 0) return;
+    if (x >= text_clip_x1 || x + max_w <= text_clip_x0) return;
     while (str[len] != '\0') len++;
     if (len <= 0) return;
     if (len * 5 <= max_w) { draw_text_small(x, y, str, 1, color); return; }
@@ -872,6 +882,8 @@ static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16
     if (glyph_w < 2) glyph_w = 2;
     for (int i = 0; i < len; i++) {
         int cx = x + (i * max_w) / len;
+        if (cx >= text_clip_x1) break;
+        if (cx + 4 <= text_clip_x0) continue;
         const uint8_t *rows = glyph_4x6(str[i]);
         for (int r = 0; r < 6; r++) {
             uint8_t bits = rows[r];
@@ -880,7 +892,8 @@ static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16
             for (int c = 0; c < 4; c++) {
                 if (!(bits & (1 << (3 - c)))) continue;
                 int px = cx + (c * glyph_w) / 4;
-                if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = color;
+                if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W)
+                    VRAM[py * SCREEN_W + px] = color;
             }
         }
     }
@@ -958,7 +971,8 @@ static void draw_digit_3x5(int x, int y, int d, uint16_t color) {
         uint8_t bits = d3x5[d][r];
         for (int c = 0; c < 3; c++) if (bits & (1 << (2 - c))) {
             int px = x + c, py = y + r;
-            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) VRAM[py * SCREEN_W + px] = color;
+            if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+                VRAM[py * SCREEN_W + px] = color;
         }
     }
 }
@@ -2339,15 +2353,14 @@ static void draw_prismatic_mana_wallet(int x, int y) {
     draw_prismatic_candy_frame(cx - 2, cy - 2, cap_w + 4, cap_h + 4, 2, g_coin_anim_frame);
     /* Dark well for digits */
     fill_rect(cx + 4, cy + 3, cap_w - 8, cap_h - 6, hole);
-    /* Bold number: draw twice offset for thickness, bright cyan-white */
+    /* Single bright strike: the old shadow + vertical-bold triple
+     * draw filled in the digit counters at this size and read smudged. */
     /* Digits a little smaller than the capsule (size unchanged) so
      * they sit clear of the well walls. */
     int tx = cx + (cap_w - (digits * 10 - 2)) / 2;
     int ty = cy + 5;
     (void)text_w;
-    draw_text_small(tx + 1, ty, buf, 2, RGB15(2, 10, 14)); /* soft shadow */
     draw_text_small(tx, ty, buf, 2, RGB15(28, 31, 31));
-    draw_text_small(tx, ty + 1, buf, 2, RGB15(12, 28, 31)); /* vertical bold */
 }
 
 /* Title-screen crystal rainbow helpers shared by Main Menu, Widget Menu & Screensaver Menu */
@@ -2375,54 +2388,45 @@ static void rc_ensure_lut(void) {
 }
 
 
-/* Facet cell-hash cache: the four Voronoi cell hashes for a pixel only
- * depend on its 4px cell block, and neighbouring pixels share blocks.
- * Caching them (8 entries, so top/bottom and left/right walls painted
- * in turn both stay hot) removes most of the per-pixel hashing that
- * made crystal-frame redraws spill past VBlank and feel laggy.
+/* Facet cell cache: the four Voronoi cells for a pixel only depend
+ * on its 4px cell block, and neighbouring pixels share blocks. Only
+ * a few bits of each cell hash are ever used (seed offset, shade
+ * flag, hue offset), so each cell packs into one byte and the cache
+ * holds 256 blocks in the space the old 8 full hashes nearly took.
  * Identical pixels, just computed once instead of over and over. */
-struct RcCellEntry { int cx, cy; uint32_t h[4]; };
-static struct RcCellEntry rc_cell_cache[8] = {
-    {9999,9999,{0,0,0,0}},{9999,9999,{0,0,0,0}},{9999,9999,{0,0,0,0}},{9999,9999,{0,0,0,0}},
-    {9999,9999,{0,0,0,0}},{9999,9999,{0,0,0,0}},{9999,9999,{0,0,0,0}},{9999,9999,{0,0,0,0}}
-};
-static inline const uint32_t *rc_cell_hashes(int cx0, int cy0) {
-    struct RcCellEntry *e = &rc_cell_cache[((cx0 * 3 + cy0) & 7)];
-    if (e->cx != cx0 || e->cy != cy0) {
-        e->cx = cx0; e->cy = cy0;
-        e->h[0] = title_hash(cx0 + 101, cy0 + 57);
-        e->h[1] = title_hash(cx0 + 102, cy0 + 57);
-        e->h[2] = title_hash(cx0 + 101, cy0 + 58);
-        e->h[3] = title_hash(cx0 + 102, cy0 + 58);
+struct RcCellEntry { int16_t cx, cy; uint8_t cell[4]; };
+static struct RcCellEntry rc_cell_cache[256];
+static uint8_t rc_cell_valid[256];
+static inline const uint8_t *rc_cell_packed(int cx0, int cy0) {
+    unsigned idx = (unsigned)(cx0 + cy0 * 61) & 255u;
+    struct RcCellEntry *e = &rc_cell_cache[idx];
+    if (!rc_cell_valid[idx] || e->cx != cx0 || e->cy != cy0) {
+        e->cx = (int16_t)cx0; e->cy = (int16_t)cy0;
+        rc_cell_valid[idx] = 1;
+        for (int j = 0; j < 2; j++) {
+            for (int i = 0; i < 2; i++) {
+                uint32_t h = title_hash(cx0 + 101 + i, cy0 + 57 + j);
+                e->cell[j * 2 + i] = (uint8_t)((h & 3u) | (((h >> 2) & 3u) << 2) |
+                    ((((h >> 8) & 3u) == 0u) ? 16u : 0u) | (((h >> 12) & 7u) << 5));
+            }
+        }
     }
-    return e->h;
+    return e->cell;
 }
+static uint8_t rc_title_facet_code_cached(int px, int py, int is_top_edge, int is_bot_edge);
 
 /* Voronoi-faceted prismatic rock-candy pixel matching title_candy_build_letter():
- * internal RGB-shifting LED crystal clusters, bright facet edges, and sugar glints. */
+ * internal RGB-shifting LED crystal clusters, bright facet edges, and sugar glints.
+ * The base hue/shade are exactly rc_title_facet_code() (edge_dist == 0 is its
+ * bright-top clamp), so this reuses the memoised code and only adds the
+ * phase hue shift and the breathing glint on top. */
 static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist, int is_outer_glow) {
     if (!rc_candy_lut_ready) rc_ensure_lut();
     /* Slow spectral travel keeps the crystal material rich, not frantic. */
     int shift = (phase >> 4) & 31;
-    int cx0 = (px >> 2) - (((px & 3) < 2) ? 1 : 0);
-    int cy0 = (py >> 2) - (((py & 3) < 2) ? 1 : 0);
-    int d1 = 9999, d2 = 9999, bdx = 0, bdy = 0;
-    uint32_t bh = 0;
-    const uint32_t *cell_h = rc_cell_hashes(cx0, cy0);
-    for (int j = 0; j < 2; j++) {
-        for (int i = 0; i < 2; i++) {
-            int cx = cx0 + i, cy = cy0 + j;
-            uint32_t h = cell_h[j * 2 + i];
-            int dx = px - (cx * 4 + (int)(h & 3u));
-            int dy = py - (cy * 4 + (int)((h >> 2) & 3u));
-            int d = dx * dx + dy * dy;
-            if (d < d1) { d2 = d1; d1 = d; bdx = dx; bdy = dy; bh = h; }
-            else if (d < d2) d2 = d;
-        }
-    }
-    int hue = (((px + py) >> 3) + (int)((bh >> 12) & 7u) - 3 + shift) & 31;
-
     if (is_outer_glow) {
+        uint8_t c = rc_title_facet_code_cached(px, py, 0, 0);
+        int hue = ((c & 31) + shift) & 31;
         /* Stable glow texture: no phase-randomized pixels or twinkling noise. */
         uint32_t shimmer = title_hash(px >> 1, py >> 1) & 15u;
         int breathe = (int)((phase >> 3) & 31u);
@@ -2430,49 +2434,29 @@ static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist,
         int shade = (shimmer == 0u && breathe > 5) ? 5 : (edge_dist <= 1 ? 1 : 2);
         return rc_candy_lut[hue][shade];
     }
-
-    int s = bdx + bdy;
-    int shade = (s <= -2) ? 6 : (s < 0) ? 5 : (s >= 2) ? 3 : 4;
-    if (((bh >> 8) & 3u) == 0u) shade++;
-    if (d2 - d1 <= 1) shade = (s <= 0) ? 6 : 3;              /* crisp crystal ridge */
-    if (edge_dist == 0 && shade < 6) shade = 6;              /* lit outer bevel */
-    /* Permanent tiny inclusions give the crystal a cut-glass sparkle.
-     * Their positions never jump; only their brightness gently breathes. */
-    if ((title_hash(px * 3 + 1, py * 5 + 2) & 15u) == 0u) shade += 2;
+    uint8_t c = rc_title_facet_code_cached(px, py, edge_dist == 0, 0);
+    int hue = ((c & 31) + shift) & 31;
+    int shade = c >> 5;
     if ((title_hash(px + 17, py * 3 + 29) & 31u) == 0u) {
         int glint = (int)((phase >> 2) & 31u);
         if (glint > 15) glint = 31 - glint;
         if (glint > 7) shade = 7;
     }
-    if (shade < 2) shade = 2;
-    if (shade > 7) shade = 7;
     return rc_candy_lut[hue][shade];
 }
 
-/* Small-font version of the crystal text, for labels inside frames. */
+/* Small-font version of the crystal text, for labels inside frames.
+ * One flat crystal colour per letter and no offset shadow copy: at
+ * 4x6 the shadow filled in the letter counters, and per-pixel facet
+ * whitening made every stroke a different brightness, so labels read
+ * fat and smudged. The hue still travels letter to letter and over
+ * time like the frames around them. */
 static void draw_text_small_crystal(int x, int y, const char *str, int scale, int phase, int offset) {
-    if (!rc_candy_lut_ready) rc_ensure_lut();
     int cx = x;
     for (int i = 0; str[i] != '\0'; i++) {
-        const uint8_t *rows = glyph_4x6(str[i]);
-        for (int r = 0; r < 6; r++) {
-            uint8_t bits = rows[r];
-            if (!bits) continue;
-            for (int c = 0; c < 4; c++) if (bits & (1 << (3 - c))) {
-                for (int sy = 0; sy < scale; sy++) {
-                    int py = y + r * scale + sy + 1;
-                    if (py < 0 || py >= SCREEN_H) continue;
-                    for (int sx = 0; sx < scale; sx++) {
-                        int px = cx + c * scale + sx + 1;
-                        if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = RGB15(1, 1, 2);
-                    }
-                }
-            }
-        }
-        cx += 5 * scale;
-    }
-    cx = x;
-    for (int i = 0; str[i] != '\0'; i++) {
+        int hue = ((phase >> 4) + offset + i) & 31;
+        uint16_t body = title_whiten(title_crystal_pal[hue], (scale == 1) ? 7 : 4);
+        uint16_t hi = title_whiten(title_crystal_pal[hue], 12);
         const uint8_t *rows = glyph_4x6(str[i]);
         for (int r = 0; r < 6; r++) {
             uint8_t bits = rows[r];
@@ -2484,10 +2468,10 @@ static void draw_text_small_crystal(int x, int y, const char *str, int scale, in
                     for (int sx = 0; sx < scale; sx++) {
                         int px = cx + c * scale + sx;
                         if (px < 0 || px >= SCREEN_W) continue;
-                        uint16_t col = rock_candy_facet_color(px + offset * 2, py, phase, 0, 0);
-                        if (scale == 1) col = title_whiten(col, 6);
-                        else if (r == 0 || c == 0) col = title_whiten(col, 10);
-                        VRAM[py * SCREEN_W + px] = col;
+                        /* Scale-2 titles keep a 1px top/left highlight
+                         * instead of a whole 2px block edge. */
+                        int edge = (scale > 1 && ((r == 0 && sy == 0) || (c == 0 && sx == 0)));
+                        VRAM[py * SCREEN_W + px] = edge ? hi : body;
                     }
                 }
             }
@@ -2502,30 +2486,51 @@ static uint8_t rc_title_facet_code(int px, int py, int is_top_edge, int is_bot_e
     int cx0 = (px >> 2) - (((px & 3) < 2) ? 1 : 0);
     int cy0 = (py >> 2) - (((py & 3) < 2) ? 1 : 0);
     int d1 = 9999, d2 = 9999, bdx = 0, bdy = 0;
-    uint32_t bh = 0;
-    const uint32_t *cell_h = rc_cell_hashes(cx0, cy0);
+    int bp = 0;
+    const uint8_t *cell = rc_cell_packed(cx0, cy0);
     for (int j = 0; j < 2; j++) {
         for (int i = 0; i < 2; i++) {
             int cx = cx0 + i, cy = cy0 + j;
-            uint32_t h = cell_h[j * 2 + i];
-            int dx = px - (cx * 4 + (int)(h & 3u));
-            int dy = py - (cy * 4 + (int)((h >> 2) & 3u));
+            int p = cell[j * 2 + i];
+            int dx = px - (cx * 4 + (p & 3));
+            int dy = py - (cy * 4 + ((p >> 2) & 3));
             int d = dx * dx + dy * dy;
-            if (d < d1) { d2 = d1; d1 = d; bdx = dx; bdy = dy; bh = h; }
+            if (d < d1) { d2 = d1; d1 = d; bdx = dx; bdy = dy; bp = p; }
             else if (d < d2) d2 = d;
         }
     }
     int s = bdx + bdy;
     int shade = (s <= -2) ? 6 : (s < 0) ? 5 : (s >= 2) ? 3 : 4;
-    if (((bh >> 8) & 3u) == 0u) shade++;
+    if (bp & 16) shade++;
     if (d2 - d1 <= 1) shade = (s <= 0) ? 6 : 3;              /* crystal edge */
     if (is_top_edge && shade < 6) shade = 6;                 /* bright top */
     else if (is_bot_edge && shade > 3) shade = 3;            /* deep bottom */
     if ((title_hash(px * 3 + 1, py * 5 + 2) & 15u) == 0u) shade += 2;
     if (shade < 2) shade = 2;
     if (shade > 7) shade = 7;
-    int hue = (((px + py) >> 3) + (int)((bh >> 12) & 7u) - 3) & 31;
+    int hue = (((px + py) >> 3) + ((bp >> 5) & 7) - 3) & 31;
     return (uint8_t)((shade << 5) | hue);
+}
+
+/* Facet-code memo: a pixel's code depends only on its position and
+ * the top/bottom edge flags, never on phase (phase only shifts the
+ * hue at paint time), so menu redraws reuse codes instead of
+ * re-running the Voronoi + inclusion hashes for the same frame
+ * pixels on every cursor move. Direct-mapped packed key+code; a
+ * miss recomputes the exact same code. */
+#define RC_FACET_CACHE_SIZE 2048
+static uint32_t rc_facet_cache[RC_FACET_CACHE_SIZE];
+static uint8_t rc_title_facet_code_cached(int px, int py, int is_top_edge, int is_bot_edge) {
+    if (px < -4 || px > 243 || py < -4 || py > 163)
+        return rc_title_facet_code(px, py, is_top_edge, is_bot_edge);
+    uint32_t key = ((uint32_t)(py + 8) << 10) | ((uint32_t)(px + 8) << 2) |
+                   (is_top_edge ? 2u : 0u) | (is_bot_edge ? 1u : 0u);
+    unsigned idx = (unsigned)((key * 2654435761u) >> 21) & (RC_FACET_CACHE_SIZE - 1);
+    uint32_t entry = rc_facet_cache[idx];
+    if ((entry >> 8) == key) return (uint8_t)entry;
+    uint8_t code = rc_title_facet_code(px, py, is_top_edge, is_bot_edge);
+    rc_facet_cache[idx] = (key << 8) | (uint32_t)code;
+    return code;
 }
 
 /* Faceted prismatic rock-candy frame copied directly from title_candy_build_letter(),
@@ -2536,8 +2541,14 @@ static int rc_dim_shade(int shade, int dim) {
     shade -= 2;
     return (shade < 2) ? 2 : shade;
 }
+/* Nub decisions for one frame, computed once and shared by the
+ * outline pass and the nub pass (they used to hash every pair twice). */
+static uint8_t rc_nub_top[SCREEN_W], rc_nub_bot[SCREEN_W];
+static uint8_t rc_nub_left[SCREEN_H], rc_nub_right[SCREEN_H];
 static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, int dim) {
     if (w < 6 || h < 6) return;
+    if (w > SCREEN_W) w = SCREEN_W;
+    if (h > SCREEN_H) h = SCREEN_H;
     rc_ensure_lut();
     /* A slower spectral drift gives the crystal a premium glass feel
      * and keeps large menus from looking electrically busy. */
@@ -2553,65 +2564,88 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
             VRAM[(py) * SCREEN_W + (px)] = (col); \
     } while (0)
 
-    /* Pass 1: Thin tinted outline around the jagged crystal nubs (shade = 1).
-     * Painted one edge at a time (top, bottom, left, right) so the facet
-     * cell cache stays hot; write order between overlapping outline
-     * pixels is the same as the old interleaved loops. */
     {
         int nub = 0;
         for (int i = 0; i < w; i++) {
             int px = x + i;
             if (i == 0 || (px & 1) == 0) nub = ((title_hash(px >> 1, (y - 1) >> 1) & 7u) < 3u);
+            rc_nub_top[i] = (uint8_t)nub;
+        }
+        for (int i = 0; i < w; i++) {
+            int px = x + i;
+            if (i == 0 || (px & 1) == 0) nub = ((title_hash(px >> 1, (y + h) >> 1) & 7u) < 3u);
+            rc_nub_bot[i] = (uint8_t)nub;
+        }
+        for (int j = 0; j < h; j++) {
+            int py = y + j;
+            if (j == 0 || (py & 1) == 0) nub = ((title_hash((x - 1) >> 1, py >> 1) & 7u) < 3u);
+            rc_nub_left[j] = (uint8_t)nub;
+        }
+        for (int j = 0; j < h; j++) {
+            int py = y + j;
+            if (j == 0 || (py & 1) == 0) nub = ((title_hash((x + w) >> 1, py >> 1) & 7u) < 3u);
+            rc_nub_right[j] = (uint8_t)nub;
+        }
+    }
+
+    /* Pass 1: Thin tinted outline around the jagged crystal nubs (shade = 1).
+     * Painted one edge at a time (top, bottom, left, right) so the facet
+     * cell cache stays hot; write order between overlapping outline
+     * pixels is the same as the old interleaved loops. */
+    {
+        for (int i = 0; i < w; i++) {
+            int px = x + i;
+            int nub = rc_nub_top[i];
             if (nub) {
-                uint8_t c = rc_title_facet_code(px, y - 1, 1, 0);
+                uint8_t c = rc_title_facet_code_cached(px, y - 1, 1, 0);
                 uint16_t out_col = rc_candy_lut[((c & 31) + shift) & 31][1];
                 RC_PUT(px, y - 2, out_col);
                 RC_PUT(px - 1, y - 1, out_col);
                 RC_PUT(px + 1, y - 1, out_col);
             } else {
-                uint8_t c = rc_title_facet_code(px, y, 1, 0);
+                uint8_t c = rc_title_facet_code_cached(px, y, 1, 0);
                 RC_PUT(px, y - 1, rc_candy_lut[((c & 31) + shift) & 31][1]);
             }
         }
         for (int i = 0; i < w; i++) {
             int px = x + i;
-            if (i == 0 || (px & 1) == 0) nub = ((title_hash(px >> 1, (y + h) >> 1) & 7u) < 3u);
+            int nub = rc_nub_bot[i];
             if (nub) {
-                uint8_t c = rc_title_facet_code(px, y + h, 0, 1);
+                uint8_t c = rc_title_facet_code_cached(px, y + h, 0, 1);
                 uint16_t out_col = rc_candy_lut[((c & 31) + shift) & 31][1];
                 RC_PUT(px, y + h + 1, out_col);
                 RC_PUT(px - 1, y + h, out_col);
                 RC_PUT(px + 1, y + h, out_col);
             } else {
-                uint8_t c = rc_title_facet_code(px, y + h - 1, 0, 1);
+                uint8_t c = rc_title_facet_code_cached(px, y + h - 1, 0, 1);
                 RC_PUT(px, y + h, rc_candy_lut[((c & 31) + shift) & 31][1]);
             }
         }
         for (int j = 0; j < h; j++) {
             int py = y + j;
-            if (j == 0 || (py & 1) == 0) nub = ((title_hash((x - 1) >> 1, py >> 1) & 7u) < 3u);
+            int nub = rc_nub_left[j];
             if (nub) {
-                uint8_t c = rc_title_facet_code(x - 1, py, 0, 0);
+                uint8_t c = rc_title_facet_code_cached(x - 1, py, 0, 0);
                 uint16_t out_col = rc_candy_lut[((c & 31) + shift) & 31][1];
                 RC_PUT(x - 2, py, out_col);
                 RC_PUT(x - 1, py - 1, out_col);
                 RC_PUT(x - 1, py + 1, out_col);
             } else {
-                uint8_t c = rc_title_facet_code(x, py, 0, 0);
+                uint8_t c = rc_title_facet_code_cached(x, py, 0, 0);
                 RC_PUT(x - 1, py, rc_candy_lut[((c & 31) + shift) & 31][1]);
             }
         }
         for (int j = 0; j < h; j++) {
             int py = y + j;
-            if (j == 0 || (py & 1) == 0) nub = ((title_hash((x + w) >> 1, py >> 1) & 7u) < 3u);
+            int nub = rc_nub_right[j];
             if (nub) {
-                uint8_t c = rc_title_facet_code(x + w, py, 0, 0);
+                uint8_t c = rc_title_facet_code_cached(x + w, py, 0, 0);
                 uint16_t out_col = rc_candy_lut[((c & 31) + shift) & 31][1];
                 RC_PUT(x + w + 1, py, out_col);
                 RC_PUT(x + w, py - 1, out_col);
                 RC_PUT(x + w, py + 1, out_col);
             } else {
-                uint8_t c = rc_title_facet_code(x + w - 1, py, 0, 0);
+                uint8_t c = rc_title_facet_code_cached(x + w - 1, py, 0, 0);
                 RC_PUT(x + w, py, rc_candy_lut[((c & 31) + shift) & 31][1]);
             }
         }
@@ -2619,36 +2653,35 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
 
     /* Pass 2: Jagged crystal nubs (0xFE) using exact title facet math */
     {
-        int nub = 0;
         for (int i = 0; i < w; i++) {
             int px = x + i;
-            if (i == 0 || (px & 1) == 0) nub = ((title_hash(px >> 1, (y - 1) >> 1) & 7u) < 3u);
+            int nub = rc_nub_top[i];
             if (nub) {
-                uint8_t c = rc_title_facet_code(px, y - 1, 1, 0);
+                uint8_t c = rc_title_facet_code_cached(px, y - 1, 1, 0);
                 RC_PUT(px, y - 1, rc_candy_lut[((c & 31) + shift) & 31][rc_dim_shade(c >> 5, dim)]);
             }
         }
         for (int i = 0; i < w; i++) {
             int px = x + i;
-            if (i == 0 || (px & 1) == 0) nub = ((title_hash(px >> 1, (y + h) >> 1) & 7u) < 3u);
+            int nub = rc_nub_bot[i];
             if (nub) {
-                uint8_t c = rc_title_facet_code(px, y + h, 0, 1);
+                uint8_t c = rc_title_facet_code_cached(px, y + h, 0, 1);
                 RC_PUT(px, y + h, rc_candy_lut[((c & 31) + shift) & 31][rc_dim_shade(c >> 5, dim)]);
             }
         }
         for (int j = 0; j < h; j++) {
             int py = y + j;
-            if (j == 0 || (py & 1) == 0) nub = ((title_hash((x - 1) >> 1, py >> 1) & 7u) < 3u);
+            int nub = rc_nub_left[j];
             if (nub) {
-                uint8_t c = rc_title_facet_code(x - 1, py, 0, 0);
+                uint8_t c = rc_title_facet_code_cached(x - 1, py, 0, 0);
                 RC_PUT(x - 1, py, rc_candy_lut[((c & 31) + shift) & 31][rc_dim_shade(c >> 5, dim)]);
             }
         }
         for (int j = 0; j < h; j++) {
             int py = y + j;
-            if (j == 0 || (py & 1) == 0) nub = ((title_hash((x + w) >> 1, py >> 1) & 7u) < 3u);
+            int nub = rc_nub_right[j];
             if (nub) {
-                uint8_t c = rc_title_facet_code(x + w, py, 0, 0);
+                uint8_t c = rc_title_facet_code_cached(x + w, py, 0, 0);
                 RC_PUT(x + w, py, rc_candy_lut[((c & 31) + shift) & 31][rc_dim_shade(c >> 5, dim)]);
             }
         }
@@ -2659,22 +2692,22 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
         int py0 = y + t, py1 = y + h - 1 - t;
         for (int i = 0; i < w; i++) {
             int px = x + i;
-            uint8_t c0 = rc_title_facet_code(px, py0, (t == 0), (t == thick - 1));
+            uint8_t c0 = rc_title_facet_code_cached(px, py0, (t == 0), (t == thick - 1));
             RC_PUT(px, py0, rc_candy_lut[((c0 & 31) + shift) & 31][rc_dim_shade(c0 >> 5, dim)]);
         }
         for (int i = 0; i < w; i++) {
             int px = x + i;
-            uint8_t c1 = rc_title_facet_code(px, py1, (t == thick - 1), (t == 0));
+            uint8_t c1 = rc_title_facet_code_cached(px, py1, (t == thick - 1), (t == 0));
             RC_PUT(px, py1, rc_candy_lut[((c1 & 31) + shift) & 31][rc_dim_shade(c1 >> 5, dim)]);
         }
         for (int j = thick; j < h - thick; j++) {
             int py = y + j;
-            uint8_t c0 = rc_title_facet_code(x + t, py, 0, 0);
+            uint8_t c0 = rc_title_facet_code_cached(x + t, py, 0, 0);
             RC_PUT(x + t, py, rc_candy_lut[((c0 & 31) + shift) & 31][rc_dim_shade(c0 >> 5, dim)]);
         }
         for (int j = thick; j < h - thick; j++) {
             int py = y + j;
-            uint8_t c1 = rc_title_facet_code(x + w - 1 - t, py, 0, 0);
+            uint8_t c1 = rc_title_facet_code_cached(x + w - 1 - t, py, 0, 0);
             RC_PUT(x + w - 1 - t, py, rc_candy_lut[((c1 & 31) + shift) & 31][rc_dim_shade(c1 >> 5, dim)]);
         }
     }
@@ -2693,7 +2726,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
             for (int k = 0; k < 7; k++) {
                 int px = gx + sx * gem_dx[k];
                 int py = gy + sy * gem_dy[k];
-                uint8_t c = rc_title_facet_code(px, py, sy > 0, sy < 0);
+                uint8_t c = rc_title_facet_code_cached(px, py, sy > 0, sy < 0);
                 int shade = (k == 0) ? 7 : ((k < 3) ? 6 : 5);
                 RC_PUT(px, py, rc_candy_lut[((c & 31) + shift) & 31][shade]);
             }
@@ -2712,7 +2745,7 @@ static void draw_crystal_rect_outline_ex(int x, int y, int w, int h, int phase, 
         else if (g == 1) { gx = x + (w * 3 / 4);  gy = y + h - 2; }
         else if (g == 2) { gx = x + 1;            gy = y + (h / 2); }
         else             { gx = x + w - 2;        gy = y + (h / 2); }
-        uint8_t cc = rc_title_facet_code(gx, gy, 0, 0);
+        uint8_t cc = rc_title_facet_code_cached(gx, gy, 0, 0);
         uint16_t base = rc_candy_lut[((cc & 31) + shift) & 31][cc >> 5];
         RC_PUT(gx, gy, title_whiten(base, lv * 2));
         RC_PUT(gx - 1, gy, title_whiten(base, lv));
@@ -4903,6 +4936,49 @@ static void draw_deck_builder_screen(int slot) {
     db_cache_valid = 1;
 
     draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
+
+    /* The finish frame's walls sit over this screen's edge text
+     * (header, pane titles, hints, first letters of left-pane names,
+     * right-pane copy counts), so repaint just those glyphs on top
+     * of the frame. Row repaints are clipped to the frame band, so
+     * this stays a handful of pixels, not a list redraw. */
+    draw_text_small_crystal(3, 4, "DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+    draw_number(33, 4, slot + 1, cyan);
+    {
+        int hx = draw_number(54, 4, cnt, (cnt >= DECK_MIN) ? RGB15(8,31,14) : RGB15(31,20,6));
+        draw_text_small(hx, 4, "/100", 1, dim);
+    }
+    if (cnt < DECK_MIN) draw_text_small(102, 4, "NEED 40", 1, RGB15(31,20,6));
+    else if (slot == active_deck_slot) draw_text_small(102, 4, "ACTIVE", 1, RGB15(8,31,18));
+    else draw_text_small(102, 4, "START=USE", 1, dim);
+    draw_text_small(171, 4, card_sort_labels[deck_sort_mode], 1, cyan);
+    if (deck_focus_pane == 0) draw_text_small_crystal(2, 16, ">DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+    else draw_text_small(2, 16, " DECK", 1, pane_lo);
+    if (deck_focus_pane == 1) draw_text_small_crystal(123, 16, ">CARDS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 4);
+    else draw_text_small(123, 16, " CARDS", 1, pane_lo);
+    draw_number(171, 16, deck_pool_count, dim);
+    draw_text_small(3, 142, "A ADD/RM  L SLOT  SELECT SORT", 1, hint);
+    draw_text_small(3, 152, "R ART/DESC  <> LIST  START USE", 1, hint);
+    text_clip_x0 = 0; text_clip_x1 = 9;
+    for (int r = 0; r < DB_ROWS; r++) {
+        int id = db_row_id[0][r];
+        if (id < 0) continue;
+        char nm[24];
+        card_display_name(id, nm, 24);
+        draw_text_small_fit(3, DB_LIST_Y + r * DB_ROW_H + 1, nm, 92,
+            card_is_discovered(id)
+                ? (db_row_selected[0][r] ? RGB15(31,31,24)
+                   : (id >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,22,26)))
+                : (db_row_selected[0][r] ? RGB15(24,24,18) : RGB15(13,15,19)));
+    }
+    text_clip_x0 = 231; text_clip_x1 = SCREEN_W;
+    for (int r = 0; r < DB_ROWS; r++) {
+        int copies = db_row_copies[1][r];
+        if (db_row_id[1][r] >= 0 && copies > 0)
+            draw_number(231, DB_LIST_Y + r * DB_ROW_H + 1, copies,
+                        (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,12,8) : RGB15(4,30,31));
+    }
+    text_clip_x0 = 0; text_clip_x1 = SCREEN_W;
 }
 
 static void draw_sub_menu_stub(enum SubMenuKind kind) {
@@ -7734,19 +7810,20 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static uint8_t last_active = 255;
     static uint16_t last_id = 0xFFFF;
     static uint8_t last_cost = 255;
-    /* Shifted left next to the bottom-left mana counter (x 2..39):
-     * name bar x 42..173, mana-cost badge x 176..193, so neither
-     * covers the bottom-right lifepoint counter (x 196..237). */
+    /* Bottom-left cluster: mana counter (x 1..40), mana-cost badge
+     * right beside it (x 42..59), then the name bar (x 62..193,
+     * same size and style as before), so cost and mana read together
+     * and nothing covers the lifepoint counter (x 196..237). */
     const int bw = 132, bh = 11;
-    const int bx = 42, by = 148;
     const int cw = 18;
-    const int cx = bx + bw + 2;
+    const int cx = 42, by = 148;
+    const int bx = cx + cw + 2;
     uint8_t act = (card && card->active) ? 1 : 0;
     uint16_t cid = act ? card->card_id : 0;
     uint8_t cost = act ? card->cost : 0;
     if (card == last_card && act == last_active && cid == last_id && cost == last_cost) return;
     last_card = card; last_active = act; last_id = cid; last_cost = cost;
-    fill_rect(bx - 2, by, bw + cw + 6, bh, bg_color);
+    fill_rect(cx - 2, by, bw + cw + 6, bh, bg_color);
     if (act) {
         uint16_t rim = card_neon_color(card->kind, RGB15(4, 30, 31));
         uint16_t name_col = RGB15(31, 31, 24);
@@ -7768,7 +7845,7 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         draw_text_fit(tx, by + 2, nm, bw - 18, name_col);
         if (card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
 
-        /* Mana cost badge on the right side of the name bar */
+        /* Mana cost badge left of the name bar, next to the mana counter */
         fill_rect(cx, by, cw, bh, RGB15(1, 3, 7));
         draw_rect_outline(cx, by, cw, bh, dim_rgb15(RGB15(10, 26, 31), 1));
         if (card_is_foil(card)) draw_prismatic_frame(cx, by, cw, bh, 1);
