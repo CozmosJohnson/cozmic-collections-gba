@@ -2524,12 +2524,16 @@ EWRAM_BSS static uint8_t deck_counts[DECK_SLOT_COUNT];
 static int active_deck_slot = 0;   /* which slot is used when a duel starts */
 static int deck_slots_inited = 0;
 static __attribute__((unused)) int gallery_idx = 0;
-static int deck_view_slot = 0;     /* slot currently being edited (0..9) */
+static int deck_view_slot = 0;     /* slot currently being edited (0..24) */
 static int deck_focus_pane = 0;    /* 0 = deck list, 1 = unlocked card list */
 static int deck_list_cursor = 0;   /* row in the deck list (one row per unique card) */
 static int deck_pool_cursor = 0;   /* row in the unlocked card list */
 static int deck_sort_mode = 0;     /* 0 = SORT OWNED (default), see card_sort_labels */
 static int deck_hold_frames = 0;
+#define DECK_L_HOLD_FRAMES 75 /* about 1.25 seconds at 60 fps */
+static int deck_l_down = 0;
+static int deck_l_hold_frames = 0;
+static int deck_l_hold_fired = 0;
 static int deck_builder_shell_drawn = 0;
 static int deck_insp_mode = 0; /* 0=list, 1=full art, 2=details */
 static enum ArtSide deck_insp_art = ART_FRONT;
@@ -3714,7 +3718,7 @@ enum CardSortType {
     CTYPE_SECRET  = 4,
     CTYPE_WEAPON  = 5
 };
-static int card_sort_type(const struct Card *c) {
+static __attribute__((unused)) int card_sort_type(const struct Card *c) {
     if (!c || !c->active) return CTYPE_UNKNOWN;
     if (c->kind == CARD_CREATURE) return CTYPE_MONSTER;
     if (c->kind == CARD_TRAP)     return CTYPE_SECRET;
@@ -3745,105 +3749,269 @@ EWRAM_BSS static uint16_t card_name_order[CARD_CATALOG_SIZE]; /* card ids, A to 
 #define card_sort_keys ((uint8_t *)(void *)float_bg_snapshot)
 static int card_name_order_ready = 0;
 
-static int card_name_cmp(int a, int b) {
-    if (a == b) return 0;
-    char abuf[24], bbuf[24];
-    catalog_short_name(a, abuf, 24);
-    catalog_short_name(b, bbuf, 24);
-    const char *x = abuf, *y = bbuf;
-    while (*x && *x == *y) { x++; y++; }
-    return (int)(unsigned char)*x - (int)(unsigned char)*y;
-}
-/* Packed 9-char name prefix (5 bits/char: space/end = 0, A-Z = 1-26),
- * 6 bytes per card id in the shared scratch. The first A-Z build used
- * to regenerate both names on every merge-sort comparison (~119k
- * comparisons), which was the bad first-load lag opening the Deck
- * Builder / Card Index. Now each name is generated once to pack its
- * key, comparisons read keys, and only equal prefixes (a few thousand)
- * fall through to a full name compare. */
-static __attribute__((unused)) int card_name_key_cmp(int a, int b) {
-    if (a == b) return 0;
-    const uint8_t *ka = card_sort_keys + a * 6;
-    const uint8_t *kb = card_sort_keys + b * 6;
-    for (int i = 0; i < 6; i++)
-        if (ka[i] != kb[i]) return (int)ka[i] - (int)kb[i];
-    return card_name_cmp(a, b);
-}
-/* A-Z merge sort, done once and reused by every sort mode. The merge
- * destination is card_list_order: this only ever rebuilds before the
- * Card Index order / deck pool view is written into that storage
- * (card_sort_all writes it afterwards), and once built it never
- * rebuilds, so no live list is clobbered. */
+/* A-Z order: first-letter buckets, catalog id order inside each letter.
+ * This is exactly the order the previous bucket pass produced, but the
+ * first letter is now worked out in one sequential scan. The old build
+ * generated all 11,000 names with catalog_short_name(), whose occurrence
+ * helpers loop over index blocks for every card; that was the first-load
+ * hang opening the Card Index / Deck Builder. Here the occurrence counts
+ * that catalog_short_name() recomputes from scratch are just counters
+ * incremented as the scan passes each card, and the repeating index
+ * patterns (25-slot kind cycle, 20-slot spell cycle, 40-slot theme band)
+ * are tracked incrementally instead of divided out per card. */
 static void card_name_order_build(void) {
     if (card_name_order_ready) return;
-    for (int id = 1; id < CARD_CATALOG_SIZE; id++) {
-        char nbuf[24];
-        catalog_short_name(id, nbuf, 24);
-        uint32_t hi = 0, lo = 0;
-        for (int p = 0; p < 9; p++) {
-            char ch = nbuf[p];
-            uint32_t v = (ch >= 'A' && ch <= 'Z') ? (uint32_t)(ch - 'A' + 1) : 0;
-            if (p < 6) hi = (hi << 5) | v;
-            else lo = (lo << 5) | v;
-            if (!ch) {
-                /* pad the remaining positions with 0 */
-                for (p++; p < 9; p++) {
-                    if (p < 6) hi <<= 5;
-                    else lo <<= 5;
-                }
-                break;
-            }
-        }
-        uint8_t *k = card_sort_keys + id * 6;
-        k[0] = (uint8_t)(hi >> 22); k[1] = (uint8_t)(hi >> 14);
-        k[2] = (uint8_t)(hi >> 6);  k[3] = (uint8_t)((hi << 2) | (lo >> 13));
-        k[4] = (uint8_t)(lo >> 5);  k[5] = (uint8_t)(lo << 3);
-    }
-    /* Fast 2-pass bucket sort by first 2 characters (O(N) instead of O(N log N))
-     * to eliminate the first-time lag when opening Card Index or Deck Builder. */
-    uint16_t bucket_cnt[27];
-    for (int b = 0; b < 27; b++) bucket_cnt[b] = 0;
-    for (int id = 1; id < CARD_CATALOG_SIZE; id++) {
-        uint8_t c0 = (uint8_t)(card_sort_keys[id * 6] >> 3);
-        if (c0 > 26) c0 = 0;
-        bucket_cnt[c0]++;
-    }
+    uint16_t bucket_cnt[27] = { 0 };
     uint16_t bucket_off[27];
-    uint16_t running = 0;
-    for (int b = 0; b < 27; b++) { bucket_off[b] = running; running += bucket_cnt[b]; }
+    int creature_seen[16] = { 0 };
+    int spell_seen[5] = { 0 }; /* sub-effects 0..4; 5 is draw, handled apart */
+    int trap_seen[6] = { 0 };
+    int draw_seen = 0, gear_seen = 0;
+    int slot = 1;       /* idx % 25 for the current id, starting at id 1 */
+    int spell_pos = 1;  /* idx % 20 */
+    int spell_eff = 0;  /* (idx / 20) % 6 */
+    int trap_eff = 0;   /* (idx / 25) % 6 */
+    int band_pos = 1;   /* idx % 40 */
+    int band = 0;       /* (idx / 40) % 16 */
+    creature_seen[0] = 1; /* the Mana Coin, idx 0, is a band-0 creature slot */
     for (int id = 1; id < CARD_CATALOG_SIZE; id++) {
-        uint8_t c0 = (uint8_t)(card_sort_keys[id * 6] >> 3);
-        if (c0 > 26) c0 = 0;
-        card_name_order[bucket_off[c0]++] = (uint16_t)id;
+        const char *first_word;
+        if (id <= 10) {
+            first_word = k_sig_names[id];
+            creature_seen[0]++;
+        } else if (id >= 2000 && id <= 2004) {
+            first_word = k_cont_names[id - 2000];
+            creature_seen[2]++;
+        } else if (id == 11000) {
+            first_word = "THE"; /* THE ATOM */
+        } else if (id >= PRISMATIC_FIRST_IDX) {
+            first_word = k_prismatic_first[((id - PRISMATIC_FIRST_IDX) / 5) % 36];
+        } else if (slot == 20 || slot == 21 ||
+                   ((slot == 15 || slot == 16) && spell_eff == 5)) {
+            first_word = k_draw_adj[draw_seen & 31];
+            draw_seen++;
+        } else if (slot == 17 || slot == 18) {
+            int v = (trap_seen[trap_eff]++ * 37) & 255;
+            first_word = k_trap_adj[trap_eff][v & 15];
+        } else if (slot == 15 || slot == 16) {
+            int v = (spell_seen[spell_eff]++ * 37) & 2047;
+            first_word = k_spell_adj[spell_eff][v & 15];
+        } else if (slot == 19 || slot == 24) {
+            first_word = k_gear_adj[gear_seen & 31];
+            gear_seen++;
+        } else {
+            int t = creature_seen[band]++;
+            if (band == 0) t -= 11;                    /* coin + signature mimics */
+            else if (band == 2 && id > 2004) t -= 5;   /* continuous spells */
+            first_word = k_creature_prefix[t & 31];
+        }
+        int letter = first_word[0] - 'A' + 1;
+        if (letter < 1 || letter > 26) letter = 0;
+        card_sort_keys[id] = (uint8_t)letter;
+        bucket_cnt[letter]++;
+        if (++slot == 25) { slot = 0; if (++trap_eff == 6) trap_eff = 0; }
+        if (++spell_pos == 20) { spell_pos = 0; if (++spell_eff == 6) spell_eff = 0; }
+        if (++band_pos == 40) { band_pos = 0; band = (band + 1) & 15; }
     }
+    int running = 0;
+    for (int b = 0; b < 27; b++) { bucket_off[b] = (uint16_t)running; running += bucket_cnt[b]; }
+    for (int id = 1; id < CARD_CATALOG_SIZE; id++)
+        card_name_order[bucket_off[card_sort_keys[id]]++] = (uint16_t)id;
     card_name_order_ready = 1;
 }
-/* Lower key lists first; equal keys stay in A-Z order */
+/* Sort type of a catalog index, without building the whole card. Mirrors
+ * card_sort_type(get_catalog_card(idx)) branch for branch. */
+static int catalog_sort_type_fast(int idx) {
+    if (idx >= 2000 && idx <= 2004) return CTYPE_SPELL; /* continuous */
+    if (idx <= 10 || idx >= PRISMATIC_FIRST_IDX) return CTYPE_MONSTER;
+    int slot = idx % 25;
+    if (slot == 17 || slot == 18) return CTYPE_SECRET;
+    if (slot == 19 || slot == 24) return CTYPE_WEAPON;
+    if (slot == 20 || slot == 21) return CTYPE_SPELL; /* draw */
+    if (slot == 15 || slot == 16) {
+        int sm = (idx / 20) % 6;
+        return (sm == 3 || sm == 4) ? CTYPE_HEAL : CTYPE_SPELL;
+    }
+    return CTYPE_MONSTER;
+}
+/* Creature mana cost from stats alone: compute_balanced_mana_cost() for
+ * CARD_CREATURE, with effect_count / has_shield passed in. */
+static int catalog_creature_cost(int atk, int hp, int effect_count, int has_shield) {
+    int cost;
+    if (atk <= 1 && hp <= 1) {
+        cost = (effect_count > 0) ? 1 : 0;
+    } else {
+        cost = (atk + hp + 1) / 2;
+        if (cost < 1) cost = 1;
+        if (effect_count > 0) cost += 1;
+        if (effect_count >= 2) cost += 1;
+    }
+    if (has_shield && cost < 2) cost = 2;
+    if (cost < 0) cost = 0;
+    if (cost > MAX_MANA) cost = MAX_MANA;
+    return cost;
+}
+/* Lower key lists first; equal keys stay in A-Z order. The key is derived
+ * straight from the catalog index: building a struct Card for all 11,000
+ * ids on every sort-mode change was the other half of the load lag. The
+ * branches below mirror get_catalog_card() + compute_balanced_mana_cost()
+ * exactly, so every mode orders identically to before. */
 static int card_sort_key(int idx, int mode) {
     if (mode == SORT_OWNED) return (card_inv_count(idx) > 0) ? 0 : 1; /* owned first, A-Z within each group */
     if (mode == SORT_ABC) return 0;
-    struct Card c;
-    get_catalog_card(idx, &c);
-    int type = card_sort_type(&c);
+    int type = catalog_sort_type_fast(idx);
     switch (mode) {
-        case SORT_COST:   return c.cost;                                        /* cheapest first */
-        case SORT_ATK:    return (type == CTYPE_MONSTER) ? 100 - c.atk : 200;   /* strongest first */
-        case SORT_HP:     return (type == CTYPE_MONSTER) ? 100 - c.hp : 200;
         case SORT_SPELL:  return (type == CTYPE_SPELL) ? 0 : 1;
         case SORT_HEAL:   return (type == CTYPE_HEAL) ? 0 : 1;
         case SORT_SECRET: return (type == CTYPE_SECRET) ? 0 : 1;
         case SORT_GEAR:   return (type == CTYPE_WEAPON) ? 0 : 1;
-        default:          return 0;
+        case SORT_ATK:
+        case SORT_HP:
+            if (type != CTYPE_MONSTER) return 200; /* monsters only, strongest first */
+            break;
+        default: break; /* SORT_COST falls through */
     }
+    int atk = 0, hp = 0, cost = 0;
+    if (idx >= 2000 && idx <= 2004) {
+        static const int8_t cont_cost[5] = { 2, 3, 3, 2, 4 };
+        cost = cont_cost[idx - 2000];
+    } else if (idx <= 10) {
+        static const int8_t sig_atk[11] = { 0, 1, 2, 3, 1, 5, 3, 2, 1, 3, 4 };
+        static const int8_t sig_hp[11]  = { 0, 1, 2, 2, 2, 6, 9, 3, 1, 2, 2 };
+        static const int8_t sig_fx[11]  = { 0, 0, 1, 1, 2, 1, 1, 2, 1, 1, 1 };
+        static const int8_t sig_sh[11]  = { 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0 };
+        atk = sig_atk[idx]; hp = sig_hp[idx];
+        cost = catalog_creature_cost(atk, hp, sig_fx[idx], sig_sh[idx]);
+    } else if (idx == 11000) {
+        atk = 1; hp = 1; cost = 0; /* The Atom */
+    } else if (idx >= PRISMATIC_FIRST_IDX) {
+        int n = idx - PRISMATIC_FIRST_IDX;
+        int ptype = n % 5;
+        int q = n / 5;
+        int first = q % 36;
+        int mid = q / 36;
+        static const int8_t base_atk[5] = { 11, 9, 12, 13, 10 };
+        static const int8_t base_hp[5]  = { 12, 13, 10, 12, 14 };
+        atk = base_atk[ptype] - 2 + (mid + 1) / 2 + (((first * 7 + mid * 3 + ptype) % 3) - 1);
+        hp  = base_hp[ptype]  - 2 + mid / 2       + (((first * 5 + mid * 11 + ptype * 2) % 3) - 1);
+        cost = 8 + mid / 2 + ((ptype >= 3 && mid < 4) ? 1 : 0);
+        if (cost > MAX_MANA) cost = MAX_MANA;
+    } else {
+        int rarity = catalog_default_rarity(idx);
+        int power = 1 + (idx / 500);
+        int slot = idx % 25;
+        if (power > 12) power = 12;
+        if (slot == 20 || slot == 21) { /* draw spell */
+            int draws = 1 + (idx % 3);
+            if (rarity >= RARITY_EPIC) draws = 2 + (idx % 2);
+            if (draws > 3) draws = 3;
+            atk = draws;
+            cost = (draws == 1) ? 1 : ((draws == 2) ? 3 : 5);
+            if (rarity >= RARITY_LEGENDARY && draws >= 2 && cost > 1) cost -= 1;
+        } else if (slot == 17 || slot == 18) { /* trap: cost by sub-effect */
+            static const int8_t trap_cost[6] = { 2, 3, 5, 2, 3, 2 };
+            cost = trap_cost[(idx / 25) % 6];
+        } else if (slot == 15 || slot == 16) { /* spell */
+            switch ((idx / 20) % 6) {
+                case 0: cost = 1 + (2 + power / 3) / 2; break; /* direct */
+                case 1: cost = 1 + (1 + power / 3) / 2; break; /* firebolt */
+                case 2: cost = 6; break;                       /* blackhole */
+                case 3: cost = 2 + (2 + power / 3) / 2; break; /* party heal */
+                case 4: cost = 1 + (2 + power / 4) / 2; break; /* single heal */
+                default: cost = (rarity >= RARITY_RARE) ? 3 : 1; break; /* draw */
+            }
+            if (cost < 1) cost = 1;
+            if (cost > MAX_MANA) cost = MAX_MANA;
+        } else if (slot == 19 || slot == 24) { /* gear */
+            atk = 1 + (idx % 5) + power / 6;
+            hp  = 1 + ((idx / 7) % 4) + power / 8;
+            if (atk > 8) atk = 8;
+            if (hp > 8) hp = 8;
+            cost = 1 + (atk + hp) / 3;
+            if (cost < 1) cost = 1;
+            if (cost > 6) cost = 6;
+        } else { /* creature */
+            int band = (idx / 40) % 16;
+            int rush = 0, regen = 0, shield = 0, taunt = 0;
+            atk = 1 + (power / 3) + (band % 3);
+            hp  = 1 + (power / 2) + ((band / 2) % 3);
+            if (atk < 1) atk = 1;
+            if (hp < 1) hp = 1;
+            if (atk > 12) atk = 12;
+            if (hp > 14) hp = 14;
+            int roll = (idx * 17 + band * 3) % 100;
+            if (rarity >= RARITY_LEGENDARY) {
+                if (roll < 35) shield = 2 + (roll % 2);
+                else if (roll < 55) rush = 2 + (roll % 2);
+                else if (roll < 75) regen = 2 + (roll % 2);
+                else if (roll < 90) { shield = 1; rush = 1; }
+                else { regen = 1; shield = 1; }
+                if (roll % 5 == 0) taunt = 1;
+            } else if (rarity >= RARITY_EPIC) {
+                if (roll < 30) shield = 1 + (roll % 2);
+                else if (roll < 50) rush = 1 + (roll % 2);
+                else if (roll < 70) regen = 1 + (roll % 2);
+                else if (roll < 85) taunt = 1;
+                else { shield = 1; taunt = 1; }
+            } else if (rarity >= RARITY_RARE) {
+                if (roll < 25) shield = 1;
+                else if (roll < 45) rush = 1;
+                else if (roll < 60) regen = 1;
+                else if (roll < 75) taunt = 1;
+            } else if (rarity >= RARITY_UNCOMMON) {
+                if (roll < 18) shield = 1;
+                else if (roll < 35) rush = 1;
+                else if (roll < 50) regen = 1;
+                else if (roll < 60) taunt = 1;
+            } else {
+                if (roll < 12) shield = 1;
+                else if (roll < 24) rush = 1;
+                else if (roll < 32) regen = 1;
+                else if (roll < 40) taunt = 1;
+            }
+            if (band == 1) { if (rush < 1 && roll % 3 == 0) rush = 1; }
+            else if (band == 2) { if (rush < 1) rush = 1; atk = (atk > 1) ? atk - 1 : 1; }
+            else if (band == 3) { if (regen < 1 && roll % 2 == 0) regen = 1; }
+            else if (band == 4) { if (shield < 1) shield = 1; hp += 1; }
+            else if (band == 5) { atk += 1; if (shield < 1 && roll % 2) shield = 1; }
+            else if (band == 6) { if (regen < 1) regen = 1; }
+            else if (band == 7) { if (shield < 1) shield = 1; if (rarity >= RARITY_RARE && shield < 2) shield = 2; }
+            else if (band == 8) { if (rush < 1) rush = 1; hp = (hp > 1) ? hp - 1 : 1; }
+            else if (band == 9) { taunt = 1; if (shield < 1) shield = 1; }
+            else if (band == 10) { if (regen < 1) regen = 1; }
+            else if (band == 11) { atk += 1; }
+            else if (band == 12) { if (regen < 1) regen = 1; if (shield < 1) shield = 1; }
+            else if (band == 13) { atk += 1; hp += 1; if (rarity >= RARITY_EPIC && shield < 2) shield = 2; }
+            else if (band == 14) { if (regen < 1) regen = 1; }
+            else if (band == 15) { if (rush < 1 && roll % 2) rush = 1; if (shield < 1 && roll % 3 == 0) shield = 1; }
+            if (shield > 3) shield = 3;
+            if (rush > 3) rush = 3;
+            if (regen > 3) regen = 3;
+            int effects = (rush > 0) + (regen > 0) + taunt + (shield > 0);
+            cost = catalog_creature_cost(atk, hp, effects, shield > 0);
+            if (shield >= 2 || rush >= 2 || regen >= 2) {
+                if (cost < MAX_MANA) cost++;
+            }
+            if (shield >= 3 || rush >= 3 || regen >= 3) {
+                if (cost < MAX_MANA) cost++;
+            }
+        }
+    }
+    if (mode == SORT_ATK) return 100 - atk;
+    if (mode == SORT_HP) return 100 - hp;
+    return cost; /* SORT_COST: cheapest first */
 }
 /* Write all SORTABLE_COUNT card ids into out[] in the requested order */
 static void card_sort_all(int mode, uint16_t *out) {
     uint16_t start[256];
     card_name_order_build();
     for (int k = 0; k < 256; k++) start[k] = 0;
+    if (mode == SORT_OWNED) card_inv_init();
     for (int i = 0; i < SORTABLE_COUNT; i++) {
         int id = card_name_order[i];
-        card_sort_keys[id] = (uint8_t)card_sort_key(id, mode);
+        card_sort_keys[id] = (mode == SORT_OWNED)
+            ? (uint8_t)(card_inventory[id] ? 0 : 1)
+            : (uint8_t)card_sort_key(id, mode);
         start[card_sort_keys[id]]++;
     }
     int total = 0;
@@ -3869,8 +4037,9 @@ static void deck_build_pool_view(void) {
     card_list_order_ready = 0; /* shared storage: list order no longer valid */
     card_sort_all(deck_sort_mode, deck_pool_view);
     int n = 0;
+    card_inv_init();
     for (int i = 0; i < SORTABLE_COUNT; i++)
-        if (card_inv_count(deck_pool_view[i]) > 0) deck_pool_view[n++] = deck_pool_view[i];
+        if (card_inventory[deck_pool_view[i]] > 0) deck_pool_view[n++] = deck_pool_view[i];
     deck_pool_count = n;
 }
 /* Keep a saved deck in the current sort order (copies end up side by side) */
@@ -9846,9 +10015,17 @@ struct DescRow {
 static int g_desc_scroll = 0;
 static uint32_t g_desc_scroll_key = 0;
 static int g_desc_scroll_valid = 0;
+/* What the description panel currently shows on screen, so a one-row
+ * scroll can shift the pixels already there instead of repainting the
+ * whole panel (the repaint spilled past VBlank and flickered). Any
+ * reset, or leaving the description page, invalidates this. */
+static int g_desc_panel_valid = 0;
+static uint32_t g_desc_panel_key = 0;
+static int g_desc_panel_scroll = 0;
 static void desc_scroll_reset(void) {
     g_desc_scroll = 0;
     g_desc_scroll_valid = 0;
+    g_desc_panel_valid = 0;
 }
 static uint32_t desc_card_key(const struct Card *card) {
     uint32_t k = (uint32_t)(uintptr_t)card;
@@ -10198,76 +10375,166 @@ static int desc_scroll_by(const struct Card *card, int dir) {
     if (g_desc_scroll < 0) g_desc_scroll = 0;
     return g_desc_scroll != old;
 }
+/* One description row at panel coords (px = 8, rows start at y = 48).
+ * divider_after draws the thin line under an ability row when the next
+ * ability row also fits, matching the old full repaint. */
+static void desc_draw_row(const struct DescRow *row, int y, int divider_after) {
+    uint16_t soft_txt = RGB15(26, 28, 31), dim_line = RGB15(7, 8, 12);
+    if (row->kind == DESC_ROW_ABILITY) {
+        if (row->flag) draw_flag_icon(24, y + 2, row->flag, 1);
+        else draw_filled_circle(27, y + 5, 3, row->col);
+        draw_text_5x7(36, y + 2, row->line1, 1, row->col);
+        draw_text_5x7(36, y + 11, row->line2, 1, soft_txt);
+    } else if (row->kind == DESC_ROW_DIVIDER) {
+        fill_rect(24, y + 3, 192, 1, dim_line);
+    } else {
+        draw_text_5x7(36, y + 1, row->line1, 1, row->col);
+    }
+    if (divider_after && row->kind == DESC_ROW_ABILITY)
+        fill_rect(24, y + row->h - 4, 192, 1, dim_line);
+}
+static void desc_draw_scrollbar(int max_scroll, int total_h) {
+    if (max_scroll <= 0) return;
+    uint16_t gold_txt = RGB15(31, 26, 6), dim_line = RGB15(7, 8, 12);
+    int track_x = 219, track_y = 54, track_h = 84;
+    int thumb_h = (total_h > 0) ? (track_h * DESC_VIEW_H) / total_h : track_h;
+    uint16_t up_col = (g_desc_scroll > 0) ? gold_txt : dim_line;
+    uint16_t down_col = (g_desc_scroll < max_scroll) ? gold_txt : dim_line;
+    if (thumb_h < 12) thumb_h = 12;
+    if (thumb_h > track_h) thumb_h = track_h;
+    int thumb_y = track_y + ((track_h - thumb_h) * g_desc_scroll) / max_scroll;
+    fill_rect(track_x, track_y, 3, track_h, dim_line);
+    fill_rect(track_x, thumb_y, 3, thumb_h, gold_txt);
+    fill_rect(track_x + 1, 48, 1, 1, up_col);
+    fill_rect(track_x, 49, 3, 1, up_col);
+    fill_rect(track_x - 1, 50, 5, 1, up_col);
+    fill_rect(track_x - 1, 142, 5, 1, down_col);
+    fill_rect(track_x, 143, 3, 1, down_col);
+    fill_rect(track_x + 1, 144, 1, 1, down_col);
+}
+/* Shift the row area (x 16..217, y 48..145) by dy pixels in VRAM, in
+ * 32-bit pairs. The scrollbar at x 218..222 is outside the shifted
+ * region and is repainted separately. */
+static void desc_shift_view(int dy) {
+    int rows = DESC_VIEW_H - ((dy < 0) ? -dy : dy);
+    for (int r = 0; r < rows; r++) {
+        int dst_y = (dy < 0) ? (48 + r) : (48 + DESC_VIEW_H - 1 - r);
+        int src_y = dst_y - dy;
+        volatile uint32_t *dst = &VRAM32[(dst_y * SCREEN_W + 16) / 2];
+        volatile uint32_t *src = &VRAM32[(src_y * SCREEN_W + 16) / 2];
+        for (int i = 0; i < 101; i++) dst[i] = src[i];
+    }
+}
 static void draw_description_panel(const struct Card *card) {
     int px = 8, py = 6, pw = SCREEN_W - 16, ph = 148;
     uint16_t panel_bg = RGB15(1, 2, 4);
     uint16_t gold_txt = RGB15(31, 26, 6), soft_txt = RGB15(26, 28, 31);
     uint16_t dim_line = RGB15(7, 8, 12);
-    const char *nm = card_name(card);
     struct DescRow rows[DESC_ROW_MAX];
     char dyn[8][36];
     const char *head = "";
     int n, max_scroll, total_h, y;
-    fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26, 16, 4));
-    draw_desc_centered(px, pw, py + 11, nm, 0x7FFF);
-    fill_rect(px + 8, py + 24, pw - 16, ph - 32, panel_bg);
-    if (!card || !card->active) {
+    if (!card || !card->active || card->card_id == 1) {
         desc_scroll_reset();
-        draw_desc_centered(px, pw, py + 44, "EMPTY SLOT", gold_txt);
-        draw_desc_centered(px, pw, py + 58, "NO CARD HERE", soft_txt);
-        return;
-    }
-    if (card->card_id == 1) { /* Mana Coin keeps its flavour text */
-        desc_scroll_reset();
-        draw_desc_centered(px, pw, py + 40, "A COIN OVERFLOWING WITH", gold_txt);
-        draw_desc_centered(px, pw, py + 52, "MANA, WILL COME IN HANDY", gold_txt);
-        draw_desc_centered(px, pw, py + 64, "LATER!", gold_txt);
-        draw_desc_centered(px, pw, py + 88, "+1 MANA THIS TURN ONLY.", RGB15(8, 28, 31));
+        fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26, 16, 4));
+        draw_desc_centered(px, pw, py + 11, card_name(card), 0x7FFF);
+        fill_rect(px + 8, py + 24, pw - 16, ph - 32, panel_bg);
+        if (!card || !card->active) {
+            draw_desc_centered(px, pw, py + 44, "EMPTY SLOT", gold_txt);
+            draw_desc_centered(px, pw, py + 58, "NO CARD HERE", soft_txt);
+        } else { /* Mana Coin keeps its flavour text */
+            draw_desc_centered(px, pw, py + 40, "A COIN OVERFLOWING WITH", gold_txt);
+            draw_desc_centered(px, pw, py + 52, "MANA, WILL COME IN HANDY", gold_txt);
+            draw_desc_centered(px, pw, py + 64, "LATER!", gold_txt);
+            draw_desc_centered(px, pw, py + 88, "+1 MANA THIS TURN ONLY.", RGB15(8, 28, 31));
+        }
         return;
     }
     n = desc_build_rows(card, rows, dyn, &head);
     desc_scroll_sync(card, rows, n);
     max_scroll = desc_max_scroll(rows, n);
     total_h = desc_rows_height(rows, 0, n);
+    uint32_t key = desc_card_key(card);
+    if (g_desc_panel_valid && g_desc_panel_key == key) {
+        if (g_desc_panel_scroll == g_desc_scroll) return; /* already on screen */
+        if (max_scroll > 0 &&
+            (g_desc_scroll == g_desc_panel_scroll + 1 ||
+             g_desc_scroll == g_desc_panel_scroll - 1)) {
+            /* One-row scroll: shift the rows already drawn, paint only
+             * the row that enters (and clear what leaves). The name
+             * banner and head line do not change. */
+            int old = g_desc_panel_scroll;
+            if (g_desc_scroll > old) {
+                int h = rows[old].h;
+                desc_shift_view(-h);
+                fill_rect(16, 48 + DESC_VIEW_H - h, 202, h, panel_bg);
+                y = 48;
+                for (int i = g_desc_scroll; i < n; i++) {
+                    if (y + rows[i].h > 48 + DESC_VIEW_H) break;
+                    if (y + h + rows[i].h > 48 + DESC_VIEW_H) {
+                        /* This row was not fully visible before the shift */
+                        if (i > g_desc_scroll &&
+                            rows[i - 1].kind == DESC_ROW_ABILITY &&
+                            rows[i].kind == DESC_ROW_ABILITY)
+                            fill_rect(24, y - 4, 192, 1, dim_line);
+                        desc_draw_row(&rows[i], y,
+                            i + 1 < n && rows[i + 1].kind == DESC_ROW_ABILITY &&
+                            y + rows[i].h + rows[i + 1].h <= 48 + DESC_VIEW_H);
+                    }
+                    y += rows[i].h;
+                }
+            } else {
+                int h = rows[g_desc_scroll].h;
+                int old_last = old - 1, oy = 48;
+                for (int i = old; i < n && oy + rows[i].h <= 48 + DESC_VIEW_H; i++) {
+                    old_last = i;
+                    oy += rows[i].h;
+                }
+                desc_shift_view(h);
+                fill_rect(16, 48, 202, h, panel_bg);
+                y = 48;
+                int last = -1, last_y = 48;
+                for (int i = g_desc_scroll; i < n; i++) {
+                    if (y + rows[i].h > 48 + DESC_VIEW_H) break;
+                    last = i; last_y = y;
+                    y += rows[i].h;
+                }
+                desc_draw_row(&rows[g_desc_scroll], 48,
+                    g_desc_scroll + 1 < n &&
+                    rows[g_desc_scroll + 1].kind == DESC_ROW_ABILITY &&
+                    48 + h + rows[g_desc_scroll + 1].h <= 48 + DESC_VIEW_H);
+                if (y < 48 + DESC_VIEW_H)
+                    fill_rect(16, y, 202, 48 + DESC_VIEW_H - y, panel_bg);
+                /* The last row that still fits may carry a shifted divider
+                 * for a next row that no longer fits: erase it. */
+                if (last > g_desc_scroll && last < old_last && last + 1 < n &&
+                    rows[last].kind == DESC_ROW_ABILITY &&
+                    rows[last + 1].kind == DESC_ROW_ABILITY)
+                    fill_rect(24, last_y + rows[last].h - 4, 192, 1, panel_bg);
+            }
+            desc_draw_scrollbar(max_scroll, total_h);
+            g_desc_panel_scroll = g_desc_scroll;
+            return;
+        }
+    }
+    fill_rect(px + 8, py + 8, pw - 16, 14, RGB15(26, 16, 4));
+    draw_desc_centered(px, pw, py + 11, card_name(card), 0x7FFF);
+    fill_rect(px + 8, py + 24, pw - 16, ph - 32, panel_bg);
     draw_desc_centered(px, pw, py + 27, head,
                        (card->kind == CARD_CREATURE) ? RGB15(31, 28, 18) : gold_txt);
     fill_rect(px + 16, py + 38, pw - 32, 1, dim_line);
     y = py + 42;
     for (int i = g_desc_scroll; i < n; i++) {
         if (y + rows[i].h > py + 42 + DESC_VIEW_H) break;
-        if (rows[i].kind == DESC_ROW_ABILITY) {
-            if (rows[i].flag) draw_flag_icon(px + 16, y + 2, rows[i].flag, 1);
-            else draw_filled_circle(px + 19, y + 5, 3, rows[i].col);
-            draw_text_5x7(px + 28, y + 2, rows[i].line1, 1, rows[i].col);
-            draw_text_5x7(px + 28, y + 11, rows[i].line2, 1, soft_txt);
-            if (i + 1 < n && rows[i + 1].kind == DESC_ROW_ABILITY &&
-                y + rows[i].h + rows[i + 1].h <= py + 42 + DESC_VIEW_H)
-                fill_rect(px + 16, y + rows[i].h - 4, pw - 32, 1, dim_line);
-        } else if (rows[i].kind == DESC_ROW_DIVIDER) {
-            fill_rect(px + 16, y + 3, pw - 32, 1, dim_line);
-        } else {
-            draw_text_5x7(px + 28, y + 1, rows[i].line1, 1, rows[i].col);
-        }
+        desc_draw_row(&rows[i], y,
+            i + 1 < n && rows[i + 1].kind == DESC_ROW_ABILITY &&
+            y + rows[i].h + rows[i + 1].h <= py + 42 + DESC_VIEW_H);
         y += rows[i].h;
     }
-    if (max_scroll > 0) {
-        int track_x = px + pw - 13, track_y = py + 48, track_h = 84;
-        int thumb_h = (total_h > 0) ? (track_h * DESC_VIEW_H) / total_h : track_h;
-        int thumb_y;
-        uint16_t up_col = (g_desc_scroll > 0) ? gold_txt : dim_line;
-        uint16_t down_col = (g_desc_scroll < max_scroll) ? gold_txt : dim_line;
-        if (thumb_h < 12) thumb_h = 12;
-        if (thumb_h > track_h) thumb_h = track_h;
-        thumb_y = track_y + ((track_h - thumb_h) * g_desc_scroll) / max_scroll;
-        fill_rect(track_x, track_y, 3, track_h, dim_line);
-        fill_rect(track_x, thumb_y, 3, thumb_h, gold_txt);
-        fill_rect(track_x + 1, py + 42, 1, 1, up_col);
-        fill_rect(track_x, py + 43, 3, 1, up_col);
-        fill_rect(track_x - 1, py + 44, 5, 1, up_col);
-        fill_rect(track_x - 1, py + 136, 5, 1, down_col);
-        fill_rect(track_x, py + 137, 3, 1, down_col);
-        fill_rect(track_x + 1, py + 138, 1, 1, down_col);
-    }
+    desc_draw_scrollbar(max_scroll, total_h);
+    g_desc_panel_valid = 1;
+    g_desc_panel_key = key;
+    g_desc_panel_scroll = g_desc_scroll;
 }
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
     uint16_t art_bg = RGB15(2,4,8), panel_bg = RGB15(1,2,4);
@@ -20154,12 +20421,15 @@ reset_duel:
                         deck_insp_mode = 0; deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
                         deck_builder_shell_drawn = 0;
                         deck_hold_frames = 0;
+                        deck_l_down = (keys & KEY_L) ? 1 : 0;
+                        deck_l_hold_frames = 0;
+                        deck_l_hold_fired = deck_l_down;
                         deck_sort_mode = 0; /* default SORT OWNED */
                         deck_build_pool_view();
                         deck_apply_sort(deck_view_slot);
                         vsync(); draw_deck_builder_screen(deck_view_slot);
                     }
-                    else if (sub_menu_kind == SUB_CARDS) { card_list_cursor = 0; card_list_sort = 0; card_list_order_ready = 0; card_list_hold_frames = 0; card_list_shell_drawn = 0; card_list_view_mode = 0; vsync(); draw_card_list_screen(); }
+                    else if (sub_menu_kind == SUB_CARDS) { card_list_cursor = 0; card_list_sort = 0; card_list_order_ready = 0; card_list_hold_frames = 0; card_list_shell_drawn = 0; card_list_view_mode = 0; card_list_build_order(); vsync(); draw_card_list_screen(); }
                     else { vsync(); draw_sub_menu_stub(sub_menu_kind); }
                 }
                 prev_keys = keys; continue;
@@ -20304,6 +20574,7 @@ reset_duel:
                         card_list_order_ready = 0;
                         card_list_cursor = 0;
                         card_list_hold_frames = 0;
+                        card_list_build_order();
                         vsync(); draw_card_list_screen();
                     } else if ((pressed & KEY_R) && card_list_cursor < (CARD_CATALOG_SIZE - 1)
                                && card_is_discovered(card_list_order[card_list_cursor])) {
@@ -20436,7 +20707,43 @@ reset_duel:
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else {
                     int redraw = 0;
-                    if (pressed & KEY_SELECT) {
+                    int l_tap = 0;
+                    if (keys & KEY_L) {
+                        if (!deck_l_down) {
+                            deck_l_down = 1;
+                            deck_l_hold_frames = 0;
+                            deck_l_hold_fired = 0;
+                        } else if (!deck_l_hold_fired &&
+                                   ++deck_l_hold_frames >= DECK_L_HOLD_FRAMES) {
+                            /* Held L: jump straight back to slot 1 */
+                            deck_l_hold_fired = 1;
+                            if (deck_view_slot != 0) {
+                                deck_view_slot = 0;
+                                deck_list_cursor = 0;
+                                deck_hold_frames = 0;
+                                deck_apply_sort(deck_view_slot);
+                                redraw = 1;
+                            }
+                        }
+                    } else if (deck_l_down) {
+                        deck_l_down = 0;
+                        if (!deck_l_hold_fired) l_tap = 1;
+                        deck_l_hold_frames = 0;
+                        deck_l_hold_fired = 0;
+                    }
+                    if (l_tap) {
+                        /* Tap L cycles deck slots */
+                        deck_view_slot = (deck_view_slot + 1) % DECK_SLOT_COUNT;
+                        deck_list_cursor = 0;
+                        deck_hold_frames = 0;
+                        deck_apply_sort(deck_view_slot);
+                        redraw = 1;
+                    } else if (keys & KEY_L) {
+                        /* L still held: wait for the tap release or the
+                         * hold jump; other buttons do not fire under it.
+                         * B above still exits. */
+                        deck_hold_frames = 0;
+                    } else if (pressed & KEY_SELECT) {
                         /* SELECT cycles the sort mode */
                         deck_sort_mode = (deck_sort_mode + 1) % SORT_MODE_COUNT;
                         deck_build_pool_view();
@@ -20444,13 +20751,6 @@ reset_duel:
                         deck_list_cursor = 0;
                         deck_pool_cursor = 0;
                         deck_hold_frames = 0;
-                        redraw = 1;
-                    } else if (pressed & KEY_L) {
-                        /* L cycles deck slots */
-                        deck_view_slot = (deck_view_slot + 1) % DECK_SLOT_COUNT;
-                        deck_list_cursor = 0;
-                        deck_hold_frames = 0;
-                        deck_apply_sort(deck_view_slot);
                         redraw = 1;
                     } else if (pressed & KEY_R) {
                         /* R shows full art (R again there shows the description) */
