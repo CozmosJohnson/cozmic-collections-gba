@@ -143,7 +143,7 @@ static int g_duel_max_hp = MAX_HP;
 #define FLAG_SHIELD    (1 << 3)
 #define FLAG_COUNTER   (1 << 4) /* no icon: strikes attacker first, destroys 1 enemy continuous spell */
 #define FLAG_FIXED_STATE (1 << 5) /* no icon: destroyed -> back to owner hand, restored */
-#define FLAG_FUSED       (1 << 6) /* Heartbeat fusion: cannot be killed or removed from field */
+#define FLAG_FUSED       (1 << 6) /* Heartbeat ability from Cozmic Heart (Fused): cannot be killed or removed from field */
 
 #define RGB15(r, g, b) \
     ((uint16_t)(((r) & 31) | (((g) & 31) << 5) | (((b) & 31) << 10)))
@@ -1202,7 +1202,7 @@ static const char *flag_label(uint8_t flags) {
     if (flags & FLAG_SHIELD) return "SHLD";
     if (flags & FLAG_COUNTER) return "COUNTER";
     if (flags & FLAG_FIXED_STATE) return "FIXED";
-    if (flags & FLAG_FUSED) return "FUSED";
+    if (flags & FLAG_FUSED) return "HEARTBEAT";
     return "NONE";
 }
 
@@ -2493,8 +2493,8 @@ static void pack_generate_cards(struct Card out[PACK_SIZE], int out_idx[PACK_SIZ
     int have_prismatic = 0;
     for (int i = 0; i < PACK_SIZE; i++) {
         int rarity = pack_roll_rarity(seed);
-        /* First pack of a new save: if none rolled naturally, the last
-         * slot becomes a random Prismatic. */
+        /* First pack of a new save and every 100th booster opened: if none
+         * rolled naturally, the last slot becomes a random Prismatic. */
         if (force_prismatic && !have_prismatic && i == PACK_SIZE - 1) rarity = RARITY_PRISMATIC;
         if (rarity == RARITY_PRISMATIC) have_prismatic = 1;
         int idx = pack_pick_catalog_for_rarity(rarity, seed);
@@ -2709,7 +2709,7 @@ static void get_catalog_card(int idx, struct Card *out) {
     }
 
     if (idx == 11001) {
-        /* Special Cozmic Heart: Prismatic Gear card with Heartbeat only.
+        /* Special Cozmic Heart: Prismatic Gear card with Fused ability.
          * Grants +1 ATK and +1 HP to the card you fuse it with. */
         out->kind = CARD_GEAR;
         out->foil = CARD_META_FOIL_MASK;
@@ -9118,7 +9118,30 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             opp_cre[ally].atk = clamp_stat_35((int)opp_cre[ally].atk + (int)c.atk);
             opp_cre[ally].hp = clamp_stat_35((int)opp_cre[ally].hp + (int)c.hp);
             if (opp_cre[ally].hp < 1) opp_cre[ally].hp = 1;
-            if (c.card_id == 11002) opp_cre[ally].flags |= FLAG_FUSED;
+            if (c.card_id == 11002) {
+                opp_cre[ally].flags |= FLAG_FUSED;
+                if (opp_cre[ally].card_id == 11001) {
+                    animate_field_wipe_blackhole(&c, plr_cre, opp_cre, plr_trap, opp_trap,
+                                                 bg_color, creature_col, trap_col,
+                                                 glow_outer, glow_inner, ax, OPP_CREATURE_Y);
+                    for (int z = 0; z < ZONE_COUNT; z++) {
+                        if (plr_cre[z].active && !(plr_cre[z].flags & FLAG_FUSED)) {
+                            rec_add(&g_records.monsters_lost, 1);
+                            destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy, 1);
+                        }
+                        if (z != ally && opp_cre[z].active && !(opp_cre[z].flags & FLAG_FUSED)) {
+                            rec_add(&g_records.monsters_destroyed, 1);
+                            destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy, 0);
+                        }
+                    }
+                    for (int t = 0; t < TRAP_COUNT; t++) {
+                        if (plr_trap[t].active) send_trap_to_graveyard(plr_trap, t, &plr_gy);
+                        if (opp_trap[t].active) send_trap_to_graveyard(opp_trap, t, &ai_gy);
+                    }
+                    opp_cre[ally].active = 1;
+                    opp_cre[ally].flags |= FLAG_FUSED;
+                }
+            }
             (*ai_gy)++;
             vsync();
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
@@ -12323,16 +12346,16 @@ static int desc_build_rows(const struct Card *card, struct DescRow rows[DESC_ROW
                 "ALL ALLIES +1 ATK, +1 HP.");
             abilities++;
         }
-        if (card->flags & FLAG_FUSED) { /* Fused with Cozmic Heart */
+        if (card->flags & FLAG_FUSED) { /* Heartbeat from Cozmic Heart fusion */
             n = desc_add_row(rows, n, DESC_ROW_ABILITY, 24, 0, RGB15(31, 16, 31),
-                "FUSED - IMMUNE TO REMOVAL",
+                "HEARTBEAT - IMMUNE TO REMOVAL",
                 "CANNOT BE KILLED OR WIPED.");
             abilities++;
         }
-        if (card->card_id == 11002) { /* Cozmic Heart: heartbeat */
+        if (card->card_id == 11002) { /* Cozmic Heart: Fused ability */
             n = desc_add_row(rows, n, DESC_ROW_ABILITY, 24, 0, RGB15(31, 16, 31),
-                "HEARTBEAT - FUSE MONSTER",
-                "+1/+1 AND GRANTS FUSED.");
+                "FUSED - FUSE WITH MONSTER",
+                "+1/+1 AND GRANTS HEARTBEAT.");
             abilities++;
         }
         if (abilities == 0) {
@@ -16810,14 +16833,14 @@ static void animate_shop_pack_open(int mult) {
     /* Every bought card is added and saved first, so closing the game
      * during the reveal cannot lose paid-for packs. */
     for (int p = 0; p < mult; p++) {
-        int first_ever = (g_records.packs_opened == 0);
+        int force_prismatic = (g_records.packs_opened == 0 || ((g_records.packs_opened + 1u) % 100u) == 0u);
         uint32_t seed = shop_pack_seed
                       ^ (g_coin_anim_frame * 2654435761u)
                       ^ ((uint32_t)REG_VCOUNT << 16)
                       ^ (uint32_t)REG_TM0CNT_L
                       ^ prismatic_mana
                       ^ ((uint32_t)(p + 1) * 97u);
-        pack_generate_cards(shop_cards[p], shop_idx[p], shop_rarity[p], &seed, first_ever);
+        pack_generate_cards(shop_cards[p], shop_idx[p], shop_rarity[p], &seed, force_prismatic);
         shop_pack_seed = seed ^ (seed >> 16) ^ 0x9E3779B9u;
         rec_add(&g_records.packs_opened, 1);
         for (int i = 0; i < PACK_SIZE; i++) {
@@ -26882,6 +26905,33 @@ reset_duel:
                                 plr_cre[ally].flags |= FLAG_FUSED;
                                 animate_cozmic_heart_fusion(start_card_x, start_card_y, anim_tx, anim_ty,
                                                             &played, &plr_cre[ally], bg_color, glow_outer, glow_inner);
+                                if (plr_cre[ally].card_id == 11001) {
+                                    animate_field_wipe_blackhole(&played, plr_cre, opp_cre, plr_trap, opp_trap,
+                                                                 bg_color, creature_color, trap_color,
+                                                                 glow_outer, glow_inner, anim_tx, anim_ty);
+                                    for (int z = 0; z < ZONE_COUNT; z++) {
+                                        if (z != ally && plr_cre[z].active && !(plr_cre[z].flags & FLAG_FUSED)) {
+                                            rec_add(&g_records.monsters_lost, 1);
+                                            destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy, 1);
+                                        }
+                                        if (opp_cre[z].active && !(opp_cre[z].flags & FLAG_FUSED)) {
+                                            rec_add(&g_records.monsters_destroyed, 1);
+                                            destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy, 0);
+                                        }
+                                    }
+                                    for (int t = 0; t < TRAP_COUNT; t++) {
+                                        if (plr_trap[t].active) send_trap_to_graveyard(plr_trap, t, &plr_gy);
+                                        if (opp_trap[t].active) send_trap_to_graveyard(opp_trap, t, &ai_gy);
+                                    }
+                                    plr_cre[ally].active = 1;
+                                    plr_cre[ally].flags |= FLAG_FUSED;
+                                    vsync();
+                                    draw_board_full(plr_cre, opp_cre, plr_trap, opp_trap, hand, hand_count,
+                                                    focus_row, hand_sel, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel,
+                                                    plr_hp, ai_hp, plr_gy, ai_gy, bg_color, creature_color, trap_color,
+                                                    glow_outer, glow_inner);
+                                    draw_creature_slot_at(anim_tx, anim_ty, 0, 0, &plr_cre[ally], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
+                                }
                             }
                             plr_gy++;
                             plr_cre_sel = mem_plr_cre_sel = ally;
