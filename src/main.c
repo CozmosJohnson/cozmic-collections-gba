@@ -5573,7 +5573,7 @@ enum DuelDifficulty {
 static int g_duel_difficulty = DIFF_EASY;
 
 static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Card ai_deck_pool[AI_DECK_SIZE], uint32_t *seed) {
-    /* Balanced 40-card starter decks, each with 2 continuous spells */
+    /* 40-card starter decks; player/normal AI have 2 continuous spells, EASY AI has none */
     /* Field order must match struct Card: active, kind, card_id, atk, hp,
      * origin_hand, exhausted, flags, gear_slot, spell_effect, cost, foil.
      * (These tables were written cost-first, which zeroed every flag,
@@ -5662,6 +5662,8 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_SPELL, 113, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
         { 1, CARD_SPELL, 116, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 }
     };
+    /* EASY deck: every monster is 1/1 or 2/1; no continuous spells
+     * and no heals (spell or trap). */
     static const struct Card ai_ez_starter[AI_DECK_SIZE] = {
         { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
@@ -5671,14 +5673,14 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
         { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
         { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
@@ -5687,10 +5689,10 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 104, 2, 2, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 104, 2, 2, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 104, 2, 2, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 104, 2, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 104, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 104, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 104, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 104, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
         { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 2, 0 },
         { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 2, 0 },
         { 1, CARD_GEAR, 112, 0, 1, -1, 0, 0, -1, 0, 2, 0 },
@@ -5699,10 +5701,10 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_SPELL, 113, 1, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
         { 1, CARD_SPELL, 115, 1, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
         { 1, CARD_SPELL, 115, 1, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
-        { 1, CARD_SPELL, 116, 0, 1, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
-        { 1, CARD_SPELL, 116, 0, 1, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
         { 1, CARD_TRAP, 117, 1, 1, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
-        { 1, CARD_TRAP, 119, 0, 1, -1, 0, 0, -1, SPELL_HEAL, 2, 0 }
+        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 }
     };
     static const struct Card ai_nightmare_starter[AI_DECK_SIZE] = {
         { 1, CARD_CREATURE, 109, 10, 12, -1, 0, FLAG_SHIELD | FLAG_RUSH | FLAG_REGEN | FLAG_TAUNT, -1, 0, 6, 1 },
@@ -5746,9 +5748,11 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_TRAP, 119, 0, 6, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
         { 1, CARD_SPELL, 114, 0, 0, -1, 0, 0, -1, SPELL_BLACKHOLE, 4, 1 }
     };
-    /* All difficulty modes use the normal, balanced starter deck for now.
-     * Difficulty is expressed by turn limits, not by secretly upgrading cards. */
-    const struct Card *chosen_ai_deck = ai_starter;
+    /* EASY uses its own weak deck (1/1 and 2/1 monsters only, no
+     * continuous spells, no heals); other difficulties use the normal
+     * balanced starter deck. */
+    const struct Card *chosen_ai_deck =
+        (g_duel_difficulty == DIFF_EASY) ? ai_ez_starter : ai_starter;
     for (int i = 0; i < AI_DECK_SIZE; i++) {
         copy_card(&ai_deck_pool[i], &chosen_ai_deck[i]);
         ai_deck_pool[i].cost = compute_balanced_mana_cost(&ai_deck_pool[i]);
@@ -6727,9 +6731,11 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
     static uint8_t last_active = 255;
     static uint16_t last_id = 0xFFFF;
     static uint8_t last_cost = 255;
-    /* Name bar shortened ~10% so it no longer collides with bottom HP */
-    const int bw = 140, bh = 11;
-    const int bx = (SCREEN_W - bw) / 2, by = 148;
+    /* Shifted left next to the bottom-left mana counter (x 2..39):
+     * name bar x 42..173, mana-cost badge x 176..193, so neither
+     * covers the bottom-right lifepoint counter (x 196..237). */
+    const int bw = 132, bh = 11;
+    const int bx = 42, by = 148;
     const int cw = 18;
     const int cx = bx + bw + 2;
     uint8_t act = (card && card->active) ? 1 : 0;
@@ -6753,10 +6759,10 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         const char *nm = card_name(card);
         int len = str_len_simple(nm);
         int tw = len * 6;
-        if (tw > 120) tw = 120;
+        if (tw > bw - 18) tw = bw - 18;
         int tx = bx + (bw - 14 - tw) / 2;
         if (tx < bx + 3) tx = bx + 3;
-        draw_text_fit(tx, by + 2, nm, 120, name_col);
+        draw_text_fit(tx, by + 2, nm, bw - 18, name_col);
         if (card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
 
         /* Mana cost badge on the right side of the name bar */
@@ -8450,8 +8456,8 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
 }
 
 /* ---- Difficulty prompt: shown when DUEL is pressed on the main menu ----
- * All four selectable modes currently use the same opponent and fixed AI
- * starter deck; the selected enum is retained for future difficulty tuning. */
+ * EASY uses the weak ai_ez_starter deck; the other modes use the normal
+ * fixed AI starter deck. */
 #define DIFF_PROMPT_W 116
 #define DIFF_PROMPT_H 80
 #define DIFF_PROMPT_X ((SCREEN_W - DIFF_PROMPT_W) / 2)
@@ -8492,9 +8498,9 @@ static void draw_difficulty_prompt(int sel) {
     draw_text_5x7(bx + (bw - 12 * 6) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
 }
 
-/* All four difficulty entries are selectable. They currently share the same
- * opponent and the same fixed AI starter deck while difficulty tuning is
- * deferred. The menu is snapshotted and restored exactly. */
+/* All four difficulty entries are selectable. EASY gets the weak
+ * ai_ez_starter deck; the others share the normal fixed AI starter deck.
+ * The menu is snapshotted and restored exactly. */
 #define BACK_PROMPT_W 204
 #define BACK_PROMPT_H 76
 #define BACK_PROMPT_X ((SCREEN_W - BACK_PROMPT_W) / 2)
