@@ -143,6 +143,7 @@ static int g_duel_max_hp = MAX_HP;
 #define FLAG_SHIELD    (1 << 3)
 #define FLAG_COUNTER   (1 << 4) /* no icon: strikes attacker first, destroys 1 enemy continuous spell */
 #define FLAG_FIXED_STATE (1 << 5) /* no icon: destroyed -> back to owner hand, restored */
+#define FLAG_FUSED       (1 << 6) /* Heartbeat fusion: cannot be killed or removed from field */
 
 #define RGB15(r, g, b) \
     ((uint16_t)(((r) & 31) | (((g) & 31) << 5) | (((b) & 31) << 10)))
@@ -1201,6 +1202,7 @@ static const char *flag_label(uint8_t flags) {
     if (flags & FLAG_SHIELD) return "SHLD";
     if (flags & FLAG_COUNTER) return "COUNTER";
     if (flags & FLAG_FIXED_STATE) return "FIXED";
+    if (flags & FLAG_FUSED) return "FUSED";
     return "NONE";
 }
 
@@ -4990,6 +4992,11 @@ static int destroy_one_continuous_spell(struct Card traps[TRAP_COUNT], int *gy_c
 static void destroy_creature_and_gear(struct Card cre[ZONE_COUNT], int cre_slot, struct Card traps[TRAP_COUNT], int *gy_count, int owner_is_player) {
     (void)traps;
     if (cre_slot < 0 || cre_slot >= ZONE_COUNT || !cre[cre_slot].active) return;
+    if (cre[cre_slot].flags & FLAG_FUSED) {
+        /* Fused with Cozmic Heart: cannot be killed or removed from the field. */
+        if (cre[cre_slot].hp < 1) cre[cre_slot].hp = 1;
+        return;
+    }
     if (cre[cre_slot].flags & FLAG_FIXED_STATE) {
         /* Fixed State: queue a restored copy for the owner's hand instead
          * of the graveyard. Catalog index is card_id - 1 (The Atom:
@@ -9111,6 +9118,7 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
             opp_cre[ally].atk = clamp_stat_35((int)opp_cre[ally].atk + (int)c.atk);
             opp_cre[ally].hp = clamp_stat_35((int)opp_cre[ally].hp + (int)c.hp);
             if (opp_cre[ally].hp < 1) opp_cre[ally].hp = 1;
+            if (c.card_id == 11002) opp_cre[ally].flags |= FLAG_FUSED;
             (*ai_gy)++;
             vsync();
             draw_creature_slot_at(ax, OPP_CREATURE_Y, 0, 0, &opp_cre[ally], bg_color, creature_col, RGB15(1,2,4), glow_outer, glow_inner);
@@ -11990,10 +11998,41 @@ static void draw_cozmic_heart_art_window(int ax, int ay, int aw, int ah) {
     }
 }
 
+static void draw_prismatic_crackling_arc(int x0, int y0, int x1, int y1, int seed, int segs, int bright) {
+    int ddx = x1 - x0, ddy = y1 - y0;
+    int dist = ((ddx < 0) ? -ddx : ddx) + ((ddy < 0) ? -ddy : ddy);
+    if (dist < 1) dist = 1;
+    int perp_x = -ddy, perp_y = ddx;
+    int lx = x0, ly = y0;
+    for (int sg = 1; sg <= segs; sg++) {
+        int bx = x0 + (ddx * sg) / segs;
+        int by = y0 + (ddy * sg) / segs;
+        int nx = bx, ny = by;
+        if (sg < segs) {
+            int jitter = (int)(((seed * 13 + sg * 29) & 15) - 7);
+            nx += (perp_x * jitter) / dist;
+            ny += (perp_y * jitter) / dist;
+        }
+        uint16_t pcol = title_crystal_pal[(seed * 3 + sg * 5) & 31];
+        uint16_t col = bright ? title_whiten(pcol, 8) : pcol;
+        draw_line_15(lx, ly, nx, ny, col);
+        if (bright && (sg & 1)) {
+            draw_line_15(lx, ly, nx, ny, RGB15(31, 31, 31));
+        }
+        if (sg < segs && ((seed + sg) & 1) == 0) {
+            int fx = nx + (int)(((seed * 7 + sg * 11) & 7) - 3);
+            int fy = ny + (int)(((seed * 5 + sg * 17) & 7) - 3);
+            draw_line_15(nx, ny, fx, fy, title_crystal_pal[(seed * 5 + sg * 7) & 31]);
+        }
+        lx = nx;
+        ly = ny;
+    }
+}
+
 static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int ally_y,
                                         const struct Card *heart, const struct Card *ally,
                                         uint16_t bg_color, uint16_t glow_outer, uint16_t glow_inner) {
-    /* Snapshot current board */
+    /* Snapshot current board once before animation */
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
 
     /* 1. Heartbeat screen shake (two rhythmic thumps) */
@@ -12004,28 +12043,37 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
 
     int cx = (SCREEN_W - C_W) / 2;
     int cy = (SCREEN_H - C_H) / 2 - 8;
+    int mid_x = cx + C_W / 2;
+    int mid_y = cy + C_H / 2;
 
-    /* 2. Both cards float up toward the center */
+    /* 2. Both cards float up toward the center (erase previous rect only after vsync) */
     const int lift_frames = 14;
+    int prev_hx = src_x, prev_hy = src_y;
+    int prev_ax = ally_x, prev_ay = ally_y;
+    int have_prev = 0;
     for (int f = 0; f <= lift_frames; f++) {
-        vsync();
         int h_x = src_x + ((cx - 18 - src_x) * f) / lift_frames;
         int h_y = src_y + ((cy - src_y) * f) / lift_frames;
         int a_x = ally_x + ((cx + 18 - ally_x) * f) / lift_frames;
         int a_y = ally_y + ((cy - ally_y) * f) / lift_frames;
+        vsync();
+        if (have_prev) {
+            restore_rect_from_snapshot(prev_hx - 2, prev_hy - 2, C_W + 4, C_H + 4);
+            restore_rect_from_snapshot(prev_ax - 2, prev_ay - 2, C_W + 4, C_H + 4);
+        }
         draw_mini_full_card_frame(h_x, h_y, C_W, C_H, 1, 0, heart, 0, bg_color, RGB15(31, 16, 31), glow_outer, glow_inner);
         draw_mini_full_card_frame(a_x, a_y, C_W, C_H, 1, 0, ally, 1, bg_color, RGB15(4, 30, 31), glow_outer, glow_inner);
-        wait_frames(1);
-        restore_rect_from_snapshot(h_x - 2, h_y - 2, C_W + 4, C_H + 4);
-        restore_rect_from_snapshot(a_x - 2, a_y - 2, C_W + 4, C_H + 4);
+        prev_hx = h_x; prev_hy = h_y;
+        prev_ax = a_x; prev_ay = a_y;
+        have_prev = 1;
     }
 
-    /* 3. Spin / orbit into each other with shrinking radius */
+    /* 3. Spin / orbit into each other with crackling prismatic arcs between them */
     static const int8_t orb_dx[16] = { 18, 16, 12, 7, 0, -7, -12, -16, -18, -16, -12, -7, 0, 7, 12, 16 };
     static const int8_t orb_dy[16] = { 0, 5, 8, 10, 11, 10, 8, 5, 0, -5, -8, -10, -11, -10, -8, -5 };
     const int spin_frames = 24;
+    const int orb_rx = cx - 28, orb_ry = cy - 24, orb_rw = C_W + 56, orb_rh = C_H + 48;
     for (int f = 0; f < spin_frames; f++) {
-        vsync();
         int idx = (f * 2) & 15;
         int rad_pct = 100 - (f * 100) / spin_frames;
         int ox = (orb_dx[idx] * rad_pct) / 100;
@@ -12033,33 +12081,77 @@ static void animate_cozmic_heart_fusion(int src_x, int src_y, int ally_x, int al
         int h_x = cx - ox, h_y = cy - oy;
         int a_x = cx + ox, a_y = cy + oy;
         uint16_t pcol = prismatic_frame_color(f * 12, spin_frames * 12);
-        draw_filled_circle(cx + C_W / 2, cy + C_H / 2, 4 + (f / 3), pcol);
+        vsync();
+        if (have_prev && f == 0) {
+            restore_rect_from_snapshot(prev_hx - 2, prev_hy - 2, C_W + 4, C_H + 4);
+            restore_rect_from_snapshot(prev_ax - 2, prev_ay - 2, C_W + 4, C_H + 4);
+        }
+        restore_rect_from_snapshot(orb_rx, orb_ry, orb_rw, orb_rh);
+        draw_filled_circle(mid_x, mid_y, 3 + (f / 4), pcol);
+        draw_prismatic_crackling_arc(h_x + C_W / 2, h_y + C_H / 2, a_x + C_W / 2, a_y + C_H / 2, f * 3 + 1, 5, (f >= 12));
         draw_mini_full_card_frame(h_x, h_y, C_W, C_H, 1, 0, heart, 0, bg_color, pcol, glow_outer, glow_inner);
         draw_mini_full_card_frame(a_x, a_y, C_W, C_H, 1, 0, ally, 1, bg_color, pcol, glow_outer, glow_inner);
-        wait_frames(1);
-        restore_rect_from_snapshot(cx - 24, cy - 20, C_W + 48, C_H + 40);
+        /* Outer crackling sparks around the fusion orbit */
+        for (int s = 0; s < 3; s++) {
+            int ang = (f * 5 + s * 6) & 15;
+            int sx = mid_x + orb_dx[ang] + ((f + s) & 3) - 1;
+            int sy = mid_y + orb_dy[ang] + ((f * 3 + s) & 3) - 1;
+            if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H) {
+                VRAM[sy * SCREEN_W + sx] = title_whiten(title_crystal_pal[(f * 4 + s * 9) & 31], 8);
+            }
+        }
     }
 
-    /* 4. Prismatic flash */
-    for (int f = 0; f < 6; f++) {
+    /* 4. Localized prismatic burst with crackling lightning lights (no harsh fullscreen flash) */
+    static const int8_t bolt_dx[8] = {  1, -1,  0,  0,  1, -1,  1, -1 };
+    static const int8_t bolt_dy[8] = {  0,  0,  1, -1,  1,  1, -1, -1 };
+    const int burst_rx = mid_x - 42, burst_ry = mid_y - 38, burst_rw = 84, burst_rh = 76;
+    const int burst_frames = 14;
+    screen_shake(6, 2);
+    for (int f = 0; f < burst_frames; f++) {
         vsync();
-        uint16_t fcol = prismatic_frame_color(f, 5);
-        clear_vram_fast(fcol);
-        wait_frames(1);
+        restore_rect_from_snapshot(burst_rx, burst_ry, burst_rw, burst_rh);
+        int core_r = 12 - (f * 8) / burst_frames;
+        if (core_r > 1) {
+            uint16_t ring_col = title_crystal_pal[(f * 3) & 31];
+            draw_filled_circle(mid_x, mid_y, core_r + 2, (f < 8) ? ring_col : dim_rgb15(ring_col, 1));
+            draw_filled_circle(mid_x, mid_y, core_r, (f < 5) ? RGB15(31, 31, 31) : title_whiten(ring_col, 6));
+        }
+        int reach = 12 + f * 2;
+        for (int b = 0; b < 8; b++) {
+            int bx = mid_x + (bolt_dx[b] * reach * ((b < 4) ? 10 : 7)) / 10;
+            int by = mid_y + (bolt_dy[b] * reach * ((b < 4) ? 10 : 7)) / 10;
+            draw_prismatic_crackling_arc(mid_x, mid_y, bx, by, f * 7 + b * 5, 4, (f < 7));
+        }
+        /* Keep the fused ally visible at the center of the burst */
+        uint16_t border_col = title_crystal_pal[(f * 4 + 8) & 31];
+        draw_mini_full_card_frame(cx, cy, C_W, C_H, 1, 0, ally, 1, bg_color, border_col, glow_outer, glow_inner);
     }
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) VRAM[i] = float_bg_snapshot[i];
+    restore_rect_from_snapshot(burst_rx, burst_ry, burst_rw, burst_rh);
 
-    /* 5. Settle fused card back down to its card slot */
+    /* 5. Settle fused card back down to its card slot (no blank-frame flicker) */
     const int settle_frames = 14;
+    int prev_px = cx, prev_py = cy;
     for (int f = 0; f <= settle_frames; f++) {
-        vsync();
         int px = cx + ((ally_x - cx) * f) / settle_frames;
         int py = cy + ((ally_y - cy) * f) / settle_frames;
+        vsync();
+        restore_rect_from_snapshot(prev_px - 3, prev_py - 3, C_W + 6, C_H + 6);
         draw_mini_full_card_frame(px, py, C_W, C_H, 1, 0, ally, 1, bg_color, RGB15(31, 16, 31), glow_outer, glow_inner);
-        wait_frames(1);
-        restore_rect_from_snapshot(px - 2, py - 2, C_W + 4, C_H + 4);
+        /* Trailing prismatic shimmer */
+        if (f < settle_frames) {
+            for (int s = 0; s < 2; s++) {
+                int sx = px + C_W / 2 + (((f * 5 + s * 9) & 15) - 7);
+                int sy = py + C_H / 2 + (((f * 7 + s * 11) & 15) - 7);
+                if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H) {
+                    VRAM[sy * SCREEN_W + sx] = title_whiten(title_crystal_pal[(f * 3 + s * 10) & 31], 6);
+                }
+            }
+        }
+        prev_px = px;
+        prev_py = py;
     }
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) VRAM[i] = float_bg_snapshot[i];
+    restore_rect_from_snapshot(prev_px - 3, prev_py - 3, C_W + 6, C_H + 6);
 }
 /* ---- Description page (L button) ------------------------------------
  * One painter for every inspection path (duel, collection, deck and
@@ -12231,10 +12323,16 @@ static int desc_build_rows(const struct Card *card, struct DescRow rows[DESC_ROW
                 "ALL ALLIES +1 ATK, +1 HP.");
             abilities++;
         }
+        if (card->flags & FLAG_FUSED) { /* Fused with Cozmic Heart */
+            n = desc_add_row(rows, n, DESC_ROW_ABILITY, 24, 0, RGB15(31, 16, 31),
+                "FUSED - IMMUNE TO REMOVAL",
+                "CANNOT BE KILLED OR WIPED.");
+            abilities++;
+        }
         if (card->card_id == 11002) { /* Cozmic Heart: heartbeat */
             n = desc_add_row(rows, n, DESC_ROW_ABILITY, 24, 0, RGB15(31, 16, 31),
-                "HEARTBEAT - FUSE WITH CARD",
-                "+1 ATK, +1 HP ON FUSION.");
+                "HEARTBEAT - FUSE MONSTER",
+                "+1/+1 AND GRANTS FUSED.");
             abilities++;
         }
         if (abilities == 0) {
@@ -21565,7 +21663,7 @@ static void fall_tick(void) {
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
     static const char *const ss_labels[13] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE", "FULLMOON", "3D PIPES", "INFINITY CASTLE", "CORAL REEF", "FALL TIME" };
-    static const char *const w_labels[9] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "+1 MANA" };
+    static const char *const w_labels[9] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "MANA+" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
@@ -25761,7 +25859,8 @@ reset_duel:
                     /* +1 MANA widget: stay in the menu and repaint only
                      * this row (partial redraw), so spamming A counts
                      * up flicker-free. */
-                    if (prismatic_mana < MANA_MAX_DISPLAY) prismatic_mana++;
+                    if (prismatic_mana + 100u > MANA_MAX_DISPLAY) prismatic_mana = MANA_MAX_DISPLAY;
+                    else prismatic_mana += 100u;
                     vsync(); draw_widget_menu(widget_menu_sel);
                 } else if (widget_menu_page == 2) {
                     widget_menu_on_screen = 0;
@@ -26780,6 +26879,7 @@ reset_duel:
                             plr_cre[ally].hp = clamp_stat_35((int)plr_cre[ally].hp + (int)played.hp);
                             if (plr_cre[ally].hp < 1) plr_cre[ally].hp = 1;
                             if (played.card_id == 11002) {
+                                plr_cre[ally].flags |= FLAG_FUSED;
                                 animate_cozmic_heart_fusion(start_card_x, start_card_y, anim_tx, anim_ty,
                                                             &played, &plr_cre[ally], bg_color, glow_outer, glow_inner);
                             }
