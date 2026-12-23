@@ -6970,11 +6970,6 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
 
     for (int f = 0; f < total; f++) {
         vsync();
-        for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
-            if (!shots[s].drawn) continue;
-            restore_rect_fast(shots[s].bx, shots[s].by, shots[s].bw, shots[s].bh);
-            shots[s].drawn = 0;
-        }
         /* Launch every ball due this frame. */
         for (int k = 0; k < power; k++) {
             int launch_frame = (k * gap_num) / gap_den;
@@ -7012,7 +7007,17 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
         for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
             struct FbShot *sh = &shots[s];
             int age = f - sh->launch;
-            if (age < 0 || age > flight) continue;
+            if (age < 0 || age > flight) {
+                if (sh->drawn) {
+                    restore_rect_fast(sh->bx, sh->by, sh->bw, sh->bh);
+                    sh->drawn = 0;
+                }
+                continue;
+            }
+            if (sh->drawn) {
+                restore_rect_fast(sh->bx, sh->by, sh->bw, sh->bh);
+                sh->drawn = 0;
+            }
             const uint16_t *pal = sh->pal;
             int perp_x = -sh->dy_n, perp_y = sh->dx_n;
             /* Head plus trail samples along the same seeking curve. */
@@ -13892,9 +13897,197 @@ static void draw_open_book(void) {
     book_drawn = 1;
 }
 
+
+/* === FULLMOON SCREENSAVER ===
+ * Gleaming full moon with slowly twinkling stars over dark moonlit waters,
+ * a prismatic sandshore, and very slowly swaying palm trees with coconuts. */
+static int fullmoon_active = 0;
+static uint32_t fullmoon_frame = 0;
+#define FM_STAR_COUNT 48
+static int16_t fm_star_x[FM_STAR_COUNT];
+static int16_t fm_star_y[FM_STAR_COUNT];
+static uint8_t fm_star_phase[FM_STAR_COUNT];
+static uint8_t fm_star_col[FM_STAR_COUNT];
+
+static void fm_put_px(int x, int y, uint16_t col) {
+    if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
+        VRAM[y * SCREEN_W + x] = col;
+}
+
+static void fm_draw_palm(int base_x, int base_y, int height, int lean, int sway) {
+    int top_x = base_x + lean + sway;
+    int top_y = base_y - height;
+    /* Curved trunk */
+    for (int i = 0; i <= height; i++) {
+        int t = (i * 256) / height;
+        int bend = ((lean + sway) * t * t) >> 16;
+        int px = base_x + bend;
+        int py = base_y - i;
+        int thick = (i < height / 3) ? 2 : 1;
+        for (int tx = -thick; tx <= thick; tx++) {
+            uint16_t col = (tx == 0) ? RGB15(4, 3, 2) : RGB15(2, 1, 1);
+            fm_put_px(px + tx, py, col);
+        }
+    }
+    /* Coconuts clustered under the fronds */
+    fm_put_px(top_x - 2, top_y + 2, RGB15(9, 5, 2));
+    fm_put_px(top_x - 1, top_y + 2, RGB15(12, 7, 3));
+    fm_put_px(top_x + 1, top_y + 2, RGB15(9, 5, 2));
+    fm_put_px(top_x + 2, top_y + 3, RGB15(7, 4, 1));
+    fm_put_px(top_x,     top_y + 3, RGB15(10, 6, 2));
+    /* Swaying fronds */
+    static const int8_t f_dx[6] = { -16, -12, -5, 6, 13, 17 };
+    static const int8_t f_dy[6] = {  -4,  -9, -11, -10, -7, -3 };
+    for (int f = 0; f < 6; f++) {
+        int ex = top_x + f_dx[f] + (sway >> 1);
+        int ey = top_y + f_dy[f];
+        int steps = 14;
+        for (int s = 0; s <= steps; s++) {
+            int fx = top_x + ((ex - top_x) * s) / steps;
+            int droop = (s * s) / 28;
+            int fy = top_y + ((ey - top_y) * s) / steps + droop;
+            uint16_t leaf = (s < 5) ? RGB15(2, 7, 4) : RGB15(1, 5, 3);
+            fm_put_px(fx, fy, leaf);
+            if (s > 2 && s < steps - 1) fm_put_px(fx, fy + 1, RGB15(1, 3, 2));
+        }
+    }
+}
+
+static void fullmoon_render(uint32_t fr) {
+    int moon_x = 120, moon_y = 38;
+    int horizon_y = 78;
+    int shore_y = 118;
+
+    /* 1. Night sky gradient */
+    for (int y = 0; y < horizon_y; y++) {
+        int r = (y > 50) ? 1 : 0;
+        int g = (y > 40) ? 2 : 1;
+        int b = 4 + (y / 14);
+        if (b > 11) b = 11;
+        uint16_t sky = RGB15(r, g, b);
+        uint32_t pair = ((uint32_t)sky << 16) | sky;
+        volatile uint32_t *row = (volatile uint32_t *)(VRAM + y * SCREEN_W);
+        for (int x = 0; x < SCREEN_W / 2; x++) row[x] = pair;
+    }
+
+    /* 2. Slowly twinkling stars */
+    for (int i = 0; i < FM_STAR_COUNT; i++) {
+        int tw = (int)((fr / 8u + fm_star_phase[i]) & 31u);
+        int bright = (tw < 16) ? tw : (31 - tw);
+        uint16_t col;
+        if (bright > 12) col = RGB15(31, 31, 31);
+        else if (bright > 8) col = (fm_star_col[i] & 1) ? RGB15(22, 26, 31) : RGB15(31, 28, 22);
+        else col = RGB15(10 + (bright >> 1), 11 + (bright >> 1), 15 + (bright >> 1));
+        fm_put_px(fm_star_x[i], fm_star_y[i], col);
+        if (bright > 13) {
+            fm_put_px(fm_star_x[i] - 1, fm_star_y[i], RGB15(16, 18, 24));
+            fm_put_px(fm_star_x[i] + 1, fm_star_y[i], RGB15(16, 18, 24));
+            fm_put_px(fm_star_x[i], fm_star_y[i] - 1, RGB15(16, 18, 24));
+            fm_put_px(fm_star_x[i], fm_star_y[i] + 1, RGB15(16, 18, 24));
+        }
+    }
+
+    /* 3. Gleaming full moon + soft halo */
+    for (int dy = -26; dy <= 26; dy++) {
+        int py = moon_y + dy;
+        if (py < 0 || py >= horizon_y) continue;
+        for (int dx = -26; dx <= 26; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= 196) {
+                /* Moon disc (r=14) with subtle shading and craters */
+                uint16_t mcol = RGB15(31, 31, 27);
+                if (d2 > 144) mcol = RGB15(28, 28, 24);
+                int c1 = (dx + 4) * (dx + 4) + (dy + 3) * (dy + 3);
+                int c2 = (dx - 5) * (dx - 5) + (dy - 4) * (dy - 4);
+                int c3 = (dx - 2) * (dx - 2) + (dy + 6) * (dy + 6);
+                if (c1 < 12 || c2 < 9 || c3 < 6) mcol = RGB15(25, 25, 21);
+                fm_put_px(moon_x + dx, py, mcol);
+            } else if (d2 <= 676) {
+                int fade = (676 - d2) / 120;
+                if (fade > 0) {
+                    uint16_t hcol = RGB15(fade * 2, fade * 2 + 1, 6 + fade * 3);
+                    fm_put_px(moon_x + dx, py, hcol);
+                }
+            }
+        }
+    }
+
+    /* 4. Dark waters with shimmering moon reflection */
+    for (int y = horizon_y; y < shore_y; y++) {
+        int wy = y - horizon_y;
+        uint16_t water = RGB15(0, 1 + (wy / 22), 3 + (wy / 12));
+        volatile uint16_t *row = VRAM + y * SCREEN_W;
+        for (int x = 0; x < SCREEN_W; x++) row[x] = water;
+        /* Shimmering reflection column */
+        int half_w = 5 + (wy / 2);
+        int wob = (int)(((fr / 6u + (uint32_t)wy * 3u) & 7u)) - 3;
+        int rx0 = moon_x - half_w + wob;
+        int rx1 = moon_x + half_w + wob;
+        if (((wy + (int)(fr / 5u)) & 3) != 0) {
+            for (int x = rx0; x <= rx1; x++) {
+                if (x < 0 || x >= SCREEN_W) continue;
+                int dist = x - (moon_x + wob);
+                if (dist < 0) dist = -dist;
+                if (dist < half_w / 2) row[x] = RGB15(29, 29, 24);
+                else row[x] = RGB15(10, 13, 18);
+            }
+        }
+    }
+
+    /* 5. Prismatic sandshore */
+    for (int y = shore_y; y < SCREEN_H; y++) {
+        int sy = y - shore_y;
+        volatile uint16_t *row = VRAM + y * SCREEN_W;
+        for (int x = 0; x < SCREEN_W; x++) {
+            int wave = ((x / 18) & 1) ? 1 : 0;
+            if (sy == 0 + wave) {
+                row[x] = RGB15(20, 24, 28); /* soft moonlit foam edge */
+            } else {
+                int hue = (x / 10 + sy / 3 + (int)(fr / 24u)) & 31;
+                uint16_t p = title_crystal_pal[hue];
+                int r = (p & 31) / 3 + 6;
+                int g = ((p >> 5) & 31) / 3 + 6;
+                int b = ((p >> 10) & 31) / 3 + 8;
+                if (r > 31) r = 31; if (g > 31) g = 31; if (b > 31) b = 31;
+                row[x] = RGB15(r, g, b);
+            }
+        }
+    }
+
+    /* 6. Very slowly swaying palm trees with coconuts */
+    static const int8_t sway_lut[16] = { 0, 1, 1, 2, 2, 2, 1, 1, 0, -1, -1, -2, -2, -2, -1, -1 };
+    int sway = sway_lut[(fr >> 5) & 15];
+    fm_draw_palm(34, 134, 52, 10, sway);
+    fm_draw_palm(64, 140, 38, 12, sway_lut[((fr >> 5) + 3) & 15]);
+    fm_draw_palm(206, 136, 56, -11, sway_lut[((fr >> 5) + 6) & 15]);
+    fm_draw_palm(178, 142, 40, -10, sway_lut[((fr >> 5) + 9) & 15]);
+}
+
+static void fullmoon_init(void) {
+    fullmoon_active = 1;
+    fullmoon_frame = 0;
+    bgs_off();
+    title_screensaver_mode = 0;
+    title_star_prev_valid = 0;
+    uint32_t s = 0xF0010011u;
+    for (int i = 0; i < FM_STAR_COUNT; i++) {
+        fm_star_x[i] = (int16_t)(umod_u32(lcg_next(&s), (uint32_t)SCREEN_W));
+        fm_star_y[i] = (int16_t)(umod_u32(lcg_next(&s), 74u));
+        fm_star_phase[i] = (uint8_t)(lcg_next(&s) & 31u);
+        fm_star_col[i] = (uint8_t)(lcg_next(&s) & 3u);
+    }
+    fullmoon_render(0);
+}
+
+static void fullmoon_tick(void) {
+    if (!fullmoon_active) return;
+    fullmoon_frame++;
+    fullmoon_render(fullmoon_frame);
+}
+
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[8] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE" };
+    static const char *const ss_labels[9] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE", "FULLMOON" };
     static const char *const w_labels[9] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "+1 MANA" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
@@ -18082,6 +18275,7 @@ reset_duel:
                     fairy_dust_active = 0;
                     best_card_active = 0;
                     matrix_active = 0;
+                    fullmoon_active = 0;
                     dvd_stop_logo();
                     if (widget_menu_sel == 0) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -18107,6 +18301,9 @@ reset_duel:
                     } else if (widget_menu_sel == 7) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         vsync(); matrix_init();
+                    } else if (widget_menu_sel == 8) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        vsync(); fullmoon_init();
                     }
                 }
             } else vsync();
@@ -18423,6 +18620,7 @@ reset_duel:
                 fairy_dust_active = 0;
                 best_card_active = 0;
                 matrix_active = 0;
+                fullmoon_active = 0;
                 dvd_stop_logo();
                 duel_phase = PHASE_WIDGET_MENU;
                 widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -18441,6 +18639,7 @@ reset_duel:
                 else if (fairy_dust_active) fairy_dust_tick();
                 else if (best_card_active) best_card_tick();
                 else if (matrix_active) matrix_tick();
+                else if (fullmoon_active) fullmoon_tick();
             }
             prev_keys = keys; continue;
         }
