@@ -10723,8 +10723,23 @@ static uint32_t pack_fx_rand(void) {
     pack_fx_rng = s ? s : 0x9E3779B9u;
     return pack_fx_rng;
 }
+/* Lightning clip: while set, pack_fx_plot drops every pixel outside
+ * the pack rect, so all crackling lightning stays in the pack.
+ * Dust is drawn with the clip off and still pours out freely. */
+static int pack_fx_clip_on = 0;
+static int pack_fx_clip_x0 = 0, pack_fx_clip_y0 = 0;
+static int pack_fx_clip_x1 = 0, pack_fx_clip_y1 = 0;
+static void pack_lightning_clip_pack(int cx, int cy) {
+    pack_fx_clip_on = 1;
+    pack_fx_clip_x0 = cx - 26; pack_fx_clip_x1 = cx + 26;
+    pack_fx_clip_y0 = cy - 35; pack_fx_clip_y1 = cy + 35;
+}
+static void pack_lightning_clip_off(void) { pack_fx_clip_on = 0; }
 static void pack_fx_plot(int x, int y, uint16_t col) {
     if (x < 12 || x >= SCREEN_W - 12 || y < 20 || y >= SCREEN_H - 12) return;
+    if (pack_fx_clip_on &&
+        (x < pack_fx_clip_x0 || x >= pack_fx_clip_x1 ||
+         y < pack_fx_clip_y0 || y >= pack_fx_clip_y1)) return;
     if (pack_fx_count >= PACK_FX_MAX_PIXELS) return;
     pack_fx_px[pack_fx_count] = x;
     pack_fx_py[pack_fx_count] = y;
@@ -10740,6 +10755,7 @@ static void pack_fx_erase(void) {
     }
 }
 static void pack_dust_reset(void) {
+    pack_lightning_clip_off();
     pack_fx_count = 0;
     pack_dust_cursor = 0;
     for (int i = 0; i < PACK_DUST_MAX; i++) pack_dust_life[i] = 0;
@@ -10884,9 +10900,12 @@ static void pack_lightning_arc(int x0, int y0, int x1, int y1,
 }
 /* Prismatic-pack energy: a lot of crackling arcs in black, purple, cyan,
  * pink, orange and white, every colour present every frame (the palette
- * rotates by frame), chorded across the pack/cards so the black arcs
+ * rotates by frame), chorded across the pack so the black arcs
  * read as black cracks edged in purple, not invisible on the black
- * background. Regenerated each frame, erased via pack_fx_erase(). */
+ * background. Only ever called while the pack is on screen, with
+ * the lightning clip set to the pack rect, so no arc ever crosses
+ * the cards after the pack opens. Regenerated each frame, erased
+ * via pack_fx_erase(). */
 static void pack_prismatic_energy(int cx, int cy, int half_w, int half_h,
                                   int frame) {
     static const int8_t anchor_x[8] = { -1, 0, 1, 1, 1, 0, -1, -1 };
@@ -11141,8 +11160,10 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
             draw_shop_booster_pack(pcx + ox, pcy, 0);
             pack_dust_emit(pcx + ox, pcy - 33, 2, 18, 1);
             pack_dust_draw();
+            pack_lightning_clip_pack(pcx + ox, pcy);
             if (vf >= 2) pack_lightning_encircle(pcx + ox, pcy, 32, 40, 1, f);
             if (has_prismatic) pack_prismatic_energy(pcx + ox, pcy, 36, 44, f);
+            pack_lightning_clip_off();
             prev_ox = ox;
         }
         /* Recenter for the tear: erase the strip the shake left. */
@@ -11157,8 +11178,10 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
             }
             pack_dust_emit(pcx, pcy - 33, 4, 20, 1);
             pack_dust_draw();
+            pack_lightning_clip_pack(pcx, pcy);
             pack_lightning_encircle(pcx, pcy, 32, 40, 2, 6 + rf);
             if (has_prismatic) pack_prismatic_energy(pcx, pcy, 36, 44, 6 + rf);
+            pack_lightning_clip_off();
         }
     }
     /* 2. Top strip tears open, left to right. Layered dust pours
@@ -11177,6 +11200,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
             pack_dust_emit(pcx - 26 + tear_px, pcy - 27, 5, 6, 2);
             pack_dust_emit(pcx, pcy - 30, 2, 20, 1);
             pack_dust_draw();
+            pack_lightning_clip_pack(pcx, pcy);
             pack_lightning_encircle(pcx, pcy, 32, 40, 2, step);
             if (has_prismatic) pack_prismatic_energy(pcx, pcy, 36, 44, step + 20);
             if (step > 0 && step < tear_steps &&
@@ -11184,6 +11208,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                 pack_lightning_arc(pcx - 26 + tear_px, pcy - 25,
                                    pcx + ((step & 2) ? 30 : -30), pcy - 42,
                                    RGB15(31, 10, 31), 1);
+            pack_lightning_clip_off();
         }
     }
     /* 3. Torn strip halves fly off; layered prismatic dust and
@@ -11229,8 +11254,10 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
             pack_dust_emit(pcx, pcy - 28, (vf < 4) ? 12 : ((vf < 10) ? 7 : 4),
                            22, (vf < 4) ? 3 : 2);
             pack_dust_draw();
+            pack_lightning_clip_pack(pcx, pcy);
             pack_lightning_encircle(pcx, pcy, 34, 42, (vf < 10) ? 3 : 2, f + 16);
             if (has_prismatic) pack_prismatic_energy(pcx, pcy, 38, 46, f + 60);
+            pack_lightning_clip_off();
         }
     }
     /* 4. Card backs rise out of the pack while the empty pack sinks
@@ -11272,8 +11299,10 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
             if (composed) pack_blit_rise_stage();
             pack_dust_emit(pcx, pack_cy - 28, (vf < 10) ? 5 : 2, 20, 2);
             pack_dust_draw();
+            pack_lightning_clip_pack(pcx, pack_cy);
             pack_lightning_encircle(pcx, pack_cy - 8, 34, 40, (vf < 10) ? 2 : 1, f + 32);
             if (has_prismatic) pack_prismatic_energy(pcx, pack_cy - 8, 38, 44, f + 100);
+            pack_lightning_clip_off();
         }
     }
     /* 5. Cards fly out of the stack, one by one, into the list slots.
@@ -11365,15 +11394,12 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                                         112 - 34);
             }
             pack_dust_draw();
-            if (has_prismatic) {
-                pack_prismatic_energy(pcx, PACK_ROW_Y + 25, 34, 34, fly * 13);
+            if (has_prismatic) { /* dust-only hold: lightning stays in the pack */
                 for (int hf = 0; hf < 2; hf++) {
                     vsync();
                     if (pack_skip_pressed(&anim_prev)) goto browse;
                     pack_fx_erase();
                     pack_dust_draw();
-                    pack_prismatic_energy(pcx, PACK_ROW_Y + 25, 34, 34,
-                                          fly * 13 + 1 + hf);
                 }
             }
             {
@@ -11398,8 +11424,6 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                                      (end_x >= start_x) ? 1 : -1);
                 draw_card_back_mini(x, y, w, h);
                 pack_dust_draw();
-                if (has_prismatic)
-                    pack_prismatic_energy(cx, cy, 28, 32, f + fly * 31);
                 prev_x = x; prev_y = y; prev_w = w; prev_h = h;
             }
             }
@@ -11411,17 +11435,12 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                               (rarity[i] >= RARITY_EPIC) ? pack_rarity_color(rarity[i])
                                                          : RGB15(4, 30, 31));
             pack_dust_draw();
-            if (has_prismatic) {
-                pack_prismatic_energy(end_x + PACK_CARD_W / 2, PACK_ROW_Y + 25,
-                                      26, 32, fly * 17 + 9);
+            if (has_prismatic) { /* dust-only hold: lightning stays in the pack */
                 for (int hf = 0; hf < 2; hf++) {
                     vsync();
                     if (pack_skip_pressed(&anim_prev)) goto browse;
                     pack_fx_erase();
                     pack_dust_draw();
-                    pack_prismatic_energy(end_x + PACK_CARD_W / 2,
-                                          PACK_ROW_Y + 25, 26, 32,
-                                          fly * 17 + 10 + hf);
                 }
             }
         }
@@ -11453,14 +11472,12 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                           (rarity[i] >= RARITY_EPIC) ? pack_rarity_color(rarity[i])
                                                      : RGB15(4, 30, 31));
     pack_dust_draw();
-    if (has_prismatic) {
-        pack_prismatic_energy(pcx, PACK_ROW_Y + 25, 96, 32, 200);
+    if (has_prismatic) { /* dust-only hold: lightning stays in the pack */
         for (int hf = 0; hf < 2; hf++) {
             vsync();
             if (pack_skip_pressed(&anim_prev)) goto browse;
             pack_fx_erase();
             pack_dust_draw();
-            pack_prismatic_energy(pcx, PACK_ROW_Y + 25, 96, 32, 201 + hf);
         }
     }
     for (int i = 0; i < PACK_SIZE; i++) {
@@ -11500,9 +11517,6 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                                           RGB15(4, 30, 31), RGB15(4, 30, 31));
             }
             pack_dust_draw();
-            if (has_prismatic)
-                pack_prismatic_energy(tx + PACK_CARD_W / 2, PACK_ROW_Y + 25,
-                                      26, 32, step + i * 23);
             prev_w = cur_w;
         }
         }
@@ -11518,9 +11532,6 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
         }
         if (is_new[i]) pack_draw_new_label(i, 0, 1);
         pack_dust_draw();
-        if (has_prismatic)
-            pack_prismatic_energy(tx + PACK_CARD_W / 2, PACK_ROW_Y + 25,
-                                  26, 32, i * 29 + 7);
         if (rarity[i] >= RARITY_EPIC) {
             int burst = pack_scaled_frames(
                 (rarity[i] == RARITY_PRISMATIC) ? 12 : 7, has_prismatic);
@@ -11549,10 +11560,6 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                 have_prev = 1;
                 if (is_new[i]) pack_draw_new_label(i, 0, ((sf >> 2) & 1) == 0);
                 pack_dust_draw();
-                if (has_prismatic)
-                    pack_prismatic_energy(tx + PACK_CARD_W / 2,
-                                          PACK_ROW_Y + 25, 28, 34,
-                                          sf + i * 29);
             }
             pack_fx_erase();
             if (have_prev) {
@@ -11567,10 +11574,6 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                 if (pack_skip_pressed(&anim_prev)) goto browse;
                 pack_fx_erase();
                 pack_dust_draw();
-                if (has_prismatic)
-                    pack_prismatic_energy(tx + PACK_CARD_W / 2,
-                                          PACK_ROW_Y + 25, 26, 32,
-                                          pf + i * 29 + 11);
             }
         }
     }
@@ -14079,10 +14082,20 @@ static void sbg_restore_rect(int x, int y, int w, int h) {
     if (x + w > SCREEN_W) w = SCREEN_W - x;
     if (y + h > SCREEN_H) h = SCREEN_H - y;
     if (w <= 0 || h <= 0) return;
+    /* Pair copy, same as pack_restore_rect_fast: the old per-pixel
+     * 16-bit EWRAM->VRAM loop was the biggest single cost in the
+     * fullmoon tick, so movers erased at the start of VBlank were
+     * still erased when scanout reached them. Identical pixels. */
     for (int yy = y; yy < y + h; yy++) {
         const uint16_t *src = float_bg_snapshot + yy * SCREEN_W + x;
         volatile uint16_t *dst = VRAM + yy * SCREEN_W + x;
-        for (int xx = 0; xx < w; xx++) dst[xx] = src[xx];
+        int n = w, i = 0;
+        if ((x & 1) && n > 0) { dst[0] = src[0]; i = 1; n--; }
+        volatile uint32_t *dst32 = (volatile uint32_t *)(dst + i);
+        const uint32_t *src32 = (const uint32_t *)(src + i);
+        int pairs = n / 2;
+        for (int p = 0; p < pairs; p++) dst32[p] = src32[p];
+        if (n & 1) dst[i + pairs * 2] = src[i + pairs * 2];
     }
 }
 static uint32_t sbg_hash(int x, int y) {
@@ -14170,6 +14183,7 @@ static uint32_t fm_dolphin_next = 300;
 static int fm_dolphin_prev_x = 0;
 static int fm_dolphin_prev_y = 0;
 static int fm_dolphin_prev_valid = 0;
+static int fm_dolphin_prev_t = -1;
 
 static void fm_put_px(int x, int y, uint16_t col) {
     if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
@@ -14178,7 +14192,11 @@ static void fm_put_px(int x, int y, uint16_t col) {
 static int fm_palm_top_x(int i) { return fm_palms[i].base_x + fm_palms[i].lean; }
 static int fm_palm_top_y(int i) { return fm_palms[i].base_y - fm_palms[i].height; }
 static void fm_crown_rect(int i, int *x, int *y, int *w, int *h) {
-    *x = fm_palm_top_x(i) - 23; *y = fm_palm_top_y(i) - 16; *w = 47; *h = 24;
+    /* h=28: frond tips reach top_y+11. The old h=24 stopped at
+     * top_y+7, so sway changes never erased the old tips; they
+     * ghosted, then blinked out whenever a wave or crab erase
+     * clipped them. */
+    *x = fm_palm_top_x(i) - 23; *y = fm_palm_top_y(i) - 16; *w = 47; *h = 28;
 }
 static int fm_rects_overlap(int ax, int ay, int aw, int ah,
                             int bx, int by, int bw, int bh) {
@@ -14328,16 +14346,23 @@ static void fm_draw_reflection(uint32_t fr) {
         int wob = (int)(((fr / 6u + (uint32_t)wy * 3u) & 7u)) - 3;
         int rx0 = moon_x - half_w + wob;
         int rx1 = moon_x + half_w + wob;
-        /* Erase last shimmer (span widened to cover the old wobble). */
-        sbg_restore_rect(rx0 - 4, y, (rx1 - rx0) + 9, 1);
+        /* Erase last shimmer. The span is centred on the moon, not
+         * on the current wobble: wobble jumps +4 -> -3 on wrap, and
+         * the old wobble-centred span left the far edge columns of
+         * the previous shimmer behind as a flickering ghost edge.
+         * Same width, now covers every wobble position. */
+        sbg_restore_rect(moon_x - half_w - 4, y, half_w * 2 + 9, 1);
         if (((wy + (int)(fr / 5u)) & 3) != 0) {
             volatile uint16_t *row = VRAM + y * SCREEN_W;
+            int speck = (rx0 + wy + (int)(fr / 3u)) % 7;
             for (int x = rx0; x <= rx1; x++) {
                 int dist = x - (moon_x + wob);
                 if (dist < 0) dist = -dist;
                 if (dist < half_w / 2) row[x] = RGB15(29, 29, 24);
-                else if (((x + wy + (int)(fr / 3u)) % 7) == 0) row[x] = RGB15(18, 22, 26);
+                else if (speck == 0) row[x] = RGB15(18, 22, 26);
                 else row[x] = RGB15(10, 13, 18);
+                speck++;
+                if (speck == 7) speck = 0;
             }
         }
     }
@@ -14391,9 +14416,12 @@ static void fm_draw_waves(uint32_t fr) {
 /* Tiny prismatic crabs scuttling sideways along the sand: burst, pause,
  * turn, wander a lane up or down. Body colour cycles the prismatic
  * palette, claws wave, legs alternate. */
-static void fm_crabs_erase(void) {
-    for (int i = 0; i < FM_CRAB_COUNT; i++)
-        sbg_restore_rect(fm_crab_x[i] - 8, fm_crab_y[i] - 5, 17, 10);
+static void fm_crab_erase_one(int x, int y) {
+    /* Exact crab bounds (legs x+-7, eyes/claws y-3, feet y+4).
+     * The old 17x10 rect at y-5 reached up into the shore-wave
+     * wash row and wiped foam pixels every frame, so the wash
+     * flickered around the top crabs until the next wave redraw. */
+    sbg_restore_rect(x - 7, y - 3, 15, 8);
 }
 static void fm_draw_crab(int i, uint32_t fr) {
     int x = fm_crab_x[i], y = fm_crab_y[i];
@@ -14424,7 +14452,7 @@ static void fm_draw_crab(int i, uint32_t fr) {
 static void fm_draw_crabs(uint32_t fr) {
     for (int i = 0; i < FM_CRAB_COUNT; i++) fm_draw_crab(i, fr);
 }
-static void fm_crabs_tick(uint32_t fr) {
+static void fm_crabs_update(uint32_t fr) {
     for (int i = 0; i < FM_CRAB_COUNT; i++) {
         if (fm_crab_pause[i] > 0) {
             if ((fr & 1u) == 0) fm_crab_pause[i]--;
@@ -14453,7 +14481,6 @@ static void fm_crabs_tick(uint32_t fr) {
             fm_crab_timer[i] = (uint8_t)(90u + ((r >> 16) % 140u));
         }
     }
-    fm_draw_crabs(fr);
 }
 
 /* Dolphin leap: a parabola from the water at x=78 to x=162 whose apex
@@ -14533,6 +14560,7 @@ static void fm_draw_dolphin(int t) {
     if (t > FM_DOLPHIN_FRAMES - 16) fm_draw_dolphin_splash(162, FM_DOLPHIN_FRAMES - t);
     fm_dolphin_prev_x = cx;
     fm_dolphin_prev_y = cy;
+    fm_dolphin_prev_t = t;
     fm_dolphin_prev_valid = 1;
 }
 static void fm_dolphin_erase(void) {
@@ -14542,7 +14570,20 @@ static void fm_dolphin_erase(void) {
     y = fm_dolphin_prev_y - 20;
     sbg_restore_rect(x, y, 52, 42);
     fm_redraw_crowns_in_rect(x, y, 52, 42);
+    /* Splash rows (y74..82) escape the body rect on the last splash
+     * frame at each end, when cy has already risen: those foam
+     * pixels were never erased and ghosted on the water. Erase the
+     * splash rect explicitly whenever the last draw had one. */
+    if (fm_dolphin_prev_t < 16) {
+        sbg_restore_rect(68, 74, 21, 9);
+        fm_redraw_crowns_in_rect(68, 74, 21, 9);
+    }
+    if (fm_dolphin_prev_t > FM_DOLPHIN_FRAMES - 16) {
+        sbg_restore_rect(152, 74, 21, 9);
+        fm_redraw_crowns_in_rect(152, 74, 21, 9);
+    }
     fm_dolphin_prev_valid = 0;
+    fm_dolphin_prev_t = -1;
 }
 
 /* Static scene: sky, cloud wisps, moon + halo, water, prismatic sand,
@@ -14714,28 +14755,48 @@ static void fullmoon_init(void) {
     fm_dolphin_t = -1;
     fm_dolphin_next = 300;
     fm_dolphin_prev_valid = 0;
+    fm_dolphin_prev_t = -1;
     sbg_fade_begin();
     fm_paint_bg();
     fm_draw_reflection(0);
     fm_draw_stars(0);
-    for (int i = 0; i < FM_PALM_COUNT; i++) fm_draw_crown(i);
+    for (int i = 0; i < 4; i++) fm_draw_crown(i);
     fm_draw_waves(0);
+    fm_draw_crown(4);
+    fm_draw_crown(5);
     fm_draw_crabs(0);
 }
 
 static void fullmoon_tick(void) {
     static const int8_t sway_lut[16] = { 0, 1, 1, 2, 2, 2, 1, 1,
                                          0, -1, -1, -2, -2, -2, -1, -1 };
+    /* Actual front-crown pixel bounds over all sway steps. The crown
+     * rects are far larger than the pixels, so overlap tests against
+     * crabs use these. */
+    static const int16_t front_crown_x[2] = { 63, 145 };
+    static const int16_t front_crown_y[2] = { 116, 121 };
     int dolphin_erased, crown_restored = 0;
+    int crown_rx = 0, crown_ry = 0, crown_rw = 0, crown_rh = 0;
+    int crown_wave_hole = 0, crown_refl_hole = 0;
+    int front_crown_painted = 0, refl_drawn = 0, wave_due;
+    int crab_prev_x[FM_CRAB_COUNT], crab_prev_y[FM_CRAB_COUNT];
+    int crab_redraw[FM_CRAB_COUNT];
     if (!fullmoon_active) return;
     fullmoon_frame++;
     sbg_fade_tick();
-    dolphin_erased = fm_dolphin_prev_valid;
-    fm_dolphin_erase();
-    fm_crabs_erase();
-    if ((fullmoon_frame % 3u) == 0) fm_waves_erase();
+    /* Flicker fix: this tick used to erase the dolphin, all crabs
+     * and the waves first, then do crown restores, stars and the
+     * reflection, and only redraw the movers at the very end. That
+     * work spills past VBlank, so scanout caught the waves, crabs
+     * and dolphin erased-but-not-redrawn. Now each mover is erased
+     * immediately before it is redrawn, top of screen first (the
+     * dolphin, whose scanlines come earliest), shore waves and
+     * crabs last, and unchanged crabs / front crowns are not
+     * repainted at all. Layer order is unchanged: crowns, stars,
+     * reflection, dolphin, waves, front crowns, crabs. */
     /* One crown at a time, staggered five frames apart, and only when
-     * its sway step actually changes: a single small rect restore. */
+     * its sway step actually changes: a single small rect restore.
+     * Done first so every layer it wipes is repainted below. */
     for (int i = 0; i < FM_PALM_COUNT; i++) {
         if (((fullmoon_frame + (uint32_t)i * 5u) % 32u) == 0) {
             int target = sway_lut[((fullmoon_frame >> 5) + fm_palms[i].phase) & 15u];
@@ -14746,19 +14807,39 @@ static void fullmoon_tick(void) {
                 sbg_restore_rect(cx, cy, cw, ch);
                 fm_redraw_crowns_in_rect(cx, cy, cw, ch);
                 crown_restored = 1;
+                crown_rx = cx; crown_ry = cy; crown_rw = cw; crown_rh = ch;
+                if (cy + ch > 114) crown_wave_hole = 1;
+                if (cy < 118 && cy + ch > 78) crown_refl_hole = 1;
+                for (int k = 0; k < 2; k++) {
+                    int fx, fy, fw, fh;
+                    fm_crown_rect(4 + k, &fx, &fy, &fw, &fh);
+                    if (fm_rects_overlap(cx, cy, cw, ch, fx, fy, fw, fh))
+                        front_crown_painted = 1;
+                }
             }
         }
     }
-    if ((fullmoon_frame & 3u) == 0 || dolphin_erased || fm_dolphin_t >= 0)
+    /* Dolphin: erase, repaint what was under it, redraw, all before
+     * any shore work. Twinkle only changes every 8 frames, so stars
+     * no longer repaint on the in-between 4-frame marks. */
+    dolphin_erased = fm_dolphin_prev_valid;
+    if (dolphin_erased) {
+        int dx = fm_dolphin_prev_x - 26, dy = fm_dolphin_prev_y - 20;
+        for (int k = 0; k < 2; k++) {
+            int fx, fy, fw, fh;
+            fm_crown_rect(4 + k, &fx, &fy, &fw, &fh);
+            if (fm_rects_overlap(dx, dy, 52, 42, fx, fy, fw, fh))
+                front_crown_painted = 1;
+        }
+    }
+    fm_dolphin_erase();
+    if ((fullmoon_frame & 7u) == 0 || dolphin_erased)
         fm_draw_stars(fullmoon_frame);
-    if ((fullmoon_frame % 3u) == 0 || dolphin_erased || crown_restored ||
-        fm_dolphin_t >= 0)
+    if ((fullmoon_frame % 3u) == 0 || dolphin_erased || crown_refl_hole ||
+        fm_dolphin_t >= 0) {
         fm_draw_reflection(fullmoon_frame);
-    if ((fullmoon_frame % 3u) == 0) fm_draw_waves(fullmoon_frame);
-    /* Front crowns overdrawn, never erased, so foam cannot clip them. */
-    fm_draw_crown(4);
-    fm_draw_crown(5);
-    fm_crabs_tick(fullmoon_frame);
+        refl_drawn = 1;
+    }
     if (fm_dolphin_t < 0 && fullmoon_frame >= fm_dolphin_next) {
         fm_dolphin_t = 0;
         fm_dolphin_next = fullmoon_frame + FM_DOLPHIN_PERIOD_FRAMES;
@@ -14768,6 +14849,87 @@ static void fullmoon_tick(void) {
         fm_dolphin_t++;
         if (fm_dolphin_t > FM_DOLPHIN_FRAMES) fm_dolphin_t = -1;
     }
+    /* Shore waves: erase and redraw back to back. Also repainted
+     * whenever the reflection was, because its row restores wipe
+     * wave droplets at y114..117, and whenever a crown restore
+     * wiped foam; both used to leave holes until the next 3-frame
+     * wave mark. Front crowns overdrawn only when waves were, so
+     * foam cannot clip a frond tip. */
+    wave_due = ((fullmoon_frame % 3u) == 0) || refl_drawn || crown_wave_hole;
+    if (wave_due) {
+        fm_waves_erase();
+        fm_draw_waves(fullmoon_frame);
+        fm_draw_crown(4);
+        fm_draw_crown(5);
+        front_crown_painted = 1;
+    }
+    /* Crabs: logic first, then erase+redraw only the crabs whose
+     * pixels actually change (moved, leg step, colour step) or that
+     * something above painted over / wiped this frame. Erase sits
+     * immediately before redraw, at the bottom of the screen. */
+    for (int i = 0; i < FM_CRAB_COUNT; i++) {
+        crab_prev_x[i] = fm_crab_x[i];
+        crab_prev_y[i] = fm_crab_y[i];
+    }
+    fm_crabs_update(fullmoon_frame);
+    for (int i = 0; i < FM_CRAB_COUNT; i++) {
+        crab_redraw[i] = (crab_prev_x[i] != fm_crab_x[i]) ||
+                         (crab_prev_y[i] != fm_crab_y[i]) ||
+                         ((fullmoon_frame & 3u) == 0) ||
+                         ((fullmoon_frame & 7u) == 0);
+        if (crown_restored &&
+            fm_rects_overlap(crown_rx, crown_ry, crown_rw, crown_rh,
+                             crab_prev_x[i] - 7, crab_prev_y[i] - 3, 15, 8))
+            crab_redraw[i] = 1;
+        if (front_crown_painted) {
+            for (int k = 0; k < 2; k++) {
+                if (fm_rects_overlap(front_crown_x[k], front_crown_y[k], 32, 14,
+                                     fm_crab_x[i] - 7, fm_crab_y[i] - 3, 15, 8))
+                    crab_redraw[i] = 1;
+            }
+        }
+    }
+    /* A redrawn crab's erase can clip a neighbour, and repairing a
+     * frond tip it clipped can paint over a neighbour: pull those
+     * crabs into the redraw set too. */
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int i = 0; i < FM_CRAB_COUNT; i++) {
+            if (!crab_redraw[i]) continue;
+            for (int j = 0; j < FM_CRAB_COUNT; j++) {
+                if (crab_redraw[j]) continue;
+                if (fm_rects_overlap(crab_prev_x[i] - 7, crab_prev_y[i] - 3, 15, 8,
+                                     fm_crab_x[j] - 7, fm_crab_y[j] - 3, 15, 8)) {
+                    crab_redraw[j] = 1;
+                    changed = 1;
+                    continue;
+                }
+                for (int k = 0; k < 2; k++) {
+                    if (fm_rects_overlap(crab_prev_x[i] - 7, crab_prev_y[i] - 3, 15, 8,
+                                         front_crown_x[k], front_crown_y[k], 32, 14) &&
+                        fm_rects_overlap(front_crown_x[k], front_crown_y[k], 32, 14,
+                                         fm_crab_x[j] - 7, fm_crab_y[j] - 3, 15, 8)) {
+                        crab_redraw[j] = 1;
+                        changed = 1;
+                    }
+                }
+            }
+        }
+    }
+    for (int i = 0; i < FM_CRAB_COUNT; i++)
+        if (crab_redraw[i]) fm_crab_erase_one(crab_prev_x[i], crab_prev_y[i]);
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < FM_CRAB_COUNT; i++) {
+            if (crab_redraw[i] &&
+                fm_rects_overlap(crab_prev_x[i] - 7, crab_prev_y[i] - 3, 15, 8,
+                                 front_crown_x[k], front_crown_y[k], 32, 14)) {
+                fm_draw_crown(4 + k);
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < FM_CRAB_COUNT; i++)
+        if (crab_redraw[i]) fm_draw_crab(i, fullmoon_frame);
 }
 
 
