@@ -97,7 +97,7 @@ static int g_duel_max_hp = MAX_HP;
 #define UNLOAD_FRAMES_MAX    180
 #define MAX_MANA             10
 
-#define MENU_BTN_COUNT       6
+#define MENU_BTN_COUNT       5
 #define MENU_FILL_MAX        120
 #define MENU_FILL_ACC_ADD    9
 #define MENU_FILL_ACC_MOD    4
@@ -793,7 +793,7 @@ static const uint8_t *glyph_5x7(char ch) {
         g_lt[7]={2,4,8,16,8,4,2},
         g_gt[7]={8,4,2,1,2,4,8},
         g_apos[7]={4,4,8,0,0,0,0},g_comma[7]={0,0,0,0,6,2,4},
-        g_quest[7]={14,17,1,6,4,0,4};
+        g_quest[7]={14,17,1,6,4,0,4},g_colon[7]={0,12,12,0,12,12,0};
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
         case 'C':return g_c;case 'D':return g_d;case 'E':return g_e;case 'F':return g_f;
@@ -807,7 +807,7 @@ static const uint8_t *glyph_5x7(char ch) {
         case '+':return g_plus;case '.':return g_dot;case '/':return g_slash;
         case '=':return g_eq;case '%':return g_pct;case 'X':return g_x;
         case '<':return g_lt;case '>':return g_gt;case '\'':return g_apos;case ',':return g_comma;
-        case '?':return g_quest;default:return g_space;
+        case '?':return g_quest;case ':':return g_colon;default:return g_space;
     }
 }
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
@@ -2275,8 +2275,8 @@ __attribute__((unused)) static void erase_menu_particles(struct MenuSparkPt spar
 
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining; (void)fill_val;
-    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "CASINO", "SHOP", "OPTIONS" };
-    int bw = 140, bh = 13, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 42;
+    static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "SHOP", "OPTIONS" };
+    int bw = 140, bh = 13, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 50;
     int by = start_y + i * (bh + gap);
     int is_sel = (i == selected_idx);
     int phase = (int)(g_coin_anim_frame & 0x7FFFu);
@@ -2377,7 +2377,7 @@ static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x
  * ======================================================================== */
 #define PACK_POOL_MAX           11001
 #define PACK_SIZE               5
-#define PACK_UNIT_COST          50
+#define PACK_UNIT_COST          25
 #define RARITY_COMMON           0
 #define RARITY_UNCOMMON         1
 #define RARITY_RARE             2
@@ -9127,16 +9127,16 @@ static void ai_take_turn(struct Card ai_deck[AI_DECK_SIZE], int *ai_deck_pos, st
                     for (int z = 0; z < ZONE_COUNT; z++) {
                         if (plr_cre[z].active && !(plr_cre[z].flags & FLAG_FUSED)) {
                             rec_add(&g_records.monsters_lost, 1);
-                            destroy_creature_and_gear(plr_cre, z, plr_trap, &plr_gy, 1);
+                            destroy_creature_and_gear(plr_cre, z, plr_trap, plr_gy, 1);
                         }
                         if (z != ally && opp_cre[z].active && !(opp_cre[z].flags & FLAG_FUSED)) {
                             rec_add(&g_records.monsters_destroyed, 1);
-                            destroy_creature_and_gear(opp_cre, z, opp_trap, &ai_gy, 0);
+                            destroy_creature_and_gear(opp_cre, z, opp_trap, ai_gy, 0);
                         }
                     }
                     for (int t = 0; t < TRAP_COUNT; t++) {
-                        if (plr_trap[t].active) send_trap_to_graveyard(plr_trap, t, &plr_gy);
-                        if (opp_trap[t].active) send_trap_to_graveyard(opp_trap, t, &ai_gy);
+                        if (plr_trap[t].active) send_trap_to_graveyard(plr_trap, t, plr_gy);
+                        if (opp_trap[t].active) send_trap_to_graveyard(opp_trap, t, ai_gy);
                     }
                     opp_cre[ally].active = 1;
                     opp_cre[ally].flags |= FLAG_FUSED;
@@ -13101,11 +13101,12 @@ static void draw_pause_menu_overlay(int pause_sel, int is_game_over) {
 
 static int opt_reset_step = 0;      /* 0=normal, 1=first confirm, 2=second confirm, 3=done notice */
 static int opt_reset_yes = 0;       /* 0=NO (default), 1=YES */
+static int opt_credits_shown = 0;   /* 1 = plain black credits screen is up */
 
 static int opt_prev_sel = -1;
 static int opt_prev_step = -1;
 
-/* === SHOP: booster packs (1 mana base, 1x/3x/5x multipliers) === */
+/* === SHOP: booster packs (25 mana base, 1x/3x/5x multipliers) === */
 static int shop_sel = 0; /* 0..2 -> 1x 3x 5x */
 static int shop_shell_drawn = 0;
 static __attribute__((unused)) int shop_pack_frame = 0;
@@ -15508,7 +15509,7 @@ static const uint16_t k_full_art_frame_silver[16576] = {
     0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000,
     0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000, 0x8000
 };
-static void draw_full_art_custom_frame(int x, int y, int use_gold) {
+static void __attribute__((unused)) draw_full_art_custom_frame(int x, int y, int use_gold) {
     const uint16_t *spr = use_gold ? k_full_art_frame_gold : k_full_art_frame_silver;
     for (int dy = 0; dy < FA_H; dy++) {
         int py = y + dy;
@@ -15592,7 +15593,7 @@ static void animate_card_float_face_down(int sx, int sy, int tx, int ty, int w, 
 
 static void draw_shop_screen(int sel) {
     static const int mults[3] = { 1, 3, 5 };
-    uint16_t bg_col = RGB15(0, 0, 0), gold = RGB15(4, 30, 31);
+    uint16_t bg_col = RGB15(0, 0, 0);
     if (!shop_shell_drawn) {
         title_star_prev_valid = 0;
         bgs_off();
@@ -15622,7 +15623,7 @@ static void draw_shop_screen(int sel) {
     fill_rect(70, 100, 100, 10, bg_col);
     {
         char cbuf[16];
-        int cost = mults[sel] * PACK_UNIT_COST; /* 50 mana per pack */
+        int cost = mults[sel] * PACK_UNIT_COST; /* 25 mana per pack */
         int p = 0;
         const char *pre = "COST ";
         while (pre[p]) { cbuf[p] = pre[p]; p++; }
@@ -16145,11 +16146,11 @@ static void pack_ram_fill(int x, int y, int w, int h, uint16_t color) {
         if (n > 0) *(uint16_t *)dst32 = color;
     }
 }
-static void pack_ram_outline(int x, int y, int w, int h, uint16_t color) {
+static void __attribute__((unused)) pack_ram_outline(int x, int y, int w, int h, uint16_t color) {
     pack_ram_fill(x, y, w, 1, color); pack_ram_fill(x, y + h - 1, w, 1, color);
     pack_ram_fill(x, y, 1, h, color); pack_ram_fill(x + w - 1, y, 1, h, color);
 }
-static void pack_ram_text(int x, int y, const char *str, uint16_t color) {
+static void __attribute__((unused)) pack_ram_text(int x, int y, const char *str, uint16_t color) {
     int cx = x;
     for (int i = 0; str[i] != '\0'; i++) {
         const uint8_t *rows = glyph_5x7(str[i]);
@@ -16855,6 +16856,19 @@ static void animate_shop_pack_open(int mult) {
     for (int p = 0; p < mult; p++)
         pack_open_one(shop_cards[p], shop_idx[p], shop_rarity[p], shop_new[p],
                       p + 1, mult, mult - p - 1);
+}
+
+/* CREDITS: plain black background, white letters, nothing else.
+ * The 5x7 font is uppercase-only, so the name is set in caps like
+ * every other label in the game. A / B / START returns to Options
+ * (handled in the PHASE_OPTIONS input block). */
+static void draw_credits_screen(void) {
+    const char *msg = "MADE BY: MICHAEL PESTON WHITE";
+    title_star_prev_valid = 0;
+    bgs_off(); /* no starfield: plain black */
+    clear_vram_fast(RGB15(0, 0, 0));
+    draw_text_5x7((SCREEN_W - str_len_simple(msg) * 6) / 2,
+                  (SCREEN_H - 7) / 2, msg, 1, RGB15(31, 31, 31));
 }
 
 static void draw_options_menu_overlay(int opt_sel) {
@@ -18068,7 +18082,7 @@ static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
     if (widget_menu_page == 1) return 13;
-    if (widget_menu_page == 2) return 9;
+    if (widget_menu_page == 2) return 10;
     return 2;
 }
 /* What the widget menu last painted, so navigation can repaint only
@@ -21686,7 +21700,7 @@ static void fall_tick(void) {
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
     static const char *const ss_labels[13] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE", "FULLMOON", "3D PIPES", "INFINITY CASTLE", "CORAL REEF", "FALL TIME" };
-    static const char *const w_labels[9] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "MANA+" };
+    static const char *const w_labels[10] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "CASINO", "MANA+" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
     int count = widget_menu_count();
@@ -24794,7 +24808,7 @@ reset_duel:
     int duel_paused = 0, pause_sel = 0, ui_hidden_ss = 0;
     int opt_sel = 0, cas_sel = 0, coin_bet = 0, coin_side = 0, coin_phase = 0, coin_result = 0, coin_won = 0, coin_flip_timer = 0;
     int menu_fill[MENU_BTN_COUNT] = { 0 };
-    int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1, -1 };
+    int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1 };
     int menu_fill_acc[MENU_BTN_COUNT] = { 0 }, menu_drain_acc[MENU_BTN_COUNT] = { 0 }, menu_draining[MENU_BTN_COUNT] = { 0 }, menu_spark[MENU_BTN_COUNT] = { 0 };
     struct MenuSparkPt menu_sparks[MENU_BTN_COUNT][3];
     struct SandGrain menu_sand[MENU_BTN_COUNT][MENU_SAND_GRAINS];
@@ -24973,16 +24987,10 @@ reset_duel:
                     skip_title = 1;
                     goto reset_duel;
                 } else if (menu_sel == 3) {
-                    /* Direct to casino — no loading screen */
-                    duel_phase = PHASE_CASINO;
-                    casino_menu_shell_drawn = 0;
-                    cas_sel = 0;
-                    vsync(); draw_casino_menu(cas_sel);
-                } else if (menu_sel == 4) {
                     duel_phase = PHASE_SHOP; shop_sel = 0; shop_shell_drawn = 0;
                     vsync(); draw_shop_screen(shop_sel);
-                } else if (menu_sel == 5) {
-                    duel_phase = PHASE_OPTIONS; opt_sel = 0; opt_prev_sel = -1; opt_prev_step = -1;
+                } else if (menu_sel == 4) {
+                    duel_phase = PHASE_OPTIONS; opt_sel = 0; opt_prev_sel = -1; opt_prev_step = -1; opt_credits_shown = 0;
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
                     sub_menu_kind = (enum SubMenuKind)menu_sel;
@@ -25007,7 +25015,7 @@ reset_duel:
                 prev_keys = keys; continue;
             }
 
-            int bw = 140, bh = 13, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 42;
+            int bw = 140, bh = 13, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 50;
             for (int i = 0; i < MENU_BTN_COUNT; i++) {
                 if (menu_spark[i] > 0) menu_spark[i]--;
                 int left_cap_x = bx - 5, right_cap_x = bx + bw + 5, cap_y = start_y + i * (bh + gap) + bh / 2;
@@ -25457,11 +25465,18 @@ reset_duel:
                 } else vsync();
                 prev_keys = keys; continue;
             }
+            if (opt_credits_shown) {
+                if (pressed & (KEY_A | KEY_B | KEY_START)) {
+                    opt_credits_shown = 0;
+                    vsync(); redraw_options_screen(opt_sel, menu_sel, menu_fill, menu_draining);
+                } else vsync();
+                prev_keys = keys; continue;
+            }
             if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 3 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 3) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & (KEY_B | KEY_A | KEY_START)) {
                 if (opt_sel == 3 || (pressed & KEY_B)) {
-                    opt_reset_step = 0; opt_reset_yes = 0;
+                    opt_reset_step = 0; opt_reset_yes = 0; opt_credits_shown = 0;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                     vsync(); draw_main_menu_shell();
@@ -25470,6 +25485,9 @@ reset_duel:
                 } else if (opt_sel == 2) {
                     opt_reset_step = 1; opt_reset_yes = 0; /* default to NO */
                     vsync(); draw_options_menu_overlay(opt_sel);
+                } else if (opt_sel == 1) {
+                    opt_credits_shown = 1;
+                    vsync(); draw_credits_screen();
                 } else {
                     vsync(); draw_options_menu_overlay(opt_sel);
                 }
@@ -25488,18 +25506,15 @@ reset_duel:
             if (pressed & KEY_DOWN) { cas_sel = (cas_sel + 1 >= CASINO_OPT_COUNT) ? 0 : cas_sel + 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_UP) { cas_sel = (cas_sel - 1 < 0) ? (CASINO_OPT_COUNT - 1) : cas_sel - 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_B) {
-                /* Direct back to main menu — no unload screen */
-                duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
-                for (int i = 0; i < MENU_BTN_COUNT; i++) {
-                    menu_fill[i] = 0; prev_menu_fill_w[i] = -1; menu_fill_acc[i] = 0;
-                    menu_drain_acc[i] = 0; menu_draining[i] = 0; menu_spark[i] = 0;
-                }
-                vsync(); draw_main_menu_shell();
-                for (int i = 0; i < MENU_BTN_COUNT; i++) {
-                    draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
-                    prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
-                }
-                prev_menu_sel = menu_sel; bgs_draw_current();
+                /* Casino lives in Widgets now: back to the widget list,
+                 * still on the WIDGETS page with CASINO selected. */
+                duel_phase = PHASE_WIDGET_MENU;
+                widget_menu_page = 2;
+                widget_menu_sel = 8; /* CASINO */
+                widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                prev_keys = ~REG_KEYINPUT;
+                bgs_off();
+                vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & (KEY_A | KEY_START)) {
                 if (cas_sel == 0) {
                     coin_phase = 0; coin_bet = 0; coin_side = 0; coin_result = 0; coin_won = 0;
@@ -25878,7 +25893,7 @@ reset_duel:
                     widget_menu_page = (widget_menu_sel == 0) ? 1 : 2;
                     widget_menu_sel = 0; widget_menu_scroll = 0;
                     vsync(); draw_widget_menu(widget_menu_sel);
-                } else if (widget_menu_page == 2 && widget_menu_sel == 8) {
+                } else if (widget_menu_page == 2 && widget_menu_sel == 9) {
                     /* +1 MANA widget: stay in the menu and repaint only
                      * this row (partial redraw), so spamming A counts
                      * up flicker-free. */
@@ -25942,6 +25957,13 @@ reset_duel:
                         records_page = 0;
                         prev_keys = ~REG_KEYINPUT;
                         vsync(); records_draw_page(records_page);
+                    } else if (widget_menu_sel == 8) {
+                        /* CASINO (moved here from the main menu) */
+                        duel_phase = PHASE_CASINO;
+                        casino_menu_shell_drawn = 0;
+                        cas_sel = 0;
+                        prev_keys = ~REG_KEYINPUT;
+                        vsync(); draw_casino_menu(cas_sel);
                     }
                 } else {
                     widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -26926,10 +26948,9 @@ reset_duel:
                                     plr_cre[ally].active = 1;
                                     plr_cre[ally].flags |= FLAG_FUSED;
                                     vsync();
-                                    draw_board_full(plr_cre, opp_cre, plr_trap, opp_trap, hand, hand_count,
-                                                    focus_row, hand_sel, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel,
-                                                    plr_hp, ai_hp, plr_gy, ai_gy, bg_color, creature_color, trap_color,
-                                                    glow_outer, glow_inner);
+                                    draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                                    plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
+                                                    bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
                                     draw_creature_slot_at(anim_tx, anim_ty, 0, 0, &plr_cre[ally], bg_color, creature_color, RGB15(1,2,4), glow_outer, glow_inner);
                                 }
                             }
