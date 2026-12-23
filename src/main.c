@@ -2194,27 +2194,79 @@ static void draw_prismatic_mana_wallet(int x, int y) {
 static uint16_t ui_crystal_col(int phase, int offset) {
     return title_crystal_pal[((phase >> 3) + offset) & 31];
 }
+
+/* Bumpy, faceted prismatic rock-candy pixel for frames (not a flat rainbow line). */
+static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist, int is_outer_glow) {
+    int cx0 = (px >> 2) - (((px & 3) < 2) ? 1 : 0);
+    int cy0 = (py >> 2) - (((py & 3) < 2) ? 1 : 0);
+    int d1 = 9999, d2 = 9999, bdx = 0, bdy = 0;
+    uint32_t bh = 0;
+    for (int j = 0; j < 2; j++) {
+        for (int i = 0; i < 2; i++) {
+            int cx = cx0 + i, cy = cy0 + j;
+            uint32_t h = title_hash(cx + 137, cy + 73);
+            int dx = px - (cx * 4 + (int)(h & 3u));
+            int dy = py - (cy * 4 + (int)((h >> 2) & 3u));
+            int d = dx * dx + dy * dy;
+            if (d < d1) { d2 = d1; d1 = d; bdx = dx; bdy = dy; bh = h; }
+            else if (d < d2) d2 = d;
+        }
+    }
+    int shift = (phase >> 3) & 31;
+    int hue = (((px + py) >> 3) + (int)((bh >> 12) & 7u) - 3 + shift) & 31;
+    uint16_t base = title_crystal_pal[hue];
+
+    if (is_outer_glow) {
+        uint32_t shimmer = (title_hash(px >> 1, py >> 1) ^ (uint32_t)(phase >> 2)) & 15u;
+        int k = (shimmer == 0u) ? 9 : (edge_dist <= 1 ? 6 : 4);
+        return title_darken(base, k);
+    }
+
+    int slope = bdx + bdy;
+    int ridge = (d2 - d1 <= 1) ? 1 : 0;
+    int shade;
+    if (ridge) {
+        shade = (slope <= 0) ? 7 : 2;
+    } else if (slope <= -2) {
+        shade = 6;
+    } else if (slope < 0) {
+        shade = 5;
+    } else if (slope >= 2) {
+        shade = 3;
+    } else {
+        shade = 4;
+    }
+    if (((bh >> 8) & 3u) == 0u && shade < 7) shade++;
+    /* Crisp sugar/crystal glint sparkles along bumps */
+    uint32_t sp = title_hash(px + (phase >> 3), py * 3 + (phase >> 4));
+    if ((sp & 63u) == 0u) shade = 7;
+
+    return TTL->candy_lut[hue][shade];
+}
+
 static void draw_text_5x7_crystal(int x, int y, const char *str, int scale, int phase, int offset) {
     int cx = x;
     for (int i = 0; str[i] != '\0'; i++) {
-        uint16_t base = ui_crystal_col(phase, offset + i * 2);
-        uint16_t outline = title_darken(base, 6);
-        uint16_t hi = title_whiten(base, 8);
         const uint8_t *rows = glyph_5x7(str[i]);
         for (int r = 0; r < 7; r++) {
             uint8_t bits = rows[r];
             for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
-                uint16_t col = (r <= 1) ? hi : ((r >= 5) ? title_darken(base, 13) : title_whiten(base, 2));
                 for (int sy = 0; sy < scale; sy++) {
                     int py = y + r * scale + sy;
                     if (py < 0 || py >= SCREEN_H) continue;
                     for (int sx = 0; sx < scale; sx++) {
                         int px = cx + c * scale + sx;
-                        if (px >= 0 && px < SCREEN_W) {
-                            if (px + 1 < SCREEN_W && py + 1 < SCREEN_H)
-                                VRAM[(py + 1) * SCREEN_W + (px + 1)] = outline;
-                            VRAM[py * SCREEN_W + px] = col;
+                        if (px < 0 || px >= SCREEN_W) continue;
+                        uint16_t col = rock_candy_facet_color(px + offset * 2, py, phase, 0, 0);
+                        /* Subtle bumpy rock-candy halo + crisp crystal core */
+                        if (px + 1 < SCREEN_W && py + 1 < SCREEN_H) {
+                            uint16_t sh = rock_candy_facet_color(px + 1 + offset * 2, py + 1, phase, 1, 1);
+                            VRAM[(py + 1) * SCREEN_W + (px + 1)] = sh;
                         }
+                        if ((r == 0 || c == 0) && ((title_hash(px, py + (phase >> 3)) & 15u) == 0u)) {
+                            col = title_whiten(col, 14);
+                        }
+                        VRAM[py * SCREEN_W + px] = col;
                     }
                 }
             }
@@ -2222,41 +2274,54 @@ static void draw_text_5x7_crystal(int x, int y, const char *str, int scale, int 
         cx += 6 * scale;
     }
 }
+
+/* Bumpy crystalline faceted rock-candy frame with outer glow & inner bevel */
 static void draw_crystal_rect_outline(int x, int y, int w, int h, int phase) {
-    for (int i = 0; i < w; i++) {
-        uint16_t b1 = ui_crystal_col(phase, i >> 2);
-        uint16_t b2 = ui_crystal_col(phase, (i >> 2) + 8);
-        uint16_t c1 = title_whiten(b1, ((i & 3) == 1) ? 8 : 3);
-        uint16_t c2 = title_darken(b2, ((i & 3) == 2) ? 14 : 11);
-        uint16_t g1 = title_darken(b1, 5);
-        uint16_t g2 = title_darken(b2, 5);
+    if (w < 6 || h < 6) return;
+    /* Outer soft glow halo (2px around frame with bumpy crystal notches) */
+    for (int i = -2; i <= w + 1; i++) {
         int px = x + i;
-        if (px >= 0 && px < SCREEN_W) {
-            if (y >= 0 && y < SCREEN_H) VRAM[y * SCREEN_W + px] = c1;
-            if (y + 1 >= 0 && y + 1 < SCREEN_H) VRAM[(y + 1) * SCREEN_W + px] = title_whiten(b1, 10);
-            if (y - 1 >= 0 && y - 1 < SCREEN_H) VRAM[(y - 1) * SCREEN_W + px] = g1;
-            if (y + h - 1 >= 0 && y + h - 1 < SCREEN_H) VRAM[(y + h - 1) * SCREEN_W + px] = c2;
-            if (y + h - 2 >= 0 && y + h - 2 < SCREEN_H) VRAM[(y + h - 2) * SCREEN_W + px] = title_whiten(b2, 6);
-            if (y + h >= 0 && y + h < SCREEN_H) VRAM[(y + h) * SCREEN_W + px] = g2;
+        if (px < 0 || px >= SCREEN_W) continue;
+        int bump_t = (int)((title_hash(px, y) & 3u)) - 1;
+        int bump_b = (int)((title_hash(px, y + h - 1) & 3u)) - 1;
+        int yt = y - 2 + ((i & 3) == 0 ? bump_t : 0);
+        int yb = y + h + 1 + ((i & 3) == 1 ? bump_b : 0);
+        if (yt >= 0 && yt < SCREEN_H) VRAM[yt * SCREEN_W + px] = rock_candy_facet_color(px, yt, phase, 2, 1);
+        if (y - 1 >= 0 && y - 1 < SCREEN_H) VRAM[(y - 1) * SCREEN_W + px] = rock_candy_facet_color(px, y - 1, phase, 1, 1);
+        if (y + h >= 0 && y + h < SCREEN_H) VRAM[(y + h) * SCREEN_W + px] = rock_candy_facet_color(px, y + h, phase, 1, 1);
+        if (yb >= 0 && yb < SCREEN_H) VRAM[yb * SCREEN_W + px] = rock_candy_facet_color(px, yb, phase, 2, 1);
+    }
+    for (int j = -1; j < h + 1; j++) {
+        int py = y + j;
+        if (py < 0 || py >= SCREEN_H) continue;
+        int bump_l = (int)((title_hash(x, py) & 3u)) - 1;
+        int bump_r = (int)((title_hash(x + w - 1, py) & 3u)) - 1;
+        int xl = x - 2 + ((j & 3) == 0 ? bump_l : 0);
+        int xr = x + w + 1 + ((j & 3) == 1 ? bump_r : 0);
+        if (xl >= 0 && xl < SCREEN_W) VRAM[py * SCREEN_W + xl] = rock_candy_facet_color(xl, py, phase, 2, 1);
+        if (x - 1 >= 0 && x - 1 < SCREEN_W) VRAM[py * SCREEN_W + x - 1] = rock_candy_facet_color(x - 1, py, phase, 1, 1);
+        if (x + w >= 0 && x + w < SCREEN_W) VRAM[py * SCREEN_W + x + w] = rock_candy_facet_color(x + w, py, phase, 1, 1);
+        if (xr >= 0 && xr < SCREEN_W) VRAM[py * SCREEN_W + xr] = rock_candy_facet_color(xr, py, phase, 2, 1);
+    }
+    /* Main 3px bumpy crystalline rock-candy walls */
+    for (int t = 0; t < 3; t++) {
+        for (int i = 0; i < w; i++) {
+            int px = x + i;
+            if (px < 0 || px >= SCREEN_W) continue;
+            int py0 = y + t, py1 = y + h - 1 - t;
+            if (py0 >= 0 && py0 < SCREEN_H) VRAM[py0 * SCREEN_W + px] = rock_candy_facet_color(px, py0, phase, t, 0);
+            if (py1 >= 0 && py1 < SCREEN_H) VRAM[py1 * SCREEN_W + px] = rock_candy_facet_color(px, py1, phase, t, 0);
+        }
+        for (int j = 0; j < h; j++) {
+            int py = y + j;
+            if (py < 0 || py >= SCREEN_H) continue;
+            int px0 = x + t, px1 = x + w - 1 - t;
+            if (px0 >= 0 && px0 < SCREEN_W) VRAM[py * SCREEN_W + px0] = rock_candy_facet_color(px0, py, phase, t, 0);
+            if (px1 >= 0 && px1 < SCREEN_W) VRAM[py * SCREEN_W + px1] = rock_candy_facet_color(px1, py, phase, t, 0);
         }
     }
-    for (int i = 0; i < h; i++) {
-        uint16_t b1 = ui_crystal_col(phase, (i >> 2) + 16);
-        uint16_t b2 = ui_crystal_col(phase, (i >> 2) + 24);
-        uint16_t c1 = title_whiten(b1, ((i & 3) == 1) ? 8 : 3);
-        uint16_t c2 = title_darken(b2, ((i & 3) == 2) ? 14 : 11);
-        uint16_t g1 = title_darken(b1, 5);
-        uint16_t g2 = title_darken(b2, 5);
-        int py = y + i;
-        if (py >= 0 && py < SCREEN_H) {
-            if (x >= 0 && x < SCREEN_W) VRAM[py * SCREEN_W + x] = c1;
-            if (x + 1 >= 0 && x + 1 < SCREEN_W) VRAM[py * SCREEN_W + x + 1] = title_whiten(b1, 10);
-            if (x - 1 >= 0 && x - 1 < SCREEN_W) VRAM[py * SCREEN_W + x - 1] = g1;
-            if (x + w - 1 >= 0 && x + w - 1 < SCREEN_W) VRAM[py * SCREEN_W + x + w - 1] = c2;
-            if (x + w - 2 >= 0 && x + w - 2 < SCREEN_W) VRAM[py * SCREEN_W + x + w - 2] = title_whiten(b2, 6);
-            if (x + w >= 0 && x + w < SCREEN_W) VRAM[py * SCREEN_W + x + w] = g2;
-        }
-    }
+    /* Inner luminous rim */
+    draw_rect_outline(x + 3, y + 3, w - 6, h - 6, title_whiten(ui_crystal_col(phase, 0), 6));
 }
 
 static void draw_main_menu_shell(void) {
@@ -2301,18 +2366,23 @@ __attribute__((unused)) static void erase_menu_particles(struct MenuSparkPt spar
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining; (void)fill_val;
     static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "SHOP", "OPTIONS" };
-    int bw = 140, bh = 13, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 50;
+    int bw = 140, bh = 14, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 49;
     int by = start_y + i * (bh + gap);
     int is_sel = (i == selected_idx);
     int phase = (int)(g_coin_anim_frame & 0x7FFFu);
     uint16_t row_col = ui_crystal_col(phase, i * 4);
-    uint16_t rim = is_sel ? title_whiten(row_col, 8) : title_darken(row_col, 8);
     fill_rect(bx, by, bw, bh, is_sel ? title_darken(row_col, 3) : RGB15(0,0,0));
     if (is_sel) {
         draw_crystal_rect_outline(bx, by, bw, bh, phase + (i << 5));
-        draw_rect_outline(bx + 1, by + 1, bw - 2, bh - 2, title_whiten(row_col, 4));
     } else {
-        draw_rect_outline(bx, by, bw, bh, rim);
+        for (int px = bx; px < bx + bw; px++) {
+            VRAM[by * SCREEN_W + px] = rock_candy_facet_color(px, by, phase + i * 16, 1, 1);
+            VRAM[(by + bh - 1) * SCREEN_W + px] = rock_candy_facet_color(px, by + bh - 1, phase + i * 16, 1, 1);
+        }
+        for (int py = by; py < by + bh; py++) {
+            VRAM[py * SCREEN_W + bx] = rock_candy_facet_color(bx, py, phase + i * 16, 1, 1);
+            VRAM[py * SCREEN_W + bx + bw - 1] = rock_candy_facet_color(bx + bw - 1, py, phase + i * 16, 1, 1);
+        }
     }
     const char *lbl = labels[i];
     int len = 0; while (lbl[len] != '\0') len++;
@@ -2320,7 +2390,7 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     if (is_sel) {
         draw_text_5x7_crystal(tx, by + 3, lbl, 1, phase, i * 4);
     } else {
-        draw_text_5x7(tx, by + 3, lbl, 1, title_whiten(row_col, 3));
+        draw_text_5x7_crystal(tx, by + 3, lbl, 1, phase + i * 12, i * 2);
     }
 }
 
@@ -4218,7 +4288,7 @@ static void draw_card_list_screen(void) {
     if (!card_list_shell_drawn) {
         clear_vram_fast(bg);
         draw_crystal_rect_outline(4, 4, 232, 152, (int)(g_coin_anim_frame & 0x7FFFu));
-        draw_text_5x7(10, 8, "CARD INDEX", 1, gold);
+        draw_text_5x7_crystal(10, 8, "CARD INDEX", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_text_5x7(198, 20, "/11001", 1, RGB15(15,18,22));
         draw_text_5x7(10, 140, "R ART  L DESC  SELECT SORT", 1, RGB15(15,19,24));
         draw_text_5x7(10, 148, "B BACK", 1, cyan);
@@ -4417,7 +4487,7 @@ static void draw_sub_menu_stub(enum SubMenuKind kind) {
     draw_crystal_rect_outline(18, 16, SCREEN_W - 36, SCREEN_H - 32, (int)(g_coin_anim_frame & 0x7FFFu));
     draw_rect_outline(20, 18, SCREEN_W - 40, SCREEN_H - 36, RGB15(2,14,16));
     int tlen = 0; while (title[tlen] != '\0') tlen++;
-    draw_text_5x7((SCREEN_W - (tlen * 6 * 2 - 2)) / 2, 34, title, 2, RGB15(4,30,31));
+    draw_text_5x7_crystal((SCREEN_W - (tlen * 6 * 2 - 2)) / 2, 34, title, 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     int nlen = 0; while (note[nlen] != '\0') nlen++;
     draw_text_5x7((SCREEN_W - nlen * 6) / 2, 76, note, 1, RGB15(24,26,30));
     draw_text_5x7((SCREEN_W - 6 * 6) / 2, 124, "B BACK", 1, accent);
