@@ -7004,20 +7004,20 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             sh->launch = f;
             sh->drawn = 0;
         }
+        /* Restore every previous fireball rect first so overlapping
+         * trails cannot erase each other mid-frame (this was the
+         * source of flicker on the way to the lifepoint counter). */
         for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
             struct FbShot *sh = &shots[s];
-            int age = f - sh->launch;
-            if (age < 0 || age > flight) {
-                if (sh->drawn) {
-                    restore_rect_fast(sh->bx, sh->by, sh->bw, sh->bh);
-                    sh->drawn = 0;
-                }
-                continue;
-            }
             if (sh->drawn) {
                 restore_rect_fast(sh->bx, sh->by, sh->bw, sh->bh);
                 sh->drawn = 0;
             }
+        }
+        for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
+            struct FbShot *sh = &shots[s];
+            int age = f - sh->launch;
+            if (age < 0 || age > flight) continue;
             const uint16_t *pal = sh->pal;
             int perp_x = -sh->dy_n, perp_y = sh->dx_n;
             /* Head plus trail samples along the same seeking curve. */
@@ -12781,7 +12781,7 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 8;
+    if (widget_menu_page == 1) return 9;
     if (widget_menu_page == 2) return 9;
     return 2;
 }
