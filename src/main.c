@@ -2674,11 +2674,11 @@ static void get_catalog_card(int idx, struct Card *out) {
      * middle word = (n / 5) / 36 (power tier 0..5). Names live in
      * catalog_short_name() and use the same fields. */
     if (idx == 11000) {
-        /* Special The Atom: 15 ATK, 15 HP, 0 mana, all strongest abilities */
+        /* Special The Atom: 1 ATK, 1 HP, 0 mana, all strongest abilities */
         out->kind = CARD_CREATURE;
         out->foil = CARD_META_FOIL_MASK;
-        out->atk = 15;
-        out->hp = 15;
+        out->atk = 1;
+        out->hp = 1;
         out->cost = 0;
         card_set_ability_levels(out, 3, 3, 3);
         out->flags |= FLAG_TAUNT;
@@ -6536,8 +6536,9 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
     /* Keep the duel background unobstructed and starfield-free. */
 }
 
-/* Full-screen snapshot buffer for zero-afterimage card float animations */
-EWRAM_BSS static uint16_t float_save_buf[(C_W + 10) * (CARD_H + 10)];
+/* EWRAM fix: the old float_save_buf here was dead (never read or
+ * written, only (void)-referenced), so it was removed, freeing
+ * (C_W + 10) * (CARD_H + 10) * 2 = 2584 EWRAM bytes. */
 
 static void save_rect_pixels(int x, int y, int w, int h, uint16_t *buf) {
     for (int ry = 0; ry < h; ry++) {
@@ -6766,7 +6767,6 @@ static void animate_card_float(int sx, int sy, int tx, int ty, int w, int h,
     /* Always restore final float rect from snapshot so spells/gear never leave a neon frame.
      * Callers that need the card visible redraw the real board slot immediately after. */
     if (px > -900) restore_rect_from_snapshot(px, py, save_w, save_h);
-    (void)float_save_buf;
     (void)save_rect_pixels;
     (void)restore_rect_pixels;
     bgs_on = saved_bgs;
@@ -10700,17 +10700,21 @@ static void pack_draw_tearing(int cx, int cy, int tear_px) {
  * motes (mid), and fast white crosses with prismatic arms (front). */
 #define PACK_FX_MAX_PIXELS 1536
 #define PACK_DUST_MAX 60
-EWRAM_BSS static int pack_fx_px[PACK_FX_MAX_PIXELS];
-EWRAM_BSS static int pack_fx_py[PACK_FX_MAX_PIXELS];
+/* EWRAM fix: pack FX coords are screen-bounded (pack_fx_plot only
+ * stores x in 12..227, y in 20..147) and the dust values below are
+ * small screen fixed-point, so int16_t is exact and saves
+ * 2*1536*2 + 6*60*2 = 6864 EWRAM bytes vs int. */
+EWRAM_BSS static int16_t pack_fx_px[PACK_FX_MAX_PIXELS];
+EWRAM_BSS static int16_t pack_fx_py[PACK_FX_MAX_PIXELS];
 EWRAM_BSS static uint16_t pack_fx_bg[PACK_FX_MAX_PIXELS];
 static int pack_fx_count = 0;
 static uint32_t pack_fx_rng = 0x9E3779B9u;
-EWRAM_BSS static int pack_dust_x[PACK_DUST_MAX];
-EWRAM_BSS static int pack_dust_y[PACK_DUST_MAX];
-EWRAM_BSS static int pack_dust_vx[PACK_DUST_MAX];
-EWRAM_BSS static int pack_dust_vy[PACK_DUST_MAX];
-EWRAM_BSS static int pack_dust_life[PACK_DUST_MAX];
-EWRAM_BSS static int pack_dust_layer[PACK_DUST_MAX];
+EWRAM_BSS static int16_t pack_dust_x[PACK_DUST_MAX];
+EWRAM_BSS static int16_t pack_dust_y[PACK_DUST_MAX];
+EWRAM_BSS static int16_t pack_dust_vx[PACK_DUST_MAX];
+EWRAM_BSS static int16_t pack_dust_vy[PACK_DUST_MAX];
+EWRAM_BSS static int16_t pack_dust_life[PACK_DUST_MAX];
+EWRAM_BSS static int16_t pack_dust_layer[PACK_DUST_MAX];
 static int pack_dust_cursor = 0;
 
 static uint32_t pack_fx_rand(void) {
