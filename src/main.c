@@ -2223,10 +2223,11 @@ static void draw_main_menu_shell(void) {
     title_star_prev_valid = 0;
     bgs_off(); /* starfield removed from behind the main menu */
     clear_vram_fast(bg_col);
-    /* Dual crystal + gold outer frame for cohesive cosmic chrome */
+    /* Dual crystal + gold outer frame for cohesive cosmic chrome matching card/pack art */
     draw_crystal_rect_outline(18, 10, SCREEN_W - 36, SCREEN_H - 20, phase);
-    draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, RGB15(24, 18, 4));
-    draw_rect_outline(21, 13, SCREEN_W - 42, SCREEN_H - 26, RGB15(4, 22, 28));
+    draw_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, RGB15(28, 20, 4));
+    draw_rect_outline(21, 13, SCREEN_W - 42, SCREEN_H - 26, RGB15(4, 26, 30));
+    draw_rect_outline(22, 14, SCREEN_W - 44, SCREEN_H - 28, RGB15(12, 8, 18));
     draw_prismatic_mana_wallet(22, 14);
 }
 
@@ -9479,9 +9480,14 @@ static void draw_mana_cost_bubble_small(int cx, int cy, int cost) {
  * frame color per type (field wipe dark purple, secret purple,
  * heal green, continuous blue, damage red, gear gold, monster brown). */
 static void full_art_frame_colors(const struct Card *card, uint16_t *bg, uint16_t *rim, uint16_t *in) {
-    *bg = RGB15(6, 3, 1); *rim = RGB15(18, 11, 5); *in = RGB15(12, 7, 3); /* monster mini */
+    /* Rock-candy gold default pulled from title crystal palette */
+    *bg = RGB15(4, 2, 1); *rim = RGB15(28, 18, 4); *in = RGB15(18, 11, 2);
     if (!card || !card->active) return;
-    if (card_is_foil(card)) { *bg = RGB15(5, 2, 12); *rim = RGB15(31, 12, 28); *in = RGB15(2, 30, 31); return; }
+    if (card_is_foil(card)) {
+        /* Prismatic foil: high-energy magenta/cyan candy like the title letters */
+        *bg = RGB15(3, 0, 9); *rim = RGB15(31, 8, 28); *in = RGB15(2, 28, 31);
+        return;
+    }
     if (card->spell_effect == SPELL_BLACKHOLE &&
         (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
         *bg = RGB15(7, 1, 13); *rim = RGB15(17, 4, 25); *in = RGB15(11, 2, 19);
@@ -9503,9 +9509,10 @@ static void full_art_frame_colors(const struct Card *card, uint16_t *bg, uint16_
 static void full_art_outer_colors(const struct Card *card, uint16_t glow_outer, uint16_t glow_inner,
                                   uint16_t *outer, uint16_t *inner) {
     (void)glow_outer; (void)glow_inner;
-    *outer = RGB15(12, 7, 3); *inner = RGB15(18, 11, 5); /* monster mini */
+    /* Rock-candy outer glow matching title letter energy */
+    *outer = RGB15(26, 16, 3); *inner = RGB15(31, 22, 5);
     if (!card || !card->active) return;
-    if (card_is_foil(card)) { *outer = RGB15(31, 12, 28); *inner = RGB15(2, 30, 31); return; }
+    if (card_is_foil(card)) { *outer = RGB15(31, 8, 28); *inner = RGB15(2, 28, 31); return; }
     if (card->spell_effect == SPELL_BLACKHOLE &&
         (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
         *outer = RGB15(13, 3, 20); *inner = RGB15(17, 4, 25);
@@ -10432,20 +10439,30 @@ static void desc_shift_view(int dy) {
 }
 static void draw_description_panel(const struct Card *card) {
     int px = 8, py = 6, pw = SCREEN_W - 16, ph = 148;
-    uint16_t panel_bg = RGB15(1, 1, 6);
+    uint16_t panel_bg = RGB15(1, 1, 8);
     uint16_t gold_txt = RGB15(31, 26, 6), soft_txt = RGB15(26, 28, 31);
-    uint16_t dim_line = RGB15(10, 8, 18);
-    uint16_t frame_gold = RGB15(28, 22, 6);
-    uint16_t frame_cyan = RGB15(4, 24, 28);
-    /* Ornate dual-tone outer frame for cohesive cosmic feel */
-    draw_rect_outline(px, py, pw, ph, frame_gold);
-    draw_rect_outline(px + 1, py + 1, pw - 2, ph - 2, frame_cyan);
-    draw_rect_outline(px + 2, py + 2, pw - 4, ph - 4, RGB15(2, 4, 10));
-    /* corner accents */
-    fill_rect(px + 3, py + 3, 4, 1, frame_gold); fill_rect(px + 3, py + 3, 1, 4, frame_gold);
-    fill_rect(px + pw - 7, py + 3, 4, 1, frame_gold); fill_rect(px + pw - 4, py + 3, 1, 4, frame_gold);
-    fill_rect(px + 3, py + ph - 4, 4, 1, frame_gold); fill_rect(px + 3, py + ph - 7, 1, 4, frame_gold);
-    fill_rect(px + pw - 7, py + ph - 4, 4, 1, frame_gold); fill_rect(px + pw - 4, py + ph - 7, 1, 4, frame_gold);
+    uint16_t dim_line = RGB15(10, 8, 20);
+    /* Crystal rock-candy palette drawn from title_crystal_pal (cyan→magenta→gold) */
+    uint16_t c_cyan  = RGB15(4, 26, 31);
+    uint16_t c_mag   = RGB15(28, 6, 28);
+    uint16_t c_gold  = RGB15(31, 22, 6);
+    uint16_t c_deep  = RGB15(2, 4, 12);
+    uint16_t c_mid   = RGB15(8, 6, 18);
+    /* Multi-layer frame that echoes the glowing title letters */
+    draw_rect_outline(px,     py,     pw,     ph,     c_gold);
+    draw_rect_outline(px + 1, py + 1, pw - 2, ph - 2, c_cyan);
+    draw_rect_outline(px + 2, py + 2, pw - 4, ph - 4, c_mag);
+    draw_rect_outline(px + 3, py + 3, pw - 6, ph - 6, c_deep);
+    draw_rect_outline(px + 4, py + 4, pw - 8, ph - 8, c_mid);
+    /* Corner crystal nubs (same language as title candy letters) */
+    fill_rect(px + 3, py + 3, 7, 2, c_gold); fill_rect(px + 3, py + 3, 2, 7, c_gold);
+    fill_rect(px + 5, py + 5, 3, 1, c_cyan); fill_rect(px + 5, py + 5, 1, 3, c_cyan);
+    fill_rect(px + pw - 10, py + 3, 7, 2, c_gold); fill_rect(px + pw - 5, py + 3, 2, 7, c_gold);
+    fill_rect(px + pw - 8,  py + 5, 3, 1, c_cyan); fill_rect(px + pw - 6, py + 5, 1, 3, c_cyan);
+    fill_rect(px + 3, py + ph - 5, 7, 2, c_gold); fill_rect(px + 3, py + ph - 10, 2, 7, c_gold);
+    fill_rect(px + 5, py + ph - 6, 3, 1, c_cyan); fill_rect(px + 5, py + ph - 8, 1, 3, c_cyan);
+    fill_rect(px + pw - 10, py + ph - 5, 7, 2, c_gold); fill_rect(px + pw - 5, py + ph - 10, 2, 7, c_gold);
+    fill_rect(px + pw - 8,  py + ph - 6, 3, 1, c_cyan); fill_rect(px + pw - 6, py + ph - 8, 1, 3, c_cyan);
     struct DescRow rows[DESC_ROW_MAX];
     char dyn[8][36];
     const char *head = "";
@@ -10978,23 +10995,27 @@ static void draw_booster_card_back_logo(int cx, int cy, int to_ram) {
 }
 
 static void draw_shop_booster_pack(int cx, int cy, int open_top) {
-    /* Cosmic neon sealed pouch matching provided pack art */
+    /* Cosmic neon sealed pouch upgraded to match provided spiral pack art */
     int pw = 52, ph = 70;
     int px = cx - pw / 2, py = cy - ph / 2;
-    uint16_t body = RGB15(1, 0, 8);
-    uint16_t rim_hi = RGB15(24, 6, 31);
-    uint16_t rim_cy = RGB15(0, 28, 31);
-    uint16_t gold = RGB15(31, 26, 6);
-    uint16_t neon_p = RGB15(28, 2, 28);
-    uint16_t neon_c = RGB15(2, 26, 31);
+    uint16_t body = RGB15(1, 0, 12);
+    uint16_t rim_hi = RGB15(30, 4, 31);   /* deep magenta from crystal palette */
+    uint16_t rim_cy = RGB15(2, 30, 31);   /* pure cyan */
+    uint16_t gold = RGB15(31, 24, 6);
+    uint16_t neon_p = RGB15(31, 6, 28);   /* hot magenta */
+    uint16_t neon_c = RGB15(4, 28, 31);   /* electric cyan */
+    uint16_t neon_w = RGB15(26, 30, 31);  /* near-white sparkle */
     fill_rect(px, py + (open_top ? 8 : 0), pw, ph - (open_top ? 8 : 0), body);
     draw_rect_outline(px, py + (open_top ? 8 : 0), pw, ph - (open_top ? 8 : 0), rim_hi);
     draw_rect_outline(px + 1, py + (open_top ? 9 : 1), pw - 2, ph - (open_top ? 10 : 2), rim_cy);
     if (!open_top) {
-        fill_rect(px, py, pw, 9, RGB15(8, 0, 16));
+        /* sealed top ridge matching pack image */
+        fill_rect(px, py, pw, 9, RGB15(10, 0, 18));
         draw_rect_outline(px, py, pw, 9, rim_cy);
         for (int sx = 2; sx < pw - 1; sx += 2)
-            VRAM[(py + 2) * SCREEN_W + (px + sx)] = RGB15(16, 4, 28);
+            VRAM[(py + 2) * SCREEN_W + (px + sx)] = RGB15(20, 6, 30);
+        for (int sx = 3; sx < pw - 2; sx += 3)
+            VRAM[(py + 4) * SCREEN_W + (px + sx)] = RGB15(12, 2, 24);
         draw_text_5x7(px + 10, py + 1, "PACK", 1, gold);
     } else {
         fill_rect(px - 2, py, 12, 8, RGB15(8, 0, 16));
@@ -11002,16 +11023,18 @@ static void draw_shop_booster_pack(int cx, int cy, int open_top) {
         draw_line_15(px, py + 8, px + 14, py, gold);
         draw_line_15(px + pw, py + 8, px + pw - 14, py, gold);
     }
-    fill_rect(px + 1, py + ph - 7, pw - 2, 6, RGB15(6, 0, 14));
+    /* bottom seal ridge */
+    fill_rect(px + 1, py + ph - 7, pw - 2, 6, RGB15(8, 0, 16));
     for (int sx = 3; sx < pw - 2; sx += 2)
-        VRAM[(py + ph - 4) * SCREEN_W + (px + sx)] = RGB15(12, 2, 24);
-    fill_rect(px + 5, py + 14, pw - 10, 42, RGB15(0, 0, 4));
+        VRAM[(py + ph - 4) * SCREEN_W + (px + sx)] = RGB15(16, 4, 28);
+    fill_rect(px + 5, py + 14, pw - 10, 42, RGB15(0, 0, 5));
     int ox = px + pw / 2, oy = py + 36;
-    for (int arm = 0; arm < 4; arm++) {
+    /* denser multi-arm spiral closer to provided neon swirl art */
+    for (int arm = 0; arm < 6; arm++) {
         uint16_t col = (arm & 1) ? neon_c : neon_p;
-        for (int s = 0; s < 14; s++) {
-            int r = 3 + s;
-            int a = (arm * 90 + s * 18) % 360;
+        for (int s = 0; s < 18; s++) {
+            int r = 2 + s;
+            int a = (arm * 60 + s * 14) % 360;
             int q = a / 90, sub = a % 90;
             int dx = 0, dy = 0;
             if (q == 0) { dx = (r * (90 - sub)) / 90; dy = (r * sub) / 90; }
@@ -11019,15 +11042,26 @@ static void draw_shop_booster_pack(int cx, int cy, int open_top) {
             else if (q == 2) { dx = -(r * (90 - sub)) / 90; dy = -(r * sub) / 90; }
             else { dx = (r * sub) / 90; dy = -(r * (90 - sub)) / 90; }
             int qx = ox + dx, qy = oy + dy;
-            if (qx > px + 6 && qx < px + pw - 6 && qy > py + 16 && qy < py + ph - 10)
+            if (qx > px + 6 && qx < px + pw - 6 && qy > py + 16 && qy < py + ph - 10) {
                 VRAM[qy * SCREEN_W + qx] = col;
+                if (s > 4 && s < 14 && (s & 1) == 0) {
+                    int qx2 = ox + (dx * 3) / 4, qy2 = oy + (dy * 3) / 4;
+                    if (qx2 > px + 6 && qx2 < px + pw - 6 && qy2 > py + 16 && qy2 < py + ph - 10)
+                        VRAM[qy2 * SCREEN_W + qx2] = neon_w;
+                }
+            }
         }
     }
+    /* bright core */
+    fill_rect(ox - 2, oy - 2, 5, 5, RGB15(28, 30, 31));
     fill_rect(ox - 1, oy - 1, 3, 3, RGB15(31, 31, 31));
-    VRAM[(py + 20) * SCREEN_W + (px + 9)] = RGB15(28, 28, 31);
+    /* sparkles */
+    VRAM[(py + 18) * SCREEN_W + (px + 8)] = RGB15(28, 28, 31);
+    VRAM[(py + 22) * SCREEN_W + (px + 12)] = RGB15(20, 26, 31);
     VRAM[(py + 48) * SCREEN_W + (px + 41)] = RGB15(18, 30, 31);
-    VRAM[(py + 32) * SCREEN_W + (px + 43)] = RGB15(31, 10, 28);
-    VRAM[(py + 44) * SCREEN_W + (px + 11)] = RGB15(24, 20, 31);
+    VRAM[(py + 30) * SCREEN_W + (px + 44)] = RGB15(31, 12, 28);
+    VRAM[(py + 44) * SCREEN_W + (px + 10)] = RGB15(26, 18, 31);
+    VRAM[(py + 26) * SCREEN_W + (px + 40)] = RGB15(12, 28, 31);
     draw_text_5x7(px + 18, py + 58, "x5", 1, RGB15(28, 31, 31));
 }
 
@@ -11734,11 +11768,12 @@ static void pack_snapshot_rect_fast(int x, int y, int w, int h) {
 }
 
 static int pack_scaled_frames(int base, int prism) {
-    /* Prismatic packs ~same length as normal (was 2.5x) — smoother, no lag */
-    return prism ? base + (base / 8) : base;
+    /* 50% shorter overall + smoother prismatic (no lag). Was stretching 2.5x then ~same. */
+    int b = (base >> 1) + 1;  /* ~50% shorter */
+    return prism ? b + (b / 12) : b;
 }
 static int pack_virtual_frame(int f, int prism) {
-    return prism ? (f * 8) / 9 : f;
+    return prism ? (f * 11) / 12 : f;
 }
 static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[PACK_SIZE],
                           const int rarity[PACK_SIZE], const int is_new[PACK_SIZE],
