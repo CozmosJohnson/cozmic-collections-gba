@@ -3801,18 +3801,24 @@ enum { SORT_OWNED = 0, SORT_ABC, SORT_COST, SORT_ATK, SORT_HP, SORT_SPELL, SORT_
 static const char *const card_sort_labels[SORT_MODE_COUNT] = {
     "SORT OWNED", "SORT ABC", "SORT COST", "SORT ATK", "SORT HP", "SORT SPELL", "SORT HEAL", "SORT SECRET", "SORT GEAR"
 };
-EWRAM_BSS static uint16_t card_name_order[CARD_CATALOG_SIZE]; /* card ids, A to Z */
-/* EWRAM budget: the merge-sort scratch and the per-card sort keys are
- * transient (only live inside the sort calls below), and sorting only
- * runs on the Card Index / Deck Builder screens, where
- * float_bg_snapshot holds no live image (both screens fully redraw and
- * the snapshot is re-taken before every later use). They therefore
- * share the snapshot buffer instead of owning 30 KB of EWRAM. The
- * id -> A-Z rank table is likewise rebuilt into the same scratch in
- * deck_apply_sort() instead of owning another 20 KB. */
+/* EWRAM budget: the A-Z order, the per-card sort keys and the
+ * id -> A-Z rank table are all transient (only live inside the sort
+ * calls below), and sorting only runs on the Card Index / Deck
+ * Builder screens, where float_bg_snapshot holds no live image (both
+ * screens fully redraw and the snapshot is re-taken before every
+ * later use). They therefore share the snapshot buffer instead of
+ * owning ~55 KB of EWRAM between them. Layout inside the snapshot:
+ *   card_name_order: uint16_t[0 .. CARD_CATALOG_SIZE)
+ *   card_sort_keys:  uint8_t bytes right after it (sort calls), or
+ *   name_rank:       uint16_t[CARD_CATALOG_SIZE .. 2*CARD_CATALOG_SIZE)
+ *                    (deck_apply_sort only; never live with the keys)
+ * Because the snapshot is reused by other screens, the A-Z order is
+ * rebuilt on every sort call instead of being cached. */
+#define card_name_order float_bg_snapshot
 #define card_sort_scratch float_bg_snapshot
-#define card_sort_keys ((uint8_t *)(void *)float_bg_snapshot)
-static int card_name_order_ready = 0;
+#define card_sort_keys ((uint8_t *)(void *)(float_bg_snapshot + CARD_CATALOG_SIZE))
+_Static_assert(CARD_CATALOG_SIZE * 4 <= SCREEN_W * SCREEN_H * 2,
+               "sort scratch outgrew float_bg_snapshot");
 
 /* A-Z order: first-letter buckets, catalog id order inside each letter.
  * This is exactly the order the previous bucket pass produced, but the
@@ -3825,7 +3831,6 @@ static int card_name_order_ready = 0;
  * patterns (25-slot kind cycle, 20-slot spell cycle, 40-slot theme band)
  * are tracked incrementally instead of divided out per card. */
 static void card_name_order_build(void) {
-    if (card_name_order_ready) return;
     uint16_t bucket_cnt[27] = { 0 };
     uint16_t bucket_off[27];
     int creature_seen[16] = { 0 };
@@ -3884,7 +3889,6 @@ static void card_name_order_build(void) {
     for (int b = 0; b < 27; b++) { bucket_off[b] = (uint16_t)running; running += bucket_cnt[b]; }
     for (int id = 1; id < CARD_CATALOG_SIZE; id++)
         card_name_order[bucket_off[card_sort_keys[id]]++] = (uint16_t)id;
-    card_name_order_ready = 1;
 }
 /* Sort type of a catalog index, without building the whole card. Mirrors
  * card_sort_type(get_catalog_card(idx)) branch for branch. */
@@ -4116,9 +4120,10 @@ static void deck_apply_sort(int slot) {
     uint32_t key[DECK_SIZE];
     int cnt = deck_counts[slot];
     card_name_order_build();
-    /* id -> A-Z rank, rebuilt in shared snapshot scratch (see above):
-     * float_bg_snapshot holds no live image in the Deck Builder. */
-    uint16_t *name_rank = float_bg_snapshot;
+    /* id -> A-Z rank, rebuilt in the second half of the shared
+     * snapshot scratch (see above), clear of card_name_order in the
+     * first half: float_bg_snapshot holds no live image here. */
+    uint16_t *name_rank = float_bg_snapshot + CARD_CATALOG_SIZE;
     name_rank[0] = 0;
     for (int i = 0; i < SORTABLE_COUNT; i++) name_rank[card_name_order[i]] = (uint16_t)i;
     for (int i = 0; i < cnt; i++) {
@@ -5806,10 +5811,12 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
         { 1, CARD_SPELL, 114, 0, 0, -1, 0, 0, -1, SPELL_BLACKHOLE, 4, 1 }
     };
     /* EASY uses its own weak deck (1/1 and 2/1 monsters only, no
-     * continuous spells, no heals); other difficulties use the normal
-     * balanced starter deck. */
+     * continuous spells, no heals); NIGHTMARE uses its buffed foil
+     * deck; MEDIUM/HARD use the normal balanced starter deck. */
     const struct Card *chosen_ai_deck =
-        (g_duel_difficulty == DIFF_EASY) ? ai_ez_starter : ai_starter;
+        (g_duel_difficulty == DIFF_EASY) ? ai_ez_starter :
+        (g_duel_difficulty == DIFF_NIGHTMARE) ? ai_nightmare_starter :
+        ai_starter;
     for (int i = 0; i < AI_DECK_SIZE; i++) {
         copy_card(&ai_deck_pool[i], &chosen_ai_deck[i]);
         ai_deck_pool[i].cost = compute_balanced_mana_cost(&ai_deck_pool[i]);
@@ -6529,8 +6536,15 @@ static void animate_prismatic_pulse(int src_x, int src_y) {
  * animation's own pixels are saved/restored (reverse order, so overlaps
  * restore cleanly), so nothing else freezes or leaves residue. */
 #define ATOM_PULSE_MAX_PX 4096
-EWRAM_BSS static uint16_t atom_pulse_prev_idx[ATOM_PULSE_MAX_PX];
-EWRAM_BSS static uint16_t atom_pulse_prev_col[ATOM_PULSE_MAX_PX];
+/* EWRAM budget: this pulse and the continuous-spell bolt are both
+ * turn-start animations that save/restore only their own pixels and
+ * restore everything before returning, and they never run nested
+ * inside each other, so they share one pair of prev-pixel buffers
+ * instead of owning 16 KB each. */
+#define atom_pulse_prev_idx cont_bolt_prev_idx
+#define atom_pulse_prev_col cont_bolt_prev_col
+_Static_assert(ATOM_PULSE_MAX_PX <= CONT_BOLT_MAX_PX,
+               "atom pulse scratch outgrew cont bolt scratch");
 static const int8_t atom_cos32[32] = {
     16, 16, 15, 13, 11, 9, 6, 3, 0, -3, -6, -9, -11, -13, -15, -16,
     -16, -16, -15, -13, -11, -9, -6, -3, 0, 3, 6, 9, 11, 13, 15, 16
@@ -8941,8 +8955,8 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
 }
 
 /* ---- Difficulty prompt: shown when DUEL is pressed on the main menu ----
- * EASY uses the weak ai_ez_starter deck; the other modes use the normal
- * fixed AI starter deck. */
+ * EASY uses the weak ai_ez_starter deck, NIGHTMARE its buffed foil
+ * deck; MEDIUM/HARD use the normal fixed AI starter deck. */
 #define DIFF_PROMPT_W 116
 #define DIFF_PROMPT_H 80
 #define DIFF_PROMPT_X ((SCREEN_W - DIFF_PROMPT_W) / 2)
@@ -8984,7 +8998,8 @@ static void draw_difficulty_prompt(int sel) {
 }
 
 /* All four difficulty entries are selectable. EASY gets the weak
- * ai_ez_starter deck; the others share the normal fixed AI starter deck.
+ * ai_ez_starter deck, NIGHTMARE its buffed foil deck; MEDIUM/HARD
+ * share the normal fixed AI starter deck.
  * The menu is snapshotted and restored exactly. */
 #define BACK_PROMPT_W 204
 #define BACK_PROMPT_H 76
@@ -13124,7 +13139,7 @@ static void desc_scroll_sync(const struct Card *card,
 }
 /* UP/DOWN on the description page: move one row, clamped at both ends. */
 static int desc_scroll_by(const struct Card *card, int dir) {
-    struct DescRow rows[DESC_ROW_MAX];
+    struct DescRow rows[DESC_ROW_MAX] = {{0}};
     char dyn[8][36];
     const char *head;
     int n = desc_build_rows(card, rows, dyn, &head);
@@ -13193,7 +13208,7 @@ static void draw_description_panel(const struct Card *card) {
     uint16_t panel_bg = RGB15(1, 2, 4);
     uint16_t gold_txt = RGB15(31, 26, 6), soft_txt = RGB15(26, 28, 31);
     uint16_t dim_line = RGB15(7, 8, 12);
-    struct DescRow rows[DESC_ROW_MAX];
+    struct DescRow rows[DESC_ROW_MAX] = {{0}};
     char dyn[8][36];
     const char *head = "";
     int n, max_scroll, total_h, y;
