@@ -514,6 +514,7 @@ static void draw_simple_heart(int x, int y);
 static void draw_filled_circle(int cx, int cy, int r, uint16_t col);
 static void animate_regen_green_mist(int cx, int cy);
 static void animate_regen_green_mist_multi(const int *cxs, const int *cys, int count);
+static void animate_molecular_fusion_prismatic(int src_x, int src_y, const int *cxs, const int *cys, int count);
 static void animate_shield_shatter_dust(int cx, int cy);
 static void draw_color_slash(int x0, int y0, int x1, int y1, int pal_idx, int half_thick, int dim);
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power);
@@ -4801,6 +4802,29 @@ static void apply_regen_to_side(struct Card cre[ZONE_COUNT], int cre_y) {
     animate_regen_green_mist_multi(mxs, mys, mcnt);
 }
 
+static void apply_molecular_fusion_to_side(struct Card cre[ZONE_COUNT], int cre_y) {
+    int atom_slot = -1;
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        if (cre[z].active && cre[z].card_id == 11001) {
+            atom_slot = z;
+            break;
+        }
+    }
+    if (atom_slot < 0) return;
+    int mxs[ZONE_COUNT], mys[ZONE_COUNT], mcnt = 0;
+    int src_x = C_START_X + atom_slot * (C_W + C_GAP) + C_W / 2;
+    int src_y = cre_y + C_H / 2;
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        if (!cre[z].active) continue;
+        cre[z].atk = clamp_stat_35((int)cre[z].atk + 1);
+        cre[z].hp = clamp_stat_35((int)cre[z].hp + 1);
+        mxs[mcnt] = C_START_X + z * (C_W + C_GAP) + C_W / 2;
+        mys[mcnt] = cre_y + C_H / 2;
+        mcnt++;
+    }
+    animate_molecular_fusion_prismatic(src_x, src_y, mxs, mys, mcnt);
+}
+
 static void draw_prismatic_charge_orb(int cx, int cy, int frame) {
     static const uint16_t orb_cols[6] = {
         RGB15(31, 8, 12), RGB15(31, 24, 4), RGB15(8, 31, 14),
@@ -5995,6 +6019,74 @@ static void animate_regen_green_mist_multi(const int *cxs, const int *cys, int c
 
 static void animate_regen_green_mist(int cx, int cy) {
     animate_regen_green_mist_multi(&cx, &cy, 1);
+}
+
+/* Prismatic mist copy of healing mist + slight screen shake + super thin prismatic beams to all affected allies */
+static void animate_molecular_fusion_prismatic(int src_x, int src_y, const int *cxs, const int *cys, int count) {
+    if (count <= 0) return;
+    if (count > 12) count = 12;
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) float_bg_snapshot[i] = VRAM[i];
+    static const int8_t px_off[20] = { -11,-8,-5,-2,1,4,7,10,-9,-4,0,5,9,-7,-1,3,8,-10,2,6 };
+    static const int8_t py_off[20] = { 12,9,14,7,13,8,10,15,4,6,3,7,2,-1,1,-2,4,0,-3,5 };
+    screen_shake(8, 1);
+    for (int f = 0; f < 18; f++) {
+        vsync();
+        restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
+        /* Super thin 1px prismatic beams from The Atom to all affected allies at once */
+        if (f < 14) {
+            for (int k = 0; k < count; k++) {
+                int tx = cxs[k], ty = cys[k];
+                if (tx == src_x && ty == src_y) continue;
+                uint16_t bcol = title_crystal_pal[(f * 3 + k * 5) & 31];
+                if (f >= 10) bcol = dim_rgb15(bcol, 1);
+                draw_line_15(src_x, src_y, tx, ty, bcol);
+            }
+        }
+        /* Prismatic mist puffs and rising particles across every affected ally */
+        for (int k = 0; k < count; k++) {
+            int cx = cxs[k], cy = cys[k];
+            int rx = cx - 18, ry = cy - 22, rw = 36, rh = 44;
+            for (int i = 0; i < 6; i++) {
+                int drift = ((f + i * 3) & 3) - 1;
+                int mx = cx + (i - 2) * 4 + drift;
+                int my = cy + 10 - (f * 3) / 2 - (i & 1) * 4;
+                uint16_t pcol = title_crystal_pal[(f * 2 + i * 5 + k * 3) & 31];
+                uint16_t mid  = (f < 6) ? pcol : ((f < 12) ? dim_rgb15(pcol, 0) : dim_rgb15(pcol, 1));
+                uint16_t soft = dim_rgb15(mid, 1);
+                if (mx - 1 >= rx && mx + 2 < rx + rw && my >= ry && my + 1 < ry + rh) {
+                    if (mx - 1 >= 0 && mx + 2 < SCREEN_W && my >= 0 && my + 1 < SCREEN_H) {
+                        VRAM[my * SCREEN_W + mx] = soft;
+                        VRAM[my * SCREEN_W + mx + 1] = mid;
+                        if (f < 13) {
+                            VRAM[(my + 1) * SCREEN_W + mx - 1] = soft;
+                            VRAM[(my + 1) * SCREEN_W + mx] = mid;
+                            VRAM[(my + 1) * SCREEN_W + mx + 1] = soft;
+                        }
+                    }
+                }
+            }
+            for (int i = 0; i < 20; i++) {
+                int sway = (((f + i) & 3) == 0) ? -1 : ((((f + i) & 3) == 2) ? 1 : 0);
+                int px = cx + px_off[i] + sway;
+                int py = cy + py_off[i] - ((f * 5) / 4);
+                if (px >= rx && px < rx + rw && py >= ry && py < ry + rh &&
+                    px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+                    uint16_t base = title_crystal_pal[(f * 2 + i * 2 + k * 4) & 31];
+                    uint16_t hi = (f < 6) ? title_whiten(base, 6) : ((f < 12) ? base : dim_rgb15(base, 1));
+                    uint16_t mid = (f < 6) ? base : dim_rgb15(base, 1);
+                    uint16_t soft = dim_rgb15(mid, 1);
+                    VRAM[py * SCREEN_W + px] = (i & 1) ? hi : mid;
+                    if (f < 12 && px + 1 < rx + rw && px + 1 < SCREEN_W) {
+                        VRAM[py * SCREEN_W + px + 1] = soft;
+                    }
+                    if (f < 11 && py + 1 < ry + rh && py + 1 < SCREEN_H) {
+                        VRAM[(py + 1) * SCREEN_W + px] = soft;
+                    }
+                }
+            }
+        }
+    }
+    restore_rect_from_snapshot(0, 0, SCREEN_W, SCREEN_H);
 }
 
 /* Cyan puffs of air swooshing from all sides when a Rush card is summoned */
@@ -18354,11 +18446,13 @@ reset_duel:
                     rec_player_turn_start();
                     start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
                     apply_regen_to_side(plr_cre, PLR_CREATURE_Y);
+                    apply_molecular_fusion_to_side(plr_cre, PLR_CREATURE_Y);
                     hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
                     /* Player goes first: skip turn-1 draw so opening hand stays 5 cards */
                 } else {
                     start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
                     apply_regen_to_side(opp_cre, OPP_CREATURE_Y);
+                    apply_molecular_fusion_to_side(opp_cre, OPP_CREATURE_Y);
                     ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
                 }
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
@@ -18388,6 +18482,7 @@ reset_duel:
                     rec_player_turn_start();
                     start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
                     apply_regen_to_side(plr_cre, PLR_CREATURE_Y);
+                    apply_molecular_fusion_to_side(plr_cre, PLR_CREATURE_Y);
                     hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
                     /* Player goes second: Coin is inserted as 1st card in hand */
                     if (hand_count < MAX_HAND) {
@@ -18455,7 +18550,7 @@ reset_duel:
        
 
         int b_end_turn = 0;
-        if (view_mode == VIEW_BOARD && armed_cre_idx < 0 && (pressed & KEY_B)) {
+        if (view_mode == VIEW_BOARD && armed_cre_idx < 0 && (pressed & (KEY_B | KEY_SELECT))) {
             int has_ready_monster = 0;
             for (int ri = 0; ri < ZONE_COUNT; ri++)
                 if (plr_cre[ri].active && !plr_cre[ri].exhausted) { has_ready_monster = 1; break; }
@@ -18516,11 +18611,12 @@ reset_duel:
             pressed = 0;
             prev_keys = keys;
         }
-        if (view_mode == VIEW_BOARD && ((pressed & KEY_SELECT) || b_end_turn)) {
+        if (view_mode == VIEW_BOARD && b_end_turn) {
             armed_cre_idx = -1; reset_creature_exhaustion(plr_cre); duel_phase = PHASE_AI_TURN;
             reset_creature_exhaustion(opp_cre); /* AI minions wake up at start of AI turn */
             start_of_turn_mana(&g_ai_mana, &g_ai_max_mana, &g_ai_temp_mana);
             apply_regen_to_side(opp_cre, OPP_CREATURE_Y);
+                    apply_molecular_fusion_to_side(opp_cre, OPP_CREATURE_Y);
             tick_continuous_spells(opp_trap, opp_cre, plr_cre, plr_trap, &plr_gy, &ai_hp, &plr_hp, OPP_TRAP_Y, OPP_CREATURE_Y, PLR_CREATURE_Y);
             restore_center_board(opp_cre, opp_trap, plr_cre, plr_trap, bg_color, creature_color, trap_color, glow_outer, glow_inner);
             if (g_ai_has_coin) { g_ai_temp_mana += 1; g_ai_has_coin = 0; }
@@ -18542,6 +18638,7 @@ reset_duel:
             rec_player_turn_start();
             start_of_turn_mana(&plr_mana, &plr_max_mana, &plr_temp_mana);
             apply_regen_to_side(plr_cre, PLR_CREATURE_Y);
+                    apply_molecular_fusion_to_side(plr_cre, PLR_CREATURE_Y);
             tick_continuous_spells(plr_trap, plr_cre, opp_cre, opp_trap, &ai_gy, &plr_hp, &ai_hp, PLR_TRAP_Y, PLR_CREATURE_Y, OPP_CREATURE_Y);
             hud_plr_mana = plr_mana + plr_temp_mana; hud_plr_max_mana = plr_max_mana;
             if (plr_first_turn_skip_draw) plr_first_turn_skip_draw = 0;
