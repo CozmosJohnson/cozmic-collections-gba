@@ -1812,6 +1812,13 @@ static int title_lit_cur = 0;
 static int title_redraw_letter = 0;
 static unsigned title_intro_tick = 0;
 static int title_letter_yoff = 0;
+/* Intro runs once per vsync (not on the 2-frame star clock): each letter
+ * rises 44px over 40 frames with a smoothstep ease, staggered 5 frames
+ * apart, so it moves 1px most frames and never jumps 4px at a time. */
+#define TITLE_INTRO_STAGGER 5
+#define TITLE_INTRO_RISE    40
+#define TITLE_INTRO_TICKS   ((TITLE_LETTERS - 1) * TITLE_INTRO_STAGGER + TITLE_INTRO_RISE + 4)
+static int8_t title_intro_prev_off[TITLE_LETTERS];
 
 static void build_title_text_mask(void) {
     for (int i = 0; i < (int)sizeof(title_fg_mask); i++) title_fg_mask[i] = 0;
@@ -2033,6 +2040,27 @@ static void title_candy_draw_letter(int li, int shift) {
         dst += SCREEN_W;
     }
 }
+/* Intro-only letter draw: writes the whole cell, black where the candy
+ * code is 0 (candy_lut[*][0] is 0), so a rising letter erases its own
+ * previous position in the same pass. No full-screen wipe is needed, so
+ * scanout never catches the title blanked out mid-frame. The cell's
+ * outer 2 columns/rows are always empty, so this cannot clip a
+ * neighbouring letter where the line-2 cells overlap by 2px. */
+static void title_candy_draw_letter_opaque(int li, int off) {
+    int gx, gy;
+    char ch;
+    title_letter_info(li, &gx, &gy, &ch);
+    volatile uint16_t *dst = VRAM + (gy - TITLE_PAD + off) * SCREEN_W + (gx - TITLE_PAD);
+    const uint8_t *src = &TTL->candy[li][0][0];
+    for (int y = 0; y < TITLE_CELL_H; y++) {
+        for (int x = 0; x < TITLE_CELL_W; x++) {
+            int code = src[x];
+            dst[x] = TTL->candy_lut[code & 31][code >> 5];
+        }
+        src += TITLE_CELL_W;
+        dst += SCREEN_W;
+    }
+}
 static void title_glint_pixel(int li, int x, int y, int shift, int k) {
     int code = TTL->candy[li][y][x];
     if (!code) return;
@@ -2076,6 +2104,7 @@ static void draw_title_banner_solid(void) {
     }
     title_build_luts();
     for (int li = 0; li < TITLE_LETTERS; li++) {
+        title_intro_prev_off[li] = 44;
         title_candy_build_letter(li);
         title_candy_draw_letter(li, 0);
     }
@@ -2132,41 +2161,40 @@ static void title_crystal_dust_tick(void) {
     static const int8_t wobble[4] = { 0, 1, 0, -1 };
     /* Sequential comet-like gemstone landings. The original candy lettering,
      * palette and later shimmer/dust remain intact after the intro. */
-    if (title_intro_tick < (unsigned)(TITLE_LETTERS * 3 + 14)) {
-        /* Wipe the whole title area: letters start 44px low, so line 2
-         * reaches y=133; the old 88px wipe stopped at y=107 and left
-         * the bottom of the letters behind as an afterimage. */
-        fill_rect(0, 20, SCREEN_W, SCREEN_H - 20, RGB15(0,0,0));
-        draw_text_5x7(PROMPT_X, PROMPT_Y, PROMPT_STR, PROMPT_SCALE, RGB15(31, 28, 10));
+    if (title_intro_tick < (unsigned)TITLE_INTRO_TICKS) {
+        /* Smooth rise, one step per vsync. Only letters whose offset
+         * actually changed this frame are redrawn (opaque cell, above),
+         * plus the 1-2px strip their bottom vacated. Nothing else on
+         * screen is touched: no full-screen black wipe for scanout to
+         * catch, and no comet streak / white shard above the letters. */
+        static const int8_t rise_off[TITLE_INTRO_RISE + 1] = {
+            44, 44, 44, 43, 43, 42, 41, 40, 39, 38,
+            37, 36, 34, 33, 32, 30, 29, 27, 25, 24,
+            22, 20, 19, 17, 15, 14, 12, 11, 10, 8,
+            7, 6, 5, 4, 3, 2, 1, 1, 0, 0, 0
+        };
+        int prompt_dirty = 0;
         for (int li = 0; li < TITLE_LETTERS; li++) {
-            int gx, gy; char ch;
-            title_letter_info(li, &gx, &gy, &ch); (void)ch;
-            int age = (int)title_intro_tick - li * 3;
-            int off = 44;
-            if (age > 0) off = 44 - age * 4;
-            if (off < 0) off = 0;
-            title_letter_yoff = off;
-            title_candy_draw_letter(li, 0);
-            if (age >= 0 && age < 12 && off > 0) {
-                int sx = gx + TITLE_CELL_W / 2 - TITLE_PAD;
-                int sy = gy - TITLE_PAD + off - 2;
-                for (int t = 0; t < 4; t++) {
-                    int py = sy - t * 3;
-                    if (sx >= 1 && sx < SCREEN_W-1 && py >= 20 && py < 108)
-                        VRAM[py * SCREEN_W + sx] = (t & 1) ? RGB15(12,24,31) : RGB15(31,27,31);
-                }
+            int age = (int)title_intro_tick - li * TITLE_INTRO_STAGGER;
+            int off = (age <= 0) ? 44 :
+                      (age >= TITLE_INTRO_RISE) ? 0 : rise_off[age];
+            int prev = title_intro_prev_off[li];
+            if (off == prev) continue;
+            title_candy_draw_letter_opaque(li, off);
+            if (prev > off) {
+                int gx, gy; char ch;
+                title_letter_info(li, &gx, &gy, &ch); (void)ch;
+                fill_rect(gx - TITLE_PAD, gy - TITLE_PAD + off + TITLE_CELL_H,
+                          TITLE_CELL_W, prev - off, RGB15(0, 0, 0));
+                /* Line-2 letters start low enough to cover PRESS START;
+                 * restore it after they pass, as the old wipe did. */
+                if (gy - TITLE_PAD + prev + TITLE_CELL_H > PROMPT_Y)
+                    prompt_dirty = 1;
             }
-            if (age >= 12 && age < 17) {
-                int cx = gx + TITLE_CELL_W / 2 - TITLE_PAD;
-                int cy = gy + 7 * TITLE_SCALE + 1;
-                uint16_t shard = (age & 1) ? RGB15(12,25,31) : RGB15(31,22,31);
-                if (cx > 1 && cx < SCREEN_W-1 && cy > 20 && cy < 108) {
-                    VRAM[cy * SCREEN_W + cx] = shard;
-                    VRAM[(cy-1) * SCREEN_W + cx-1] = RGB15(31,31,31);
-                    VRAM[(cy-1) * SCREEN_W + cx+1] = shard;
-                }
-            }
+            title_intro_prev_off[li] = (int8_t)off;
         }
+        if (prompt_dirty)
+            draw_text_5x7(PROMPT_X, PROMPT_Y, PROMPT_STR, PROMPT_SCALE, RGB15(31, 28, 10));
         title_letter_yoff = 0;
         title_intro_tick++;
         return;
@@ -2291,6 +2319,16 @@ static void draw_title_frame(uint32_t *seed) {
             dvd_prev_y = -1;
         }
         dvd_tick();
+        return;
+    }
+    /* Opening rise: step every vsync so it glides 1px/frame instead of
+     * jumping on the 2-frame star clock. Callers already vsync first.
+     * The title screen draws no stars, so star speed/style elsewhere
+     * (screensaver included) is unchanged; shimmer/dust after the intro
+     * stay on the star clock exactly as before. */
+    if (!title_screensaver_mode && title_star_prev_valid &&
+        title_intro_tick < (unsigned)TITLE_INTRO_TICKS) {
+        title_crystal_dust_tick();
         return;
     }
     /* Fixed period (no adaptive calibration) so star speed stays consistent
@@ -26936,6 +26974,8 @@ int main(void) {
     REG_BG2PA = 0x0100; REG_BG2PB = 0; REG_BG2PC = 0; REG_BG2PD = 0x0100;
     REG_BG2X = 0; REG_BG2Y = 0;
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
+    REG_BLDCNT = 0x00E4u; REG_BLDY = 16u;   /* black until title fade-in */
+    clear_vram_fast(RGB15(0, 0, 0));
     sfx_init();
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
     uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
