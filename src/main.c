@@ -16827,6 +16827,47 @@ EWRAM_BSS static int shop_idx[SHOP_MAX_PACKS][PACK_SIZE];
 EWRAM_BSS static int shop_rarity[SHOP_MAX_PACKS][PACK_SIZE];
 EWRAM_BSS static int shop_new[SHOP_MAX_PACKS][PACK_SIZE];
 
+/* Pack reveal guard: a queued pack sits in EWRAM while the packs ahead
+ * of it animate and get inspected, and a stomped slot used to reach the
+ * reveal as a blank card labelled PRSM (pack_rarity_short clamps any
+ * rarity >= RARITY_COUNT to "PRSM", and a zeroed Card draws blank).
+ * Rebuild every slot from its catalog index right before it is added
+ * to the collection and again right before it is revealed, repairing
+ * any out-of-range index/rarity instead of trusting the stored bytes.
+ * A valid pack is rebuilt identically, so normal pulls never change. */
+static void shop_pack_sanitize(int p) {
+    for (int i = 0; i < PACK_SIZE; i++) {
+        int idx = shop_idx[p][i];
+        int rarity = shop_rarity[p][i];
+        if (idx < 1 || idx >= CARD_CATALOG_SIZE) {
+            if (rarity == RARITY_PRISMATIC)
+                idx = PRISMATIC_FIRST_IDX + i;
+            else
+                idx = 1 + i;
+        }
+        if (rarity < 0 || rarity >= RARITY_COUNT)
+            rarity = catalog_default_rarity(idx);
+        for (int j = 0; j < i; j++) {
+            if (shop_idx[p][j] == idx) {
+                idx++;
+                if (idx >= CARD_CATALOG_SIZE) idx = PRISMATIC_FIRST_IDX;
+                if (rarity < 0 || rarity >= RARITY_COUNT)
+                    rarity = catalog_default_rarity(idx);
+                j = -1;
+            }
+        }
+        shop_idx[p][i] = idx;
+        shop_rarity[p][i] = rarity;
+        get_catalog_card(idx, &shop_cards[p][i]);
+        if (rarity == RARITY_PRISMATIC)
+            shop_cards[p][i].foil |= CARD_META_FOIL_MASK;
+        else
+            shop_cards[p][i].foil &= (uint8_t)~CARD_META_FOIL_MASK;
+        if (shop_new[p][i] < 0 || shop_new[p][i] > 1)
+            shop_new[p][i] = 0;
+    }
+}
+
 static void animate_shop_pack_open(int mult) {
     static uint32_t shop_pack_seed = 0xC021C05Bu;
     if (mult < 1) mult = 1;
@@ -16841,7 +16882,27 @@ static void animate_shop_pack_open(int mult) {
                       ^ (uint32_t)REG_TM0CNT_L
                       ^ prismatic_mana
                       ^ ((uint32_t)(p + 1) * 97u);
+        for (int i = 0; i < PACK_SIZE; i++) {
+            zero_card(&shop_cards[p][i]);
+            shop_idx[p][i] = 0;
+            shop_rarity[p][i] = 0;
+            shop_new[p][i] = 0;
+        }
         pack_generate_cards(shop_cards[p], shop_idx[p], shop_rarity[p], &seed, force_prismatic);
+        shop_pack_sanitize(p);
+        /* Five prismatics in one pack cannot come from the rarity chart
+         * (the forced pull only ever fills the last slot); if that state
+         * ever appears it is corrupted data, so reroll the pack instead
+         * of revealing five blank PRSM cards. */
+        for (int attempt = 0; attempt < 8; attempt++) {
+            int prismatics = 0;
+            for (int i = 0; i < PACK_SIZE; i++)
+                if (shop_rarity[p][i] == RARITY_PRISMATIC) prismatics++;
+            if (prismatics < PACK_SIZE) break;
+            seed ^= 0x85EBCA6Bu + (uint32_t)attempt * 0x27D4EB2Fu;
+            pack_generate_cards(shop_cards[p], shop_idx[p], shop_rarity[p], &seed, 0);
+            shop_pack_sanitize(p);
+        }
         shop_pack_seed = seed ^ (seed >> 16) ^ 0x9E3779B9u;
         rec_add(&g_records.packs_opened, 1);
         for (int i = 0; i < PACK_SIZE; i++) {
@@ -16853,9 +16914,11 @@ static void animate_shop_pack_open(int mult) {
         }
     }
     save_write();
-    for (int p = 0; p < mult; p++)
+    for (int p = 0; p < mult; p++) {
+        shop_pack_sanitize(p);
         pack_open_one(shop_cards[p], shop_idx[p], shop_rarity[p], shop_new[p],
                       p + 1, mult, mult - p - 1);
+    }
 }
 
 /* CREDITS: plain black background, white letters, nothing else.
