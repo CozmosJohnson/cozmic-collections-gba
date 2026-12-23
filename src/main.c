@@ -2195,57 +2195,72 @@ static uint16_t ui_crystal_col(int phase, int offset) {
     return title_crystal_pal[((phase >> 3) + offset) & 31];
 }
 
-/* Bumpy, faceted prismatic rock-candy pixel for frames (not a flat rainbow line). */
-static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist, int is_outer_glow) {
-    int cx0 = (px >> 2) - (((px & 3) < 2) ? 1 : 0);
-    int cy0 = (py >> 2) - (((py & 3) < 2) ? 1 : 0);
-    int d1 = 9999, d2 = 9999, bdx = 0, bdy = 0;
-    uint32_t bh = 0;
-    for (int j = 0; j < 2; j++) {
-        for (int i = 0; i < 2; i++) {
-            int cx = cx0 + i, cy = cy0 + j;
-            uint32_t h = title_hash(cx + 137, cy + 73);
-            int dx = px - (cx * 4 + (int)(h & 3u));
-            int dy = py - (cy * 4 + (int)((h >> 2) & 3u));
-            int d = dx * dx + dy * dy;
-            if (d < d1) { d2 = d1; d1 = d; bdx = dx; bdy = dy; bh = h; }
-            else if (d < d2) d2 = d;
-        }
+/* Dedicated rock-candy LUT (never overwritten by float_bg_snapshot / menus / sorting). */
+static uint16_t rc_candy_lut[32][8];
+static int rc_candy_lut_ready = 0;
+static void rc_ensure_lut(void) {
+    if (rc_candy_lut_ready) return;
+    for (int h = 0; h < 32; h++) {
+        uint16_t p = title_crystal_pal[h];
+        rc_candy_lut[h][0] = 0;
+        rc_candy_lut[h][1] = title_darken(p, 5);
+        rc_candy_lut[h][2] = title_darken(p, 10);
+        rc_candy_lut[h][3] = title_darken(p, 13);
+        rc_candy_lut[h][4] = title_whiten(p, 2);
+        rc_candy_lut[h][5] = title_whiten(p, 6);
+        rc_candy_lut[h][6] = title_whiten(p, 10);
+        rc_candy_lut[h][7] = title_whiten(p, 14);
     }
-    int shift = (phase >> 3) & 31;
-    int hue = (((px + py) >> 3) + (int)((bh >> 12) & 7u) - 3 + shift) & 31;
-    uint16_t base = title_crystal_pal[hue];
-
-    if (is_outer_glow) {
-        uint32_t shimmer = (title_hash(px >> 1, py >> 1) ^ (uint32_t)(phase >> 2)) & 15u;
-        int k = (shimmer == 0u) ? 9 : (edge_dist <= 1 ? 6 : 4);
-        return title_darken(base, k);
-    }
-
-    int slope = bdx + bdy;
-    int ridge = (d2 - d1 <= 1) ? 1 : 0;
-    int shade;
-    if (ridge) {
-        shade = (slope <= 0) ? 7 : 2;
-    } else if (slope <= -2) {
-        shade = 6;
-    } else if (slope < 0) {
-        shade = 5;
-    } else if (slope >= 2) {
-        shade = 3;
-    } else {
-        shade = 4;
-    }
-    if (((bh >> 8) & 3u) == 0u && shade < 7) shade++;
-    /* Crisp sugar/crystal glint sparkles along bumps */
-    uint32_t sp = title_hash(px + (phase >> 3), py * 3 + (phase >> 4));
-    if ((sp & 63u) == 0u) shade = 7;
-
-    return TTL->candy_lut[hue][shade];
+    rc_candy_lut_ready = 1;
 }
 
+/* Fast, bumpy faceted prismatic rock-candy pixel for frames & text. */
+static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist, int is_outer_glow) {
+    rc_ensure_lut();
+    uint32_t cell = title_hash((px >> 2) + 137, (py >> 2) + 73);
+    int shift = (phase >> 3) & 31;
+    int hue = (((px + py) >> 3) + (int)((cell >> 12) & 7u) - 3 + shift) & 31;
+
+    if (is_outer_glow) {
+        uint32_t shimmer = (title_hash(px >> 1, py >> 1) ^ (uint32_t)(phase >> 3)) & 15u;
+        int shade = (shimmer == 0u) ? 4 : (edge_dist <= 1 ? 2 : 1);
+        return rc_candy_lut[hue][shade];
+    }
+
+    /* Fast deterministic facet bevel from 4x4 rock-candy cell coordinates */
+    int lx = px & 3, ly = py & 3;
+    int ox = (int)(cell & 3u), oy = (int)((cell >> 2) & 3u);
+    int slope = (lx - ox) + (ly - oy);
+    int shade = (slope <= -2) ? 7 : (slope < 0) ? 6 : (slope == 0) ? 5 : (slope >= 2) ? 3 : 4;
+    if ((lx == 0 || ly == 0) && shade < 7) shade++;
+    if (((title_hash(px + (phase >> 4), py * 3) & 31u) == 0u)) shade = 7;
+    return rc_candy_lut[hue][shade];
+}
+
+/* Crisp, readable crystalline rock-candy text: dark drop shadow pass first, then bright faceted letters. */
 static void draw_text_5x7_crystal(int x, int y, const char *str, int scale, int phase, int offset) {
+    rc_ensure_lut();
+    /* Pass 1: subtle dark shadow so letters pop cleanly off any background */
     int cx = x;
+    for (int i = 0; str[i] != '\0'; i++) {
+        const uint8_t *rows = glyph_5x7(str[i]);
+        for (int r = 0; r < 7; r++) {
+            uint8_t bits = rows[r];
+            for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
+                for (int sy = 0; sy < scale; sy++) {
+                    int py = y + r * scale + sy + 1;
+                    if (py < 0 || py >= SCREEN_H) continue;
+                    for (int sx = 0; sx < scale; sx++) {
+                        int px = cx + c * scale + sx + 1;
+                        if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = RGB15(1, 1, 2);
+                    }
+                }
+            }
+        }
+        cx += 6 * scale;
+    }
+    /* Pass 2: bright faceted prismatic rock-candy glyph core */
+    cx = x;
     for (int i = 0; str[i] != '\0'; i++) {
         const uint8_t *rows = glyph_5x7(str[i]);
         for (int r = 0; r < 7; r++) {
@@ -2258,14 +2273,9 @@ static void draw_text_5x7_crystal(int x, int y, const char *str, int scale, int 
                         int px = cx + c * scale + sx;
                         if (px < 0 || px >= SCREEN_W) continue;
                         uint16_t col = rock_candy_facet_color(px + offset * 2, py, phase, 0, 0);
-                        /* Subtle bumpy rock-candy halo + crisp crystal core */
-                        if (px + 1 < SCREEN_W && py + 1 < SCREEN_H) {
-                            uint16_t sh = rock_candy_facet_color(px + 1 + offset * 2, py + 1, phase, 1, 1);
-                            VRAM[(py + 1) * SCREEN_W + (px + 1)] = sh;
-                        }
-                        if ((r == 0 || c == 0) && ((title_hash(px, py + (phase >> 3)) & 15u) == 0u)) {
-                            col = title_whiten(col, 14);
-                        }
+                        /* Keep scale-1 menu text bright and crystal-clear to read */
+                        if (scale == 1) col = title_whiten(col, 6);
+                        else if (r == 0 || c == 0) col = title_whiten(col, 10);
                         VRAM[py * SCREEN_W + px] = col;
                     }
                 }
@@ -2275,36 +2285,42 @@ static void draw_text_5x7_crystal(int x, int y, const char *str, int scale, int 
     }
 }
 
-/* Bumpy crystalline faceted rock-candy frame with outer glow & inner bevel */
+/* Bumpy crystalline faceted rock-candy frame that never covers up interior menu text. */
 static void draw_crystal_rect_outline(int x, int y, int w, int h, int phase) {
     if (w < 6 || h < 6) return;
-    /* Outer soft glow halo (2px around frame with bumpy crystal notches) */
-    for (int i = -2; i <= w + 1; i++) {
+    rc_ensure_lut();
+    int thick = (h <= 20) ? 1 : 2;
+    /* Outer soft glow halo (1px on small rows, 1px+bumpy nubs on large frames) */
+    for (int i = -1; i <= w; i++) {
         int px = x + i;
         if (px < 0 || px >= SCREEN_W) continue;
-        int bump_t = (int)((title_hash(px, y) & 3u)) - 1;
-        int bump_b = (int)((title_hash(px, y + h - 1) & 3u)) - 1;
-        int yt = y - 2 + ((i & 3) == 0 ? bump_t : 0);
-        int yb = y + h + 1 + ((i & 3) == 1 ? bump_b : 0);
-        if (yt >= 0 && yt < SCREEN_H) VRAM[yt * SCREEN_W + px] = rock_candy_facet_color(px, yt, phase, 2, 1);
-        if (y - 1 >= 0 && y - 1 < SCREEN_H) VRAM[(y - 1) * SCREEN_W + px] = rock_candy_facet_color(px, y - 1, phase, 1, 1);
-        if (y + h >= 0 && y + h < SCREEN_H) VRAM[(y + h) * SCREEN_W + px] = rock_candy_facet_color(px, y + h, phase, 1, 1);
-        if (yb >= 0 && yb < SCREEN_H) VRAM[yb * SCREEN_W + px] = rock_candy_facet_color(px, yb, phase, 2, 1);
+        if (y - 1 >= 0 && y - 1 < SCREEN_H)
+            VRAM[(y - 1) * SCREEN_W + px] = rock_candy_facet_color(px, y - 1, phase, 1, 1);
+        if (y + h >= 0 && y + h < SCREEN_H)
+            VRAM[(y + h) * SCREEN_W + px] = rock_candy_facet_color(px, y + h, phase, 1, 1);
+        if (thick >= 2 && (i & 3) == 0 && (title_hash(px, y) & 1u)) {
+            if (y - 2 >= 0 && y - 2 < SCREEN_H)
+                VRAM[(y - 2) * SCREEN_W + px] = rock_candy_facet_color(px, y - 2, phase, 2, 1);
+            if (y + h + 1 >= 0 && y + h + 1 < SCREEN_H)
+                VRAM[(y + h + 1) * SCREEN_W + px] = rock_candy_facet_color(px, y + h + 1, phase, 2, 1);
+        }
     }
-    for (int j = -1; j < h + 1; j++) {
+    for (int j = 0; j < h; j++) {
         int py = y + j;
         if (py < 0 || py >= SCREEN_H) continue;
-        int bump_l = (int)((title_hash(x, py) & 3u)) - 1;
-        int bump_r = (int)((title_hash(x + w - 1, py) & 3u)) - 1;
-        int xl = x - 2 + ((j & 3) == 0 ? bump_l : 0);
-        int xr = x + w + 1 + ((j & 3) == 1 ? bump_r : 0);
-        if (xl >= 0 && xl < SCREEN_W) VRAM[py * SCREEN_W + xl] = rock_candy_facet_color(xl, py, phase, 2, 1);
-        if (x - 1 >= 0 && x - 1 < SCREEN_W) VRAM[py * SCREEN_W + x - 1] = rock_candy_facet_color(x - 1, py, phase, 1, 1);
-        if (x + w >= 0 && x + w < SCREEN_W) VRAM[py * SCREEN_W + x + w] = rock_candy_facet_color(x + w, py, phase, 1, 1);
-        if (xr >= 0 && xr < SCREEN_W) VRAM[py * SCREEN_W + xr] = rock_candy_facet_color(xr, py, phase, 2, 1);
+        if (x - 1 >= 0 && x - 1 < SCREEN_W)
+            VRAM[py * SCREEN_W + x - 1] = rock_candy_facet_color(x - 1, py, phase, 1, 1);
+        if (x + w >= 0 && x + w < SCREEN_W)
+            VRAM[py * SCREEN_W + x + w] = rock_candy_facet_color(x + w, py, phase, 1, 1);
+        if (thick >= 2 && (j & 3) == 0 && (title_hash(x, py) & 1u)) {
+            if (x - 2 >= 0 && x - 2 < SCREEN_W)
+                VRAM[py * SCREEN_W + x - 2] = rock_candy_facet_color(x - 2, py, phase, 2, 1);
+            if (x + w + 1 >= 0 && x + w + 1 < SCREEN_W)
+                VRAM[py * SCREEN_W + x + w + 1] = rock_candy_facet_color(x + w + 1, py, phase, 2, 1);
+        }
     }
-    /* Main 3px bumpy crystalline rock-candy walls */
-    for (int t = 0; t < 3; t++) {
+    /* Main bumpy crystalline rock-candy walls */
+    for (int t = 0; t < thick; t++) {
         for (int i = 0; i < w; i++) {
             int px = x + i;
             if (px < 0 || px >= SCREEN_W) continue;
@@ -2320,8 +2336,6 @@ static void draw_crystal_rect_outline(int x, int y, int w, int h, int phase) {
             if (px1 >= 0 && px1 < SCREEN_W) VRAM[py * SCREEN_W + px1] = rock_candy_facet_color(px1, py, phase, t, 0);
         }
     }
-    /* Inner luminous rim */
-    draw_rect_outline(x + 3, y + 3, w - 6, h - 6, title_whiten(ui_crystal_col(phase, 0), 6));
 }
 
 static void draw_main_menu_shell(void) {
