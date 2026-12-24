@@ -8452,7 +8452,8 @@ static void save_reset_all(void) {
 #define GCR_WEAPONS (GCR_WFAM * GCR_MATS * 3)  /* 378 */
 #define GCR_ARMORS 324
 #define GCR_CHARMS 36
-#define GCR_FISH 2496 /* 208 base species x 12 pattern variants */
+#define GCR_FISH_OLD 2496 /* original 208 base species x 12 variants */
+#define GCR_FISH 19968 /* +48 species, +12 variants: 64 types x 13 tiers x 24 variants */
 #define GCR_ENEMIES 114
 #define GCR_PETS 50
 #define GCR_SPELLS_PER_CLASS 6                 /* 288 total */
@@ -8516,9 +8517,15 @@ static const char *const gcr_fish_pre[13] = {
     "PEBBLE","CRYSTAL","MOON","EMBER","VOID","RUBY","SAPPHIRE",
     "EMERALD","TOPAZ","AMETHYST","OPAL","GOLDEN","PRISMATIC"
 };
-static const char *const gcr_fish_type[16] = {
+static const char *const gcr_fish_type[64] = {
     "MINNOW","TROUT","KOI","GOLDFISH","EEL","CATFISH","ANGLER","PIKE",
-    "STURGEON","BASS","PERCH","CARP","SALMON","SHARK","RAY","DRAGONFISH"
+    "STURGEON","BASS","PERCH","CARP","SALMON","SHARK","RAY","DRAGONFISH",
+    "GUPPY","BETTA","MOLLY","PLATY","TETRA","DANIO","RASBORA","LOACH",
+    "CORY","PLECO","OSCAR","CICHLID","DISCUS","GOURAMI","KILLIFISH","PUFFER",
+    "SEAHORSE","PIPEFISH","LIONFISH","STONEFISH","FROGFISH","LANTERNFISH","VIPERFISH","OARFISH",
+    "COELACANTH","LUNGFISH","BICHIR","AROWANA","PIRANHA","WOLF FISH","PAYARA","TARPON",
+    "BONEFISH","MACKEREL","TUNA","MARLIN","SWORDFISH","SAILFISH","MAHI","WAHOO",
+    "BARRACUDA","GROUPER","SNAPPER","HALIBUT","FLOUNDER","COD","HADDOCK","HERRING"
 };
 static const char *const gcr_pet_species[25] = {
     "SLIME PUP","CRYSTAL FOX","BABY DRAGON","MOON MOTH","UNICORN FOAL","LEVIATHAN",
@@ -8646,6 +8653,12 @@ static int gcr_fish_event = 0, gcr_tourney_score = 0, gcr_tourney_active = 0;
 static int gcr_crypt_entered = 0;
 static int gcr_fish_pos = 0, gcr_fish_dir = 1;
 static int gcr_recent_fish[5];      /* species, -1 empty */
+static int gcr_fish_hold = 0;       /* catch screen waits for A */
+static char gcr_catch_title[64];
+static char gcr_catch_detail[80];
+static char gcr_catch_extra[80];
+static char gcr_catch_extra2[80];
+static char gcr_catch_extra3[80];
 static uint32_t gcr_recent_wt[5];   /* milligrams */
 static int gcr_recent_len[5];       /* hundredths of an inch */
 static int gp_undying_used = 0;
@@ -9038,20 +9051,55 @@ static int gcr_spell_unlocked(int slot) {
     static const int8_t need[6] = { 1, 3, 5, 8, 12, 20 };
     return gcr_level >= need[slot];
 }
-/* ---- fish ---- */
-static void gcr_fish_name(int idx, char *buf, int cap) {
-    static const char *const variant[12] = {
-        "","COMET ","SPOTTED ","STRIPED ","MOONLIT ","CRYSTAL ","RAINBOW ","VOID ",
-        "AURORA ","ECLIPSE ","GILDED ","MIMIC "
-    };
-    int base = idx % 208;
-    buf[0] = '\0';
-    gcr_cat(buf, cap, variant[(idx / 208) % 12]);
-    gcr_cat(buf, cap, gcr_fish_pre[base / 16]);
-    gcr_cat(buf, cap, " ");
-    gcr_cat(buf, cap, gcr_fish_type[base % 16]);
+/* ---- fish ----
+ * Old indices keep their exact old meaning. New fish are appended:
+ * 2496..9983  = 48 new types x 13 tiers x 12 old variants
+ * 9984..19967 = 64 types x 13 tiers x 12 new variants */
+static void gcr_fish_decode(int idx, int *tier, int *type, int *variant) {
+    if (idx < 0) idx = 0;
+    if (idx >= GCR_FISH) idx = GCR_FISH - 1;
+    if (idx < GCR_FISH_OLD) {
+        *variant = idx / 208;
+        *tier = (idx % 208) / 16;
+        *type = idx % 16;
+    } else if (idx < 9984) {
+        int n = idx - GCR_FISH_OLD;
+        *variant = n / 624;
+        *tier = (n % 624) / 48;
+        *type = 16 + (n % 48);
+    } else {
+        int n = idx - 9984;
+        *variant = 12 + n / 832;
+        *tier = (n % 832) / 64;
+        *type = n % 64;
+    }
 }
-static int gcr_fish_tier(int idx) { return (idx % 208) / 16; } /* 0..12 */
+static int gcr_fish_encode(int tier, int type, int variant) {
+    if (variant < 12 && type < 16) return variant * 208 + tier * 16 + type;
+    if (variant < 12) return GCR_FISH_OLD + variant * 624 + tier * 48 + (type - 16);
+    return 9984 + (variant - 12) * 832 + tier * 64 + type;
+}
+static void gcr_fish_name(int idx, char *buf, int cap) {
+    static const char *const variant[24] = {
+        "","COMET ","SPOTTED ","STRIPED ","MOONLIT ","CRYSTAL ","RAINBOW ","VOID ",
+        "AURORA ","ECLIPSE ","GILDED ","MIMIC ",
+        "FROST ","EMBER ","MOSS ","BLOOM ","STORM ","TIDAL ","SOLAR ","LUNAR ",
+        "STARFALL ","PRISM ","ROYAL ","ETERNAL "
+    };
+    int tier, type, var;
+    gcr_fish_decode(idx, &tier, &type, &var);
+    buf[0] = '\0';
+    gcr_cat(buf, cap, variant[var]);
+    gcr_cat(buf, cap, gcr_fish_pre[tier]);
+    gcr_cat(buf, cap, " ");
+    gcr_cat(buf, cap, gcr_fish_type[type]);
+}
+static int gcr_fish_tier(int idx) {
+    int tier, type, var;
+    gcr_fish_decode(idx, &tier, &type, &var);
+    (void)type; (void)var;
+    return tier;
+} /* 0..12 */
 /* What a fish is made of. Higher tiers are more mineral than meat:
  * the material fraction grows with tier, so a comet goldfish with a
  * lead-and-gold core really does weigh what lead and gold weigh. */
@@ -9059,9 +9107,9 @@ static int gcr_fish_density_x100(int idx) {
     static const int mat_density[13] = {
         260, 265, 256, 290, 80, 400, 400, 276, 353, 265, 210, 1930, 500
     };
-    int base = idx % 208;
-    int tier = base / 16;
-    int variant = (idx / 208) % 12;
+    int tier, type, variant;
+    gcr_fish_decode(idx, &tier, &type, &variant);
+    (void)type;
     int mat = mat_density[tier];
     if (variant == 1) /* comet: lead and gold core */
         mat = tier == 11 ? (1930 + 1134) / 2 : (mat + 1930 + 1134) / 3;
@@ -9075,6 +9123,18 @@ static int gcr_fish_density_x100(int idx) {
     else if (variant == 9) mat = (mat + 80 + 290) / 3;   /* eclipse glass */
     else if (variant == 10) mat = (mat + 1930) / 2;      /* gilded: gold skin */
     else if (variant == 11) mat = (mat + 1930 + 105) / 3; /* mimic: gold teeth */
+    else if (variant == 12) mat = (mat + 92) / 2;        /* frost: ice */
+    else if (variant == 13) mat = (mat + 290) / 2;       /* ember glass */
+    else if (variant == 14) mat = (mat + 105) / 2;       /* moss flesh */
+    else if (variant == 15) mat = (mat + 210) / 2;       /* bloom opal */
+    else if (variant == 16) mat = (mat + 787) / 2;       /* storm iron */
+    else if (variant == 17) mat = (mat + 1049) / 2;      /* tidal silver */
+    else if (variant == 18) mat = (mat + 1930) / 2;      /* solar gold */
+    else if (variant == 19) mat = (mat + 256) / 2;       /* lunar moonstone */
+    else if (variant == 20) mat = (mat + 500) / 2;       /* starfall prism */
+    else if (variant == 21) mat = (mat + 500 + 210) / 3; /* prism + opal */
+    else if (variant == 22) mat = (mat + 1930 + 400) / 3;/* royal gold+ruby */
+    else if (variant == 23) mat = (mat + 500 + 1930) / 3;/* eternal prism+gold */
     int frac = 10 + tier * 4 + variant * 2;
     if (frac > 68) frac = 68;
     return ((100 - frac) * 105 + frac * mat) / 100;
@@ -9084,11 +9144,12 @@ static void gcr_fish_composition(int idx, char *buf, int cap) {
         "STONE","QUARTZ","MOONSTONE","OBSIDIAN","VOIDGLASS","RUBY","SAPPHIRE",
         "EMERALD","TOPAZ","AMETHYST","OPAL","GOLD","PRISM"
     };
-    int base = idx % 208;
-    int variant = (idx / 208) % 12;
+    int tier, type, variant;
+    gcr_fish_decode(idx, &tier, &type, &variant);
+    (void)type;
     buf[0] = '\0';
     if (variant == 1) { gcr_cat(buf, cap, "LEAD+GOLD CORE"); return; }
-    gcr_cat(buf, cap, mat_name[base / 16]);
+    gcr_cat(buf, cap, mat_name[tier]);
     if (variant == 2) gcr_cat(buf, cap, "+COPPER");
     else if (variant == 3) gcr_cat(buf, cap, "+IRON");
     else if (variant == 4) gcr_cat(buf, cap, "+SILVER");
@@ -9099,15 +9160,32 @@ static void gcr_fish_composition(int idx, char *buf, int cap) {
     else if (variant == 9) gcr_cat(buf, cap, "+ECLIPSE");
     else if (variant == 10) gcr_cat(buf, cap, "+GOLD SKIN");
     else if (variant == 11) gcr_cat(buf, cap, "+MIMIC TEETH");
+    else if (variant == 12) gcr_cat(buf, cap, "+ICE");
+    else if (variant == 13) gcr_cat(buf, cap, "+EMBER");
+    else if (variant == 14) gcr_cat(buf, cap, "+MOSS");
+    else if (variant == 15) gcr_cat(buf, cap, "+BLOOM");
+    else if (variant == 16) gcr_cat(buf, cap, "+STORM IRON");
+    else if (variant == 17) gcr_cat(buf, cap, "+TIDE SILVER");
+    else if (variant == 18) gcr_cat(buf, cap, "+SUN GOLD");
+    else if (variant == 19) gcr_cat(buf, cap, "+MOONSTONE");
+    else if (variant == 20) gcr_cat(buf, cap, "+STARFALL");
+    else if (variant == 21) gcr_cat(buf, cap, "+PRISM");
+    else if (variant == 22) gcr_cat(buf, cap, "+ROYAL GOLD");
+    else if (variant == 23) gcr_cat(buf, cap, "+ETERNAL PRISM");
     else gcr_cat(buf, cap, " FLESH");
 }
 /* length is hundredths of an inch, weight is milligrams: one formula
  * covers a 0.001 g nano gem minnow and a 2,789 lb comet goldfish */
 static uint32_t gcr_fish_weight_mg(int idx, int len100) {
-    static const int8_t condition[16] = {
-        35, 70, 85, 55, 25, 110, 90, 60, 95, 105, 90, 100, 75, 120, 80, 65
+    static const int8_t condition[64] = {
+        35, 70, 85, 55, 25, 110, 90, 60, 95, 105, 90, 100, 75, 120, 80, 65,
+        30, 45, 40, 40, 30, 30, 30, 45, 50, 70, 95, 80, 85, 60, 35, 90,
+        40, 25, 70, 95, 85, 35, 40, 45, 90, 80, 75, 85, 70, 110, 70, 90,
+        65, 60, 95, 55, 45, 55, 70, 60, 65, 100, 85, 110, 90, 80, 75, 55
     };
-    int k = condition[(idx % 208) % 16];
+    int tier, type, variant;
+    gcr_fish_decode(idx, &tier, &type, &variant);
+    int k = condition[type];
     int dens = gcr_fish_density_x100(idx);
     int64_t num = (int64_t)k * len100 * len100 * len100 * dens;
     int64_t wt = num / 23150000LL;
@@ -9191,21 +9269,33 @@ static void gcr_cook_gain(int xp) {
 /* ---- fish records: discovered mask + biggest catch live in the save
  * blob (bytes 54..71) so the adventurer cabin can show them forever ---- */
 static int gcr_fish_seen(int idx) {
-    if (idx < 0 || idx >= GCR_FISH) return 0;
+    /* exact bitmap for the original 2496; new fish use the counter below */
+    if (idx < 0 || idx >= GCR_FISH_OLD) return 0;
     if (idx >= 1664) return gcr_b2_bit(GCR_B2_FISH2_BITS, idx - 1664);
     if (gcr_b2_bit(GCR_B2_FISH_BITS, idx)) return 1;
     return idx < 104 && ((g_crypt_blob[54 + (idx >> 3)] >> (idx & 7)) & 1);
 }
 static void gcr_fish_mark_seen(int idx) {
-    if (idx < 0 || idx >= GCR_FISH) return;
+    if (idx < 0 || idx >= GCR_FISH_OLD) return;
     if (idx >= 1664) { gcr_b2_bit_set(GCR_B2_FISH2_BITS, idx - 1664, 1); return; }
     gcr_b2_bit_set(GCR_B2_FISH_BITS, idx, 1);
     if (idx < 104) g_crypt_blob[54 + (idx >> 3)] |= (uint8_t)(1u << (idx & 7));
 }
+/* New-fish discoveries: a bitmap for 17472 more species will not fit in
+ * SRAM, so the count lives in spare header bytes 26-27 and each new-pool
+ * catch rolls against the undiscovered share (coupon-collector odds).
+ * Early on nearly every new fish really is new; the odds tighten as the
+ * collection fills, exactly like a real bitmap would behave in total. */
+static int gcr_fish_new_seen(void) { return gcr_b2_u16(GCR_B2_HEADER + 26); }
+static void gcr_fish_new_seen_set(int n) {
+    if (n < 0) n = 0;
+    if (n > GCR_FISH - GCR_FISH_OLD) n = GCR_FISH - GCR_FISH_OLD;
+    gcr_b2_u16_set(GCR_B2_HEADER + 26, n);
+}
 static int gcr_fish_seen_count(void) {
     int n = 0;
-    for (int i = 0; i < GCR_FISH; i++) if (gcr_fish_seen(i)) n++;
-    return n;
+    for (int i = 0; i < GCR_FISH_OLD; i++) if (gcr_fish_seen(i)) n++;
+    return n + gcr_fish_new_seen();
 }
 static int gcr_biggest_fish(void) {
     int v = gcr_b2_u16(GCR_B2_HEADER + 4);
@@ -9223,8 +9313,17 @@ static int gcr_biggest_len(void) { /* hundredths of an inch */
     if (v) return v;
     return (((g_crypt_blob[69] >> 5) & 7) | (g_crypt_blob[70] << 3)) * 10;
 }
-static void gcr_record_catch(int idx, uint32_t wt, int len) {
-    gcr_fish_mark_seen(idx);
+static int gcr_record_catch(int idx, uint32_t wt, int len) {
+    int is_new;
+    if (idx < GCR_FISH_OLD) {
+        is_new = !gcr_fish_seen(idx);
+        gcr_fish_mark_seen(idx);
+    } else {
+        int pool = GCR_FISH - GCR_FISH_OLD;
+        int seen = gcr_fish_new_seen();
+        is_new = seen < pool && gcr_rand(pool) >= seen;
+        if (is_new) gcr_fish_new_seen_set(seen + 1);
+    }
     g_records.crypt_fish_stats = (g_records.crypt_fish_stats & ~0xFFFFFu) | ((g_records.crypt_fish_stats + 1) & 0xFFFFFu);
     for (int i = 4; i > 0; i--) {
         gcr_recent_fish[i] = gcr_recent_fish[i - 1];
@@ -9239,6 +9338,7 @@ static void gcr_record_catch(int idx, uint32_t wt, int len) {
         gcr_b2_u32_set(GCR_B2_HEADER + 16, wt);
         gcr_b2_u16_set(GCR_B2_HEADER + 20, len > 65535 ? 65535 : len);
     }
+    return is_new;
 }
 static __attribute__((unused)) void gcr_fmt_tenths(char *buf, int cap, int v) {
     gcr_cat_int(buf, cap, v / 10);
@@ -9406,10 +9506,13 @@ static int gcr_roll_collect(int chance) {
     gcr_toast_set(buf);
     return 1;
 }
-/* ---- gemstone fish eggs: 2500 kinds (25 materials x 10 patterns x
- * 10 shapes). Seen kinds are a bitmap in the cabin archive, so the
- * pile takes a very long time to complete. ---- */
-#define GCR_EGG_KINDS 2500
+/* ---- gemstone fish eggs: 100000 kinds (25 materials x 10 patterns x
+ * 10 shapes x 40 finishes). The original 2500 are finish 0 and keep
+ * their exact bitmap; the other 97500 are counted in the kinds total
+ * with coupon-collector odds, since a 100k bitmap cannot fit in SRAM.
+ * Batches stay modest (~25 a cast at most) so 100k lasts forever. ---- */
+#define GCR_EGG_KINDS 100000
+#define GCR_EGG_BASE_KINDS 2500
 static const char *const gcr_egg_material[25] = {
     "RUBY","SAPPHIRE","EMERALD","AMETHYST","TOPAZ","OPAL","PEARL","ONYX",
     "JADE","QUARTZ","GARNET","PERIDOT","AQUAMARINE","CITRINE","MOONSTONE",
@@ -9423,6 +9526,13 @@ static const char *const gcr_egg_pattern[10] = {
 static const char *const gcr_egg_shape[10] = {
     "PEBBLE","MARBLE","ORB","TEAR","HEART","STAR","MOON","CROWN","SPIRE","WORLD"
 };
+static const char *const gcr_egg_finish[40] = {
+    "","CRIMSON ","AZURE ","VERDANT ","GOLDEN ","SILVER ","COPPER ","BRONZE ",
+    "IVORY ","EBONY ","PEARL ","SMOKY ","CLEAR ","FROSTED ","EMBER ","MOSS ",
+    "BLOOM ","STORM ","TIDAL ","SOLAR ","LUNAR ","STAR ","COMET ","NEBULA ",
+    "GALAXY ","ROYAL ","ANCIENT ","BABY ","GIANT ","TWIN ","TRIPLE ","HOLLOW ",
+    "SOLID ","LIQUID ","CRYSTAL ","GLASS ","STONE ","METAL ","WOOD ","ETERNAL "
+};
 static int gcr_egg_count(void) {
     return (int)((g_records.crypt_collect2 >> 12) & 0x3FFFFu);
 }
@@ -9431,7 +9541,10 @@ static int gcr_egg_kinds_old(void) {
                | ((g_records.crypt_meta >> 29) & 7u) << 6);
 }
 static int gcr_egg_kinds(void) {
-    int v = gcr_b2_u16(GCR_B2_HEADER + 6);
+    /* low 16 bits at header+6, high bits in spare header byte 11 */
+    int v = gcr_b2_u16(GCR_B2_HEADER + 6)
+          | (g_crypt_blob2[GCR_B2_HEADER + 11] << 16);
+    if (v > GCR_EGG_KINDS) v = GCR_EGG_KINDS;
     return v > 0 ? v : gcr_egg_kinds_old();
 }
 static int gcr_egg_biggest(void) {
@@ -9442,11 +9555,16 @@ static void gcr_egg_set(int count, int kinds, int biggest) {
     if (kinds > GCR_EGG_KINDS) kinds = GCR_EGG_KINDS;
     g_records.crypt_collect2 = (g_records.crypt_collect2 & 0xFFFu)
         | ((uint32_t)count << 12) | ((uint32_t)(biggest & 3) << 30);
-    gcr_b2_u16_set(GCR_B2_HEADER + 6, kinds);
+    if (kinds < 0) kinds = 0;
+    gcr_b2_u16_set(GCR_B2_HEADER + 6, kinds & 0xFFFF);
+    g_crypt_blob2[GCR_B2_HEADER + 11] = (uint8_t)(kinds >> 16);
 }
-static __attribute__((unused)) void gcr_egg_name(int kind, char *buf, int cap) {
+static void gcr_egg_name(int kind, char *buf, int cap) {
+    if (kind < 0) kind = 0;
     kind %= GCR_EGG_KINDS;
     buf[0] = '\0';
+    gcr_cat(buf, cap, gcr_egg_finish[kind / GCR_EGG_BASE_KINDS]);
+    kind %= GCR_EGG_BASE_KINDS;
     gcr_cat(buf, cap, gcr_egg_material[kind / 100]);
     gcr_cat(buf, cap, " ");
     gcr_cat(buf, cap, gcr_egg_pattern[(kind / 10) % 10]);
@@ -9464,11 +9582,21 @@ static int gcr_egg_find(int max_batch) {
     gcr_last_egg_new = 0;
     for (int i = 0; i < batch; i++) {
         int kind = gcr_rand(GCR_EGG_KINDS);
+        int base = kind % GCR_EGG_BASE_KINDS;
         gcr_last_egg_kind = kind;
-        if (!gcr_b2_bit(GCR_B2_EGG_BITS, kind)) {
-            gcr_b2_bit_set(GCR_B2_EGG_BITS, kind, 1);
-            if (kinds < GCR_EGG_KINDS) kinds++;
-            gcr_last_egg_new = 1;
+        if (kind < GCR_EGG_BASE_KINDS) {
+            /* original kinds: exact bitmap */
+            if (!gcr_b2_bit(GCR_B2_EGG_BITS, base)) {
+                gcr_b2_bit_set(GCR_B2_EGG_BITS, base, 1);
+                if (kinds < GCR_EGG_KINDS) kinds++;
+                gcr_last_egg_new = 1;
+            }
+        } else {
+            gcr_b2_bit_set(GCR_B2_EGG_BITS, base, 1);
+            if (kinds < GCR_EGG_KINDS && gcr_rand(GCR_EGG_KINDS) >= kinds) {
+                kinds++;
+                gcr_last_egg_new = 1;
+            }
         }
         int size = gcr_rand(100) < 70 ? 0 : gcr_rand(100) < 80 ? 1
                  : gcr_rand(100) < 85 ? 2 : 3;
@@ -9484,7 +9612,7 @@ static void gcr_egg_toast(int batch) {
     gcr_cat_int(buf, (int)sizeof(buf), batch);
     gcr_cat(buf, (int)sizeof(buf), " EGGS ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_egg_kinds());
-    gcr_cat(buf, (int)sizeof(buf), "/2500 PILE ");
+    gcr_cat(buf, (int)sizeof(buf), "/100000 PILE ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_egg_count());
     if (gcr_last_egg_new) gcr_cat(buf, (int)sizeof(buf), " NEW KIND!");
     gcr_toast_set(buf);
@@ -9678,13 +9806,14 @@ static int gcr_use_fish(int *heal_out) {
         if (gcr_fish_inv[i]) { best = i; break; }
     if (best < 0) return -1;
     gcr_fish_inv[best]--;
-    int tier = gcr_fish_tier(best);
-    int variant = best / 208;
-    int heal = gcr_max_hp() * (15 + tier * 4 + (variant > 7 ? (variant - 7) * 10 : 0)) / 100;
+    int tier, ftype, variant;
+    gcr_fish_decode(best, &tier, &ftype, &variant);
+    int vcap = variant > 11 ? 11 : variant;
+    int heal = gcr_max_hp() * (15 + tier * 4 + (vcap > 7 ? (vcap - 7) * 10 : 0)) / 100;
     if (tier >= 11) { gcr_hp = gcr_max_hp(); gcr_mp = gcr_max_mp(); heal = gcr_max_hp(); }
     else gcr_hp = gcr_clamp(gcr_hp + heal, 0, gcr_max_hp());
-    if (best % 16 == 0) gcr_mp = gcr_max_mp();         /* minnow: mp */
-    if (best % 16 == 6) gcr_od_gain(20 + tier);         /* angler: od */
+    if (ftype == 0) gcr_mp = gcr_max_mp();              /* minnow: mp */
+    if (ftype == 6) gcr_od_gain(20 + tier);             /* angler: od */
     if (variant == 11) { gp_crit_next = 1; gcr_od_gain(30); } /* mimic teeth bite back */
     if (tier >= 5 && tier <= 10) gcr_gems[tier - 5]++;  /* gem fish keeps gem */
     *heal_out = heal;
@@ -10890,6 +11019,17 @@ static void gcr_found_draw(void) {
     gcr_text_c(120, 112, "A: EQUIP    B: SALVAGE TO XP", RGB15(28, 26, 20));
 }
 /* ---- fishing ---- */
+static void gcr_catch_hold_set(const char *title, const char *detail) {
+    gcr_catch_title[0] = '\0';
+    gcr_cat(gcr_catch_title, (int)sizeof(gcr_catch_title), title);
+    gcr_catch_detail[0] = '\0';
+    gcr_cat(gcr_catch_detail, (int)sizeof(gcr_catch_detail), detail);
+    gcr_catch_extra[0] = '\0';
+    gcr_catch_extra2[0] = '\0';
+    gcr_catch_extra3[0] = '\0';
+    gcr_toast_t = 0;
+    gcr_fish_hold = 1;
+}
 static void gcr_fish_draw(void) {
     char buf[64];
     gcr_clear_screen();
@@ -10931,14 +11071,27 @@ static void gcr_fish_draw(void) {
         draw_line_15(x + 6, y - 4, x + 12, y, RGB15(4, 8, 16));
         draw_line_15(x + 6, y + 4, x + 12, y, RGB15(4, 8, 16));
     }
-    if (gcr_toast_t > 0) gcr_toast_panel(106);
+    if (gcr_fish_hold) {
+        /* catch stays on screen, meter frozen, until A is pressed */
+        gcr_panel(8, 40, 224, 84);
+        gcr_text_c_wrap2(120, 44, gcr_catch_title, 212, RGB15(31, 30, 24));
+        if (gcr_catch_detail[0])
+            gcr_text_c_wrap2(120, 62, gcr_catch_detail, 212, RGB15(28, 24, 16));
+        if (gcr_catch_extra[0])
+            gcr_text_c_fit(120, 82, gcr_catch_extra, 212, RGB15(31, 24, 28));
+        if (gcr_catch_extra2[0])
+            gcr_text_c_fit(120, 93, gcr_catch_extra2, 212, RGB15(24, 28, 24));
+        if (gcr_catch_extra3[0])
+            gcr_text_c_fit(120, 104, gcr_catch_extra3, 212, RGB15(20, 28, 31));
+        gcr_text_c(120, 114, "A: CONTINUE", RGB15(31, 26, 8));
+    } else if (gcr_toast_t > 0) gcr_toast_panel(106);
     gcr_panel(14, 128, 212, 24);
     fill_rect(20, 136, 200, 8, RGB15(6, 10, 18));
     fill_rect(90, 136, 60, 8, RGB15(8, 20, 28));
     fill_rect(108, 136, 24, 8, RGB15(10, 28, 12));
     fill_rect(116, 136, 8, 8, RGB15(31, 24, 6));
     fill_rect(20 + gcr_fish_pos - 1, 134, 3, 12, RGB15(31, 31, 31));
-    gcr_text_c(120, 146, "A: CAST   B: LEAVE", RGB15(18, 22, 28));
+    gcr_text_c(120, 146, gcr_fish_hold ? "READ IT. A WHEN READY." : "A: CAST   B: LEAVE", RGB15(18, 22, 28));
 }
 static void gcr_fish_catch(void) {
     int pos = gcr_fish_pos;
@@ -10975,7 +11128,7 @@ static void gcr_fish_catch(void) {
         else if (j == 5) { gcr_hp = gcr_max_hp(); gcr_mp = gcr_max_mp(); }
         else if (j == 6) gcr_item2_add(1, 1);
         else gcr_item2_add(3, 1);
-        gcr_toast_set(junk[j]);
+        gcr_catch_hold_set(junk[j], j == 5 ? "HP AND MP RESTORED" : "");
         return;
     }
     if (roll >= 150) {
@@ -10983,13 +11136,13 @@ static void gcr_fish_catch(void) {
         if (!gcr_pet_unlocked(pet)) {
             gcr_pet_unlock(pet);
             gcr_pet_set_active(pet);
-            gcr_toast_set("A LEVIATHAN JOINS YOU!");
+            gcr_catch_hold_set("A LEVIATHAN JOINS YOU!", "NEW PET - IT FOLLOWS YOU NOW");
             return;
         }
     }
     if (roll >= 140 && gcr_rand(100) < 30) {
         g_records.crypt_rejuv++;
-        gcr_toast_set("GOLD REJUVENATION FISHED UP!");
+        gcr_catch_hold_set("GOLD REJUVENATION FISHED UP!", "A GOLDEN SECOND CHANCE");
         return;
     }
     int tier;
@@ -10998,7 +11151,9 @@ static void gcr_fish_catch(void) {
     else if (roll >= 110) tier = 5 + gcr_rand(6);
     else if (roll >= 90) tier = 2 + gcr_rand(3);
     else tier = gcr_rand(2);
-    int base_idx = tier * 16 + gcr_rand(16);
+    /* half the casts draw from the original 16 types, half from the
+     * 48 new types, so old species stay findable in the bigger lake */
+    int ftype = gcr_rand(100) < 50 ? gcr_rand(16) : 16 + gcr_rand(48);
     int variant = 0;
     {
         int vr = gcr_rand(100) + quality * 6 + gcr_lure_bonus()
@@ -11009,15 +11164,26 @@ static void gcr_fish_catch(void) {
                 : vr >= 160 ? 8 : vr >= 150 ? 7 : vr >= 132 ? 6 : vr >= 116 ? 5
                 : vr >= 102 ? 4 : vr >= 90 ? 3 : vr >= 76 ? 2
                 : vr >= 60 ? 1 : 0;
+        /* high variant rolls can bloom into the 12 new variants */
+        if (vr >= 150 && gcr_rand(100) < 35) {
+            variant = 12 + (vr - 150) / 6;
+            if (variant > 23) variant = 23;
+        }
     }
-    int idx = variant * 208 + base_idx;
+    int idx = gcr_fish_encode(tier, ftype, variant);
     if (gcr_fish_inv[idx] < 99) gcr_fish_inv[idx]++;
     /* length first, then weight from body shape + what it is made of */
-    static const int16_t type_len100[16] = {
+    static const int16_t type_len100[64] = {
         300, 900, 1100, 600, 1600, 2000, 1200, 1800,
-        3000, 1400, 1000, 1600, 2400, 3600, 2400, 2000
+        3000, 1400, 1000, 1600, 2400, 3600, 2400, 2000,
+        200, 300, 300, 300, 200, 200, 200, 400,
+        300, 600, 1200, 600, 600, 500, 300, 600,
+        500, 800, 1200, 1000, 600, 400, 900, 1800,
+        2000, 1600, 1200, 2400, 800, 1600, 1200, 2400,
+        1200, 1400, 2400, 3600, 3600, 3600, 1600, 1800,
+        2400, 2400, 1600, 2400, 1600, 1200, 1000, 800
     };
-    int len = type_len100[base_idx % 16] * (100 + tier * 18) / 100;
+    int len = type_len100[ftype] * (100 + tier * 18) / 100;
     len = len * (100 + variant * 4) / 100;
     len = len * gcr_rr(75, 135) / 100 + quality * 80;
     if (ench_type == 2) len = len * (100 + ench_lvl * 6) / 100;
@@ -11036,7 +11202,7 @@ static void gcr_fish_catch(void) {
     }
     if (size_class == 0) {
         /* a nano gem minnow is a few millimetres and about 0.001 g */
-        len = (base_idx % 16 == 0) ? gcr_rr(12, 22) : gcr_rr(18, 55);
+        len = (ftype == 0) ? gcr_rr(12, 22) : gcr_rr(18, 55);
     } else if (size_class == 1) len = len / 4;
     else if (size_class == 3) len = len * 2;
     else if (size_class == 4) len = len * 7 / 2;
@@ -11044,7 +11210,7 @@ static void gcr_fish_catch(void) {
     if (len > 24000) len = 24000;
     uint32_t wt = gcr_fish_weight_mg(idx, len);
     int is_record = wt > gcr_biggest_wt();
-    gcr_record_catch(idx, wt, len);
+    int is_new_species = gcr_record_catch(idx, wt, len);
     char fn[48];
     gcr_fish_name(idx, fn, (int)sizeof(fn));
     buf[0] = '\0';
@@ -11053,37 +11219,68 @@ static void gcr_fish_catch(void) {
     else if (size_class == 3) gcr_cat(buf, (int)sizeof(buf), "GIANT ");
     else if (size_class == 4) gcr_cat(buf, (int)sizeof(buf), "COLOSSAL ");
     gcr_cat(buf, (int)sizeof(buf), fn);
-    gcr_cat(buf, (int)sizeof(buf), " ");
-    gcr_fmt_weight(buf, (int)sizeof(buf), wt);
-    gcr_cat(buf, (int)sizeof(buf), " ");
-    gcr_fmt_length(buf, (int)sizeof(buf), len);
-    gcr_cat(buf, (int)sizeof(buf), " ");
-    { char comp[32]; gcr_fish_composition(idx, comp, (int)sizeof(comp));
-      gcr_cat(buf, (int)sizeof(buf), comp); }
-    if (is_record) gcr_cat(buf, (int)sizeof(buf), " RECORD!");
-    gcr_toast_set(buf);
+    { char det[80];
+      det[0] = '\0';
+      gcr_fmt_weight(det, (int)sizeof(det), wt);
+      gcr_cat(det, (int)sizeof(det), "  ");
+      gcr_fmt_length(det, (int)sizeof(det), len);
+      gcr_cat(det, (int)sizeof(det), "  ");
+      { char comp[32]; gcr_fish_composition(idx, comp, (int)sizeof(comp));
+        gcr_cat(det, (int)sizeof(det), comp); }
+      if (is_record) gcr_cat(det, (int)sizeof(det), " RECORD!");
+      gcr_catch_hold_set(buf, det); }
     if (gcr_tourney_active) {
         int pts = (int)(wt / 45359u);
         if (pts > 3000) pts = 3000;
-        gcr_tourney_score += pts + tier * 25 + variant * 60
+        gcr_tourney_score += pts + tier * 25 + (variant > 14 ? 14 : variant) * 60
                            + (size_class == 0 ? 500 : size_class == 4 ? 400 : 0)
                            + (is_record ? 150 : 0);
     }
     {
-        int egg_chance = 22 + variant * 4
+        int vcap = variant > 11 ? 11 : variant;
+        int egg_chance = 22 + vcap * 4
             + (gcr_fish_event == 3 ? 25 : gcr_fish_event == 4 ? 15 : 0)
             + (ench_type == 3 ? ench_lvl * 7 : 0);
-        if (gcr_rand(100) < egg_chance)
-            gcr_egg_toast(gcr_egg_find(6 + tier * 2 + variant * 3));
+        if (gcr_rand(100) < egg_chance) {
+            /* modest batch against 100000 kinds: this is the infinity */
+            int batch = gcr_egg_find(4 + tier + vcap);
+            gcr_catch_extra[0] = '\0';
+            gcr_cat(gcr_catch_extra, (int)sizeof(gcr_catch_extra), "+");
+            gcr_cat_int(gcr_catch_extra, (int)sizeof(gcr_catch_extra), batch);
+            gcr_cat(gcr_catch_extra, (int)sizeof(gcr_catch_extra), " EGGS  KINDS ");
+            gcr_cat_int(gcr_catch_extra, (int)sizeof(gcr_catch_extra), gcr_egg_kinds());
+            gcr_cat(gcr_catch_extra, (int)sizeof(gcr_catch_extra), "/100000");
+            gcr_catch_extra2[0] = '\0';
+            { char en[48];
+              gcr_egg_name(gcr_last_egg_kind, en, (int)sizeof(en));
+              gcr_cat(gcr_catch_extra2, (int)sizeof(gcr_catch_extra2), en); }
+            if (gcr_last_egg_new)
+                gcr_cat(gcr_catch_extra2, (int)sizeof(gcr_catch_extra2), " NEW!");
+        }
     }
     if (ench_type == 4 && gcr_rand(100) < ench_lvl * 8) {
         gcr_gold += 15 + ench_lvl * 10;
+        gcr_toast_t = 0;
         if (!gcr_roll_tackle(8)) gcr_roll_collect(8);
+        if (gcr_toast_t > 0) {
+            gcr_catch_extra3[0] = '\0';
+            gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), gcr_toast);
+            gcr_toast_t = 0;
+        }
     }
     {
         int xp = 2 + tier * 3 + (int)(wt / 4535920u) + gcr_collect_count(3);
         if (xp > 600) xp = 600;
         gcr_gain_xp(xp);
+        if (!gcr_catch_extra3[0]) {
+            gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3),
+                    is_new_species ? "NEW SPECIES " : "SPECIES ");
+            gcr_cat_int(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3),
+                        gcr_fish_seen_count());
+            gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), "/19968  +");
+            gcr_cat_int(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), xp);
+            gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), "XP");
+        }
     }
 }
 /* ---- cooking ---- */
@@ -11464,6 +11661,7 @@ static void gcr_step_trigger(void) {
         }
         case GT_FISH:
             gcr_fish_casts = 3;
+            gcr_fish_hold = 0;
             gcr_fish_pos = 0; gcr_fish_dir = 1;
             gcr_state = GS_FISH;
             gcr_fish_draw();
@@ -11770,6 +11968,229 @@ static void gcr_heirloom_pick_draw(void) {
     }
     gcr_text_c(120, 140, "UP/DN CHOOSE   A: PASS IT ON", RGB15(24, 28, 24));
 }
+
+/* ---- cabin partial redraws ----
+ * Moving the cursor used to clear and repaint the whole cabin, which
+ * blinked every pixel. These repaint only what changed, over the same
+ * background colour, so nothing flashes. Full gcr_cabin_draw is now
+ * only for entering a room. */
+static const char *const gcr_cabin_rooms[14] = {
+    "BASEMENT DOOR", "HEIRLOOM CHEST", "FAMILY ANVIL", "HEIRLOOM MUSEUM",
+    "TROPHY WALL", "LURE WALL", "ROD RACK", "COLLECTIONS",
+    "EGG ROOM", "PRIVATE DOCK", "TOURNAMENT", "HUGE KITCHEN",
+    "UPGRADES", "RETIRE / PASS ON"
+};
+static void gcr_cabin_room_button(int i) {
+    int x = 8 + (i % 2) * 114;
+    int y = 62 + (i / 2) * 12;
+    int sel = i == gcr_cabin_sel;
+    fill_rect(x, y, 110, 11, sel ? RGB15(20, 12, 4) : RGB15(4, 3, 2));
+    draw_rect_outline(x, y, 110, 11, sel ? RGB15(31, 26, 8) : RGB15(16, 12, 6));
+    gcr_text_c_fit(x + 55, y + 2, gcr_cabin_rooms[i], 104,
+                   sel ? RGB15(31, 30, 24) : RGB15(26, 24, 20));
+}
+static void gcr_cabin_main_move(int old_sel) {
+    if (old_sel != gcr_cabin_sel) gcr_cabin_room_button(old_sel);
+    gcr_cabin_room_button(gcr_cabin_sel);
+}
+static void gcr_cabin_lure_paint(void) {
+    char buf[72];
+    gcr_panel(4, 4, 232, 24);
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "LURE WALL ");
+    gcr_cat_int(buf, (int)sizeof(buf), gcr_lure_count());
+    gcr_cat(buf, (int)sizeof(buf), "/60");
+    gcr_text_c(120, 8, buf, RGB15(31, 26, 8));
+    gcr_text_c_fit(120, 18, "D-PAD BROWSE  L/R JUMP  A EQUIP/BUY", 224, RGB15(22, 28, 30));
+    fill_rect(54, 32, 132, 84, RGB15(6, 4, 2));
+    draw_rect_outline(54, 32, 132, 84, RGB15(16, 10, 5));
+    if (gcr_lure_owned(gcr_lure_sel))
+        gcr_draw_lure_big(120, 74, gcr_lure_sel);
+    else
+        gcr_text_c(120, 70, "? ? ?", RGB15(16, 18, 24));
+    fill_rect(4, 118, 232, 34, RGB15(0, 1, 4));
+    { char ln[44]; gcr_lure_name_fn(gcr_lure_sel, ln, (int)sizeof(ln));
+      gcr_text_c_fit(120, 120, ln, 228, RGB15(31, 30, 24)); }
+    { char ld[56]; gcr_lure_desc_fn(gcr_lure_sel, ld, (int)sizeof(ld));
+      gcr_text_c_fit(120, 130, ld, 228, RGB15(22, 28, 30)); }
+    buf[0] = '\0';
+    if (!gcr_lure_owned(gcr_lure_sel)) {
+        gcr_cat(buf, (int)sizeof(buf), "NOT COLLECTED - BUY FOR ");
+        gcr_cat_int(buf, (int)sizeof(buf), 300 + gcr_lure_sel * 120);
+        gcr_cat(buf, (int)sizeof(buf), " XP");
+    } else if (gcr_lure_equipped() == gcr_lure_sel) {
+        gcr_cat(buf, (int)sizeof(buf), "EQUIPPED - PERMANENT");
+    } else {
+        gcr_cat(buf, (int)sizeof(buf), "OWNED - PERMANENT");
+    }
+    gcr_text_c_fit(120, 142, buf, 228, RGB15(28, 24, 16));
+    if (gcr_toast_t > 0) gcr_toast_panel(30);
+}
+static void gcr_cabin_rod_paint(void) {
+    char buf[72];
+    gcr_panel(4, 4, 232, 24);
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "GEMSTONE ROD RACK ");
+    gcr_cat_int(buf, (int)sizeof(buf), gcr_rod_count());
+    gcr_cat(buf, (int)sizeof(buf), "/36");
+    gcr_text_c(120, 8, buf, RGB15(31, 26, 8));
+    gcr_text_c_fit(120, 18, "A EQUIP/BUY  SELECT+START ENCHANT", 224, RGB15(22, 28, 30));
+    fill_rect(18, 38, 204, 78, RGB15(0, 1, 4));
+    for (int j = 0; j < 12; j++) {
+        int i = (gcr_rod_sel / 12) * 12 + j;
+        int x = 26 + j * 17;
+        uint16_t col = gcr_rod_owned(i) ? gcr_palette[i % 12] : RGB15(10, 10, 14);
+        draw_line_15(x, 108, x + 8, 44, col);
+        draw_filled_circle(x + 2, 96, 4, gcr_shade(col, 1, 2));
+        if (i == gcr_rod_sel) draw_rect_outline(x - 4, 40, 17, 74, RGB15(31, 26, 8));
+    }
+    fill_rect(4, 118, 232, 28, RGB15(0, 1, 4));
+    { char rn[44]; gcr_rod_name_fn(gcr_rod_sel, rn, (int)sizeof(rn));
+      buf[0] = '\0'; gcr_cat(buf, (int)sizeof(buf), rn);
+      gcr_cat(buf, (int)sizeof(buf), "  ");
+      gcr_cat(buf, (int)sizeof(buf), gcr_enchant_name[gcr_rod_enchant_type(gcr_rod_sel)]);
+      gcr_cat(buf, (int)sizeof(buf), " +");
+      gcr_cat_int(buf, (int)sizeof(buf), gcr_rod_enchant_level(gcr_rod_sel));
+      gcr_cat(buf, (int)sizeof(buf), "  NEXT: ");
+      gcr_cat(buf, (int)sizeof(buf), gcr_enchant_name[gcr_enchant_sel]);
+      gcr_text_c_fit(120, 120, buf, 228, RGB15(31, 30, 24)); }
+    buf[0] = '\0';
+    if (!gcr_rod_owned(gcr_rod_sel)) {
+        gcr_cat(buf, (int)sizeof(buf), "NOT COLLECTED - BUY FOR ");
+        gcr_cat_int(buf, (int)sizeof(buf), 500 + gcr_rod_sel * 250);
+        gcr_cat(buf, (int)sizeof(buf), " XP");
+    } else if (gcr_rod_equipped() == gcr_rod_sel) {
+        gcr_cat(buf, (int)sizeof(buf), "EQUIPPED");
+    } else {
+        gcr_cat(buf, (int)sizeof(buf), "OWNED");
+    }
+    gcr_text_c_fit(120, 134, buf, 228, RGB15(28, 24, 16));
+    if (gcr_toast_t > 0) gcr_toast_panel(30);
+}
+static void gcr_cabin_collect_paint(void) {
+    char buf[72];
+    int set = gcr_cabin_sel % GCR_COLLECT_SETS;
+    gcr_panel(4, 4, 232, 24);
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), gcr_collect_set[set]);
+    gcr_cat(buf, (int)sizeof(buf), " ");
+    gcr_cat_int(buf, (int)sizeof(buf), gcr_collect_count(set));
+    gcr_cat(buf, (int)sizeof(buf), "/12");
+    gcr_text_c_fit(120, 8, buf, 224, RGB15(31, 26, 8));
+    gcr_text_c_fit(120, 18, gcr_collect_bonus[set], 224, RGB15(20, 28, 20));
+    fill_rect(64, 32, 112, 76, RGB15(6, 4, 2));
+    draw_rect_outline(64, 32, 112, 76, RGB15(16, 10, 5));
+    if (gcr_collect_owned(set, gcr_rod_sel % 12))
+        gcr_draw_collect_big(120, 70, set, gcr_rod_sel % 12);
+    else
+        gcr_text_c(120, 66, "? ? ?", RGB15(16, 18, 24));
+    fill_rect(20, 110, 200, 16, RGB15(0, 1, 4));
+    for (int i = 0; i < 12; i++) {
+        int x = 30 + i * 15;
+        draw_filled_circle(x, 118, 4,
+            gcr_collect_owned(set, i) ? gcr_palette[i % 12] : RGB15(10, 10, 14));
+        if (i == gcr_rod_sel % 12) draw_rect_outline(x - 6, 112, 12, 12, RGB15(31, 26, 8));
+    }
+    fill_rect(4, 128, 232, 24, RGB15(0, 1, 4));
+    { char nm[36];
+      gcr_collect_name(set, gcr_rod_sel % 12, nm, (int)sizeof(nm));
+      gcr_text_c_fit(120, 130, nm, 228, RGB15(31, 30, 24)); }
+    buf[0] = '\0';
+    if (gcr_collect_owned(set, gcr_rod_sel % 12))
+        gcr_cat(buf, (int)sizeof(buf), "ON DISPLAY - BONUS ACTIVE");
+    else {
+        gcr_cat(buf, (int)sizeof(buf), "BUY FOR ");
+        gcr_cat_int(buf, (int)sizeof(buf), 400 + (gcr_rod_sel % 12) * 250);
+        gcr_cat(buf, (int)sizeof(buf), " XP");
+    }
+    gcr_cat(buf, (int)sizeof(buf), "  UP/DN SET L/R PIECE");
+    gcr_text_c_fit(120, 142, buf, 228, RGB15(28, 24, 16));
+    if (gcr_toast_t > 0) gcr_toast_panel(30);
+}
+static void gcr_cabin_upgrade_panel(int i) {
+    static const char *const up[3] = { "PRIVATE DOCK", "HUGE KITCHEN", "TROPHY WALL" };
+    static const char *const up_desc[3] = {
+        "MORE CASTS, BETTER FISH", "COOK DOUBLES MORE OFTEN", "LEGENDS NOTICE YOU"
+    };
+    int levels[3];
+    char buf[72];
+    levels[0] = gcr_dock_level();
+    levels[1] = gcr_kitchen_level();
+    levels[2] = gcr_trophy_level();
+    { int y = 38 + i * 34;
+      int sel = i == gcr_cabin_sel % 3;
+      gcr_panel(24, y, 192, 30);
+      if (sel) draw_rect_outline(24, y, 192, 30, RGB15(31, 26, 8));
+      buf[0] = '\0';
+      gcr_cat(buf, (int)sizeof(buf), up[i]);
+      gcr_cat(buf, (int)sizeof(buf), " LV ");
+      gcr_cat_int(buf, (int)sizeof(buf), levels[i] + 1);
+      gcr_cat(buf, (int)sizeof(buf), "/4");
+      draw_text_fit(32, y + 4, buf, 176, sel ? RGB15(31, 30, 24) : RGB15(22, 26, 28));
+      draw_text_fit(32, y + 14, up_desc[i], 130, RGB15(18, 22, 28));
+      buf[0] = '\0';
+      if (levels[i] >= 3) gcr_cat(buf, (int)sizeof(buf), "MAX");
+      else {
+          gcr_cat_int(buf, (int)sizeof(buf), 2000 << levels[i]);
+          gcr_cat(buf, (int)sizeof(buf), " XP");
+      }
+      draw_text_5x7(208 - gcr_text_w(buf), y + 14, buf, 1, RGB15(28, 24, 16)); }
+}
+static void gcr_cabin_upgrade_paint(int old_i) {
+    char buf[72];
+    gcr_panel(4, 4, 232, 24);
+    gcr_text_c(120, 8, "CABIN UPGRADES", RGB15(31, 26, 8));
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "XP BANK ");
+    gcr_cat_int(buf, (int)sizeof(buf), (int)g_records.crypt_xp_bank);
+    gcr_text_c(120, 18, buf, RGB15(28, 16, 31));
+    (void)old_i;
+    for (int i = 0; i < 3; i++) gcr_cabin_upgrade_panel(i);
+    if (gcr_toast_t > 0) gcr_toast_panel(30);
+}
+static void gcr_cabin_museum_paint(void) {
+    char buf[72];
+    fill_rect(4, 30, 232, 128, RGB15(0, 1, 4));
+    if (gcr_museum_count() == 0) {
+        gcr_text_c_fit(120, 70, "NO TABLES YET.", 220, RGB15(28, 24, 20));
+    } else {
+        int sel = gcr_museum_sel % gcr_museum_count();
+        int off = GCR_B2_MUSEUM + sel * 8;
+        struct GcrGear g;
+        g.kind = (uint16_t)gcr_b2_u16(off + 1);
+        g.rarity = g_crypt_blob2[off] >> 2;
+        g.power = g_crypt_blob2[off + 3];
+        g.def = g_crypt_blob2[off + 4];
+        g.bonus = g_crypt_blob2[off + 5];
+        g.seed = 0;
+        int slot = g_crypt_blob2[off] & 3;
+        char gn[44];
+        gcr_gear_name(slot == 3 ? 2 : slot, &g, gn, (int)sizeof(gn));
+        fill_rect(54, 96, 132, 10, RGB15(20, 12, 5));
+        fill_rect(64, 106, 10, 24, RGB15(14, 8, 4));
+        fill_rect(166, 106, 10, 24, RGB15(14, 8, 4));
+        gcr_gem_shape(120, 72, 34, 46, gcr_palette[(sel * 5 + 3) % 12]);
+        draw_filled_circle(120, 72, 8, RGB15(31, 31, 31));
+        buf[0] = '\0';
+        gcr_cat(buf, (int)sizeof(buf), "PRISMATIC ");
+        gcr_cat(buf, (int)sizeof(buf), gn);
+        gcr_text_c_fit(120, 34, buf, 228, RGB15(31, 30, 24));
+        buf[0] = '\0';
+        gcr_cat(buf, (int)sizeof(buf), "TABLE ");
+        gcr_cat_int(buf, (int)sizeof(buf), sel + 1);
+        gcr_cat(buf, (int)sizeof(buf), "  WOKE BY GEN ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_b2_u16(off + 6));
+        gcr_cat(buf, (int)sizeof(buf), "  P");
+        gcr_cat_int(buf, (int)sizeof(buf), g.power);
+        gcr_cat(buf, (int)sizeof(buf), " D");
+        gcr_cat_int(buf, (int)sizeof(buf), g.def);
+        gcr_cat(buf, (int)sizeof(buf), " B");
+        gcr_cat_int(buf, (int)sizeof(buf), g.bonus);
+        gcr_text_c_fit(120, 134, buf, 228, RGB15(28, 24, 16));
+        gcr_text_c(120, 146, "L/R: WALK THE TABLES   B: BACK", RGB15(24, 28, 24));
+    }
+    if (gcr_toast_t > 0) gcr_toast_panel(30);
+}
 static void gcr_cabin_draw(void) {
     char buf[72];
     gcr_clear_screen();
@@ -11802,21 +12223,7 @@ static void gcr_cabin_draw(void) {
         gcr_cat(buf, (int)sizeof(buf), "  TABLES ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_museum_count());
         gcr_text_c_fit(120, 54, buf, 232, RGB15(31, 28, 20));
-        static const char *const rooms[14] = {
-            "BASEMENT DOOR", "HEIRLOOM CHEST", "FAMILY ANVIL", "HEIRLOOM MUSEUM",
-            "TROPHY WALL", "LURE WALL", "ROD RACK", "COLLECTIONS",
-            "EGG ROOM", "PRIVATE DOCK", "TOURNAMENT", "HUGE KITCHEN",
-            "UPGRADES", "RETIRE / PASS ON"
-        };
-        for (int i = 0; i < 14; i++) {
-            int x = 8 + (i % 2) * 114;
-            int y = 62 + (i / 2) * 12;
-            int sel = i == gcr_cabin_sel;
-            fill_rect(x, y, 110, 11, sel ? RGB15(20, 12, 4) : RGB15(4, 3, 2));
-            draw_rect_outline(x, y, 110, 11, sel ? RGB15(31, 26, 8) : RGB15(16, 12, 6));
-            gcr_text_c_fit(x + 55, y + 2, rooms[i], 104,
-                           sel ? RGB15(31, 30, 24) : RGB15(26, 24, 20));
-        }
+        for (int i = 0; i < 14; i++) gcr_cabin_room_button(i);
         gcr_text_c(120, 150, "D-PAD CHOOSE   A ENTER   B MENU", RGB15(26, 28, 24));
         if (gcr_toast_t > 0) gcr_toast_panel(30);
         return;
@@ -11827,7 +12234,7 @@ static void gcr_cabin_draw(void) {
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "SPECIES ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_fish_seen_count());
-        gcr_cat(buf, (int)sizeof(buf), "/2496  CAUGHT ");
+        gcr_cat(buf, (int)sizeof(buf), "/19968  CAUGHT ");
         gcr_cat_int(buf, (int)sizeof(buf), (int)(g_records.crypt_fish_stats & 0xFFFFFu));
         gcr_text_c_fit(120, 18, buf, 224, RGB15(24, 28, 24));
         gcr_panel(14, 32, 212, 52);
@@ -12000,7 +12407,7 @@ static void gcr_cabin_draw(void) {
         gcr_cat_int(buf, (int)sizeof(buf), gcr_egg_count());
         gcr_cat(buf, (int)sizeof(buf), " EGGS  KINDS ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_egg_kinds());
-        gcr_cat(buf, (int)sizeof(buf), "/2500");
+        gcr_cat(buf, (int)sizeof(buf), "/100000");
         gcr_text_c_fit(120, 18, buf, 224, RGB15(28, 24, 20));
         fill_rect(4, 30, 232, 104, RGB15(8, 5, 3));
         for (int y = 0; y < 5; y++)
@@ -12031,17 +12438,25 @@ static void gcr_cabin_draw(void) {
         for (int i = 0; i < 3; i++) {
             int x = 34 + i * 86;
             fill_rect(x - 10, 122, 20, 4, RGB15(16, 10, 5));
-            if (gcr_egg_kinds() > i * 800) {
+            if (gcr_egg_kinds() > (i == 0 ? 0 : i == 1 ? 10000 : 50000)) {
                 draw_filled_circle(x, 112, 9, gcr_palette[(i * 4 + 2) % 12]);
                 gcr_gem_shape(x, 112, 6, 10, RGB15(31, 31, 31));
             }
         }
         static const char *const sizes[4] = { "PEBBLE", "LARGE", "HUGE", "WORLD-SIZED" };
+        if (gcr_last_egg_kind >= 0) {
+            char en[48];
+            gcr_egg_name(gcr_last_egg_kind, en, (int)sizeof(en));
+            buf[0] = '\0';
+            gcr_cat(buf, (int)sizeof(buf), "LAST: ");
+            gcr_cat(buf, (int)sizeof(buf), en);
+            gcr_text_c_fit(120, 134, buf, 228, RGB15(31, 24, 28));
+        }
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "BIGGEST EGG: ");
         gcr_cat(buf, (int)sizeof(buf), sizes[gcr_egg_biggest()]);
         gcr_cat(buf, (int)sizeof(buf), "   B: BACK");
-        gcr_text_c_fit(120, 142, buf, 228, RGB15(24, 26, 28));
+        gcr_text_c_fit(120, 146, buf, 228, RGB15(24, 26, 28));
     } else if (gcr_cabin_sub == 7) {
         gcr_text_c(120, 8, "HEIRLOOM CHEST", RGB15(31, 26, 8));
         gcr_text_c_fit(120, 18, "GRANDPA'S OLD CHEST. IT REMEMBERS HANDS.", 224, RGB15(24, 28, 24));
@@ -12172,7 +12587,16 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     if (gcr_toast_t > 0) {
         gcr_toast_t--;
         if (gcr_toast_t == 0 && !pressed) {
-            if (gcr_state == GS_CABIN) gcr_cabin_draw();
+            if (gcr_state == GS_CABIN) {
+                /* erase just the toast strip where a partial paint can
+                 * restore what was under it; no full-screen blink */
+                if (gcr_cabin_sub == 2) { fill_rect(4, 30, 232, 20, RGB15(0, 1, 4)); gcr_cabin_lure_paint(); }
+                else if (gcr_cabin_sub == 3) { fill_rect(4, 30, 232, 20, RGB15(0, 1, 4)); gcr_cabin_rod_paint(); }
+                else if (gcr_cabin_sub == 4) { fill_rect(4, 30, 232, 20, RGB15(0, 1, 4)); gcr_cabin_collect_paint(); }
+                else if (gcr_cabin_sub == 5) { fill_rect(4, 30, 232, 20, RGB15(0, 1, 4)); gcr_cabin_upgrade_paint(gcr_cabin_sel % 3); }
+                else if (gcr_cabin_sub == 9) gcr_cabin_museum_paint();
+                else gcr_cabin_draw();
+            }
             else if (gcr_state == GS_PAUSE) gcr_pause_draw();
             else if (gcr_state == GS_FISH) gcr_fish_draw();
             else if (gcr_state == GS_COOK) gcr_cook_draw();
@@ -12241,6 +12665,27 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         return 0;
     }
     if (gcr_state == GS_FISH) {
+        if (gcr_fish_hold) {
+            /* frozen on the catch until A; nothing redraws, nothing moves */
+            if (pressed & KEY_A) {
+                gcr_fish_hold = 0;
+                if (gcr_fish_casts <= 0) {
+                    if (gcr_tourney_active) {
+                        gcr_tourney_finish();
+                    } else if (gcr_fish_from_cabin) {
+                        gcr_fish_from_cabin = 0;
+                        gcr_fish_event = 0;
+                        gcr_state = GS_CABIN;
+                        gcr_cabin_draw();
+                    } else {
+                        gcr_clear_tile();
+                        gcr_state = GS_MAP;
+                        gcr_draw_map_full();
+                    }
+                } else gcr_fish_draw();
+            }
+            return 0;
+        }
         gcr_fish_pos += gcr_fish_dir * 3;
         if (gcr_fish_pos >= 199) { gcr_fish_pos = 199; gcr_fish_dir = -1; }
         if (gcr_fish_pos <= 0) { gcr_fish_pos = 0; gcr_fish_dir = 1; }
@@ -12256,20 +12701,9 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         } else if (pressed & KEY_A) {
             gcr_fish_catch();
             gcr_fish_casts--;
-            if (gcr_fish_casts <= 0) {
-                if (gcr_tourney_active) {
-                    gcr_tourney_finish();
-                } else if (gcr_fish_from_cabin) {
-                    gcr_fish_from_cabin = 0;
-                    gcr_fish_event = 0;
-                    gcr_state = GS_CABIN;
-                    gcr_cabin_draw();
-                } else {
-                    gcr_clear_tile();
-                    gcr_state = GS_MAP;
-                    gcr_draw_map_full();
-                }
-            } else gcr_fish_draw();
+            /* hold shows the catch first; leaving waits for the next A,
+             * even on the last cast */
+            gcr_fish_draw();
         } else if (pressed & KEY_B) {
             if (gcr_tourney_active) {
                 gcr_tourney_finish();
@@ -12304,10 +12738,11 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     if (gcr_state == GS_CABIN) {
         if (gcr_cabin_sub == 0) {
             int moved = 0;
+            int old_sel = gcr_cabin_sel;
             if (pressed & (KEY_LEFT | KEY_RIGHT)) { gcr_cabin_sel ^= 1; moved = 1; }
             if (pressed & KEY_UP) { gcr_cabin_sel = (gcr_cabin_sel + 12) % 14; moved = 1; }
             if (pressed & KEY_DOWN) { gcr_cabin_sel = (gcr_cabin_sel + 2) % 14; moved = 1; }
-            if (moved) gcr_cabin_draw();
+            if (moved) gcr_cabin_main_move(old_sel);
             else if (pressed & KEY_B) {
                 gcr_state = GS_PAUSE;
                 gcr_pause_sub = 0;
@@ -12332,6 +12767,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     gcr_fish_from_cabin = 1;
                     gcr_tourney_active = 0;
                     gcr_fish_event = gcr_rand(100) < 45 ? 1 + gcr_rand(4) : 0;
+                    gcr_fish_hold = 0;
                     gcr_fish_casts = 5 + gcr_dock_level() * 2
                                    + (gcr_fish_event == 4 ? 3 : 0);
                     gcr_fish_pos = 0; gcr_fish_dir = 1;
@@ -12402,10 +12838,10 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             if (gcr_museum_count() > 0 && (pressed & (KEY_LEFT | KEY_L))) {
                 gcr_museum_sel = (gcr_museum_sel + gcr_museum_count() - 1)
                                % gcr_museum_count();
-                gcr_cabin_draw();
+                gcr_cabin_museum_paint();
             } else if (gcr_museum_count() > 0 && (pressed & (KEY_RIGHT | KEY_R))) {
                 gcr_museum_sel = (gcr_museum_sel + 1) % gcr_museum_count();
-                gcr_cabin_draw();
+                gcr_cabin_museum_paint();
             }
         } else if (gcr_cabin_sub == 10) {
             if (pressed & KEY_A) {
@@ -12413,6 +12849,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 gcr_tourney_active = 1;
                 gcr_tourney_score = 0;
                 gcr_fish_event = 5;
+                gcr_fish_hold = 0;
                 gcr_fish_casts = 10;
                 gcr_fish_pos = 0; gcr_fish_dir = 1;
                 gcr_state = GS_FISH;
@@ -12422,16 +12859,16 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         } else if (gcr_cabin_sub == 2) {
             if (pressed & KEY_LEFT) {
                 gcr_lure_sel = (gcr_lure_sel + GCR_LURES - 1) % GCR_LURES;
-                gcr_cabin_draw();
+                gcr_cabin_lure_paint();
             } else if (pressed & KEY_RIGHT) {
                 gcr_lure_sel = (gcr_lure_sel + 1) % GCR_LURES;
-                gcr_cabin_draw();
+                gcr_cabin_lure_paint();
             } else if (pressed & KEY_L) {
                 gcr_lure_sel = (gcr_lure_sel + GCR_LURES - 10) % GCR_LURES;
-                gcr_cabin_draw();
+                gcr_cabin_lure_paint();
             } else if (pressed & KEY_R) {
                 gcr_lure_sel = (gcr_lure_sel + 10) % GCR_LURES;
-                gcr_cabin_draw();
+                gcr_cabin_lure_paint();
             } else if (pressed & KEY_A) {
                 if (gcr_lure_owned(gcr_lure_sel)) {
                     gcr_lure_equip(gcr_lure_sel);
@@ -12445,24 +12882,24 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                         gcr_toast_set("PERMANENT LURE COLLECTED!");
                     } else gcr_toast_set("NOT ENOUGH XP");
                 }
-                gcr_cabin_draw();
+                gcr_cabin_lure_paint();
             }
         } else if (gcr_cabin_sub == 3) {
             if (pressed & KEY_LEFT) {
                 gcr_rod_sel = (gcr_rod_sel + GCR_RODS - 1) % GCR_RODS;
-                gcr_cabin_draw();
+                gcr_cabin_rod_paint();
             } else if (pressed & KEY_RIGHT) {
                 gcr_rod_sel = (gcr_rod_sel + 1) % GCR_RODS;
-                gcr_cabin_draw();
+                gcr_cabin_rod_paint();
             } else if (pressed & KEY_L) {
                 gcr_rod_sel = (gcr_rod_sel + GCR_RODS - 12) % GCR_RODS;
-                gcr_cabin_draw();
+                gcr_cabin_rod_paint();
             } else if (pressed & KEY_R) {
                 gcr_rod_sel = (gcr_rod_sel + 12) % GCR_RODS;
-                gcr_cabin_draw();
+                gcr_cabin_rod_paint();
             } else if (pressed & KEY_SELECT) {
                 gcr_enchant_sel = gcr_enchant_sel % 7 + 1;
-                gcr_cabin_draw();
+                gcr_cabin_rod_paint();
             } else if (pressed & KEY_START) {
                 if (!gcr_rod_owned(gcr_rod_sel)) {
                     gcr_toast_set("COLLECT THE ROD FIRST");
@@ -12479,7 +12916,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                         } else gcr_toast_set("NOT ENOUGH XP");
                     }
                 }
-                gcr_cabin_draw();
+                gcr_cabin_rod_paint();
             } else if (pressed & KEY_A) {
                 if (gcr_rod_owned(gcr_rod_sel)) {
                     gcr_rod_equip(gcr_rod_sel);
@@ -12493,14 +12930,14 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                         gcr_toast_set("GEMSTONE ROD COLLECTED!");
                     } else gcr_toast_set("NOT ENOUGH XP");
                 }
-                gcr_cabin_draw();
+                gcr_cabin_rod_paint();
             }
         } else if (gcr_cabin_sub == 4) {
             int set = gcr_cabin_sel % GCR_COLLECT_SETS;
-            if (pressed & KEY_UP) { gcr_cabin_sel = (gcr_cabin_sel + 3) % 4; gcr_cabin_draw(); }
-            else if (pressed & KEY_DOWN) { gcr_cabin_sel = (gcr_cabin_sel + 1) % 4; gcr_cabin_draw(); }
-            else if (pressed & (KEY_LEFT | KEY_L)) { gcr_rod_sel = (gcr_rod_sel + 11) % 12; gcr_cabin_draw(); }
-            else if (pressed & (KEY_RIGHT | KEY_R)) { gcr_rod_sel = (gcr_rod_sel + 1) % 12; gcr_cabin_draw(); }
+            if (pressed & KEY_UP) { gcr_cabin_sel = (gcr_cabin_sel + 3) % 4; gcr_cabin_collect_paint(); }
+            else if (pressed & KEY_DOWN) { gcr_cabin_sel = (gcr_cabin_sel + 1) % 4; gcr_cabin_collect_paint(); }
+            else if (pressed & (KEY_LEFT | KEY_L)) { gcr_rod_sel = (gcr_rod_sel + 11) % 12; gcr_cabin_collect_paint(); }
+            else if (pressed & (KEY_RIGHT | KEY_R)) { gcr_rod_sel = (gcr_rod_sel + 1) % 12; gcr_cabin_collect_paint(); }
             else if (pressed & KEY_A) {
                 int idx = gcr_rod_sel % 12;
                 if (!gcr_collect_owned(set, idx)) {
@@ -12511,11 +12948,12 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                         gcr_toast_set("ON DISPLAY! BONUS ACTIVE");
                     } else gcr_toast_set("NOT ENOUGH XP");
                 }
-                gcr_cabin_draw();
+                gcr_cabin_collect_paint();
             }
         } else if (gcr_cabin_sub == 5) {
-            if (pressed & KEY_UP) { gcr_cabin_sel = (gcr_cabin_sel + 2) % 3; gcr_cabin_draw(); }
-            else if (pressed & KEY_DOWN) { gcr_cabin_sel = (gcr_cabin_sel + 1) % 3; gcr_cabin_draw(); }
+            int old_up = gcr_cabin_sel % 3;
+            if (pressed & KEY_UP) { gcr_cabin_sel = (gcr_cabin_sel + 2) % 3; gcr_cabin_upgrade_paint(old_up); }
+            else if (pressed & KEY_DOWN) { gcr_cabin_sel = (gcr_cabin_sel + 1) % 3; gcr_cabin_upgrade_paint(old_up); }
             else if (pressed & KEY_A) {
                 int which = gcr_cabin_sel % 3;
                 int lvl = which == 0 ? gcr_dock_level()
@@ -12530,7 +12968,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                         gcr_toast_set("UPGRADED!");
                     } else gcr_toast_set("NOT ENOUGH XP");
                 }
-                gcr_cabin_draw();
+                gcr_cabin_upgrade_paint(gcr_cabin_sel % 3);
             }
         }
         return 0;
