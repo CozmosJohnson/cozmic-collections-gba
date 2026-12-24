@@ -8030,19 +8030,22 @@ static void records_draw_page(int page) {
 #define SRAM_MEM        ((volatile uint8_t *)0x0E000000)
 #define SAVE_BANK_SIZE  16384
 #define SAVE_HEAD_SIZE  16   /* magic, version, sequence, checksum */
-#define SAVE_REC_BYTES  256  /* spare room for future records */
+#define SAVE_REC_BYTES  272  /* v6: records struct is 260 bytes */
+#define SAVE_REC_BYTES_OLD 256  /* v1-v5 records block */
 #define SAVE_DECK_PACKED_BYTES ((DECK_SLOT_COUNT * DECK_SIZE * 14 + 7) / 8)
 #define SAVE_INV_PACKED_BYTES  ((CARD_CATALOG_SIZE * 6 + 7) / 8)
 #define SAVE_BODY_SIZE  (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
                          SAVE_DECK_PACKED_BYTES + SAVE_INV_PACKED_BYTES + 72 + GCR_BLOB2_SIZE)
-#define SAVE_BODY_SIZE_V4 (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
+#define SAVE_BODY_SIZE_V5 (8 + SAVE_REC_BYTES_OLD + DECK_SLOT_COUNT + \
+                         SAVE_DECK_PACKED_BYTES + SAVE_INV_PACKED_BYTES + 72 + GCR_BLOB2_SIZE)
+#define SAVE_BODY_SIZE_V4 (8 + SAVE_REC_BYTES_OLD + DECK_SLOT_COUNT + \
                          DECK_SLOT_COUNT * DECK_SIZE * 2 + CARD_CATALOG_SIZE + 72)
-#define SAVE_BODY_SIZE_V3 (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
+#define SAVE_BODY_SIZE_V3 (8 + SAVE_REC_BYTES_OLD + DECK_SLOT_COUNT + \
                          DECK_SLOT_COUNT * DECK_SIZE * 2 + CARD_CATALOG_SIZE)
 #define SAVE_MAGIC      0x56535A43u /* "CZSV" */
-#define SAVE_VERSION    5u /* v3: catalog redesign remapped indices */
+#define SAVE_VERSION    6u /* v6: records block grew past 256 bytes */
 #define SAVE_CATALOG_SIZE_V1 11001 /* before Cozmic Heart */
-#define SAVE_BODY_SIZE_V1 (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
+#define SAVE_BODY_SIZE_V1 (8 + SAVE_REC_BYTES_OLD + DECK_SLOT_COUNT + \
                            DECK_SLOT_COUNT * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V1)
 #define SAVE_HASH_INIT  2166136261u
 #define SAVE_HASH_MUL   16777619u
@@ -8159,6 +8162,7 @@ static int save_bank_valid(int bank, uint32_t *seq_out, uint32_t *ver_out) {
     if (save_peek32(base) != SAVE_MAGIC) return 0;
     ver = save_peek32(base + 4);
     if (ver == SAVE_VERSION) body_size = SAVE_BODY_SIZE;
+    else if (ver == 5u) body_size = SAVE_BODY_SIZE_V5;
     else if (ver == 4u) body_size = SAVE_BODY_SIZE_V4;
     else if (ver == 3u || ver == 2u) body_size = SAVE_BODY_SIZE_V3;
     else if (ver == 1u) body_size = SAVE_BODY_SIZE_V1;
@@ -8206,10 +8210,13 @@ static void save_load(void) {
     active_deck_slot = (p[4] < DECK_SLOT_COUNT) ? p[4] : 0;
     p += 8;
     {
+        unsigned int rec_bytes = loaded_ver >= 6u ? SAVE_REC_BYTES
+                                                  : SAVE_REC_BYTES_OLD;
         uint8_t *rec = (uint8_t *)&g_records;
-        for (unsigned int i = 0; i < sizeof(g_records); i++) rec[i] = p[i];
+        for (unsigned int i = 0; i < sizeof(g_records) && i < rec_bytes; i++)
+            rec[i] = p[i];
+        p += rec_bytes;
     }
-    p += SAVE_REC_BYTES;
     const volatile uint8_t *counts = p;
     p += DECK_SLOT_COUNT;
     if (loaded_ver >= 5u) {
@@ -8371,11 +8378,6 @@ static const char *const gcr_gem_name[GCR_GEMS] = {
     "RUBY","SAPPHIRE","EMERALD","TOPAZ","AMETHYST","OPAL",
     "GARNET","AQUAMARINE","JADE","ONYX","PEARL","DIAMOND"
 };
-static const char *const gcr_enemy_body[19] = {
-    "SLIME","BAT","RAT","SPIDER","SKELETON","GOBLIN","ORC","WRAITH",
-    "GOLEM","MIMIC","CULTIST","HARPY","TROLL","WYRM","LEPRECHAUN",
-    "UNICORN","KNIGHT","SERPENT","EYE"
-};
 static const char *const gcr_variant[6] = {
     "PEBBLE","CRYSTAL","EMBER","FROST","MOSS","GILDED"
 };
@@ -8527,7 +8529,7 @@ static int ge_kind = 0, ge_hp = 10, ge_max_hp = 10, ge_atk = 5, ge_def = 0, ge_r
 static int ge_xp = 10, ge_gold = 5, ge_elite = 0, ge_boss = 0;
 static int ge_burn = 0, ge_poison = 0, ge_stun = 0, ge_vuln = 0, ge_weak = 0;
 static int gp_shield = 0, gp_poison = 0, gp_burn = 0, gp_stun = 0, gp_crit_next = 0;
-static int gb_pet_acted = 0, gb_dmg_num = 0, gb_crit = 0;
+static int gb_pet_acted = 0, gb_dmg_num = 0, gb_crit = 0, gb_trigger_event = -1;
 static char gb_msg[64], gb_msg2[64];
 static int gcr_collect_count(int set);
 static int gcr_legacy_souls(void);
@@ -8537,6 +8539,7 @@ static void gcr_heirloom_pick_draw(void);
 static void gcr_blob2_init(void);
 static int gcr_roll_tackle(int chance);
 static int gcr_roll_collect(int chance);
+static void gcr_toast_set(const char *s);
 
 static int gcr_rand(int n) {
     if (n <= 0) return 0;
@@ -9959,7 +9962,7 @@ static void gcr_intro_draw(void) {
 }
 /* ---- run start / suspend / summary ---- */
 static void gcr_clear_suspend(void) {
-    for (int i = 0; i < 8; i++) g_records.crypt_suspend[i] = 0;
+    for (int i = 0; i < 5; i++) g_records.crypt_suspend[i] = 0;
 }
 static void gcr_start_run(void) {
     gcr_class = gcr_class_sel;
@@ -10027,7 +10030,7 @@ static void gcr_suspend_run(void) {
     gcr_put_bits((uint32_t)gcr_cap(gcr_floor, 63), 6);
     gcr_put_bits((uint32_t)gcr_cap(gcr_hp, 255), 8);
     gcr_put_bits((uint32_t)gcr_cap(gcr_mp, 63), 6);
-    gcr_put_bits((uint32_t)gcr_cap(gcr_xp, 63), 6);
+    gcr_put_bits((uint32_t)gcr_cap(gcr_xp_into, 63), 6);
     gcr_put_bits((uint32_t)gcr_cap(gcr_gold, 63), 6);
     gcr_put_bits((uint32_t)gcr_cap(gcr_crystals, 63), 6);
     gcr_put_bits((uint32_t)gcr_cap(gcr_salvage, 15), 4);
@@ -10069,7 +10072,7 @@ static void gcr_resume_run(void) {
     if (gcr_floor < 1) gcr_floor = 1;
     gcr_hp = (int)gcr_get_bits(8);
     gcr_mp = (int)gcr_get_bits(6);
-    gcr_xp = (int)gcr_get_bits(6);
+    gcr_xp_into = (int)gcr_get_bits(6);
     gcr_gold = (int)gcr_get_bits(6);
     gcr_crystals = (int)gcr_get_bits(6);
     gcr_salvage = (int)gcr_get_bits(4);
@@ -11177,7 +11180,7 @@ static void gcr_finish_summary(void) {
     int loot_xp = gcr_sell_loot();
     int souls = gcr_floor + gcr_level / 4 + (died ? 0 : 5);
     gcr_legacy_add(souls);
-    if (died) gcr_deaths_add(1);
+    if (died) gcr_deaths_add();
     gcr_check_unlocks();
     gcr_generation_set(gcr_generation() + 1);
     gcr_state = GS_SUMMARY;
@@ -11801,7 +11804,6 @@ static void gcr_cabin_draw(void) {
         gcr_cat(buf, (int)sizeof(buf), sizes[gcr_egg_biggest()]);
         gcr_cat(buf, (int)sizeof(buf), "   B: BACK");
         gcr_text_c_fit(120, 142, buf, 228, RGB15(24, 26, 28));
-    }
     } else if (gcr_cabin_sub == 7) {
         gcr_text_c(120, 8, "HEIRLOOM CHEST", RGB15(31, 26, 8));
         gcr_text_c_fit(120, 18, "GRANDPA'S OLD CHEST. IT REMEMBERS HANDS.", 224, RGB15(24, 28, 24));
@@ -11915,6 +11917,7 @@ static void gcr_cabin_draw(void) {
         gcr_text_c_fit(120, 96, "PRIZES: XP, EGGS, TACKLE, COLLECTIBLES", 220, RGB15(24, 28, 24));
         gcr_text_c(120, 122, "A: START TOURNAMENT", RGB15(31, 26, 8));
         gcr_text_c(120, 138, "B: BACK", RGB15(24, 28, 24));
+    }
     if (gcr_toast_t > 0 && gcr_cabin_sub != 1)
         gcr_text_c_fit(120, 152, gcr_toast, 228, RGB15(31, 30, 24));
 }
