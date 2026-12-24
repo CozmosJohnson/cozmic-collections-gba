@@ -6546,6 +6546,21 @@ static void draw_crystal_rect_outline_dim(int x, int y, int w, int h, int phase)
 }
 
 static void draw_menu_crystal_finish(void);
+/* Soft menu shell: when the crystal bezel is already on screen, only
+ * wipe the interior so menu-to-menu transitions never flash a full
+ * black frame. First open of a bezel still does a full clear. */
+static void menu_shell_begin(void) {
+    title_star_prev_valid = 0;
+    bgs_off();
+    if (g_menu_bezel_on_screen) {
+        /* Inside the 5,5,230x150 bezel — leave the outer frame intact. */
+        fill_rect(8, 8, SCREEN_W - 16, SCREEN_H - 16, RGB15(0, 0, 0));
+    } else {
+        screen_hide();
+        clear_vram_fast(RGB15(0, 0, 0));
+        draw_menu_crystal_finish();
+    }
+}
 /* === Shared big menu: buttons ~33% smaller than the old 148x20
  * (100x16, pitch 21 instead of 30), so 5 fit and only longer
  * lists scroll. Smaller fills also finish inside VBlank, which
@@ -6589,11 +6604,7 @@ static void big_arrows(int scroll, int count) {
 
 static int main_menu_scroll = 0;
 static void draw_main_menu_shell(void) {
-    title_star_prev_valid = 0;
-    bgs_off(); /* starfield removed from behind the main menu */
-    screen_hide(); clear_vram_fast(RGB15(0,0,0));
-    g_menu_bezel_on_screen = 0;
-    draw_menu_crystal_finish();
+    menu_shell_begin(); /* soft: no black flash when bezel already up */
     big_title("MAIN MENU");
 }
 
@@ -6648,11 +6659,7 @@ static int casino_return_to_play = 0; /* 1 = casino B lands here, 0 = Widgets */
 static void draw_play_menu(int full) {
     static const char *const labels[3] = { "DUEL", "CASINO", "GEM CRYPT" };
     if (full) {
-        title_star_prev_valid = 0;
-        bgs_off();
-        screen_hide(); clear_vram_fast(RGB15(0,0,0));
-        g_menu_bezel_on_screen = 0;
-        draw_menu_crystal_finish();
+        menu_shell_begin(); /* soft: main->play keeps bezel, no black flash */
         big_title("PLAY");
         play_menu_drawn_sel = -1;
     }
@@ -8037,13 +8044,9 @@ static void records_draw_page(int page) {
      * the shell is drawn once per visit; a flip repaints only the two
      * tabs whose highlight changed and the rows area. */
     int full = !records_shell_drawn;
-    title_star_prev_valid = 0;
-    bgs_off();
     if (full) {
-        screen_hide();
-        clear_vram_fast(bg);
-        draw_crystal_rect_outline(14, 8, SCREEN_W - 28, SCREEN_H - 16, (int)(g_coin_anim_frame & 0x7FFFu));
-        (void)gold;
+        menu_shell_begin();
+        (void)gold; (void)bg;
         draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 14, "RECORDS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_text_small(24, 14, "ALL TIME", 1, dim);
     } else {
@@ -15539,8 +15542,8 @@ static void draw_card_list_screen(void) {
     card_list_build_order();
     int shell_new = !card_list_shell_drawn;
     if (shell_new) {
-        screen_hide(); clear_vram_fast(bg);
-        draw_crystal_rect_outline(4, 4, 232, 152, (int)(g_coin_anim_frame & 0x7FFFu));
+        menu_shell_begin();
+        (void)bg;
         draw_text_small_crystal(11, 11, "CARD INDEX", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_text_small(198, 21, "/11001", 1, RGB15(15,18,22));
         draw_text_small(14, 141, "R ART  L DESC  SELECT SORT", 1, RGB15(20,24,28));
@@ -15684,8 +15687,7 @@ static void draw_deck_builder_screen(int slot) {
     uint16_t bg_col = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6), dim = RGB15(14,16,20);
     uint16_t pane_hi = RGB15(4,28,31), pane_lo = RGB15(8,10,14), hint = RGB15(18,22,28);
     if (!deck_builder_shell_drawn) {
-        bgs_off(); title_star_prev_valid = 0;
-        screen_hide(); clear_vram_fast(bg_col);
+        menu_shell_begin();
         fill_rect(119, 18, 1, 112, RGB15(8,10,14));
         fill_rect(9, 130, 222, 1, RGB15(8,10,14));
         draw_text_small(11, 135, "A ADD/REMOVE  L SLOT  SELECT SORT", 1, hint);
@@ -29401,12 +29403,8 @@ static void draw_shop_screen(int sel) {
     uint16_t bg_col = RGB15(0, 0, 0);
     if (!shop_shell_drawn) {
         shop_drawn_sel = -1;
-        title_star_prev_valid = 0;
-        bgs_off();
-        screen_hide(); clear_vram_fast(bg_col);
-        /* Single outer crystal bezel only (draw_menu_crystal_finish below).
-         * A second inner frame at (10,6) was stacking and looked like a
-         * nested box / extra lag on first open. */
+        menu_shell_begin(); /* soft: main->shop keeps bezel */
+        (void)bg_col;
         draw_text_small_crystal(16, 13, "SHOP", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_prismatic_mana_wallet(SCREEN_W - 16 - prismatic_mana_wallet_width(), 12);
         draw_shop_booster_pack(SCREEN_W / 2, 70, 0);
@@ -30828,11 +30826,7 @@ static void draw_options_menu_overlay(int opt_sel) {
 
     if (opt_reset_step == 1 || opt_reset_step == 2) {
         if (need_shell || step_changed) {
-            title_star_prev_valid = 0;
-            bgs_off();
-            screen_hide(); clear_vram_fast(screen_bg);
-            g_menu_bezel_on_screen = 0;
-            draw_menu_crystal_finish();
+            menu_shell_begin();
             draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 10, "OPTIONS", 1, phase, 0);
             g_options_shell_drawn = 1;
         }
@@ -30859,11 +30853,7 @@ static void draw_options_menu_overlay(int opt_sel) {
     }
     if (opt_reset_step == 3) {
         if (need_shell || step_changed) {
-            title_star_prev_valid = 0;
-            bgs_off();
-            screen_hide(); clear_vram_fast(screen_bg);
-            g_menu_bezel_on_screen = 0;
-            draw_menu_crystal_finish();
+            menu_shell_begin();
             draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 10, "OPTIONS", 1, phase, 0);
             g_options_shell_drawn = 1;
         }
@@ -30882,11 +30872,7 @@ static void draw_options_menu_overlay(int opt_sel) {
     int moved = (sc != scroll);
     scroll = sc;
     if (full) {
-        title_star_prev_valid = 0;
-        bgs_off();
-        screen_hide(); clear_vram_fast(screen_bg);
-        g_menu_bezel_on_screen = 0;
-        draw_menu_crystal_finish();
+        menu_shell_begin(); /* soft: main->options / options return no black flash */
         big_title("OPTIONS");
         g_options_shell_drawn = 1;
     }
@@ -30906,6 +30892,7 @@ static void draw_options_menu_overlay(int opt_sel) {
     }
     if (full || moved) big_arrows(sc, 5);
     opt_prev_sel = opt_sel;
+    (void)screen_bg;
 }
 
 /* Repaint menu + Options so no edge of a larger dialog is left behind
@@ -30962,10 +30949,8 @@ static void casino_wagers(int y, const int *vals, int n, int sel) {
 }
 static void draw_casino_chrome(const char *title) {
     uint16_t cyan = RGB15(4, 30, 31);
-    screen_hide(); clear_vram_fast(RGB15(0, 0, 0));
     (void)cyan;
-    g_menu_bezel_on_screen = 0;
-    draw_menu_crystal_finish();
+    menu_shell_begin(); /* soft: casino menu -> game keeps bezel */
     draw_text_small_crystal(14, 13, title, 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     casino_wallet_prev_width = 0;
     draw_casino_wallet_right();
@@ -30984,11 +30969,7 @@ static void draw_casino_menu(int cas_sel) {
     cas_scroll = sc;
     int full = !casino_menu_shell_drawn;
     if (full) {
-        title_star_prev_valid = 0;
-        bgs_off();
-        screen_hide(); clear_vram_fast(RGB15(0,0,0));
-        g_menu_bezel_on_screen = 0;
-        draw_menu_crystal_finish();
+        menu_shell_begin(); /* soft: play->casino / game->casino no black flash */
         draw_text_small_crystal(16, 17, "CASINO", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_prismatic_mana_wallet(SCREEN_W - 16 - prismatic_mana_wallet_width(), 14);
         casino_menu_shell_drawn = 1;
@@ -31066,13 +31047,9 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
     }
     int need_full = (phase != last_phase);
     if (need_full) {
-        title_star_prev_valid = 0;
-        bgs_off();
         /* Soft interior wipe only — keep outer chrome so A/phase transitions don't black-flick */
         if (last_phase < 0) {
-            clear_vram_fast(bg_col);
-            g_menu_bezel_on_screen = 0;
-            draw_menu_crystal_finish();
+            menu_shell_begin();
             draw_text_small_crystal((SCREEN_W - 5 * 5 * 2) / 2, 15, "50/50", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
             draw_prismatic_mana_wallet(22, 14);
         } else {
@@ -31872,8 +31849,7 @@ static void draw_holdem_screen(void) {
     if (last_he_phase < 0) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(RGB15(0, 0, 0));
-        draw_casino_chrome("HOLD EM");
+        draw_casino_chrome("HOLD EM"); /* chrome does soft shell */
         last_he_bet = -1;
     } else if (phase_changed) {
         /* Soft interior BELOW header/wallet so wallet bottom is never cropped */
@@ -36694,9 +36670,7 @@ static void draw_widget_menu(int sel) {
     if (bgs_on) bgs_off();
     int full = !(widget_menu_on_screen && widget_menu_drawn_page == widget_menu_page);
     if (full) {
-        screen_hide(); clear_vram_fast(RGB15(0,0,0));
-        g_menu_bezel_on_screen = 0;
-        draw_menu_crystal_finish();
+        menu_shell_begin(); /* soft: no black flash between widget pages / menus */
         big_title(title);
     }
     for (int i = sc; i < sc + BIG_VIS && i < count; i++)
@@ -36730,10 +36704,8 @@ static void draw_game_console_menu(int full) {
         gc_drawn_sel = gc_sel;
         return;
     }
-    screen_hide(); clear_vram_fast(bg);
-    (void)gold;
-    g_menu_bezel_on_screen = 0;
-    draw_menu_crystal_finish();
+    menu_shell_begin();
+    (void)gold; (void)bg;
     big_title("GAME CONSOLE");
     for (int i = 0; i < 3; i++) draw_gc_card(i, gc_sel);
     gc_drawn_sel = gc_sel;
@@ -36744,11 +36716,8 @@ static void draw_game_console_placeholder(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     const char *label = gc_label(gc_sel);
     int len = 0; while (label[len]) len++;
-    title_star_prev_valid = 0;
-    if (bgs_on) bgs_off();
-    screen_hide(); clear_vram_fast(bg);
-    (void)gold;
-    draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, (int)(g_coin_anim_frame & 0x7FFFu));
+    menu_shell_begin();
+    (void)gold; (void)bg;
     draw_text_small_crystal((SCREEN_W - 12 * 5) / 2, 19, "GAME CONSOLE", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     /* The placeholder menu card this button leads to. */
     fill_rect(50, 38, 140, 84, RGB15(1, 3, 6));
