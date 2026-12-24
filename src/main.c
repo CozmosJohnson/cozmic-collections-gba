@@ -173,7 +173,7 @@ enum SpellEffect { SPELL_NONE = 0, SPELL_FIREBOLT = 1, SPELL_HEAL = 2, SPELL_DIR
 
 struct Card {
     uint8_t active, kind;
-    uint16_t card_id;              /* full catalog index + 1 (coin = 1); supports unique names 0..2004 */
+    uint16_t card_id;              /* catalog index + 1 (coin = 1) for every catalog card */
     int8_t atk, hp, origin_hand;   /* origin_hand high nibble; summon-turn attacks low bits */
     uint8_t exhausted, flags;
     int8_t gear_slot;              /* legacy link, always -1: gear goes to the graveyard on equip */
@@ -918,7 +918,7 @@ static void draw_two_digits_small(int x, int y, int val, uint16_t color) {
 }
 /* Draw text inside max_w: normal 6px step when it fits, otherwise the
  * step (and glyph width) compress evenly so long PRISMATIC names
- * (up to 23 chars) are never truncated. */
+ * (up to 26 chars) are never truncated. */
 static void draw_text_fit(int x, int y, const char *str, int max_w, uint16_t color) {
     int len = 0;
     if (!str || max_w <= 0) return;
@@ -6500,15 +6500,16 @@ static __attribute__((unused)) void step_menu_sparks(struct MenuSparkPt pts[3], 
 
 
 #define CARD_CATALOG_SIZE 11002
-#define PRISMATIC_FIRST_IDX 10000  /* idx 10000..10999 = cards 10001..11000 */
+#define CARD_NAME_BUFLEN 28        /* longest catalog name is 26 chars + NUL */
+#define PRISMATIC_FIRST_IDX 10000  /* idx 10000..10999 = mixed prismatic catalog */
 #define DECK_SLOT_COUNT   25
 
 /* ========================================================================
- * BOOSTER PACK RARITY SYSTEM (bones for up to 10,000 future cards)
+ * BOOSTER PACK RARITY SYSTEM
  * ========================================================================
- * Conceptual pool size: PACK_POOL_MAX = 11001 card IDs (1..11001).
- * Full CARD_CATALOG_SIZE (11001) procedural cards with ability levels 1-3,
- * draw spells, and rich fantasy themes now live in get_catalog_card.
+ * Conceptual pool size: PACK_POOL_MAX = 11002 catalog indices (0..11001).
+ * The full catalog lives in get_catalog_card(): 10,000 main cards,
+ * 1,000 mixed prismatic cards, THE ATOM, and COZMIC HEART.
  *
  * Rarity drop chart (weights out of 10000 for precision):
  *   COMMON      ~4500 / 10000  (45.00%)
@@ -6521,7 +6522,7 @@ static __attribute__((unused)) void step_menu_sparks(struct MenuSparkPt pts[3], 
  * Pack of 5: independent rolls. If any PRISMATIC is rolled, it is forced
  * to the LAST reveal slot so the holographic reveal is always dramatic.
  * ======================================================================== */
-#define PACK_POOL_MAX           11001
+#define PACK_POOL_MAX           11002
 #define PACK_SIZE               5
 #define PACK_UNIT_COST          25
 #define RARITY_COMMON           0
@@ -6552,8 +6553,8 @@ static const uint16_t k_rarity_weight_end[RARITY_COUNT] = {
  * separately and high bands are heavily thinned out: idx 0..999 is
  * 40% of all drops, idx 6000+ (max power) is only 3% combined, and
  * idx 9000+ is 0.35%. A strong card therefore has to win the rarity
- * roll AND the band roll, which is what makes finishing all 10000
- * cards a forever chase instead of a few hundred packs. */
+ * roll AND the band roll, which is what makes finishing the catalog
+ * a forever chase instead of a few hundred packs. */
 static const uint16_t k_pack_band_weight_end[10] = {
     4000, 6700, 8200, 9000, 9450, 9700, 9840, 9920, 9965, 10000
 };
@@ -6562,21 +6563,37 @@ static __attribute__((unused)) const char *const k_rarity_name[RARITY_COUNT] = {
     "COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "PRISMATIC"
 };
 
-/* Map a known catalog index (0..CARD_CATALOG_SIZE-1) onto a default rarity
- * so existing cards already occupy the tiers. Higher cost / special tiers
- * trend rarer. Future real card defs will carry an explicit rarity field. */
+/* Default rarity for a catalog index. Main-catalog rarity comes from a
+ * stable hash of the index, so every category and every strength band
+ * contains commons through legendaries instead of rarity being mostly a
+ * function of position inside a repeating block. The top strength band
+ * gets extra legendary density. Signature mimics have fixed rarities;
+ * prismatic catalog cards and the two specials are prismatic. */
 static int catalog_default_rarity(int idx) {
-    if (idx <= 0) return RARITY_COMMON;
+    static const int8_t sig_rarity[11] = {
+        RARITY_COMMON,    /* MANA COIN */
+        RARITY_COMMON,    /* FIRST MIMIC */
+        RARITY_UNCOMMON,  /* EGGSHELL MIMIC */
+        RARITY_UNCOMMON,  /* HUNGRY MIMIC */
+        RARITY_RARE,      /* EGG OF BEGINNING */
+        RARITY_RARE,      /* CHEST MIMIC */
+        RARITY_LEGENDARY, /* PLANET MIMIC */
+        RARITY_UNCOMMON,  /* NEST MIMIC */
+        RARITY_UNCOMMON,  /* STARVED MIMIC */
+        RARITY_EPIC,      /* GALAXY MIMIC */
+        RARITY_EPIC       /* VOID MIMIC */
+    };
+    if (idx <= 10) return sig_rarity[idx < 0 ? 0 : idx];
     if (idx >= PRISMATIC_FIRST_IDX) return RARITY_PRISMATIC;
-    /* Spread across 0..9999 with proper rarity distribution matching pack weights */
-    int band = idx / 50;          /* 0..199 */
-    int sub = idx % 50;
-    /* Legendary denser at high indices, still rare overall */
-    if (sub == 49 || (band >= 180 && sub % 7 == 0)) return RARITY_LEGENDARY;
-    if (sub == 48 || sub == 47) return RARITY_EPIC;
-    if (sub >= 40) return RARITY_RARE;
-    if (sub >= 25) return RARITY_UNCOMMON;
-    return RARITY_COMMON;
+    {
+        uint32_t h = ((uint32_t)idx * 2654435761u) >> 24;
+        if (idx >= 9000 && (h % 7u) == 0u) return RARITY_LEGENDARY;
+        if (h < 128u) return RARITY_COMMON;
+        if (h < 205u) return RARITY_UNCOMMON;
+        if (h < 241u) return RARITY_RARE;
+        if (h < 251u) return RARITY_EPIC;
+        return RARITY_LEGENDARY;
+    }
 }
 
 /* Uniform-ish 0..n-1 from the top bits of the LCG (no software divide). */
@@ -6702,16 +6719,19 @@ static int deck_insp_mode = 0; /* 0=list, 1=full art, 2=details */
 static enum ArtSide deck_insp_art = ART_FRONT;
 static enum DetailSide deck_insp_detail = DETAIL_DESC;
 
-/* Default legal 40-card starter: catalog indices, incl. 2 continuous
- * spells (2003 Nebula Mend, 2000 Starburn Aura), 4 secrets, 2 gear. */
+/* Default 42-card starter: all ten signature mimics, a SUNSTONE SHIMMER
+ * regular set (10 creatures + 2 duplicate low-cost creatures, 5 gear,
+ * 7 spells, 4 secrets, 2 continuous spells), THE ATOM, and COZMIC HEART. */
 #define STARTER_DECK_SIZE 42
 static const uint16_t k_starter_indices[STARTER_DECK_SIZE] = {
-    /* Balanced weak starter + The Atom + Cozmic Heart (42 cards total) */
-    1, 1, 8, 8, 11, 11, 12, 12, 13, 13,
-    14, 14, 21, 21, 22, 22, 23, 23, 24, 24,
-    25, 31, 32, 33, 34, 41, 42, 15, 16, 17,
-    18, 55, 75, 76, 19, 27, 28, 2000, 2003, 65,
-    11000, 11001
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10,          /* signature mimics */
+    156, 165, 161, 186, 198, 257, 207, 206, 173, 164,
+    156, 206,                                /* duplicate MIMIC + SPIRIT */
+    140, 144, 148, 104, 108,                 /* gear */
+    135, 138, 218, 251, 298, 145, 147,       /* spells */
+    263, 269, 494, 589,                      /* secrets */
+    517, 579,                                /* continuous spells */
+    11000, 11001                             /* THE ATOM + COZMIC HEART */
 };
 
 static void init_deck_slots(void) {
@@ -6720,7 +6740,7 @@ static void init_deck_slots(void) {
         deck_counts[s] = 0;
         for (int i = 0; i < DECK_SIZE; i++) deck_slots[s][i] = 0;
     }
-    /* Slot 0 starts as the 40-card starter deck so duels work out of the box */
+    /* Slot 0 starts as the 42-card starter deck so duels work out of the box */
     for (int i = 0; i < STARTER_DECK_SIZE; i++) {
         deck_slots[0][i] = k_starter_indices[i];
     }
@@ -6781,11 +6801,498 @@ static uint8_t compute_balanced_mana_cost(const struct Card *c) {
     return (uint8_t)gcost;
 }
 
+/* ---- Catalog layout -------------------------------------------------
+ * Main catalog idx 0..9999, in repeating 40-card blocks:
+ *   5,000 creatures, 1,500 gear, 2,000 spells, 1,000 secrets,
+ *   500 continuous spells.
+ * Prismatic catalog idx 10000..10999, in repeating 20-card blocks:
+ *   500 creatures, 100 gear, 150 spells, 150 secrets,
+ *   100 continuous spells.
+ * Idx 11000 is THE ATOM and idx 11001 is COZMIC HEART.
+ *
+ * catalog_info() is the single source of truth for category, subtype,
+ * and occurrence. Card generation, names, A-Z order, and sort keys all
+ * derive from it, so those systems cannot drift apart.
+ *
+ * Subtypes:
+ *   creature: 0 MIMIC, 1 GOBLIN, 2 IMP, 3 WITCH, 4 GOLEM, 5 DEMON,
+ *             6 SPIRIT, 7 CONSTRUCT, 8 WIZARD, 9 WYVERN, 10 WARLOCK,
+ *             11 DRAKE, 12 ANGEL, 13 DRAGON, 14 PHANTOM, 15 ELEMENTAL,
+ *             16 ARCHDEMON, 17 ARCHANGEL
+ *   prismatic creature: 0 DRAGON, 1 ANGEL, 2 DEMON, 3 ARCHDEMON,
+ *             4 ARCHANGEL
+ *   spell/secret: 0 direct, 1 firebolt, 2 party heal, 3 single heal,
+ *             4 draw, 5 blackhole
+ *   continuous: 0 burn enemy HP, 1 heal you, 2 burn all foes,
+ *             3 heal all allies, 4 drain enemy HP
+ *   gear: subtype 0; the noun follows the ATK/HP shape. */
+#define CATCAT_CREATURE 0
+#define CATCAT_GEAR     1
+#define CATCAT_SPELL    2
+#define CATCAT_SECRET   3
+#define CATCAT_CONT     4
+
+static const int8_t k_catalog_main_slot_cat[40] = {
+    0,0,0,0,0,0,0,0,0,0,0, 2,1,0,3,2,1,0,2,4,
+    1,2,0,3,1,2,0,2,1,3,0,2,1,0,3,2,0,4,0,0
+};
+static const int8_t k_catalog_pris_slot_cat[20] = {
+    0,0,1,2,0,3,0,4,0,2,1,0,3,0,2,0,3,4,0,0
+};
+
+/* Weighted subtype assignment. pos is the sequential position inside a
+ * category. Multiplying by a stride coprime to cycle permutes positions
+ * inside each cycle; weights give each subtype its share of the cycle.
+ * occ is the occurrence number within the subtype, recovered by counting
+ * how many earlier positions in this cycle landed in the same subtype
+ * range (inv is the modular inverse of stride). */
+static int catalog_weighted_sub(int pos, int cycle, const int8_t *weights,
+                                int count, int stride, int inv, int *occ_out) {
+    int p = (pos * stride) % cycle;
+    int lo = 0;
+    for (int i = 0; i < count; i++) {
+        int hi = lo + weights[i];
+        if (p < hi) {
+            int occ = (pos / cycle) * weights[i];
+            int rem = pos % cycle;
+            for (int q = lo; q < hi; q++)
+                if ((q * inv) % cycle < rem) occ++;
+            *occ_out = occ;
+            return i;
+        }
+        lo = hi;
+    }
+    *occ_out = 0;
+    return 0;
+}
+
+static void catalog_info(int idx, int *cat_out, int *sub_out, int *occ_out) {
+    if (idx < 0) idx = 0;
+    if (idx > 11001) idx = 11001;
+    if (idx <= 10) { /* MANA COIN + signature mimics */
+        *cat_out = CATCAT_CREATURE; *sub_out = -1; *occ_out = idx;
+        return;
+    }
+    if (idx == 11000) { /* THE ATOM */
+        *cat_out = CATCAT_CREATURE; *sub_out = -2; *occ_out = 0;
+        return;
+    }
+    if (idx == 11001) { /* COZMIC HEART */
+        *cat_out = CATCAT_GEAR; *sub_out = -2; *occ_out = 0;
+        return;
+    }
+    if (idx >= PRISMATIC_FIRST_IDX) {
+        int n = idx - PRISMATIC_FIRST_IDX;
+        int block = n / 20, slot = n % 20;
+        int cat = k_catalog_pris_slot_cat[slot];
+        int pos = 0;
+        for (int s = 0; s < slot; s++)
+            if (k_catalog_pris_slot_cat[s] == cat) pos++;
+        *cat_out = cat;
+        if (cat == CATCAT_CREATURE) {
+            int occ = block * 10 + pos;
+            *sub_out = occ % 5;
+            *occ_out = occ / 5;
+        } else if (cat == CATCAT_GEAR) {
+            *sub_out = 0;
+            *occ_out = block * 2 + pos;
+        } else if (cat == CATCAT_SPELL || cat == CATCAT_SECRET) {
+            static const int8_t w[6] = { 8, 8, 4, 4, 4, 2 };
+            *sub_out = catalog_weighted_sub(block * 3 + pos, 30, w, 6, 11, 11, occ_out);
+        } else { /* continuous */
+            int total = block * 2 + pos;
+            *sub_out = total % 5;
+            *occ_out = total / 5;
+        }
+        return;
+    }
+    {
+        int block = idx / 40, slot = idx % 40;
+        int cat = k_catalog_main_slot_cat[slot];
+        int pos = 0;
+        for (int s = 0; s < slot; s++)
+            if (k_catalog_main_slot_cat[s] == cat) pos++;
+        *cat_out = cat;
+        if (cat == CATCAT_CREATURE) {
+            static const int8_t w[18] = {
+                32,32,32,32,32,32,32,32,32,32,27,27,27,27,21,21,15,15
+            };
+            /* First 11 creature slots are the coin + signature mimics. */
+            int cpos = block * 20 + pos - 11;
+            *sub_out = catalog_weighted_sub(cpos, 500, w, 18, 197, 33, occ_out);
+        } else if (cat == CATCAT_GEAR) {
+            *sub_out = 0;
+            *occ_out = block * 6 + pos;
+        } else if (cat == CATCAT_SPELL) {
+            static const int8_t w[6] = { 10, 10, 5, 5, 5, 5 };
+            *sub_out = catalog_weighted_sub(block * 8 + pos, 40, w, 6, 13, 37, occ_out);
+        } else if (cat == CATCAT_SECRET) {
+            static const int8_t w[6] = { 10, 10, 5, 5, 5, 5 };
+            *sub_out = catalog_weighted_sub(block * 4 + pos, 40, w, 6, 13, 37, occ_out);
+        } else { /* continuous */
+            int total = block * 2 + pos;
+            *sub_out = total % 5;
+            *occ_out = total / 5;
+        }
+    }
+}
+
+static int catalog_power(int idx) {
+    int power = 1 + idx / 500;
+    return (power > 12) ? 12 : power;
+}
+
+static int catalog_creature_cost_from_stats(int idx, int atk, int hp,
+                                            int rush, int regen, int shield,
+                                            int taunt) {
+    struct Card tmp;
+    int cost;
+    zero_card(&tmp);
+    tmp.active = 1;
+    tmp.kind = CARD_CREATURE;
+    tmp.card_id = (uint16_t)(idx + 1);
+    tmp.atk = (int8_t)atk;
+    tmp.hp = (int8_t)hp;
+    if (taunt) tmp.flags |= FLAG_TAUNT;
+    card_set_ability_levels(&tmp, (unsigned int)rush, (unsigned int)regen,
+                            (unsigned int)shield);
+    cost = compute_balanced_mana_cost(&tmp);
+    if (shield >= 2 || rush >= 2 || regen >= 2) {
+        if (cost < MAX_MANA) cost++;
+    }
+    if (shield >= 3 || rush >= 3 || regen >= 3) {
+        if (cost < MAX_MANA) cost++;
+    }
+    return cost;
+}
+
+static void catalog_sig_stats(int idx, int *atk, int *hp, int *rush,
+                              int *regen, int *shield, int *taunt, int *cost) {
+    static const int8_t sig_atk[11]    = { 0, 1, 1, 2, 0, 3, 2, 1, 3, 3, 4 };
+    static const int8_t sig_hp[11]     = { 0, 1, 2, 2, 3, 4, 8, 3, 1, 5, 3 };
+    static const int8_t sig_rush[11]   = { 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 1 };
+    static const int8_t sig_regen[11]  = { 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0 };
+    static const int8_t sig_shield[11] = { 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1 };
+    static const int8_t sig_taunt[11]  = { 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 0 };
+    if (idx < 0) idx = 0;
+    if (idx > 10) idx = 10;
+    *atk = sig_atk[idx]; *hp = sig_hp[idx];
+    *rush = sig_rush[idx]; *regen = sig_regen[idx];
+    *shield = sig_shield[idx]; *taunt = sig_taunt[idx];
+    *cost = (idx == 0) ? 0 :
+        catalog_creature_cost_from_stats(idx, *atk, *hp, *rush, *regen,
+                                         *shield, *taunt);
+}
+
+static void catalog_creature_stats(int idx, int type, int *atk, int *hp,
+                                   int *rush, int *regen, int *shield,
+                                   int *taunt, int *cost) {
+    int rarity = catalog_default_rarity(idx);
+    int power = catalog_power(idx);
+    int roll = (idx * 17 + type * 3) % 100;
+    int a = 1 + (power / 3) + (type % 3);
+    int h = 1 + (power / 2) + ((type / 2) % 3);
+    int ru = 0, rg = 0, sh = 0, ta = 0;
+    if (rarity >= RARITY_LEGENDARY) {
+        if (roll < 35) sh = 2 + (roll % 2);
+        else if (roll < 55) ru = 2 + (roll % 2);
+        else if (roll < 75) rg = 2 + (roll % 2);
+        else if (roll < 90) { sh = 1; ru = 1; }
+        else { rg = 1; sh = 1; }
+        if (roll % 5 == 0) ta = 1;
+    } else if (rarity >= RARITY_EPIC) {
+        if (roll < 30) sh = 1 + (roll % 2);
+        else if (roll < 50) ru = 1 + (roll % 2);
+        else if (roll < 70) rg = 1 + (roll % 2);
+        else if (roll < 85) ta = 1;
+        else { sh = 1; ta = 1; }
+    } else if (rarity >= RARITY_RARE) {
+        if (roll < 25) sh = 1;
+        else if (roll < 45) ru = 1;
+        else if (roll < 60) rg = 1;
+        else if (roll < 75) ta = 1;
+    } else if (rarity >= RARITY_UNCOMMON) {
+        if (roll < 18) sh = 1;
+        else if (roll < 35) ru = 1;
+        else if (roll < 50) rg = 1;
+        else if (roll < 60) ta = 1;
+    } else {
+        if (roll < 12) sh = 1;
+        else if (roll < 24) ru = 1;
+        else if (roll < 32) rg = 1;
+        else if (roll < 40) ta = 1;
+    }
+    /* Type identity: the noun is a promise about how the card plays. */
+    switch (type) {
+        case 0: /* MIMIC: hungry mouth, no fixed keyword */
+            break;
+        case 1: /* GOBLIN */
+            if (ru < 1 && roll % 3 == 0) ru = 1;
+            break;
+        case 2: /* IMP */
+            if (ru < 1) ru = 1;
+            if (a > 1) a--;
+            break;
+        case 3: /* WITCH */
+            if (rg < 1 && roll % 2 == 0) rg = 1;
+            break;
+        case 4: /* GOLEM */
+            if (sh < 1) sh = 1;
+            h++;
+            break;
+        case 5: /* DEMON */
+            a++;
+            if (sh < 1 && roll % 2) sh = 1;
+            break;
+        case 6: /* SPIRIT */
+            if (rg < 1) rg = 1;
+            break;
+        case 7: /* CONSTRUCT */
+            if (sh < 1) sh = 1;
+            if (rarity >= RARITY_RARE && sh < 2) sh = 2;
+            break;
+        case 8: /* WIZARD */
+            if (rg < 1) rg = 1;
+            break;
+        case 9: /* WYVERN */
+            if (ru < 1) ru = 1;
+            if (h > 1) h--;
+            break;
+        case 10: /* WARLOCK */
+            a++;
+            if (rg < 1) rg = 1;
+            break;
+        case 11: /* DRAKE */
+            a++;
+            if (ru < 1 && roll % 2) ru = 1;
+            break;
+        case 12: /* ANGEL */
+            if (rg < 1) rg = 1;
+            if (sh < 1) sh = 1;
+            break;
+        case 13: /* DRAGON */
+            a++; h++;
+            if (rarity >= RARITY_EPIC && sh < 2) sh = 2;
+            break;
+        case 14: /* PHANTOM */
+            if (ru < 1) ru = 1;
+            if (sh < 1 && roll % 2) sh = 1;
+            break;
+        case 15: /* ELEMENTAL */
+            if (rg < 1 && roll % 2) rg = 1;
+            if (sh < 1 && roll % 3 == 0) sh = 1;
+            break;
+        case 16: /* ARCHDEMON */
+            a++;
+            if (ru < 1) ru = 1;
+            if (sh < 1) sh = 1;
+            if (rarity >= RARITY_EPIC) ta = 1;
+            break;
+        default: /* ARCHANGEL */
+            h++;
+            if (rg < 1) rg = 1;
+            if (sh < 1) sh = 1;
+            if (rarity >= RARITY_EPIC) ta = 1;
+            break;
+    }
+    if (a < 1) a = 1;
+    if (h < 1) h = 1;
+    if (a > 12) a = 12;
+    if (h > 14) h = 14;
+    if (ru > 3) ru = 3;
+    if (rg > 3) rg = 3;
+    if (sh > 3) sh = 3;
+    *atk = a; *hp = h; *rush = ru; *regen = rg; *shield = sh; *taunt = ta;
+    *cost = catalog_creature_cost_from_stats(idx, a, h, ru, rg, sh, ta);
+}
+
+static void catalog_prismatic_creature_stats(int idx, int type, int occ,
+                                             int *atk, int *hp, int *rush,
+                                             int *regen, int *shield,
+                                             int *taunt, int *cost) {
+    int a = 0, h = 0, ru = 0, rg = 0, sh = 0, ta = 0, c;
+    switch (type) {
+        case 0: /* DRAGON */
+            a = 10 + occ / 34; h = 11 + occ / 50;
+            sh = 2 + (occ >= 67); ta = 1;
+            break;
+        case 1: /* ANGEL */
+            a = 8 + occ / 34; h = 11 + occ / 34;
+            rg = 2 + (occ >= 50); sh = 1 + (occ >= 67);
+            break;
+        case 2: /* DEMON */
+            a = 11 + occ / 34; h = 9 + occ / 34;
+            ru = 2 + (occ >= 50); sh = 1;
+            break;
+        case 3: /* ARCHDEMON */
+            a = 12 + occ / 50; h = 10 + occ / 50;
+            ru = 1 + (occ >= 34); sh = 2; ta = 1;
+            break;
+        default: /* ARCHANGEL */
+            a = 9 + occ / 34; h = 12 + occ / 50;
+            rg = 2 + (occ >= 34); sh = 2; ta = 1;
+            break;
+    }
+    c = 8 + occ / 50 + ((type >= 3 && occ < 50) ? 1 : 0);
+    if (c > MAX_MANA) c = MAX_MANA;
+    (void)idx;
+    *atk = a; *hp = h; *rush = ru; *regen = rg; *shield = sh; *taunt = ta;
+    *cost = c;
+}
+
+static void catalog_gear_stats(int idx, int occ, int prismatic,
+                               int *atk, int *hp, int *cost) {
+    int a, h, c;
+    if (prismatic) {
+        a = 5 + (occ % 4);
+        h = 5 + ((occ / 4) % 4);
+    } else {
+        int power = catalog_power(idx);
+        a = 1 + (occ % 5) + power / 6;
+        h = 1 + ((occ / 5) % 4) + power / 8;
+        if (a > 8) a = 8;
+        if (h > 8) h = 8;
+    }
+    c = 1 + (a + h) / 3;
+    if (c < 1) c = 1;
+    if (c > 6) c = 6;
+    *atk = a; *hp = h; *cost = c;
+}
+
+static int catalog_effect_for_sub(int sub) {
+    static const int8_t effect[6] = {
+        SPELL_DIRECT, SPELL_FIREBOLT, SPELL_HEAL,
+        SPELL_HEAL, SPELL_DRAW, SPELL_BLACKHOLE
+    };
+    if (sub < 0) sub = 0;
+    if (sub > 5) sub = 5;
+    return effect[sub];
+}
+
+static void catalog_spell_stats(int idx, int sub, int occ, int prismatic,
+                                int *effect, int *atk, int *hp, int *cost) {
+    int a = 0, h = 0, c = 1;
+    *effect = catalog_effect_for_sub(sub);
+    if (prismatic) {
+        switch (sub) {
+            case 0: a = 5 + occ / 10; c = 1 + a / 2; break;
+            case 1: a = 4 + occ / 10; c = 1 + a / 2; break;
+            case 2: h = 5 + occ / 10; c = 2 + h / 2; break;
+            case 3: a = 1; h = 4 + occ / 10; c = 1 + h / 2; break;
+            case 4:
+                a = 2 + (occ & 1);
+                c = (a == 2) ? 2 : 4;
+                break;
+            default: c = 6; break;
+        }
+    } else {
+        int power = catalog_power(idx);
+        int rarity = catalog_default_rarity(idx);
+        switch (sub) {
+            case 0: a = 2 + power / 3; c = 1 + a / 2; break;
+            case 1: a = 1 + power / 3; c = 1 + a / 2; break;
+            case 2: h = 2 + power / 3; c = 2 + h / 2; break;
+            case 3: a = 1; h = 2 + power / 4; c = 1 + h / 2; break;
+            case 4: {
+                int draws = 1 + (occ % 3);
+                if (rarity >= RARITY_EPIC) draws = 2 + (occ & 1);
+                if (draws > 3) draws = 3;
+                a = draws;
+                c = (draws == 1) ? 1 : ((draws == 2) ? 3 : 5);
+                if (rarity >= RARITY_LEGENDARY && draws >= 2 && c > 1) c--;
+                break;
+            }
+            default: c = 6; break;
+        }
+    }
+    if (c < 1) c = 1;
+    if (c > MAX_MANA) c = MAX_MANA;
+    *atk = a; *hp = h; *cost = c;
+}
+
+static void catalog_secret_stats(int idx, int sub, int occ, int prismatic,
+                                 int *effect, int *atk, int *hp, int *cost) {
+    static const int8_t main_cost[6] = { 2, 3, 2, 3, 2, 5 };
+    static const int8_t pris_cost[6] = { 3, 3, 3, 3, 3, 5 };
+    int a = 0, h = 1;
+    *effect = catalog_effect_for_sub(sub);
+    if (prismatic) {
+        switch (sub) {
+            case 0: a = 5 + occ / 10; break;
+            case 1: a = 4 + occ / 10; break;
+            case 2: h = 5 + occ / 10; break;
+            case 3: a = 1; h = 4 + occ / 10; break;
+            case 4: a = 2; break;
+            default: h = 1; break;
+        }
+        *cost = pris_cost[sub];
+    } else {
+        int power = catalog_power(idx);
+        switch (sub) {
+            case 0: a = 2 + power / 3; break;
+            case 1: a = 1 + power / 3; break;
+            case 2: h = 2 + power / 3; break;
+            case 3: a = 1; h = 2 + power / 4; break;
+            case 4: a = 1; break;
+            default: h = 1; break;
+        }
+        *cost = main_cost[sub];
+    }
+    *atk = a; *hp = h;
+}
+
+static void catalog_cont_stats(int sub, int prismatic,
+                               int *atk, int *hp, int *cost) {
+    static const int8_t main_atk[5]  = { 1, 0, 1, 0, 1 };
+    static const int8_t main_hp[5]   = { 0, 2, 0, 1, 1 };
+    static const int8_t main_cost[5] = { 2, 3, 3, 2, 4 };
+    static const int8_t pris_atk[5]  = { 2, 0, 2, 0, 2 };
+    static const int8_t pris_hp[5]   = { 0, 3, 0, 2, 2 };
+    static const int8_t pris_cost[5] = { 3, 4, 4, 3, 5 };
+    if (sub < 0) sub = 0;
+    if (sub > 4) sub = 4;
+    if (prismatic) {
+        *atk = pris_atk[sub]; *hp = pris_hp[sub]; *cost = pris_cost[sub];
+    } else {
+        *atk = main_atk[sub]; *hp = main_hp[sub]; *cost = main_cost[sub];
+    }
+}
+
+/* ATK/HP/cost for sorting, from the same helpers get_catalog_card uses. */
+static void catalog_stats_for_sort(int idx, int *atk, int *hp, int *cost) {
+    int cat, sub, occ, effect, rush, regen, shield, taunt;
+    if (idx < 0) idx = 0;
+    if (idx > 11001) idx = 11001;
+    if (idx == 0) { *atk = 0; *hp = 0; *cost = 0; return; }
+    if (idx <= 10) {
+        catalog_sig_stats(idx, atk, hp, &rush, &regen, &shield, &taunt, cost);
+        return;
+    }
+    if (idx >= 11000) { *atk = 1; *hp = 1; *cost = 0; return; }
+    catalog_info(idx, &cat, &sub, &occ);
+    if (cat == CATCAT_CREATURE) {
+        if (idx >= PRISMATIC_FIRST_IDX)
+            catalog_prismatic_creature_stats(idx, sub, occ, atk, hp,
+                                             &rush, &regen, &shield, &taunt, cost);
+        else
+            catalog_creature_stats(idx, sub, atk, hp,
+                                   &rush, &regen, &shield, &taunt, cost);
+    } else if (cat == CATCAT_GEAR) {
+        catalog_gear_stats(idx, occ, idx >= PRISMATIC_FIRST_IDX, atk, hp, cost);
+    } else if (cat == CATCAT_SPELL) {
+        catalog_spell_stats(idx, sub, occ, idx >= PRISMATIC_FIRST_IDX,
+                            &effect, atk, hp, cost);
+    } else if (cat == CATCAT_SECRET) {
+        catalog_secret_stats(idx, sub, occ, idx >= PRISMATIC_FIRST_IDX,
+                             &effect, atk, hp, cost);
+    } else {
+        catalog_cont_stats(sub, idx >= PRISMATIC_FIRST_IDX, atk, hp, cost);
+    }
+}
+
 static void get_catalog_card(int idx, struct Card *out) {
-    /* Full 0..10999 catalog. Procedural balanced generation with rarity-aware
-     * ability levels (Shield/Rush/Regen 1-3), draw spells, and rich themes:
-     * Mimics, Goblins, Fairies, Elves, Dwarves, Demons, Spirits, Constructs,
-     * Halflings, Knights, Mages, Beasts, Angels, Dragons, etc. */
+    int cat, sub, occ, atk, hp, cost, effect;
+    int rush, regen, shield, taunt;
     zero_card(out);
     if (idx < 0) idx = 0;
     if (idx >= CARD_CATALOG_SIZE) idx = CARD_CATALOG_SIZE - 1;
@@ -6795,55 +7302,24 @@ static void get_catalog_card(int idx, struct Card *out) {
     out->gear_slot = -1;
     out->foil = 0;
 
-    if (idx == 0) {
+    if (idx == 0) { /* MANA COIN */
         out->kind = CARD_SPELL;
         out->spell_effect = SPELL_DIRECT;
         out->atk = 0; out->hp = 0; out->cost = 0;
-        out->card_id = 1;
         return;
     }
-
-    /* Continuous spells kept at 2000-2004 for compatibility */
-    if (idx >= 2000 && idx <= 2004) {
-        out->kind = CARD_SPELL;
-        out->spell_effect = SPELL_CONT;
-        out->card_id = (uint16_t)idx;
-        out->flags = (uint8_t)(idx - 2000);
-        switch (idx - 2000) {
-            case 0: out->atk = 1; out->hp = 0; out->cost = 2; break;
-            case 1: out->atk = 0; out->hp = 2; out->cost = 3; break;
-            case 2: out->atk = 1; out->hp = 0; out->cost = 3; break;
-            case 3: out->atk = 0; out->hp = 1; out->cost = 2; break;
-            case 4: out->atk = 1; out->hp = 1; out->cost = 4; break;
-        }
-        return;
-    }
-
-    /* Signature Mimics 1-10 (legacy) */
-    if (idx >= 1 && idx <= 10) {
+    if (idx <= 10) { /* signature mimics */
+        catalog_sig_stats(idx, &atk, &hp, &rush, &regen, &shield, &taunt, &cost);
         out->kind = CARD_CREATURE;
-        switch (idx) {
-            case 1:  out->atk = 1; out->hp = 1; out->flags = 0; break;
-            case 2:  out->atk = 2; out->hp = 2; card_set_ability_levels(out, 0, 0, 1); break;
-            case 3:  out->atk = 3; out->hp = 2; card_set_ability_levels(out, 0, 1, 0); break;
-            case 4:  out->atk = 1; out->hp = 2; card_set_ability_levels(out, 0, 1, 1); break;
-            case 5:  out->atk = 5; out->hp = 6; out->flags = FLAG_TAUNT; break;
-            case 6:  out->atk = 3; out->hp = 9; out->flags = FLAG_TAUNT; break;
-            case 7:  out->atk = 2; out->hp = 3; card_set_ability_levels(out, 0, 1, 0); out->flags |= FLAG_TAUNT; break;
-            case 8:  out->atk = 1; out->hp = 1; card_set_ability_levels(out, 1, 0, 0); break;
-            case 9:  out->atk = 3; out->hp = 2; card_set_ability_levels(out, 1, 0, 0); break;
-            case 10: out->atk = 4; out->hp = 2; card_set_ability_levels(out, 1, 0, 0); break;
-        }
-        out->cost = compute_balanced_mana_cost(out);
+        out->atk = (int8_t)atk;
+        out->hp = (int8_t)hp;
+        if (taunt) out->flags |= FLAG_TAUNT;
+        card_set_ability_levels(out, (unsigned int)rush, (unsigned int)regen,
+                                (unsigned int)shield);
+        out->cost = (uint8_t)cost;
         return;
     }
-
-    /* PRISMATIC cards 10001..11000: idx 10000..10999, all creatures.
-     * type = n % 5 (200 each), first word = (n / 5) % 36,
-     * middle word = (n / 5) / 36 (power tier 0..5). Names live in
-     * catalog_short_name() and use the same fields. */
-    if (idx == 11000) {
-        /* Special The Atom: 1 ATK, 1 HP, 0 mana, all strongest abilities */
+    if (idx == 11000) { /* THE ATOM */
         out->kind = CARD_CREATURE;
         out->foil = CARD_META_FOIL_MASK;
         out->atk = 1;
@@ -6853,189 +7329,62 @@ static void get_catalog_card(int idx, struct Card *out) {
         out->flags |= FLAG_TAUNT | FLAG_COUNTER | FLAG_FIXED_STATE;
         return;
     }
-
-    if (idx == 11001) {
-        /* Special Cozmic Heart: Prismatic Gear card with Fused ability.
-         * Grants +1 ATK and +1 HP to the card you fuse it with. */
+    if (idx == 11001) { /* COZMIC HEART */
         out->kind = CARD_GEAR;
         out->foil = CARD_META_FOIL_MASK;
         out->atk = 1;
         out->hp = 1;
         out->cost = 0;
         out->flags = 0;
-        out->spell_effect = SPELL_NONE;
         return;
     }
 
-    if (idx >= PRISMATIC_FIRST_IDX) {
-        int n = idx - PRISMATIC_FIRST_IDX;
-        int type = n % 5;          /* DRAGON ANGEL DEMON ARCHDEMON ARCHANGEL */
-        int q = n / 5;
-        int first = q % 36;
-        int mid = q / 36;          /* 0..5 */
-        static const int8_t base_atk[5] = { 11, 9, 12, 13, 10 };
-        static const int8_t base_hp[5]  = { 12, 13, 10, 12, 14 };
-        int atk = base_atk[type] - 2 + (mid + 1) / 2 + (((first * 7 + mid * 3 + type) % 3) - 1);
-        int hp  = base_hp[type]  - 2 + mid / 2       + (((first * 5 + mid * 11 + type * 2) % 3) - 1);
-        unsigned int rush = 0, regen = 0, shield = 0;
+    catalog_info(idx, &cat, &sub, &occ);
+    if (idx >= PRISMATIC_FIRST_IDX) out->foil = CARD_META_FOIL_MASK;
+    if (cat == CATCAT_CREATURE) {
+        if (idx >= PRISMATIC_FIRST_IDX)
+            catalog_prismatic_creature_stats(idx, sub, occ, &atk, &hp,
+                                             &rush, &regen, &shield, &taunt, &cost);
+        else
+            catalog_creature_stats(idx, sub, &atk, &hp,
+                                   &rush, &regen, &shield, &taunt, &cost);
         out->kind = CARD_CREATURE;
-        out->foil = CARD_META_FOIL_MASK;
-        switch (type) {
-            case 0:  shield = 2 + (mid >= 5); break;                              /* DRAGON */
-            case 1:  regen = 2 + (mid >= 4); shield = 1 + (mid >= 3); break;      /* ANGEL */
-            case 2:  rush = 2 + (mid >= 4); shield = 1; break;                    /* DEMON */
-            case 3:  rush = 1 + (mid >= 3); shield = 2; break;                    /* ARCHDEMON */
-            default: regen = 2 + (mid >= 3); shield = 2; break;                   /* ARCHANGEL */
-        }
         out->atk = (int8_t)atk;
         out->hp = (int8_t)hp;
-        card_set_ability_levels(out, rush, regen, shield);
-        if (type == 0 || type == 3) out->flags |= FLAG_TAUNT;
-        out->cost = (uint8_t)(8 + mid / 2 + ((type >= 3 && mid < 4) ? 1 : 0));
-        if (out->cost > MAX_MANA) out->cost = MAX_MANA;
-        return;
-    }
-
-    /* Rarity proxy from index (higher bands = higher potential power) */
-    int rarity = catalog_default_rarity(idx); /* 0 Common .. 5 Prismatic */
-    int power = 1 + (idx / 500);               /* gentle power curve 1..20 */
-    if (power > 12) power = 12;
-
-    int slot_mod = idx % 25; /* expanded cycle for more spell/trap/draw density */
-
-    /* DRAW spells: ~4% of catalog, cost 1-4 based on draw amount */
-    if (slot_mod == 20 || slot_mod == 21) {
-        out->kind = CARD_SPELL;
-        out->spell_effect = SPELL_DRAW;
-        int draws = 1 + (idx % 3); /* 1, 2 or 3 */
-        if (rarity >= RARITY_EPIC) draws = 2 + (idx % 2); /* 2-3 for epic+ */
-        if (draws > 3) draws = 3;
-        out->atk = (int8_t)draws; /* reuse atk as draw count */
-        out->hp = 0;
-        out->cost = (uint8_t)(draws == 1 ? 1 : (draws == 2 ? 3 : 5));
-        if (rarity >= RARITY_LEGENDARY && draws >= 2) out->cost = (uint8_t)(out->cost > 1 ? out->cost - 1 : 1);
-        return;
-    }
-
-    /* Traps / Secrets */
-    if (slot_mod == 17 || slot_mod == 18) {
-        out->kind = CARD_TRAP;
-        out->atk = 0; out->hp = 1;
-        int sm = (idx / 25) % 6;
-        if (sm == 0) { out->spell_effect = SPELL_DIRECT; out->atk = (int8_t)(2 + power / 4); }
-        else if (sm == 1) { out->spell_effect = SPELL_FIREBOLT; out->atk = (int8_t)(2 + power / 5); }
-        else if (sm == 2) { out->spell_effect = SPELL_BLACKHOLE; out->atk = 0; }
-        else if (sm == 3) { out->spell_effect = SPELL_HEAL; out->hp = (int8_t)(2 + power / 4); }
-        else if (sm == 4) { out->spell_effect = SPELL_HEAL; out->atk = 1; out->hp = (int8_t)(2 + power / 5); }
-        else { out->spell_effect = SPELL_DRAW; out->atk = 1; } /* trap that draws 1 */
-        out->cost = compute_balanced_mana_cost(out);
-        return;
-    }
-
-    /* Spells */
-    if (slot_mod == 15 || slot_mod == 16) {
-        out->kind = CARD_SPELL;
-        int sm = (idx / 20) % 6;
-        if (sm == 0) { out->spell_effect = SPELL_DIRECT; out->atk = (int8_t)(2 + power / 3); out->hp = 0; }
-        else if (sm == 1) { out->spell_effect = SPELL_FIREBOLT; out->atk = (int8_t)(1 + power / 3); out->hp = 0; }
-        else if (sm == 2) { out->spell_effect = SPELL_BLACKHOLE; out->atk = 0; out->hp = 0; }
-        else if (sm == 3) { out->spell_effect = SPELL_HEAL; out->atk = 0; out->hp = (int8_t)(2 + power / 3); }
-        else if (sm == 4) { out->spell_effect = SPELL_HEAL; out->atk = 1; out->hp = (int8_t)(2 + power / 4); }
-        else { out->spell_effect = SPELL_DRAW; out->atk = (int8_t)(1 + (rarity >= RARITY_RARE ? 1 : 0)); out->hp = 0; }
-        out->cost = compute_balanced_mana_cost(out);
-        if (out->spell_effect == SPELL_DRAW) out->cost = (uint8_t)(out->atk == 1 ? 1 : 3);
-        return;
-    }
-
-    /* Gear */
-    if (slot_mod == 19 || slot_mod == 24) {
+        if (taunt) out->flags |= FLAG_TAUNT;
+        card_set_ability_levels(out, (unsigned int)rush, (unsigned int)regen,
+                                (unsigned int)shield);
+        out->cost = (uint8_t)cost;
+    } else if (cat == CATCAT_GEAR) {
+        catalog_gear_stats(idx, occ, idx >= PRISMATIC_FIRST_IDX, &atk, &hp, &cost);
         out->kind = CARD_GEAR;
-        out->atk = (int8_t)(1 + (idx % 5) + power / 6);
-        out->hp = (int8_t)(1 + ((idx / 7) % 4) + power / 8);
-        if (out->atk > 8) out->atk = 8;
-        if (out->hp > 8) out->hp = 8;
-        out->cost = compute_balanced_mana_cost(out);
-        return;
-    }
-
-    /* Creatures – full themed generation with ability levels */
-    out->kind = CARD_CREATURE;
-    int band = (idx / 40) % 16; /* 16 themes */
-    int atk = 1 + (power / 3) + (band % 3);
-    int hp  = 1 + (power / 2) + ((band / 2) % 3);
-    if (atk < 1) atk = 1;
-    if (hp < 1) hp = 1;
-    if (atk > 12) atk = 12;
-    if (hp > 14) hp = 14;
-
-    unsigned int rush = 0, regen = 0, shield = 0;
-    uint8_t extra_flags = 0;
-
-    /* Ability distribution by rarity + band */
-    int roll = (idx * 17 + band * 3) % 100;
-    if (rarity >= RARITY_LEGENDARY) {
-        if (roll < 35) shield = 2 + (roll % 2); /* 2-3 */
-        else if (roll < 55) rush = 2 + (roll % 2);
-        else if (roll < 75) regen = 2 + (roll % 2);
-        else if (roll < 90) { shield = 1; rush = 1; }
-        else { regen = 1; shield = 1; }
-        if (roll % 5 == 0) extra_flags |= FLAG_TAUNT;
-    } else if (rarity >= RARITY_EPIC) {
-        if (roll < 30) shield = 1 + (roll % 2);
-        else if (roll < 50) rush = 1 + (roll % 2);
-        else if (roll < 70) regen = 1 + (roll % 2);
-        else if (roll < 85) extra_flags |= FLAG_TAUNT;
-        else { shield = 1; extra_flags |= FLAG_TAUNT; }
-    } else if (rarity >= RARITY_RARE) {
-        if (roll < 25) shield = 1;
-        else if (roll < 45) rush = 1;
-        else if (roll < 60) regen = 1;
-        else if (roll < 75) extra_flags |= FLAG_TAUNT;
-    } else if (rarity >= RARITY_UNCOMMON) {
-        if (roll < 18) shield = 1;
-        else if (roll < 35) rush = 1;
-        else if (roll < 50) regen = 1;
-        else if (roll < 60) extra_flags |= FLAG_TAUNT;
-    } else { /* common */
-        if (roll < 12) shield = 1;
-        else if (roll < 24) rush = 1;
-        else if (roll < 32) regen = 1;
-        else if (roll < 40) extra_flags |= FLAG_TAUNT;
-    }
-
-    /* Theme flavor adjustments (Demons tankier, Fairies rushier, Constructs shieldier, etc.) */
-    if (band == 0) { /* Mimics */ }
-    else if (band == 1) { /* Goblins */ if (rush < 1 && roll % 3 == 0) rush = 1; }
-    else if (band == 2) { /* Fairies */ if (rush < 1) rush = 1; atk = (atk > 1) ? atk - 1 : 1; }
-    else if (band == 3) { /* Elves */ if (regen < 1 && roll % 2 == 0) regen = 1; }
-    else if (band == 4) { /* Dwarves */ if (shield < 1) shield = 1; hp += 1; }
-    else if (band == 5) { /* Demons */ atk += 1; if (shield < 1 && roll % 2) shield = 1; }
-    else if (band == 6) { /* Spirits */ if (regen < 1) regen = 1; }
-    else if (band == 7) { /* Constructs */ if (shield < 1) shield = 1; if (rarity >= RARITY_RARE && shield < 2) shield = 2; }
-    else if (band == 8) { /* Halflings */ if (rush < 1) rush = 1; hp = (hp > 1) ? hp - 1 : 1; }
-    else if (band == 9) { /* Knights */ extra_flags |= FLAG_TAUNT; if (shield < 1) shield = 1; }
-    else if (band == 10) { /* Mages */ if (regen < 1) regen = 1; }
-    else if (band == 11) { /* Beasts */ atk += 1; }
-    else if (band == 12) { /* Angels */ if (regen < 1) regen = 1; if (shield < 1) shield = 1; }
-    else if (band == 13) { /* Dragons */ atk += 1; hp += 1; if (rarity >= RARITY_EPIC && shield < 2) shield = 2; }
-    else if (band == 14) { /* Undead */ if (regen < 1) regen = 1; }
-    else { /* Elementals */ if (rush < 1 && roll % 2) rush = 1; if (shield < 1 && roll % 3 == 0) shield = 1; }
-
-    if (shield > 3) shield = 3;
-    if (rush > 3) rush = 3;
-    if (regen > 3) regen = 3;
-
-    out->atk = clamp_stat_35(atk);
-    out->hp = clamp_stat_35(hp);
-    card_set_ability_levels(out, rush, regen, shield);
-    out->flags |= extra_flags;
-    out->cost = compute_balanced_mana_cost(out);
-    /* Higher ability levels cost a bit more */
-    if (shield >= 2 || rush >= 2 || regen >= 2) {
-        if (out->cost < MAX_MANA) out->cost++;
-    }
-    if (shield >= 3 || rush >= 3 || regen >= 3) {
-        if (out->cost < MAX_MANA) out->cost++;
+        out->atk = (int8_t)atk;
+        out->hp = (int8_t)hp;
+        out->cost = (uint8_t)cost;
+    } else if (cat == CATCAT_SPELL) {
+        catalog_spell_stats(idx, sub, occ, idx >= PRISMATIC_FIRST_IDX,
+                            &effect, &atk, &hp, &cost);
+        out->kind = CARD_SPELL;
+        out->spell_effect = (uint8_t)effect;
+        out->atk = (int8_t)atk;
+        out->hp = (int8_t)hp;
+        out->cost = (uint8_t)cost;
+    } else if (cat == CATCAT_SECRET) {
+        catalog_secret_stats(idx, sub, occ, idx >= PRISMATIC_FIRST_IDX,
+                             &effect, &atk, &hp, &cost);
+        out->kind = CARD_TRAP;
+        out->spell_effect = (uint8_t)effect;
+        out->atk = (int8_t)atk;
+        out->hp = (int8_t)hp;
+        out->cost = (uint8_t)cost;
+    } else { /* continuous spell: flags carries the subtype */
+        catalog_cont_stats(sub, idx >= PRISMATIC_FIRST_IDX, &atk, &hp, &cost);
+        out->kind = CARD_SPELL;
+        out->spell_effect = SPELL_CONT;
+        out->flags = (uint8_t)sub;
+        out->atk = (int8_t)atk;
+        out->hp = (int8_t)hp;
+        out->cost = (uint8_t)cost;
     }
 }
 
@@ -7060,331 +7409,178 @@ static __attribute__((unused)) void deck_clear(int slot) {
 }
 
 /* ---- Card names ----------------------------------------------------
- * Every catalog name is generated from the same index fields that
- * get_catalog_card() uses to build the card, so the name always matches
- * the card: creature names end in their theme-band type (Mimic, Goblin,
- * Fairy, ...), direct spells blast, firebolts hit one target, blackholes
- * wipe, party/single heals use different noun sets, draw spells end in a
- * roman numeral equal to the draw count, traps name what they trigger,
- * and gear is material + item. Roman numerals appear on spells only.
- * The first 10,000 names are unique and at most 15 chars. The 1000
- * PRISMATIC names (idx 10000..10999) are first + middle + type and
- * run up to 23 chars, so name buffers are 24 bytes. Tables are
- * const (ROM): no EWRAM cost.
+ * Regular catalog names are GEM + ORIGIN + NOUN. The gem/origin pair is
+ * chosen from the occurrence number inside the subtype: (occ * 197) mod
+ * 512 permutes all 32 x 16 pairs, so occurrences 0..511 in any subtype
+ * get distinct pairs. Subtypes with more than 512 cards (main spells
+ * and secrets) use a different noun per subtype, and prismatic creature
+ * types use pair offsets chosen so their names cannot collide with the
+ * main catalog or each other. All 11,002 names are unique and at most
+ * 26 chars, so name buffers are CARD_NAME_BUFLEN (28) bytes.
  *
- * Uniqueness comes from an occurrence count within each subtype (the
- * t / occ values below), never from raw index bits: several subtypes are
- * fed by two different index patterns, and bit fields collide there. */
+ * The noun always matches the card: creature type, gear shape, spell or
+ * secret effect, or continuous-spell subtype. Tables are const (ROM). */
 
 static const char *const k_sig_names[11] = {
-    "MANA COIN", "BABY MIMIC", "ONION MIMIC", "BONSAI MIMIC", "EGG MIMIC", "CHEST MIMIC", "PLANET MIMIC", "PUMPKIN MIMIC",
-    "ROOMBA MIMIC", "PITBULL MIMIC", "DRONE MIMIC"
+    "MANA COIN", "FIRST MIMIC", "EGGSHELL MIMIC", "HUNGRY MIMIC",
+    "EGG OF BEGINNING", "CHEST MIMIC", "PLANET MIMIC", "NEST MIMIC",
+    "STARVED MIMIC", "GALAXY MIMIC", "VOID MIMIC"
 };
-static const char *const k_cont_names[5] = {
-    "BANE AURA", "MEND AURA", "STORM AURA", "ALLY AURA", "DRAIN AURA"
+static const char *const k_name_gem[32] = {
+    "OPAL", "JADE", "ONYX", "RUBY", "PEARL", "TOPAZ", "KYANITE", "BERYL",
+    "CORAL", "IVORY", "AMBER", "FLINT", "QUARTZ", "GARNET", "CITRINE", "PERIDOT",
+    "LAPIS", "EMERALD", "DIAMOND", "COZMITE", "HEMATITE", "OBSIDIAN", "SAPPHIRE", "AMETHYST",
+    "MOONROCK", "SUNSTONE", "ZIRCON", "VOIDROCK", "EGGSTONE", "PRISMITE", "NEPHRITE", "HEARTGEM"
 };
-/* PRISMATIC name parts: 46 first words x 40 second words (1,840 unique 2-word names),
- * covering all 1,000 standard PRISMATIC cards (idx 10000..10999).
- * Special cards THE ATOM (11000) and COZMIC HEART (11001) keep their names. */
-static const char *const k_prismatic_first[46] = {
-    "COZMIC", "MASTER", "GOD", "NECRO", "DREAD", "EVIL",
-    "INSANE", "MIMIC", "SHADE", "MAGMA", "HIDDEN", "RUBY",
-    "JADE", "SAPPHIRE", "EMERALD", "DIAMOND", "ETERNAL", "PALE",
-    "ROTTEN", "CURUPT", "CURSED", "CULT", "BROKEN", "LIFE",
-    "DEATH", "MINI", "BLOOD", "BONE", "SKIN", "BROOD",
-    "SLIME", "RISEN", "BANISHED", "ASTRO", "METEORIC", "HUNGRY",
-    "STARVED", "ENRAGED", "FORGED", "RABID", "ZEALOUS", "ALPHA",
-    "OMEGA", "GAMMA", "HAUNTED", "ENSLAVED"
+static const char *const k_name_origin[16] = {
+    "COZMIC", "ASTRAL", "LUNAR", "SOLAR", "STARLIT", "MOONLIT", "SUNLIT", "CRYSTAL",
+    "PRISMAL", "NEBULAR", "ATOMIC", "ETERNAL", "ANCIENT", "RADIANT", "SHIMMER", "HUNGRY"
 };
-static const char *const k_prismatic_second[40] = {
-    "DRAGON", "DEMON", "ANGEL", "WIZARD", "MAGUS", "SAGE",
-    "UNICORN", "GOBLIN", "ELF", "WITCH", "PRIEST", "WARLOCK",
-    "PALADIN", "ARCHER", "RANGER", "HUNTER", "ZOMBIE", "SHAMAN",
-    "DRUID", "VAMPIRE", "JINN", "LICH", "SORCERER", "SWORDSMAN",
-    "GUARDIAN", "GIANT", "MAGE", "SIREN", "JESTER", "CHICKEN",
-    "MONSTER", "LION", "TIGER", "PANTHER", "KITTY", "KOI",
-    "CRAB", "FISH", "KRAKEN", "BEING"
+static const char *const k_creature_type[18] = {
+    "MIMIC", "GOBLIN", "IMP", "WITCH", "GOLEM", "DEMON",
+    "SPIRIT", "CONSTRUCT", "WIZARD", "WYVERN", "WARLOCK", "DRAKE",
+    "ANGEL", "DRAGON", "PHANTOM", "ELEMENTAL", "ARCHDEMON", "ARCHANGEL"
 };
-static const char *const k_creature_prefix[32] = {
-    "OLD", "NEW", "BIG", "RED", "BLUE", "GOLD", "ICE", "FIRE",
-    "DARK", "SUN", "MOON", "STAR", "SKY", "SEA", "IRON", "BONE",
-    "ASH", "WOOD", "ROCK", "SAND", "WIND", "COLD", "HOT", "WILD",
-    "WISE", "FAST", "SLOW", "TINY", "TALL", "DEEP", "PALE", "BOLD"
+static const char *const k_pris_creature_type[5] = {
+    "DRAGON", "ANGEL", "DEMON", "ARCHDEMON", "ARCHANGEL"
 };
-static const char *const k_creature_core[16] = {
-    "RED", "BLUE", "GRAY", "GOLD", "DARK", "PALE", "WARM", "COOL",
-    "FIRE", "ICE", "WIND", "ROCK", "WOOD", "IRON", "STAR", "MOON"
+static const int16_t k_pris_creature_pair_offset[5] = { 280, 280, 330, 160, 160 };
+/* Gear nouns by shape: 0 weapon (ATK > HP), 1 armor (HP > ATK),
+ * 2 relic (ATK == HP); three tiers by occurrence. */
+static const char *const k_gear_noun[3][3] = {
+    { "BLADE", "MAUL", "SPEAR" },
+    { "AEGIS", "MANTLE", "PLATE" },
+    { "CROWN", "SCEPTER", "ORB" }
 };
-static const char *const k_creature_ending[16] = {
-    "OLD", "NEW", "BIG", "IRON", "GOLD", "ROCK", "WOOD", "FIRE",
-    "ICE", "DARK", "SKY", "SEA", "ASH", "SAND", "BONE", "STAR"
+static const char *const k_pris_gear_noun[3] = { "HALBERD", "BASTION", "RELIC" };
+static const char *const k_spell_noun[6] = {
+    "LANCE", "FLAME", "BLOOM", "MEND", "ORACLE", "VOIDFALL"
 };
-static const char *const k_creature_type[16] = {
-    "MIMIC", "GOBLIN", "FAIRY", "ELF", "DWARF", "DEMON", "SPIRIT", "CONSTRUCT",
-    "HALFLING", "KNIGHT", "MAGE", "BEAST", "ANGEL", "DRAGON", "UNDEAD", "ELEMENTAL"
+static const char *const k_pris_spell_noun[6] = {
+    "STARLANCE", "SUNFLAME", "DAWNBLOOM", "HEARTMEND", "STARSEER", "VOIDMAW"
 };
-static const char *const k_roman[8] = {
-    "I", "II", "III", "IV", "V", "VI", "VII", "VIII"
+static const char *const k_secret_noun[6] = {
+    "THORN", "CINDER", "HAVEN", "WARD", "OMEN", "ABYSS"
 };
-/* Spell word rows: 0 direct, 1 firebolt, 2 blackhole, 3 party heal, 4 single heal */
-static const char *const k_spell_adj[5][16] = {
-    { "ACID", "ASH", "BANE", "BONE", "CLAW", "COAL", "DARK", "DOOM",
-      "FANG", "FIRE", "HEX", "IRON", "LAVA", "NOX", "PYRE", "VOID" },
-    { "ACID", "ASH", "BONE", "CLAW", "COAL", "DARK", "FANG", "FIRE",
-      "GRIM", "HEX", "IRON", "LAVA", "NOX", "PYRE", "VOID", "WIND" },
-    { "VOID", "DARK", "STAR", "MOON", "DEEP", "GRIM", "NOX", "ASH",
-      "COAL", "IRON", "BONE", "HEX", "DOOM", "RUIN", "BANE", "END" },
-    { "HOLY", "LIFE", "DAWN", "PURE", "SOFT", "WARM", "CALM", "FAIR",
-      "TRUE", "KIND", "GOOD", "LOVE", "HOPE", "GOLD", "JADE", "ROSE" },
-    { "HOLY", "LIFE", "DAWN", "PURE", "SOFT", "WARM", "CALM", "FAIR",
-      "TRUE", "KIND", "GOOD", "LOVE", "HOPE", "GOLD", "JADE", "ROSE" }
+static const char *const k_pris_secret_noun[6] = {
+    "STARTHORN", "CINDERMAW", "DAWNHAVEN", "HEARTWARD", "STAROMEN", "VOIDABYSS"
 };
-static const char *const k_spell_noun[5][16] = {
-    { "BLAST", "SMITE", "WRATH", "FALL", "RAIN", "STORM", "PULSE", "BEAM",
-      "WAVE", "CURSE", "QUAKE", "ERUPT", "NOVA", "FLOOD", "SHOCK", "SPARK" },
-    { "BOLT", "LANCE", "SPIKE", "SHARD", "ARROW", "SPEAR", "DART", "FLAME",
-      "BLAZE", "STING", "BITE", "THORN", "VENOM", "BLADE", "SLASH", "SHOT" },
-    { "RIFT", "MAW", "HOLE", "GATE", "PURGE", "WIPE", "FALL", "ABYSS",
-      "NOVA", "CORE", "CHASM", "GULF", "UMBRA", "SHADE", "GLOOM", "DREAD" },
-    { "WAVE", "RAIN", "SONG", "GLOW", "BOON", "GIFT", "TIDE", "LIGHT",
-      "BLOOM", "AURA", "HALO", "VEIL", "MIST", "WELL", "CHANT", "HYMN" },
-    { "TOUCH", "KISS", "MEND", "CURE", "SEAL", "RUNE", "CHARM", "GRACE",
-      "BALM", "SALVE", "PALM", "WORD", "BLESS", "TONIC", "VIAL", "HERB" }
+static const char *const k_cont_noun[5] = {
+    "BURN", "WELL", "STORM", "RENEW", "SIPHON"
 };
-static const char *const k_draw_adj[32] = {
-    "SAGE", "WISE", "KEEN", "DEEP", "CALM", "PURE", "TRUE", "FAIR",
-    "BOLD", "WILD", "SWIFT", "QUICK", "SHARP", "CLEAR", "LUCID", "ELDER",
-    "OLD", "NEW", "LOST", "OPEN", "RUNIC", "STAR", "MOON", "DAWN",
-    "DUSK", "NIGHT", "ARCANE", "MYSTIC", "SECRET", "HIDDEN", "BRIGHT", "ASTUTE"
-};
-static const char *const k_draw_noun[32] = {
-    "PAGE", "TOME", "BOOK", "LORE", "MARK", "SIGN", "TEXT", "TALE",
-    "MYTH", "MAP", "KEY", "DOOR", "PORT", "PATH", "EYE", "MIND",
-    "IDEA", "PLAN", "CLUE", "HINT", "SEED", "NOTE", "LIST", "DECK",
-    "CARD", "HAND", "DRAW", "LEAF", "ROOT", "STAR", "MOON", "DAWN"
-};
-/* Trap word rows: spell rows 0..4, plus 5 draw */
-static const char *const k_trap_adj[6][16] = {
-    { "ACID", "ASH", "BANE", "BONE", "CLAW", "COAL", "DARK", "DOOM",
-      "FANG", "FIRE", "HEX", "IRON", "LAVA", "NOX", "PYRE", "VOID" },
-    { "EMBER", "FLAME", "ACID", "ASH", "COAL", "FIRE", "LAVA", "PYRE",
-      "STORM", "FROST", "VENOM", "THORN", "BLOOD", "BLADE", "SHARD", "SPIKE" },
-    { "VOID", "DARK", "STAR", "MOON", "DEEP", "GRIM", "NOX", "ASH",
-      "COAL", "IRON", "BONE", "HEX", "DOOM", "RUIN", "BANE", "END" },
-    { "HOLY", "LIFE", "DAWN", "PURE", "SOFT", "WARM", "CALM", "FAIR",
-      "TRUE", "KIND", "GOOD", "LOVE", "HOPE", "GOLD", "JADE", "ROSE" },
-    { "HOLY", "LIFE", "DAWN", "PURE", "SOFT", "WARM", "CALM", "FAIR",
-      "TRUE", "KIND", "GOOD", "LOVE", "HOPE", "GOLD", "JADE", "ROSE" },
-    { "SAGE", "WISE", "KEEN", "DEEP", "CALM", "PURE", "TRUE", "FAIR",
-      "BOLD", "WILD", "SWIFT", "QUICK", "SHARP", "CLEAR", "LUCID", "ELDER" }
-};
-static const char *const k_trap_noun[6][16] = {
-    { "ZAP", "SNAP", "SPIKE", "THORN", "TRAP", "SHOCK", "BOLT", "CURSE",
-      "STING", "BITE", "REND", "SLASH", "SHOT", "SNARE", "AMBUSH", "TEETH" },
-    { "WAVE", "RAIN", "BLAST", "SURGE", "PULSE", "BLAZE", "SPRAY", "SHOWER",
-      "HAIL", "SLEET", "VOLLEY", "TEMPEST", "FLARE", "SPARK", "QUAKE", "ERUPT" },
-    { "RIFT", "MAW", "HOLE", "GATE", "PURGE", "WIPE", "FALL", "ABYSS",
-      "NOVA", "CORE", "CHASM", "GULF", "UMBRA", "SHADE", "GLOOM", "DREAD" },
-    { "MEND", "HEAL", "BOON", "GIFT", "SONG", "HYMN", "AURA", "HALO",
-      "VEIL", "BLESS", "GRACE", "MERCY", "PEACE", "GUARD", "AEGIS", "WARD" },
-    { "LIFE", "TOUCH", "KISS", "CURE", "SEAL", "RUNE", "CHARM", "BALM",
-      "SALVE", "HAND", "WORD", "TONIC", "VIAL", "HERB", "ROOT", "LEAF" },
-    { "PAGE", "TOME", "BOOK", "LORE", "IDEA", "SIGN", "CLUE", "TALE",
-      "HINT", "MAP", "KEY", "DOOR", "GATE", "PORT", "DECK", "CARD" }
-};
-static const char *const k_gear_adj[32] = {
-    "IRON", "STEEL", "GOLD", "SILVER", "BRONZE", "COPPER", "MITHRIL", "ADAMANT",
-    "CRYSTAL", "RUBY", "JADE", "ONYX", "PEARL", "BONE", "WOOD", "LEATHER",
-    "SILK", "VELVET", "EMBER", "FROST", "STORM", "VOID", "HOLY", "DARK",
-    "MOON", "STAR", "SUN", "ASH", "OAK", "ELM", "PINE", "IVORY"
-};
-static const char *const k_gear_noun[32] = {
-    "BLADE", "SWORD", "AXE", "BOW", "SHIELD", "HELM", "ARMOR", "BOOTS",
-    "GLOVE", "RING", "AMULET", "WAND", "STAFF", "ORB", "CROWN", "CAPE",
-    "BELT", "DAGGER", "MACE", "FLAIL", "PIKE", "SPEAR", "LANCE", "HAMMER",
-    "CLUB", "WHIP", "CHAIN", "PLATE", "MAIL", "ROBE", "HOOD", "MASK"
-};
-/* Fallback adjectives for non-catalog cards (see card_fallback_name).
- * None appear in the spell/trap adjective rows above; the first five
- * also avoid the draw-trap row. */
-static const char *const k_fallback_adj[16] = {
-    "RUNIC", "DUSK", "NIGHT", "OLD", "NEW", "ELDER", "SWIFT", "QUICK",
-    "SHARP", "CLEAR", "LUCID", "BOLD", "WILD", "SAGE", "WISE", "KEEN"
+static const char *const k_pris_cont_noun[5] = {
+    "STARBURN", "MOONWELL", "IONSTORM", "DAWNRENEW", "VOIDDRAIN"
 };
 
 static int catalog_name_append(char *buf, int buflen, int pos, const char *word) {
     if (pos > 0 && pos < buflen - 1) buf[pos++] = ' ';
     while (*word && pos < buflen - 1) buf[pos++] = *word++;
-    buf[pos] = 0;
+    if (buflen > 0) buf[pos] = '\0';
     return pos;
 }
-static __attribute__((unused)) int catalog_name_append_raw(char *buf, int buflen, int pos, const char *word) {
-    while (*word && pos < buflen - 1) buf[pos++] = *word++;
-    buf[pos] = 0;
-    return pos;
-}
-/* Occurrence count of a creature within its theme band. A band is one
- * 40-index block per 640-index cycle; how many creature slots a block
- * holds depends on the block number mod 5 because the 25-slot kind
- * cycle and the 40-index band block drift against each other. */
-static int creature_name_t(int idx, int *band_out) {
-    static const int8_t block_creatures[5] = { 32, 24, 27, 29, 24 };
-    int q = idx / 40, band = q % 16, cycle = q / 16, r = idx % 40, t = 0;
-    for (int c = 0; c < cycle; c++) t += block_creatures[(16 * c + band) % 5];
-    int start_slot = (40 * q) % 25;
-    for (int rr = 0; rr < r; rr++) {
-        int slot = (start_slot + rr) % 25;
-        if (slot < 15 || slot == 22 || slot == 23) t++;
-    }
-    if (band == 0) t -= 11;                    /* coin + signature mimics */
-    else if (band == 2 && idx > 2004) t -= 5;  /* continuous spells */
-    *band_out = band;
-    return t;
-}
-/* Occurrence count of a spell-slot spell with sub-effect sm (0..5).
- * The pattern repeats every 600 indices with 8 of each sub-effect. */
-static int spell_name_occ(int idx, int sm) {
-    int occ = (idx / 600) * 8, r = idx % 600;
-    for (int a = 0; a < 24; a++) {
-        for (int s = 0; s < 2; s++) {
-            int j = 25 * a + 15 + s;
-            if (j < r && (j / 20) % 6 == sm) occ++;
-        }
-    }
+
+static int catalog_name_pair_occ(int idx, int cat, int sub, int occ) {
+    if (idx >= PRISMATIC_FIRST_IDX && cat == CATCAT_CREATURE)
+        return k_pris_creature_pair_offset[sub] + occ;
     return occ;
 }
-/* Occurrence count among all draw spells (draw slots + spell-slot
- * draw): 56 per 600 indices. */
-static int draw_name_occ(int idx) {
-    int occ = (idx / 600) * 56, r = idx % 600;
-    for (int a = 0; a < 24; a++) {
-        if (25 * a + 20 < r) occ++;
-        if (25 * a + 21 < r) occ++;
-        for (int s = 0; s < 2; s++) {
-            int j = 25 * a + 15 + s;
-            if (j < r && (j / 20) % 6 == 5) occ++;
-        }
-    }
-    return occ;
+
+static const char *catalog_name_gem_for_pair(int pair_occ) {
+    int p = (pair_occ * 197) % 512;
+    return k_name_gem[p & 31];
 }
-static int catalog_draw_count(int idx) {
-    int slot = idx % 25, draws;
-    if (slot == 20 || slot == 21) {
-        draws = 1 + idx % 3;
-        if (catalog_default_rarity(idx) >= RARITY_EPIC) draws = 2 + idx % 2;
-        if (draws > 3) draws = 3;
-    } else {
-        draws = 1 + (catalog_default_rarity(idx) >= RARITY_RARE ? 1 : 0);
-    }
-    return draws;
+
+/* First word of a catalog name, for A-Z bucketing without building
+ * every full name. */
+static const char *catalog_first_word(int idx) {
+    int cat, sub, occ;
+    if (idx < 0) idx = 0;
+    if (idx > 11001) idx = 11001;
+    if (idx <= 10) return k_sig_names[idx];
+    if (idx == 11000) return "THE";
+    if (idx == 11001) return "COZMIC";
+    catalog_info(idx, &cat, &sub, &occ);
+    return catalog_name_gem_for_pair(catalog_name_pair_occ(idx, cat, sub, occ));
 }
+
+static const char *catalog_gear_noun_for(int idx, int occ, int prismatic) {
+    int atk, hp, cost, shape;
+    catalog_gear_stats(idx, occ, prismatic, &atk, &hp, &cost);
+    shape = (atk > hp) ? 0 : ((hp > atk) ? 1 : 2);
+    if (prismatic) return k_pris_gear_noun[shape];
+    return k_gear_noun[shape][occ / 512];
+}
+
 static void catalog_short_name(int idx, char *buf, int buflen) {
-    if (buflen < 2) { if (buflen > 0) buf[0] = 0; return; }
-    if (idx < 0 || idx >= CARD_CATALOG_SIZE) idx = 0;
-    buf[0] = 0;
+    int cat, sub, occ, pair_occ, p, pos;
+    const char *noun;
+    if (buflen <= 0) return;
+    if (idx < 0) idx = 0;
+    if (idx > 11001) idx = 11001;
     if (idx <= 10) { catalog_name_append(buf, buflen, 0, k_sig_names[idx]); return; }
-    if (idx >= 2000 && idx <= 2004) {
-        catalog_name_append(buf, buflen, 0, k_cont_names[idx - 2000]);
-        return;
+    if (idx == 11000) { catalog_name_append(buf, buflen, 0, "THE ATOM"); return; }
+    if (idx == 11001) { catalog_name_append(buf, buflen, 0, "COZMIC HEART"); return; }
+    catalog_info(idx, &cat, &sub, &occ);
+    if (cat == CATCAT_CREATURE) {
+        noun = (idx >= PRISMATIC_FIRST_IDX) ? k_pris_creature_type[sub]
+                                            : k_creature_type[sub];
+    } else if (cat == CATCAT_GEAR) {
+        noun = catalog_gear_noun_for(idx, occ, idx >= PRISMATIC_FIRST_IDX);
+    } else if (cat == CATCAT_SPELL) {
+        noun = (idx >= PRISMATIC_FIRST_IDX) ? k_pris_spell_noun[sub]
+                                            : k_spell_noun[sub];
+    } else if (cat == CATCAT_SECRET) {
+        noun = (idx >= PRISMATIC_FIRST_IDX) ? k_pris_secret_noun[sub]
+                                            : k_secret_noun[sub];
+    } else {
+        noun = (idx >= PRISMATIC_FIRST_IDX) ? k_pris_cont_noun[sub]
+                                            : k_cont_noun[sub];
     }
-    if (idx == 11000) {
-        catalog_name_append(buf, buflen, 0, "THE ATOM");
-        return;
-    }
-    if (idx == 11001) {
-        catalog_name_append(buf, buflen, 0, "COZMIC HEART");
-        return;
-    }
-    if (idx >= PRISMATIC_FIRST_IDX) {
-        int n = idx - PRISMATIC_FIRST_IDX;
-        int pos = catalog_name_append(buf, buflen, 0, k_prismatic_first[n % 46]);
-        catalog_name_append(buf, buflen, pos, k_prismatic_second[n / 46]);
-        return;
-    }
-    int slot = idx % 25;
-    if (slot == 20 || slot == 21 ||
-        ((slot == 15 || slot == 16) && (idx / 20) % 6 == 5)) {
-        int occ = draw_name_occ(idx);
-        int pos = catalog_name_append(buf, buflen, 0, k_draw_adj[occ & 31]);
-        pos = catalog_name_append(buf, buflen, pos, k_draw_noun[(occ >> 5) & 31]);
-        catalog_name_append(buf, buflen, pos, k_roman[catalog_draw_count(idx) - 1]);
-        return;
-    }
-    if (slot == 17 || slot == 18) {
-        int eff = (idx / 25) % 6;
-        int occ = ((idx / 25) / 6) * 2 + (slot == 18 ? 1 : 0);
-        int v = (occ * 37) & 255; /* scramble: spreads adjective/noun pairs */
-        int pos = catalog_name_append(buf, buflen, 0, k_trap_adj[eff][v & 15]);
-        catalog_name_append(buf, buflen, pos, k_trap_noun[eff][v >> 4]);
-        return;
-    }
-    if (slot == 15 || slot == 16) {
-        int eff = (idx / 20) % 6; /* 0..4 here; 5 is draw, handled above */
-        int occ = spell_name_occ(idx, eff);
-        int v = (occ * 37) & 2047; /* scramble: spreads roman tiers too */
-        int pos = catalog_name_append(buf, buflen, 0, k_spell_adj[eff][v & 15]);
-        pos = catalog_name_append(buf, buflen, pos, k_spell_noun[eff][(v >> 4) & 15]);
-        catalog_name_append(buf, buflen, pos, k_roman[v >> 8]);
-        return;
-    }
-    if (slot == 19 || slot == 24) {
-        int occ = (idx / 25) * 2 + (slot == 24 ? 1 : 0);
-        int pos = catalog_name_append(buf, buflen, 0, k_gear_adj[occ & 31]);
-        catalog_name_append(buf, buflen, pos, k_gear_noun[(occ >> 5) & 31]);
-        return;
-    }
-    int band, t = creature_name_t(idx, &band);
-    int pos = catalog_name_append(buf, buflen, 0, k_creature_prefix[t & 31]);
-    catalog_name_append(buf, buflen, pos, k_creature_type[band]);
+    pair_occ = catalog_name_pair_occ(idx, cat, sub, occ);
+    p = (pair_occ * 197) % 512;
+    pos = catalog_name_append(buf, buflen, 0, k_name_gem[p & 31]);
+    pos = catalog_name_append(buf, buflen, pos, k_name_origin[p >> 5]);
+    catalog_name_append(buf, buflen, pos, noun);
 }
+
 /* Name for a card that is not the catalog card its card_id points at
- * (starter-deck cards): built from the card's real kind/effect, using
- * reserved words/combinations so it cannot duplicate a catalog name. */
+ * (hand-built starter/AI variants whose kind or effect differs). The
+ * noun still matches the real kind/effect; the gem/origin pair is a
+ * stable hash of the card fields. */
 static void card_fallback_name(const struct Card *card, char *buf, int buflen) {
-    int seed = (int)card->card_id;
-    buf[0] = 0;
-    if (card->kind == CARD_GEAR) {
-        int pos = catalog_name_append(buf, buflen, 0, k_gear_adj[seed & 31]);
-        /* Gear nouns 25..31 are unused by the catalog (occ >> 5 <= 24). */
-        catalog_name_append(buf, buflen, pos, k_gear_noun[25 + seed % 7]);
-        return;
+    int seed, p, pos, sub;
+    const char *noun;
+    if (buflen <= 0) return;
+    if (!card || !card->active) { catalog_name_append(buf, buflen, 0, "EMPTY"); return; }
+    seed = (int)card->card_id * 37 + (int)card->atk * 11 + (int)card->hp * 7
+         + (int)card->kind * 101 + (int)card->spell_effect * 13;
+    if (seed < 0) seed = -seed;
+    p = ((seed % 512) * 197) % 512;
+    if (card->kind == CARD_CREATURE) {
+        noun = k_creature_type[seed % 18];
+    } else if (card->kind == CARD_GEAR) {
+        int shape = (card->atk > card->hp) ? 0 : ((card->hp > card->atk) ? 1 : 2);
+        noun = card_is_foil(card) ? k_pris_gear_noun[shape]
+                                  : k_gear_noun[shape][seed % 3];
+    } else if (card->kind == CARD_TRAP) {
+        sub = (card->spell_effect == SPELL_DIRECT) ? 0 :
+              (card->spell_effect == SPELL_FIREBOLT) ? 1 :
+              (card->spell_effect == SPELL_HEAL) ? ((card->atk > 0) ? 3 : 2) :
+              (card->spell_effect == SPELL_DRAW) ? 4 : 5;
+        noun = card_is_foil(card) ? k_pris_secret_noun[sub] : k_secret_noun[sub];
+    } else if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT) {
+        sub = card->flags % 5;
+        noun = card_is_foil(card) ? k_pris_cont_noun[sub] : k_cont_noun[sub];
+    } else {
+        sub = (card->spell_effect == SPELL_DIRECT) ? 0 :
+              (card->spell_effect == SPELL_FIREBOLT) ? 1 :
+              (card->spell_effect == SPELL_HEAL) ? ((card->atk > 0) ? 3 : 2) :
+              (card->spell_effect == SPELL_DRAW) ? 4 : 5;
+        noun = card_is_foil(card) ? k_pris_spell_noun[sub] : k_spell_noun[sub];
     }
-    if (card->kind == CARD_SPELL && card->spell_effect == SPELL_DRAW) {
-        int draws = card->atk;
-        if (draws < 1) draws = 1;
-        if (draws > 3) draws = 3;
-        int pos = catalog_name_append(buf, buflen, 0, k_draw_adj[seed & 31]);
-        /* Draw nouns 30..31 are unused by the catalog (occ >> 5 <= 29). */
-        pos = catalog_name_append(buf, buflen, pos, k_draw_noun[30 + (seed & 1)]);
-        catalog_name_append(buf, buflen, pos, k_roman[draws - 1]);
-        return;
-    }
-    if (card->kind == CARD_SPELL || card->kind == CARD_TRAP) {
-        int eff;
-        switch (card->spell_effect) {
-            case SPELL_FIREBOLT:  eff = 1; break;
-            case SPELL_BLACKHOLE: eff = 2; break;
-            case SPELL_HEAL:      eff = (card->atk > 0) ? 4 : 3; break;
-            case SPELL_DRAW:      eff = 5; break; /* draw trap */
-            default:              eff = 0; break;
-        }
-        const char *adj = (eff == 5) ? k_fallback_adj[seed % 5]
-                                     : k_fallback_adj[seed & 15];
-        int pos = catalog_name_append(buf, buflen, 0, adj);
-        if (card->kind == CARD_TRAP) {
-            catalog_name_append(buf, buflen, pos, k_trap_noun[eff][(seed >> 4) & 15]);
-        } else {
-            pos = catalog_name_append(buf, buflen, pos, k_spell_noun[eff][(seed >> 4) & 15]);
-            catalog_name_append(buf, buflen, pos, k_roman[(seed >> 8) % 3]);
-        }
-        return;
-    }
-    /* Creature: core/ending 14..15 are unused by the catalog (t >> 5 <= 13). */
-    int band = seed % 16, core = 14 + (seed & 1);
-    int pos = catalog_name_append(buf, buflen, 0, k_creature_prefix[seed & 31]);
-    pos = catalog_name_append(buf, buflen, pos,
-        (band == 7 || band == 15) ? k_creature_ending[core] : k_creature_core[core]);
-    catalog_name_append(buf, buflen, pos, k_creature_type[band]);
+    pos = catalog_name_append(buf, buflen, 0, k_name_gem[p & 31]);
+    pos = catalog_name_append(buf, buflen, pos, k_name_origin[p >> 5]);
+    catalog_name_append(buf, buflen, pos, noun);
 }
 
 static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
@@ -7409,7 +7605,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
     nbuf[p] = '\0';
     draw_text_small(222 - p * 5, 15, nbuf, 1, cyan);
     draw_mini_full_card_frame(28, 42, 42, 54, 1, 0, &c, 0, bg_col, cyan, cyan, cyan);
-    { char gname[24]; catalog_short_name(idx, gname, 24);
+    { char gname[CARD_NAME_BUFLEN]; catalog_short_name(idx, gname, CARD_NAME_BUFLEN);
       draw_text_small_fit(86, 45, gname, 140, RGB15(31,31,24)); }
     draw_text_small(86, 61, card_type_badge(&c), 1, card_neon_color(c.kind, cyan));
     draw_text_small(110, 61, flag_label(c.flags), 1, RGB15(26,28,31));
@@ -7428,7 +7624,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
  * pool, until a booster pack pull adds the first copy. Discovery is
  * derived from the owned count, so no extra EWRAM table is needed. */
 #define CARD_INV_MAX 255   /* saved as one byte per card */
-EWRAM_BSS static uint8_t card_inventory[CARD_CATALOG_SIZE]; /* capped at CARD_INV_MAX (255): 1 byte/card saves 11001 EWRAM bytes */
+EWRAM_BSS static uint8_t card_inventory[CARD_CATALOG_SIZE]; /* capped at CARD_INV_MAX (255): 1 byte per catalog card */
 static int card_inventory_inited = 0;
 static void card_inv_init(void) {
     if (card_inventory_inited) return;
@@ -7727,7 +7923,7 @@ static void records_draw_page(int page) {
 #define SAVE_BODY_SIZE  (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
                          DECK_SLOT_COUNT * DECK_SIZE * 2 + CARD_CATALOG_SIZE)
 #define SAVE_MAGIC      0x56535A43u /* "CZSV" */
-#define SAVE_VERSION    2u
+#define SAVE_VERSION    3u /* v3: catalog redesign remapped indices */
 #define SAVE_CATALOG_SIZE_V1 11001 /* before Cozmic Heart */
 #define SAVE_BODY_SIZE_V1 (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
                            DECK_SLOT_COUNT * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V1)
@@ -7819,7 +8015,7 @@ static int save_bank_valid(int bank, uint32_t *seq_out, uint32_t *ver_out) {
     int body_size;
     if (save_peek32(base) != SAVE_MAGIC) return 0;
     ver = save_peek32(base + 4);
-    if (ver == SAVE_VERSION) body_size = SAVE_BODY_SIZE;
+    if (ver == SAVE_VERSION || ver == 2u) body_size = SAVE_BODY_SIZE;
     else if (ver == 1u) body_size = SAVE_BODY_SIZE_V1;
     else return 0;
     for (int i = 0; i < body_size; i++)
@@ -7884,6 +8080,16 @@ static void save_load(void) {
         int inv_count = (loaded_ver == 1u) ? SAVE_CATALOG_SIZE_V1
                                            : CARD_CATALOG_SIZE;
         for (int i = 0; i < inv_count; i++) card_inventory[i] = p[i];
+    }
+    if (loaded_ver < SAVE_VERSION) {
+        /* Catalog indices were remapped by the redesign, so old deck
+         * slots and owned-card counts would point at different cards.
+         * Keep the wallet and records; restart decks/collection from
+         * the new starter deck. */
+        deck_slots_inited = 0;
+        init_deck_slots();
+        card_inventory_inited = 0;
+        card_inv_init();
     }
     /* Cozmic Heart joins existing saves too: own one copy, and slot 0
      * gains it if it is not already there and has room. */
@@ -7982,116 +8188,47 @@ _Static_assert(CARD_CATALOG_SIZE * 4 <= SCREEN_W * SCREEN_H * 2,
                "sort scratch outgrew float_bg_snapshot");
 
 /* A-Z order: first-letter buckets, catalog id order inside each letter.
- * This is exactly the order the previous bucket pass produced, but the
- * first letter is now worked out in one sequential scan. The old build
- * generated all 11,000 names with catalog_short_name(), whose occurrence
- * helpers loop over index blocks for every card; that was the first-load
- * hang opening the Card Index / Deck Builder. Here the occurrence counts
- * that catalog_short_name() recomputes from scratch are just counters
- * incremented as the scan passes each card, and the repeating index
- * patterns (25-slot kind cycle, 20-slot spell cycle, 40-slot theme band)
- * are tracked incrementally instead of divided out per card. */
+ * catalog_first_word() derives the first word from catalog_info(), so
+ * this stays in sync with catalog_short_name() without building all
+ * 11,001 full names. */
 static void card_name_order_build(void) {
     uint16_t bucket_cnt[27] = { 0 };
     uint16_t bucket_off[27];
-    int creature_seen[16] = { 0 };
-    int spell_seen[5] = { 0 }; /* sub-effects 0..4; 5 is draw, handled apart */
-    int trap_seen[6] = { 0 };
-    int draw_seen = 0, gear_seen = 0;
-    int slot = 1;       /* idx % 25 for the current id, starting at id 1 */
-    int spell_pos = 1;  /* idx % 20 */
-    int spell_eff = 0;  /* (idx / 20) % 6 */
-    int trap_eff = 0;   /* (idx / 25) % 6 */
-    int band_pos = 1;   /* idx % 40 */
-    int band = 0;       /* (idx / 40) % 16 */
-    creature_seen[0] = 1; /* the Mana Coin, idx 0, is a band-0 creature slot */
+    int running = 0;
     for (int id = 1; id < CARD_CATALOG_SIZE; id++) {
-        const char *first_word;
-        if (id <= 10) {
-            first_word = k_sig_names[id];
-            creature_seen[0]++;
-        } else if (id >= 2000 && id <= 2004) {
-            first_word = k_cont_names[id - 2000];
-            creature_seen[2]++;
-        } else if (id == 11000) {
-            first_word = "THE"; /* THE ATOM */
-        } else if (id == 11001) {
-            first_word = "COZMIC"; /* COZMIC HEART */
-        } else if (id >= PRISMATIC_FIRST_IDX) {
-            first_word = k_prismatic_first[(id - PRISMATIC_FIRST_IDX) % 46];
-        } else if (slot == 20 || slot == 21 ||
-                   ((slot == 15 || slot == 16) && spell_eff == 5)) {
-            first_word = k_draw_adj[draw_seen & 31];
-            draw_seen++;
-        } else if (slot == 17 || slot == 18) {
-            int v = (trap_seen[trap_eff]++ * 37) & 255;
-            first_word = k_trap_adj[trap_eff][v & 15];
-        } else if (slot == 15 || slot == 16) {
-            int v = (spell_seen[spell_eff]++ * 37) & 2047;
-            first_word = k_spell_adj[spell_eff][v & 15];
-        } else if (slot == 19 || slot == 24) {
-            first_word = k_gear_adj[gear_seen & 31];
-            gear_seen++;
-        } else {
-            int t = creature_seen[band]++;
-            if (band == 0) t -= 11;                    /* coin + signature mimics */
-            else if (band == 2 && id > 2004) t -= 5;   /* continuous spells */
-            first_word = k_creature_prefix[t & 31];
-        }
+        const char *first_word = catalog_first_word(id);
         int letter = first_word[0] - 'A' + 1;
         if (letter < 1 || letter > 26) letter = 0;
         card_sort_keys[id] = (uint8_t)letter;
         bucket_cnt[letter]++;
-        if (++slot == 25) { slot = 0; if (++trap_eff == 6) trap_eff = 0; }
-        if (++spell_pos == 20) { spell_pos = 0; if (++spell_eff == 6) spell_eff = 0; }
-        if (++band_pos == 40) { band_pos = 0; band = (band + 1) & 15; }
     }
-    int running = 0;
-    for (int b = 0; b < 27; b++) { bucket_off[b] = (uint16_t)running; running += bucket_cnt[b]; }
+    for (int b = 0; b < 27; b++) {
+        bucket_off[b] = (uint16_t)running;
+        running += bucket_cnt[b];
+    }
     for (int id = 1; id < CARD_CATALOG_SIZE; id++)
         card_name_order[bucket_off[card_sort_keys[id]]++] = (uint16_t)id;
 }
-/* Sort type of a catalog index, without building the whole card. Mirrors
- * card_sort_type(get_catalog_card(idx)) branch for branch. */
+
+/* Sort type of a catalog index, from catalog_info() directly. */
 static int catalog_sort_type_fast(int idx) {
-    if (idx >= 2000 && idx <= 2004) return CTYPE_SPELL; /* continuous */
-    if (idx <= 10 || idx >= PRISMATIC_FIRST_IDX) return CTYPE_MONSTER;
-    int slot = idx % 25;
-    if (slot == 17 || slot == 18) return CTYPE_SECRET;
-    if (slot == 19 || slot == 24) return CTYPE_WEAPON;
-    if (slot == 20 || slot == 21) return CTYPE_SPELL; /* draw */
-    if (slot == 15 || slot == 16) {
-        int sm = (idx / 20) % 6;
-        return (sm == 3 || sm == 4) ? CTYPE_HEAL : CTYPE_SPELL;
-    }
-    return CTYPE_MONSTER;
+    int cat, sub, occ;
+    if (idx <= 0) return CTYPE_SPELL; /* MANA COIN */
+    catalog_info(idx, &cat, &sub, &occ);
+    if (cat == CATCAT_CREATURE) return CTYPE_MONSTER;
+    if (cat == CATCAT_GEAR) return CTYPE_WEAPON;
+    if (cat == CATCAT_SECRET) return CTYPE_SECRET;
+    if (cat == CATCAT_CONT) return CTYPE_SPELL;
+    return (sub == 2 || sub == 3) ? CTYPE_HEAL : CTYPE_SPELL;
 }
-/* Creature mana cost from stats alone: compute_balanced_mana_cost() for
- * CARD_CREATURE, with effect_count / has_shield passed in. */
-static int catalog_creature_cost(int atk, int hp, int effect_count, int has_shield) {
-    int cost;
-    if (atk <= 1 && hp <= 1) {
-        cost = (effect_count > 0) ? 1 : 0;
-    } else {
-        cost = (atk + hp + 1) / 2;
-        if (cost < 1) cost = 1;
-        if (effect_count > 0) cost += 1;
-        if (effect_count >= 2) cost += 1;
-    }
-    if (has_shield && cost < 2) cost = 2;
-    if (cost < 0) cost = 0;
-    if (cost > MAX_MANA) cost = MAX_MANA;
-    return cost;
-}
-/* Lower key lists first; equal keys stay in A-Z order. The key is derived
- * straight from the catalog index: building a struct Card for all 11,000
- * ids on every sort-mode change was the other half of the load lag. The
- * branches below mirror get_catalog_card() + compute_balanced_mana_cost()
- * exactly, so every mode orders identically to before. */
+/* Lower key lists first; equal keys stay in A-Z order. ATK/HP/cost come
+ * from catalog_stats_for_sort(), the same helpers get_catalog_card()
+ * uses, so sort order cannot drift from the real cards. */
 static int card_sort_key(int idx, int mode) {
-    if (mode == SORT_OWNED) return (card_inv_count(idx) > 0) ? 0 : 1; /* owned first, A-Z within each group */
+    int atk, hp, cost, type;
+    if (mode == SORT_OWNED) return (card_inv_count(idx) > 0) ? 0 : 1;
     if (mode == SORT_ABC) return 0;
-    int type = catalog_sort_type_fast(idx);
+    type = catalog_sort_type_fast(idx);
     switch (mode) {
         case SORT_SPELL:  return (type == CTYPE_SPELL) ? 0 : 1;
         case SORT_HEAL:   return (type == CTYPE_HEAL) ? 0 : 1;
@@ -8099,141 +8236,14 @@ static int card_sort_key(int idx, int mode) {
         case SORT_GEAR:   return (type == CTYPE_WEAPON) ? 0 : 1;
         case SORT_ATK:
         case SORT_HP:
-            if (type != CTYPE_MONSTER) return 200; /* monsters only, strongest first */
+            if (type != CTYPE_MONSTER) return 200;
             break;
         default: break; /* SORT_COST falls through */
     }
-    int atk = 0, hp = 0, cost = 0;
-    if (idx >= 2000 && idx <= 2004) {
-        static const int8_t cont_cost[5] = { 2, 3, 3, 2, 4 };
-        cost = cont_cost[idx - 2000];
-    } else if (idx <= 10) {
-        static const int8_t sig_atk[11] = { 0, 1, 2, 3, 1, 5, 3, 2, 1, 3, 4 };
-        static const int8_t sig_hp[11]  = { 0, 1, 2, 2, 2, 6, 9, 3, 1, 2, 2 };
-        static const int8_t sig_fx[11]  = { 0, 0, 1, 1, 2, 1, 1, 2, 1, 1, 1 };
-        static const int8_t sig_sh[11]  = { 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0 };
-        atk = sig_atk[idx]; hp = sig_hp[idx];
-        cost = catalog_creature_cost(atk, hp, sig_fx[idx], sig_sh[idx]);
-    } else if (idx == 11000) {
-        atk = 1; hp = 1; cost = 0; /* The Atom */
-    } else if (idx == 11001) {
-        atk = 1; hp = 1; cost = 0; /* Cozmic Heart (Gear) */
-    } else if (idx >= PRISMATIC_FIRST_IDX) {
-        int n = idx - PRISMATIC_FIRST_IDX;
-        int ptype = n % 5;
-        int q = n / 5;
-        int first = q % 36;
-        int mid = q / 36;
-        static const int8_t base_atk[5] = { 11, 9, 12, 13, 10 };
-        static const int8_t base_hp[5]  = { 12, 13, 10, 12, 14 };
-        atk = base_atk[ptype] - 2 + (mid + 1) / 2 + (((first * 7 + mid * 3 + ptype) % 3) - 1);
-        hp  = base_hp[ptype]  - 2 + mid / 2       + (((first * 5 + mid * 11 + ptype * 2) % 3) - 1);
-        cost = 8 + mid / 2 + ((ptype >= 3 && mid < 4) ? 1 : 0);
-        if (cost > MAX_MANA) cost = MAX_MANA;
-    } else {
-        int rarity = catalog_default_rarity(idx);
-        int power = 1 + (idx / 500);
-        int slot = idx % 25;
-        if (power > 12) power = 12;
-        if (slot == 20 || slot == 21) { /* draw spell */
-            int draws = 1 + (idx % 3);
-            if (rarity >= RARITY_EPIC) draws = 2 + (idx % 2);
-            if (draws > 3) draws = 3;
-            atk = draws;
-            cost = (draws == 1) ? 1 : ((draws == 2) ? 3 : 5);
-            if (rarity >= RARITY_LEGENDARY && draws >= 2 && cost > 1) cost -= 1;
-        } else if (slot == 17 || slot == 18) { /* trap: cost by sub-effect */
-            static const int8_t trap_cost[6] = { 2, 3, 5, 2, 3, 2 };
-            cost = trap_cost[(idx / 25) % 6];
-        } else if (slot == 15 || slot == 16) { /* spell */
-            switch ((idx / 20) % 6) {
-                case 0: cost = 1 + (2 + power / 3) / 2; break; /* direct */
-                case 1: cost = 1 + (1 + power / 3) / 2; break; /* firebolt */
-                case 2: cost = 6; break;                       /* blackhole */
-                case 3: cost = 2 + (2 + power / 3) / 2; break; /* party heal */
-                case 4: cost = 1 + (2 + power / 4) / 2; break; /* single heal */
-                default: cost = (rarity >= RARITY_RARE) ? 3 : 1; break; /* draw */
-            }
-            if (cost < 1) cost = 1;
-            if (cost > MAX_MANA) cost = MAX_MANA;
-        } else if (slot == 19 || slot == 24) { /* gear */
-            atk = 1 + (idx % 5) + power / 6;
-            hp  = 1 + ((idx / 7) % 4) + power / 8;
-            if (atk > 8) atk = 8;
-            if (hp > 8) hp = 8;
-            cost = 1 + (atk + hp) / 3;
-            if (cost < 1) cost = 1;
-            if (cost > 6) cost = 6;
-        } else { /* creature */
-            int band = (idx / 40) % 16;
-            int rush = 0, regen = 0, shield = 0, taunt = 0;
-            atk = 1 + (power / 3) + (band % 3);
-            hp  = 1 + (power / 2) + ((band / 2) % 3);
-            if (atk < 1) atk = 1;
-            if (hp < 1) hp = 1;
-            if (atk > 12) atk = 12;
-            if (hp > 14) hp = 14;
-            int roll = (idx * 17 + band * 3) % 100;
-            if (rarity >= RARITY_LEGENDARY) {
-                if (roll < 35) shield = 2 + (roll % 2);
-                else if (roll < 55) rush = 2 + (roll % 2);
-                else if (roll < 75) regen = 2 + (roll % 2);
-                else if (roll < 90) { shield = 1; rush = 1; }
-                else { regen = 1; shield = 1; }
-                if (roll % 5 == 0) taunt = 1;
-            } else if (rarity >= RARITY_EPIC) {
-                if (roll < 30) shield = 1 + (roll % 2);
-                else if (roll < 50) rush = 1 + (roll % 2);
-                else if (roll < 70) regen = 1 + (roll % 2);
-                else if (roll < 85) taunt = 1;
-                else { shield = 1; taunt = 1; }
-            } else if (rarity >= RARITY_RARE) {
-                if (roll < 25) shield = 1;
-                else if (roll < 45) rush = 1;
-                else if (roll < 60) regen = 1;
-                else if (roll < 75) taunt = 1;
-            } else if (rarity >= RARITY_UNCOMMON) {
-                if (roll < 18) shield = 1;
-                else if (roll < 35) rush = 1;
-                else if (roll < 50) regen = 1;
-                else if (roll < 60) taunt = 1;
-            } else {
-                if (roll < 12) shield = 1;
-                else if (roll < 24) rush = 1;
-                else if (roll < 32) regen = 1;
-                else if (roll < 40) taunt = 1;
-            }
-            if (band == 1) { if (rush < 1 && roll % 3 == 0) rush = 1; }
-            else if (band == 2) { if (rush < 1) rush = 1; atk = (atk > 1) ? atk - 1 : 1; }
-            else if (band == 3) { if (regen < 1 && roll % 2 == 0) regen = 1; }
-            else if (band == 4) { if (shield < 1) shield = 1; hp += 1; }
-            else if (band == 5) { atk += 1; if (shield < 1 && roll % 2) shield = 1; }
-            else if (band == 6) { if (regen < 1) regen = 1; }
-            else if (band == 7) { if (shield < 1) shield = 1; if (rarity >= RARITY_RARE && shield < 2) shield = 2; }
-            else if (band == 8) { if (rush < 1) rush = 1; hp = (hp > 1) ? hp - 1 : 1; }
-            else if (band == 9) { taunt = 1; if (shield < 1) shield = 1; }
-            else if (band == 10) { if (regen < 1) regen = 1; }
-            else if (band == 11) { atk += 1; }
-            else if (band == 12) { if (regen < 1) regen = 1; if (shield < 1) shield = 1; }
-            else if (band == 13) { atk += 1; hp += 1; if (rarity >= RARITY_EPIC && shield < 2) shield = 2; }
-            else if (band == 14) { if (regen < 1) regen = 1; }
-            else if (band == 15) { if (rush < 1 && roll % 2) rush = 1; if (shield < 1 && roll % 3 == 0) shield = 1; }
-            if (shield > 3) shield = 3;
-            if (rush > 3) rush = 3;
-            if (regen > 3) regen = 3;
-            int effects = (rush > 0) + (regen > 0) + taunt + (shield > 0);
-            cost = catalog_creature_cost(atk, hp, effects, shield > 0);
-            if (shield >= 2 || rush >= 2 || regen >= 2) {
-                if (cost < MAX_MANA) cost++;
-            }
-            if (shield >= 3 || rush >= 3 || regen >= 3) {
-                if (cost < MAX_MANA) cost++;
-            }
-        }
-    }
+    catalog_stats_for_sort(idx, &atk, &hp, &cost);
     if (mode == SORT_ATK) return 100 - atk;
     if (mode == SORT_HP) return 100 - hp;
-    return cost; /* SORT_COST: cheapest first */
+    return cost;
 }
 /* Write all SORTABLE_COUNT card ids into out[] in the requested order */
 static void card_sort_all(int mode, uint16_t *out) {
@@ -8431,8 +8441,8 @@ static void draw_card_list_screen(void) {
             fill_rect(11, y - 2, 218, 11, RGB15(2,5,11));
             draw_crystal_rect_outline(11, y - 2, 218, 11, (int)(g_coin_anim_frame & 0x7FFFu));
         }
-        char line[24];
-        card_display_name(id, line, 24);
+        char line[CARD_NAME_BUFLEN];
+        card_display_name(id, line, CARD_NAME_BUFLEN);
         draw_text_small(16, y + 1, line, 1, discovered
             ? (selected ? RGB15(31,31,31) : (id >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,23,27)))
             : (selected ? RGB15(24,24,18) : RGB15(13,15,19)));
@@ -8479,10 +8489,10 @@ static int draw_number(int x, int y, int val, uint16_t color) {
 
 /* One list row: name, stat (cost, or ATK/HP when sorting by it), copy count */
 static void draw_deck_row(int x, int y, int id, int copies, int selected) {
-    char nm[24];
+    char nm[CARD_NAME_BUFLEN];
     struct Card c;
     int discovered = card_is_discovered(id);
-    card_display_name(id, nm, 24);
+    card_display_name(id, nm, CARD_NAME_BUFLEN);
     get_catalog_card(id, &c);
     int stat = (deck_sort_mode == SORT_ATK) ? c.atk : (deck_sort_mode == SORT_HP) ? c.hp : c.cost;
     draw_text_small_fit(x + 2, y + 1, nm, 83, discovered
@@ -8598,7 +8608,9 @@ static void draw_deck_builder_screen(int slot) {
                 db_row_selected[pane][r] == selected)
                 continue; /* row already on screen: do not blank/redraw it */
             row_dirty[pane] = 1;
-            fill_rect(x, y - 1, DB_PANE_W, DB_ROW_H - 1, selected ? RGB15(2,8,14) : bg_col);
+            /* Full row height: also erase the selected row's y+8 underline,
+             * which the old DB_ROW_H-1 fill left behind as a coloured line. */
+            fill_rect(x, y - 1, DB_PANE_W, DB_ROW_H, selected ? RGB15(2,8,14) : bg_col);
             if (id >= 0) draw_deck_row(x, y, id, copies, selected);
             if (selected) {
                 for (int px = x; px < x + DB_PANE_W; px++)
@@ -9590,18 +9602,19 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
         int trap_cy = trap_row_y + T_H / 2;
 
         /* Every continuous effect fires once, at the beginning of its owner's turn. */
-        if (sub == 0) { /* STARBURN AURA: 1 damage to foe HP, fast bolt to the heart */
-            if (*foe_hp > 0) { *foe_hp -= 1; if (owner_cre_y == PLR_CREATURE_Y) rec_face_damage(1); else rec_damage_taken(1); }
+        if (sub == 0) { /* BURN: atk damage to foe HP, fast bolt to the heart */
+            int amount = (c->atk > 0) ? c->atk : 1;
+            if (*foe_hp > 0) { *foe_hp -= amount; if (owner_cre_y == PLR_CREATURE_Y) rec_face_damage(amount); else rec_damage_taken(amount); }
             int txs[1], tys[1];
             txs[0] = 201; /* lifepoint heart centre */
             tys[0] = (foe_cre_y == OPP_CREATURE_Y) ? 5 : 152;
             animate_continuous_bolt_fast(trap_cx, trap_cy, txs, tys, 1, t, RGB15(31, 31, 24), 0);
-        } else if (sub == 1) { /* AETHER WELL: heal owner +2 HP */
-            { int before = *owner_hp; *owner_hp += 2;
+        } else if (sub == 1) { /* WELL: heal owner by hp */
+            { int before = *owner_hp; *owner_hp += (c->hp > 0) ? c->hp : 2;
               if (*owner_hp > g_duel_max_hp) *owner_hp = g_duel_max_hp;
               if (owner_cre_y == PLR_CREATURE_Y) rec_add(&g_records.healing_done, *owner_hp - before); }
             animate_regen_green_mist(trap_cx, trap_cy - 14);
-        } else if (sub == 2) { /* ION STORM: 1 damage to every foe unit, all bolts at once */
+        } else if (sub == 2) { /* STORM: atk damage to every foe unit, all bolts at once */
             int txs[ZONE_COUNT], tys[ZONE_COUNT], tzs[ZONE_COUNT], tcnt = 0;
             for (int z = 0; z < ZONE_COUNT; z++) {
                 if (!foe_cre[z].active) continue;
@@ -9613,7 +9626,7 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
             animate_continuous_bolt_fast(trap_cx, trap_cy, txs, tys, tcnt, t + 2, RGB15(24, 31, 31), 0);
             for (int k = 0; k < tcnt; k++) {
                 int z = tzs[k];
-                if (damage_creature_shield(&foe_cre[z], 1))
+                if (damage_creature_shield(&foe_cre[z], (c->atk > 0) ? c->atk : 1))
                     animate_shield_shatter_dust(txs[k], tys[k]);
                 if (foe_cre[z].active && foe_cre[z].hp <= 0) {
                     if (owner_cre_y == PLR_CREATURE_Y) rec_add(&g_records.monsters_destroyed, 1);
@@ -9621,12 +9634,12 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                     destroy_creature_and_gear(foe_cre, z, foe_trap, foe_gy, owner_cre_y != PLR_CREATURE_Y);
                 }
             }
-        } else if (sub == 3) { /* NEBULA MEND: +1 HP to all allied units */
+        } else if (sub == 3) { /* RENEW: +hp to all allied units */
             int mxs[ZONE_COUNT + 1], mys[ZONE_COUNT + 1], mcnt = 0;
             mxs[mcnt] = trap_cx; mys[mcnt] = trap_cy; mcnt++;
             for (int z = 0; z < ZONE_COUNT; z++) {
                 if (!owner_cre[z].active) continue;
-                int h = owner_cre[z].hp + 1;
+                int h = owner_cre[z].hp + ((c->hp > 0) ? c->hp : 1);
                 if (h > 35) h = 35;
                 if (owner_cre_y == PLR_CREATURE_Y) rec_add(&g_records.healing_done, h - owner_cre[z].hp);
                 owner_cre[z].hp = (int8_t)h;
@@ -9635,9 +9648,10 @@ static void tick_continuous_spells(struct Card traps[TRAP_COUNT],
                 mcnt++;
             }
             animate_regen_green_mist_multi(mxs, mys, mcnt);
-        } else if (sub == 4) { /* VOID SIPHON: drain 1 foe HP and heal owner 1, fast bolt to the heart */
-            if (*foe_hp > 0) { *foe_hp -= 1; if (owner_cre_y == PLR_CREATURE_Y) rec_face_damage(1); else rec_damage_taken(1); }
-            { int before = *owner_hp; *owner_hp += 1;
+        } else if (sub == 4) { /* SIPHON: drain atk foe HP and heal owner by hp */
+            int drain = (c->atk > 0) ? c->atk : 1;
+            if (*foe_hp > 0) { *foe_hp -= drain; if (owner_cre_y == PLR_CREATURE_Y) rec_face_damage(drain); else rec_damage_taken(drain); }
+            { int before = *owner_hp; *owner_hp += (c->hp > 0) ? c->hp : 1;
               if (*owner_hp > g_duel_max_hp) *owner_hp = g_duel_max_hp;
               if (owner_cre_y == PLR_CREATURE_Y) rec_add(&g_records.healing_done, *owner_hp - before); }
             int txs[1], tys[1];
@@ -9762,27 +9776,25 @@ static const char *card_type_badge(const struct Card *card) {
     return "--";
 }
 static const char *card_name(const struct Card *card) {
+    static char namebuf[CARD_NAME_BUFLEN];
+    int idx;
     if (!card || !card->active) return "EMPTY";
-    static char namebuf[24];
     if (card->card_id == 1 && card->kind == CARD_SPELL && card->atk == 0 && card->hp == 0)
         return "MANA COIN";
-    if (card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT && card->flags < 5) {
-        catalog_short_name(2000 + card->flags, namebuf, 24);
-        return namebuf;
-    }
-    /* card_id == catalog_idx + 1 for normal cards; cont uses full idx.
-     * Starter-deck cards are not always the catalog card their card_id
-     * points at: if kind/effect disagree with the catalog entry, name
-     * the card from its real kind/effect instead of borrowing a name
-     * that describes a different card. */
-    int idx = (int)card->card_id;
+    /* card_id == catalog_idx + 1 for every catalog card, continuous
+     * spells included. Hand-built starter/AI variants are not always
+     * the catalog card their card_id points at: if kind/effect disagree
+     * with the catalog entry, name the card from its real kind/effect
+     * instead of borrowing a name that describes a different card. */
+    idx = (int)card->card_id;
     if (idx >= 1) idx -= 1;
     if (idx < 0) idx = 0;
     if (idx >= CARD_CATALOG_SIZE) idx = CARD_CATALOG_SIZE - 1;
     {
         struct Card cat;
+        int mismatch;
         get_catalog_card(idx, &cat);
-        int mismatch = (cat.kind != card->kind);
+        mismatch = (cat.kind != card->kind);
         if (!mismatch && (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
             if (cat.spell_effect != card->spell_effect) mismatch = 1;
             else if (card->spell_effect == SPELL_HEAL &&
@@ -9790,13 +9802,16 @@ static const char *card_name(const struct Card *card) {
             else if (card->kind == CARD_SPELL &&
                      card->spell_effect == SPELL_DRAW &&
                      cat.atk != card->atk) mismatch = 1;
+            else if (card->kind == CARD_SPELL &&
+                     card->spell_effect == SPELL_CONT &&
+                     cat.flags != card->flags) mismatch = 1;
         }
         if (mismatch) {
-            card_fallback_name(card, namebuf, 24);
+            card_fallback_name(card, namebuf, CARD_NAME_BUFLEN);
             return namebuf;
         }
     }
-    catalog_short_name(idx, namebuf, 24);
+    catalog_short_name(idx, namebuf, CARD_NAME_BUFLEN);
     return namebuf;
 }
 static int str_len_simple(const char *s) {
@@ -9924,20 +9939,34 @@ static void card_short_desc(const struct Card *card, const char **line1, const c
     } else if (card->kind == CARD_GEAR) {
         *line1 = "GEAR EQUIP"; *line2 = "PICK ONE MONSTER";
     } else if (card->kind == CARD_TRAP) {
-        if (card->spell_effect == SPELL_DIRECT) { *line1 = "HP ZAP TRAP"; *line2 = "ZAPS ATTACKER"; }
-        else if (card->spell_effect == SPELL_FIREBOLT) { *line1 = "FIRE TRAP"; *line2 = "BURNS ALL FOES"; }
+        if (card->spell_effect == SPELL_DIRECT) { *line1 = "HP ZAP SECRET"; *line2 = "ZAPS ATTACKER"; }
+        else if (card->spell_effect == SPELL_FIREBOLT) { *line1 = "FIRE SECRET"; *line2 = "BURNS ALL FOES"; }
         else if (card->spell_effect == SPELL_BLACKHOLE) { *line1 = "VOID WIPE"; *line2 = "WIPES THE BOARD"; }
-        else if (card->spell_effect == SPELL_HEAL && card->atk > 0) { *line1 = "LIFE TRAP"; *line2 = "HEALS YOU+ALLY"; }
-        else if (card->spell_effect == SPELL_HEAL) { *line1 = "HEAL TRAP"; *line2 = "HEALS YOUR HP"; }
-        else if (card->spell_effect == SPELL_DRAW) { *line1 = "DRAW TRAP"; *line2 = "DRAWS 1 CARD"; }
-        else { *line1 = "TRAP CARD"; *line2 = "SET ON TRAP ROW"; }
+        else if (card->spell_effect == SPELL_HEAL && card->atk > 0) { *line1 = "LIFE SECRET"; *line2 = "HEALS YOU+ALLY"; }
+        else if (card->spell_effect == SPELL_HEAL) { *line1 = "HEAL SECRET"; *line2 = "HEALS YOUR HP"; }
+        else if (card->spell_effect == SPELL_DRAW) { *line1 = "DRAW SECRET"; *line2 = "DRAWS CARDS"; }
+        else { *line1 = "SECRET CARD"; *line2 = "SET ON TRAP ROW"; }
     } else if (card->kind == CARD_SPELL) {
         if (card->spell_effect == SPELL_CONT) {
-            if (card->flags == 0)      { *line1 = "CONT: YOUR TURN"; *line2 = "1 DMG TO ENEMY HP"; }
-            else if (card->flags == 1) { *line1 = "CONT: YOUR TURN"; *line2 = "HEAL 2 HP TO YOU"; }
-            else if (card->flags == 2) { *line1 = "CONT: YOUR TURN"; *line2 = "1 DMG ALL FOES"; }
-            else if (card->flags == 3) { *line1 = "CONT: YOUR TURN";  *line2 = "+1 HP ALL ALLIES"; }
-            else                       { *line1 = "CONT: YOUR TURN";  *line2 = "DRAIN 1 HP FOE"; }
+            /* Amounts come from atk/hp so prismatic continuous spells
+             * describe their stronger ticks correctly. */
+            static char cont_l2[32];
+            const char *pre;
+            const char *post;
+            int amount, p = 0;
+            if (card->flags == 0)      { pre = ""; post = " DMG TO ENEMY HP"; amount = card->atk; }
+            else if (card->flags == 1) { pre = "HEAL "; post = " HP TO YOU"; amount = card->hp; }
+            else if (card->flags == 2) { pre = ""; post = " DMG ALL FOES"; amount = card->atk; }
+            else if (card->flags == 3) { pre = "+"; post = " HP ALL ALLIES"; amount = card->hp; }
+            else                       { pre = "DRAIN "; post = " HP FOE"; amount = card->atk; }
+            if (amount < 0) amount = 0;
+            if (amount > 9) amount = 9;
+            while (*pre && p < 30) cont_l2[p++] = *pre++;
+            if (p < 30) cont_l2[p++] = (char)('0' + amount);
+            while (*post && p < 30) cont_l2[p++] = *post++;
+            cont_l2[p] = '\0';
+            *line1 = "CONT: YOUR TURN";
+            *line2 = cont_l2;
         } else if (card->spell_effect == SPELL_FIREBOLT) { *line1 = "FIREBOLT SPELL"; *line2 = "DMG ONE ENEMY"; }
         else if (card->spell_effect == SPELL_HEAL && card->atk > 0) { *line1 = "SINGLE HEAL"; *line2 = "HEALS ONE ALLY"; }
         else if (card->spell_effect == SPELL_HEAL) { *line1 = "PARTY HEAL"; *line2 = "HEALS ALL ALLIES"; }
@@ -9982,174 +10011,174 @@ static void build_legal_40_card_decks(struct Card plr_deck[DECK_SIZE], struct Ca
      * (These tables were written cost-first, which zeroed every flag,
      * made creatures/gear free and turned spell effects into 255.) */
     static const struct Card plr_starter[DECK_MIN] = {
-        { 1, CARD_CREATURE, 10, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 10, 1, 1, -1, 0, FLAG_REGEN, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 21, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 21, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 21, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 2, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 2, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 2, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 7, 1, 2, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 7, 1, 2, -1, 0, FLAG_REGEN, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 7, 1, 2, -1, 0, FLAG_SHIELD, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 8, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 8, 2, 2, -1, 0, FLAG_SHIELD, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 8, 2, 2, -1, 0, FLAG_TAUNT, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 3, 2, 3, -1, 0, FLAG_TAUNT, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 3, 2, 3, -1, 0, FLAG_TAUNT, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 3, 2, 3, -1, 0, FLAG_TAUNT, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 4, 3, 2, -1, 0, FLAG_RUSH, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 4, 3, 2, -1, 0, FLAG_SHIELD, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 9, 3, 3, -1, 0, FLAG_TAUNT, -1, 0, 4, 0 },
-        { 1, CARD_CREATURE, 9, 3, 3, -1, 0, FLAG_REGEN, -1, 0, 4, 0 },
-        { 1, CARD_CREATURE, 5, 4, 3, -1, 0, FLAG_SHIELD, -1, 0, 4, 0 },
-        { 1, CARD_GEAR, 11, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_GEAR, 11, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_GEAR, 12, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_SPELL, 13, 3, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
-        { 1, CARD_SPELL, 14, 0, 0, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
-        { 1, CARD_SPELL, 15, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
-        { 1, CARD_TRAP, 17, 2, 2, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
-        { 1, CARD_TRAP, 18, 2, 2, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
-        { 1, CARD_SPELL, 249, 0, 1, -1, 0, 3, -1, SPELL_CONT, 2, 0 }, /* Nebula Mend */
-        { 1, CARD_SPELL, 246, 1, 0, -1, 0, 0, -1, SPELL_CONT, 2, 0 }, /* Starburn Aura */
-        { 1, CARD_TRAP, 19, 0, 3, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
-        { 1, CARD_TRAP, 20, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
-        { 1, CARD_GEAR, 11, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_GEAR, 12, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 6, 3, 3, -1, 0, FLAG_TAUNT, -1, 0, 4, 0 },
-        { 1, CARD_CREATURE, 5, 4, 3, -1, 0, FLAG_SHIELD, -1, 0, 4, 0 },
-        { 1, CARD_CREATURE, 7, 2, 3, -1, 0, FLAG_REGEN, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 4, 3, 2, -1, 0, FLAG_RUSH, -1, 0, 3, 0 }
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, FLAG_REGEN, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 171, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 171, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 171, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 166, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 166, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 166, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 209, 1, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 209, 1, 2, -1, 0, FLAG_REGEN, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 209, 1, 2, -1, 0, FLAG_SHIELD, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 202, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 202, 2, 2, -1, 0, FLAG_SHIELD, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 202, 2, 2, -1, 0, FLAG_TAUNT, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 199, 2, 3, -1, 0, FLAG_TAUNT, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 199, 2, 3, -1, 0, FLAG_TAUNT, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 199, 2, 3, -1, 0, FLAG_TAUNT, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 169, 3, 2, -1, 0, FLAG_RUSH, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 169, 3, 2, -1, 0, FLAG_SHIELD, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 208, 3, 3, -1, 0, FLAG_TAUNT, -1, 0, 4, 0 },
+        { 1, CARD_CREATURE, 208, 3, 3, -1, 0, FLAG_REGEN, -1, 0, 4, 0 },
+        { 1, CARD_CREATURE, 362, 4, 3, -1, 0, FLAG_SHIELD, -1, 0, 4, 0 },
+        { 1, CARD_GEAR, 21, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_GEAR, 21, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_GEAR, 33, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_SPELL, 139, 3, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_SPELL, 252, 0, 0, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_SPELL, 136, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
+        { 1, CARD_TRAP, 264, 2, 2, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
+        { 1, CARD_TRAP, 270, 2, 2, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_SPELL, 598, 0, 1, -1, 0, 3, -1, SPELL_CONT, 2, 0 }, /* SUNSTONE SHIMMER RENEW */
+        { 1, CARD_SPELL, 518, 1, 0, -1, 0, 0, -1, SPELL_CONT, 2, 0 }, /* SUNSTONE SHIMMER BURN */
+        { 1, CARD_TRAP, 495, 0, 3, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_TRAP, 430, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_GEAR, 21, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_GEAR, 33, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 367, 3, 3, -1, 0, FLAG_TAUNT, -1, 0, 4, 0 },
+        { 1, CARD_CREATURE, 362, 4, 3, -1, 0, FLAG_SHIELD, -1, 0, 4, 0 },
+        { 1, CARD_CREATURE, 209, 2, 3, -1, 0, FLAG_REGEN, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 169, 3, 2, -1, 0, FLAG_RUSH, -1, 0, 3, 0 }
     };
     static const struct Card ai_starter[AI_DECK_SIZE] = {
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 101, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 101, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 101, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 103, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 103, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 103, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 108, 1, 2, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 102, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 102, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 102, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 105, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 105, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 104, 2, 3, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 104, 2, 3, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 110, 3, 2, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 110, 3, 2, -1, 0, 0, -1, 0, 3, 0 },
-        { 1, CARD_CREATURE, 106, 3, 3, -1, 0, 0, -1, 0, 4, 0 },
-        { 1, CARD_CREATURE, 109, 4, 3, -1, 0, 0, -1, 0, 4, 0 },
-        { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_GEAR, 112, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_SPELL, 115, 3, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
-        { 1, CARD_SPELL, 116, 0, 0, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
-        { 1, CARD_SPELL, 113, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
-        { 1, CARD_TRAP, 117, 2, 2, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
-        { 1, CARD_TRAP, 118, 2, 2, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
-        { 1, CARD_SPELL, 247, 0, 2, -1, 0, 1, -1, SPELL_CONT, 3, 0 }, /* Aether Well */
-        { 1, CARD_SPELL, 248, 1, 0, -1, 0, 2, -1, SPELL_CONT, 3, 0 }, /* Ion Storm */
-        { 1, CARD_TRAP, 119, 0, 3, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
-        { 1, CARD_TRAP, 120, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
-        { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_GEAR, 112, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 109, 4, 3, -1, 0, 0, -1, 0, 4, 0 },
-        { 1, CARD_CREATURE, 106, 3, 3, -1, 0, FLAG_TAUNT, -1, 0, 4, 0 },
-        { 1, CARD_SPELL, 113, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
-        { 1, CARD_SPELL, 116, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 }
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 166, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 166, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 166, 1, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 169, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 169, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 169, 2, 1, -1, 0, FLAG_RUSH, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 207, 1, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 207, 1, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 207, 1, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 199, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 199, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 199, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 171, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 171, 2, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 208, 2, 3, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 208, 2, 3, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 362, 3, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 362, 3, 2, -1, 0, 0, -1, 0, 3, 0 },
+        { 1, CARD_CREATURE, 162, 3, 3, -1, 0, 0, -1, 0, 4, 0 },
+        { 1, CARD_CREATURE, 367, 4, 3, -1, 0, 0, -1, 0, 4, 0 },
+        { 1, CARD_GEAR, 21, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_GEAR, 21, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_GEAR, 33, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_SPELL, 139, 3, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_SPELL, 252, 0, 0, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_SPELL, 136, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
+        { 1, CARD_TRAP, 264, 2, 2, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
+        { 1, CARD_TRAP, 270, 2, 2, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_SPELL, 540, 0, 2, -1, 0, 1, -1, SPELL_CONT, 3, 0 }, /* SUNSTONE SHIMMER WELL */
+        { 1, CARD_SPELL, 558, 1, 0, -1, 0, 2, -1, SPELL_CONT, 3, 0 }, /* SUNSTONE SHIMMER STORM */
+        { 1, CARD_TRAP, 495, 0, 3, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_TRAP, 430, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 },
+        { 1, CARD_GEAR, 21, 1, 0, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_GEAR, 33, 0, 2, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 367, 4, 3, -1, 0, 0, -1, 0, 4, 0 },
+        { 1, CARD_CREATURE, 162, 3, 3, -1, 0, FLAG_TAUNT, -1, 0, 4, 0 },
+        { 1, CARD_SPELL, 136, 2, 0, -1, 0, 0, -1, SPELL_DIRECT, 1, 0 },
+        { 1, CARD_SPELL, 219, 2, 2, -1, 0, 0, -1, SPELL_HEAL, 2, 0 }
     };
     /* EASY deck: every monster is 1/1 or 2/1; no continuous spells
      * and no heals (spell or trap). */
     static const struct Card ai_ez_starter[AI_DECK_SIZE] = {
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 108, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 102, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 105, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 104, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 104, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 104, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_CREATURE, 104, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_GEAR, 111, 1, 0, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_GEAR, 112, 0, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_GEAR, 112, 0, 1, -1, 0, 0, -1, 0, 2, 0 },
-        { 1, CARD_SPELL, 113, 1, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
-        { 1, CARD_SPELL, 113, 1, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
-        { 1, CARD_SPELL, 115, 1, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
-        { 1, CARD_SPELL, 115, 1, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
-        { 1, CARD_TRAP, 117, 1, 1, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
-        { 1, CARD_CREATURE, 107, 1, 1, -1, 0, 0, -1, 0, 1, 0 }
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 207, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 207, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 207, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 207, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 207, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 207, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 207, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 207, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 199, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 199, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 199, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 199, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 171, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 171, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 171, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 171, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 208, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 208, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 208, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_CREATURE, 208, 2, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_GEAR, 21, 1, 0, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_GEAR, 21, 1, 0, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_GEAR, 33, 0, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_GEAR, 33, 0, 1, -1, 0, 0, -1, 0, 2, 0 },
+        { 1, CARD_SPELL, 136, 1, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
+        { 1, CARD_SPELL, 136, 1, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
+        { 1, CARD_SPELL, 139, 1, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_SPELL, 139, 1, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 },
+        { 1, CARD_TRAP, 264, 1, 1, -1, 0, 0, -1, SPELL_DIRECT, 2, 0 },
+        { 1, CARD_CREATURE, 157, 1, 1, -1, 0, 0, -1, 0, 1, 0 }
     };
     static const struct Card ai_nightmare_starter[AI_DECK_SIZE] = {
-        { 1, CARD_CREATURE, 109, 10, 12, -1, 0, FLAG_SHIELD | FLAG_RUSH | FLAG_REGEN | FLAG_TAUNT, -1, 0, 6, 1 },
-        { 1, CARD_CREATURE, 109, 10, 12, -1, 0, FLAG_SHIELD | FLAG_RUSH | FLAG_REGEN | FLAG_TAUNT, -1, 0, 6, 1 },
-        { 1, CARD_CREATURE, 106, 9, 10, -1, 0, FLAG_SHIELD | FLAG_RUSH, -1, 0, 5, 1 },
-        { 1, CARD_CREATURE, 106, 9, 10, -1, 0, FLAG_SHIELD | FLAG_RUSH, -1, 0, 5, 1 },
-        { 1, CARD_CREATURE, 110, 8, 10, -1, 0, FLAG_SHIELD | FLAG_TAUNT | FLAG_REGEN, -1, 0, 5, 1 },
-        { 1, CARD_CREATURE, 110, 8, 10, -1, 0, FLAG_SHIELD | FLAG_TAUNT | FLAG_REGEN, -1, 0, 5, 1 },
-        { 1, CARD_CREATURE, 104, 8, 8, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 4, 1 },
-        { 1, CARD_CREATURE, 104, 8, 8, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 4, 1 },
-        { 1, CARD_CREATURE, 103, 7, 7, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 3, 1 },
-        { 1, CARD_CREATURE, 103, 7, 7, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 3, 1 },
-        { 1, CARD_CREATURE, 102, 6, 8, -1, 0, FLAG_TAUNT | FLAG_SHIELD, -1, 0, 3, 1 },
-        { 1, CARD_CREATURE, 102, 6, 8, -1, 0, FLAG_TAUNT | FLAG_SHIELD, -1, 0, 3, 1 },
-        { 1, CARD_CREATURE, 101, 5, 5, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 2, 1 },
-        { 1, CARD_CREATURE, 101, 5, 5, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 2, 1 },
-        { 1, CARD_CREATURE, 105, 6, 6, -1, 0, FLAG_RUSH | FLAG_TAUNT, -1, 0, 2, 1 },
-        { 1, CARD_CREATURE, 105, 6, 6, -1, 0, FLAG_RUSH | FLAG_TAUNT, -1, 0, 2, 1 },
-        { 1, CARD_CREATURE, 107, 4, 4, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 1, 1 },
-        { 1, CARD_CREATURE, 107, 4, 4, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 1, 1 },
-        { 1, CARD_CREATURE, 108, 4, 5, -1, 0, FLAG_SHIELD | FLAG_TAUNT, -1, 0, 1, 1 },
-        { 1, CARD_CREATURE, 108, 4, 5, -1, 0, FLAG_SHIELD | FLAG_TAUNT, -1, 0, 1, 1 },
-        { 1, CARD_GEAR, 111, 6, 4, -1, 0, 0, -1, 0, 2, 1 },
-        { 1, CARD_GEAR, 111, 6, 4, -1, 0, 0, -1, 0, 2, 1 },
-        { 1, CARD_GEAR, 112, 4, 6, -1, 0, 0, -1, 0, 2, 1 },
-        { 1, CARD_GEAR, 112, 4, 6, -1, 0, 0, -1, 0, 2, 1 },
-        { 1, CARD_SPELL, 115, 10, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 3, 1 },
-        { 1, CARD_SPELL, 115, 10, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 3, 1 },
-        { 1, CARD_SPELL, 113, 8, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
-        { 1, CARD_SPELL, 113, 8, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
-        { 1, CARD_SPELL, 116, 0, 8, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
-        { 1, CARD_SPELL, 116, 0, 8, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
-        { 1, CARD_SPELL, 248, 1, 0, -1, 0, 2, -1, SPELL_CONT, 3, 1 }, /* Ion Storm */
-        { 1, CARD_SPELL, 248, 1, 0, -1, 0, 2, -1, SPELL_CONT, 3, 1 }, /* Ion Storm */
-        { 1, CARD_SPELL, 249, 1, 1, -1, 0, 4, -1, SPELL_CONT, 3, 1 }, /* Void Siphon */
-        { 1, CARD_SPELL, 247, 0, 2, -1, 0, 1, -1, SPELL_CONT, 2, 1 }, /* Aether Well */
-        { 1, CARD_TRAP, 117, 6, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
-        { 1, CARD_TRAP, 117, 6, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
-        { 1, CARD_TRAP, 118, 6, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 1 },
-        { 1, CARD_TRAP, 118, 6, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 1 },
-        { 1, CARD_TRAP, 119, 0, 6, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
-        { 1, CARD_SPELL, 114, 0, 0, -1, 0, 0, -1, SPELL_BLACKHOLE, 4, 1 }
+        { 1, CARD_CREATURE, 10007, 10, 12, -1, 0, FLAG_SHIELD | FLAG_RUSH | FLAG_REGEN | FLAG_TAUNT, -1, 0, 6, 1 },
+        { 1, CARD_CREATURE, 10007, 10, 12, -1, 0, FLAG_SHIELD | FLAG_RUSH | FLAG_REGEN | FLAG_TAUNT, -1, 0, 6, 1 },
+        { 1, CARD_CREATURE, 10001, 9, 10, -1, 0, FLAG_SHIELD | FLAG_RUSH, -1, 0, 5, 1 },
+        { 1, CARD_CREATURE, 10001, 9, 10, -1, 0, FLAG_SHIELD | FLAG_RUSH, -1, 0, 5, 1 },
+        { 1, CARD_CREATURE, 10009, 8, 10, -1, 0, FLAG_SHIELD | FLAG_TAUNT | FLAG_REGEN, -1, 0, 5, 1 },
+        { 1, CARD_CREATURE, 10009, 8, 10, -1, 0, FLAG_SHIELD | FLAG_TAUNT | FLAG_REGEN, -1, 0, 5, 1 },
+        { 1, CARD_CREATURE, 10012, 8, 8, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 4, 1 },
+        { 1, CARD_CREATURE, 10012, 8, 8, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 4, 1 },
+        { 1, CARD_CREATURE, 10005, 7, 7, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 3, 1 },
+        { 1, CARD_CREATURE, 10005, 7, 7, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 3, 1 },
+        { 1, CARD_CREATURE, 199, 6, 8, -1, 0, FLAG_TAUNT | FLAG_SHIELD, -1, 0, 3, 1 },
+        { 1, CARD_CREATURE, 199, 6, 8, -1, 0, FLAG_TAUNT | FLAG_SHIELD, -1, 0, 3, 1 },
+        { 1, CARD_CREATURE, 166, 5, 5, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 2, 1 },
+        { 1, CARD_CREATURE, 166, 5, 5, -1, 0, FLAG_RUSH | FLAG_SHIELD, -1, 0, 2, 1 },
+        { 1, CARD_CREATURE, 171, 6, 6, -1, 0, FLAG_RUSH | FLAG_TAUNT, -1, 0, 2, 1 },
+        { 1, CARD_CREATURE, 171, 6, 6, -1, 0, FLAG_RUSH | FLAG_TAUNT, -1, 0, 2, 1 },
+        { 1, CARD_CREATURE, 157, 4, 4, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 1, 1 },
+        { 1, CARD_CREATURE, 157, 4, 4, -1, 0, FLAG_RUSH | FLAG_REGEN, -1, 0, 1, 1 },
+        { 1, CARD_CREATURE, 207, 4, 5, -1, 0, FLAG_SHIELD | FLAG_TAUNT, -1, 0, 1, 1 },
+        { 1, CARD_CREATURE, 207, 4, 5, -1, 0, FLAG_SHIELD | FLAG_TAUNT, -1, 0, 1, 1 },
+        { 1, CARD_GEAR, 10011, 6, 4, -1, 0, 0, -1, 0, 2, 1 },
+        { 1, CARD_GEAR, 10011, 6, 4, -1, 0, 0, -1, 0, 2, 1 },
+        { 1, CARD_GEAR, 10043, 4, 6, -1, 0, 0, -1, 0, 2, 1 },
+        { 1, CARD_GEAR, 10043, 4, 6, -1, 0, 0, -1, 0, 2, 1 },
+        { 1, CARD_SPELL, 10010, 10, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 3, 1 },
+        { 1, CARD_SPELL, 10010, 10, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 3, 1 },
+        { 1, CARD_SPELL, 10004, 8, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
+        { 1, CARD_SPELL, 10004, 8, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
+        { 1, CARD_SPELL, 10050, 0, 8, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
+        { 1, CARD_SPELL, 10050, 0, 8, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
+        { 1, CARD_SPELL, 10028, 2, 0, -1, 0, 2, -1, SPELL_CONT, 4, 1 }, /* OPAL COZMIC IONSTORM */
+        { 1, CARD_SPELL, 10028, 2, 0, -1, 0, 2, -1, SPELL_CONT, 4, 1 }, /* OPAL COZMIC IONSTORM */
+        { 1, CARD_SPELL, 10048, 2, 2, -1, 0, 4, -1, SPELL_CONT, 5, 1 }, /* OPAL COZMIC VOIDDRAIN */
+        { 1, CARD_SPELL, 10018, 0, 3, -1, 0, 1, -1, SPELL_CONT, 4, 1 }, /* OPAL COZMIC MOONWELL */
+        { 1, CARD_TRAP, 10006, 6, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
+        { 1, CARD_TRAP, 10006, 6, 0, -1, 0, 0, -1, SPELL_DIRECT, 2, 1 },
+        { 1, CARD_TRAP, 10013, 6, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 1 },
+        { 1, CARD_TRAP, 10013, 6, 0, -1, 0, 0, -1, SPELL_FIREBOLT, 2, 1 },
+        { 1, CARD_TRAP, 10053, 0, 6, -1, 0, 0, -1, SPELL_HEAL, 2, 1 },
+        { 1, CARD_SPELL, 10055, 0, 0, -1, 0, 0, -1, SPELL_BLACKHOLE, 4, 1 }
     };
     /* EASY uses its own weak deck (1/1 and 2/1 monsters only, no
      * continuous spells, no heals); NIGHTMARE uses its buffed foil
@@ -13411,7 +13440,7 @@ static void gear_banner_append_bonus(char *buf, int *p, int v) {
 }
 static void draw_gear_equip_banner(const struct Card *gear, const struct Card *monster, int mode) {
     int bx = GEAR_PROMPT_X, by = GEAR_PROMPT_Y, bw = GEAR_PROMPT_W, bh = GEAR_PROMPT_H;
-    char gear_name[24], monster_name[24];
+    char gear_name[CARD_NAME_BUFLEN], monster_name[CARD_NAME_BUFLEN];
     char line1[40], line2[40];
     const char *line3;
     int p;
@@ -13420,14 +13449,14 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
     {
         const char *n = card_name(gear);
         int i = 0;
-        while (n[i] && i < 23) { gear_name[i] = n[i]; i++; }
+        while (n[i] && i < CARD_NAME_BUFLEN - 1) { gear_name[i] = n[i]; i++; }
         gear_name[i] = '\0';
     }
     monster_name[0] = '\0';
     if (monster) {
         const char *n = card_name(monster);
         int i = 0;
-        while (n[i] && i < 23) { monster_name[i] = n[i]; i++; }
+        while (n[i] && i < CARD_NAME_BUFLEN - 1) { monster_name[i] = n[i]; i++; }
         monster_name[i] = '\0';
     }
     p = 0; line1[0] = '\0';
@@ -13807,13 +13836,13 @@ static void redraw_creature_rows(const struct Card plr_cre[ZONE_COUNT], const st
 
 /* Secrets trigger when an enemy creature declares an attack (on a creature
  * or straight at the hero). One secret per attack, leftmost first.
- *   HP ZAP (DIRECT):   atk damage to the attacking creature.
- *   FIRE TRAP (FIREBOLT): atk damage to every attacking-side creature.
- *   VOID WIPE (BLACKHOLE): destroy every creature on both sides.
- *   HEAL TRAP:         heal the defending hero by hp (cap MAX_HP).
- *   LIFE TRAP:         heal the defending hero by hp and the weakest
+ *   DIRECT SECRET:   atk damage to the attacking creature.
+ *   FIRE SECRET (FIREBOLT): atk damage to every attacking-side creature.
+ *   VOID SECRET (BLACKHOLE): destroy every creature on both sides.
+ *   HEAL SECRET:         heal the defending hero by hp (cap MAX_HP).
+ *   LIFE SECRET:         heal the defending hero by hp and the weakest
  *                      defending creature by atk.
- *   DRAW TRAP:         defending player draws atk cards (the AI, which
+ *   DRAW SECRET:         defending player draws atk cards (the AI, which
  *                      has no hand, gets that many extra plays instead).
  * Shields pop instead of taking secret damage; wipes ignore shields.
  * Returns 1 if the attack may proceed, 0 if the attacker is gone. */
@@ -20947,12 +20976,12 @@ static void pack_draw_list_card(int i, const struct Card *card, int rarity, int 
 }
 static void pack_draw_list_footer(const struct Card *card, int idx, int rarity, int packs_left) {
     char buf[40];
-    char name[24];
+    char name[CARD_NAME_BUFLEN];
     int p = 0;
     {
         const char *n = card_name(card);
         int i = 0;
-        while (n[i] && i < 23) { name[i] = n[i]; i++; }
+        while (n[i] && i < CARD_NAME_BUFLEN - 1) { name[i] = n[i]; i++; }
         name[i] = '\0';
     }
     fill_rect(12, 116, SCREEN_W - 24, 34, RGB15(0, 0, 0));
@@ -30336,7 +30365,7 @@ static int best_card_prev_keys = 0;
 #define BEST_CARD_H 116
 #define BEST_CARD_X ((SCREEN_W - BEST_CARD_W) / 2)
 #define BEST_CARD_Y 20
-static const uint8_t best_card_ids[BEST_CARD_COUNT] = { 91, 93, 92, 83, 97, 96, 86, 85, 15, 0 };
+static const uint16_t best_card_ids[BEST_CARD_COUNT] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 11000 };
 
 static void best_card_render_source(const struct Card *c, int show_back) {
     int x = BEST_CARD_X, y = BEST_CARD_Y, w = BEST_CARD_W, h = BEST_CARD_H;
