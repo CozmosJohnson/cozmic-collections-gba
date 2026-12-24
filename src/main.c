@@ -72,14 +72,6 @@ const uint8_t gba_header[0xC0] = {
 #define SCREEN_W    240
 #define SCREEN_H    160
 
-/* Current draw target for the shared painters (fill_rect, text, crystal
- * frames). Normally VRAM. The Card Index / Deck Builder point it at
- * float_bg_snapshot, compose their dirty rows offscreen, then blit the
- * finished rects in vblank, so scrolling never blanks a row band in
- * VRAM and lets the raster catch it half-drawn (the long horizontal
- * lines of background bleeding through the list). */
-static volatile uint16_t *g_draw_dst = VRAM;
-
 #define MAX_HP               30   /* EASY lifepoints (both players) */
 /* Lifepoints for the current duel, both players: EASY 30 / MEDIUM 100 /
  * HARD 150 / NIGHTMARE 250. Set from g_duel_difficulty at duel reset;
@@ -671,16 +663,6 @@ static void clear_vram_fast(uint16_t color) {
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
     for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
 }
-static void clear_draw_fast(uint16_t color) {
-    g_menu_bezel_on_screen = 0;
-    uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
-    if (g_draw_dst == VRAM) {
-        for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
-    } else {
-        uint32_t *dst = (uint32_t *)g_draw_dst;
-        for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) dst[i] = pair;
-    }
-}
 static void fill_rect(int x, int y, int w, int h, uint16_t color) {
     /* Clip once, then write pixel pairs. The old version bounds-checked
      * every pixel, so every big fill (card faces, menus, the fireplace
@@ -693,7 +675,7 @@ static void fill_rect(int x, int y, int w, int h, uint16_t color) {
     if (w <= 0 || h <= 0) return;
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
     for (int py = y; py < y + h; py++) {
-        volatile uint16_t *dst = &g_draw_dst[py * SCREEN_W + x];
+        volatile uint16_t *dst = &VRAM[py * SCREEN_W + x];
         int n = w;
         if ((x & 1) && n > 0) { *dst++ = color; n--; }
         volatile uint32_t *dst32 = (volatile uint32_t *)dst;
@@ -760,7 +742,7 @@ static const uint8_t *glyph_5x7(char ch) {
     static const uint8_t g_space[7]={0},g_bang[7]={4,4,4,4,4,0,4},g_dash[7]={0,0,0,31,0,0,0},
         g_a[7]={14,17,17,31,17,17,17},g_b[7]={30,17,17,30,17,17,30},g_c[7]={14,17,16,16,16,17,14},
         g_d[7]={30,17,17,17,17,17,30},g_e[7]={31,16,16,30,16,16,31},g_f[7]={31,16,16,28,16,16,16},
-        g_g[7]={14,17,16,23,17,17,15},g_h[7]={17,17,17,31,17,17,17},g_i[7]={31,4,4,4,4,4,31},
+        g_g[7]={14,17,16,23,17,17,15},g_h[7]={17,17,17,31,17,17,17},g_i[7]={14,4,4,4,4,4,14},
         g_j[7]={7,2,2,2,18,18,12},g_k[7]={17,18,20,24,20,18,17},g_l[7]={16,16,16,16,16,16,31},
         g_m[7]={17,27,21,21,17,17,17},g_n[7]={17,25,21,19,17,17,17},g_o[7]={14,17,17,17,17,17,14},
         g_p[7]={30,17,17,30,16,16,16},g_q[7]={14,17,17,17,21,18,13},
@@ -777,16 +759,7 @@ static const uint8_t *glyph_5x7(char ch) {
         g_lt[7]={2,4,8,16,8,4,2},
         g_gt[7]={8,4,2,1,2,4,8},
         g_apos[7]={4,4,8,0,0,0,0},g_comma[7]={0,0,0,0,6,2,4},
-        g_quest[7]={14,17,1,6,4,0,4},g_colon[7]={0,12,12,0,12,12,0},
-        g_lpar[7]={4,8,16,16,16,8,4},g_rpar[7]={4,2,1,1,1,2,4},
-        g_star[7]={0,21,14,31,14,21,0},g_hash[7]={10,10,31,10,31,10,10},
-        g_dollar[7]={4,15,20,14,5,30,4},g_amp[7]={12,18,20,8,21,18,13},
-        g_quote[7]={10,10,10,0,0,0,0},g_semi[7]={0,12,12,0,12,4,8},
-        g_under[7]={0,0,0,0,0,0,31},g_lbrack[7]={14,8,8,8,8,8,14},
-        g_rbrack[7]={14,2,2,2,2,2,14},g_caret[7]={4,10,17,0,0,0,0},
-        g_tilde[7]={0,0,9,22,0,0,0},g_bslash[7]={16,16,8,4,2,2,1},
-        g_lbrace[7]={12,8,8,24,8,8,12},g_rbrace[7]={12,2,2,3,2,2,12};
-    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+        g_quest[7]={14,17,1,6,4,0,4},g_colon[7]={0,12,12,0,12,12,0};
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
         case 'C':return g_c;case 'D':return g_d;case 'E':return g_e;case 'F':return g_f;
@@ -800,13 +773,7 @@ static const uint8_t *glyph_5x7(char ch) {
         case '+':return g_plus;case '.':return g_dot;case '/':return g_slash;
         case '=':return g_eq;case '%':return g_pct;case 'X':return g_x;
         case '<':return g_lt;case '>':return g_gt;case '\'':return g_apos;case ',':return g_comma;
-        case '?':return g_quest;case ':':return g_colon;case '(':return g_lpar;
-        case ')':return g_rpar;case '*':return g_star;case '#':return g_hash;
-        case '$':return g_dollar;case '&':return g_amp;case '"':return g_quote;
-        case ';':return g_semi;case '_':return g_under;case '[':return g_lbrack;
-        case ']':return g_rbrack;case '^':return g_caret;case '~':return g_tilde;
-        case '\\':return g_bslash;case '{':return g_lbrace;case '}':return g_rbrace;
-        default:return g_space;
+        case '?':return g_quest;case ':':return g_colon;default:return g_space;
     }
 }
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
@@ -821,7 +788,7 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
                     if (py < 0 || py >= SCREEN_H) continue;
                     for (int sx = 0; sx < scale; sx++) {
                         int px = cx + c * scale + sx;
-                        if (px >= 0 && px < SCREEN_W) g_draw_dst[py * SCREEN_W + px] = color;
+                        if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = color;
                     }
                 }
         }
@@ -833,27 +800,27 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
  * 5x7 (advance 5 vs 6, height 6 vs 7) so labels sit clear of the
  * rock-candy walls instead of touching them. Frame sizes unchanged. */
 static const uint8_t *glyph_4x6(char ch) {
-    static const uint8_t g_space[6]={0},g_bang[6]={6,6,6,6,0,6},g_dash[6]={0,0,15,0,0,0},
-        g_a[6]={6,9,9,15,9,9},g_b[6]={14,9,14,9,9,14},g_c[6]={6,9,8,8,9,6},
+    static const uint8_t g_space[6]={0},g_bang[6]={4,4,4,4,0,4},g_dash[6]={0,0,15,0,0,0},
+        g_a[6]={6,9,9,15,9,9},g_b[6]={14,9,14,9,9,14},g_c[6]={7,8,8,8,9,6},
         g_d[6]={14,9,9,9,9,14},g_e[6]={15,8,14,8,8,15},g_f[6]={15,8,14,8,8,8},
-        g_g[6]={6,9,8,11,9,6},g_h[6]={9,9,15,9,9,9},g_i[6]={15,6,6,6,6,15},
+        g_g[6]={7,8,8,11,9,7},g_h[6]={9,9,15,9,9,9},g_i[6]={6,4,4,4,4,6},
         g_j[6]={3,1,1,1,9,6},g_k[6]={9,10,12,10,9,9},g_l[6]={8,8,8,8,8,15},
-        g_m[6]={9,15,6,9,9,9},g_n[6]={9,13,11,9,9,9},g_o[6]={6,9,9,9,9,6},
+        g_m[6]={9,15,9,9,9,9},g_n[6]={9,13,11,9,9,9},g_o[6]={6,9,9,9,9,6},
         g_p[6]={14,9,14,8,8,8},g_q[6]={6,9,9,11,10,5},g_r[6]={14,9,14,10,9,9},
-        g_s[6]={7,8,6,1,1,14},g_t[6]={15,6,6,6,6,6},g_u[6]={9,9,9,9,9,6},
-        g_v[6]={9,9,9,9,10,6},g_w[6]={9,9,11,15,9,9},g_x[6]={9,9,6,6,9,9},
-        g_y[6]={9,9,6,6,6,6},g_z[6]={15,1,2,4,8,15},
+        g_s[6]={7,8,6,1,1,14},g_t[6]={15,4,4,4,4,4},g_u[6]={9,9,9,9,9,6},
+        g_v[6]={9,9,9,9,10,4},g_w[6]={9,9,11,15,9,9},g_x[6]={9,9,6,6,9,9},
+        g_y[6]={9,9,6,4,4,4},g_z[6]={15,1,2,4,8,15},
         g_0[6]={6,9,11,13,9,6},g_1[6]={2,6,2,2,2,7},g_2[6]={6,9,1,2,4,15},
         g_3[6]={14,1,6,1,1,14},g_4[6]={2,6,10,15,2,2},g_5[6]={15,8,14,1,1,14},
         g_6[6]={6,8,14,9,9,6},g_7[6]={15,1,2,2,4,4},g_8[6]={6,9,6,9,9,6},
         g_9[6]={6,9,9,7,1,6},
-        g_plus[6]={0,6,15,6,0,0},g_dot[6]={0,0,0,0,6,6},
+        g_plus[6]={0,4,14,4,0,0},g_dot[6]={0,0,0,0,6,6},
         g_slash[6]={1,1,2,4,8,8},g_eq[6]={0,15,0,15,0,0},
-        g_pct[6]={13,13,2,4,11,11},g_lt[6]={1,2,4,4,2,1},
-        g_gt[6]={8,4,2,2,4,8},g_apos[6]={6,6,4,0,0,0},g_comma[6]={0,0,0,6,6,4},
-        g_quest[6]={6,9,1,2,0,6},g_colon[6]={0,6,6,0,6,6},
+        g_pct[6]={13,13,2,4,11,11},g_lt[6]={1,2,4,2,1,0},
+        g_gt[6]={8,4,2,4,8,0},g_apos[6]={4,4,8,0,0,0},g_comma[6]={0,0,0,6,6,4},
+        g_quest[6]={6,9,1,2,0,2},g_colon[6]={0,6,6,0,6,6},
         g_lpar[6]={2,4,4,4,4,2},g_rpar[6]={4,2,2,2,2,4},
-        g_star[6]={0,10,4,14,4,10},g_hash[6]={5,15,5,15,5,5},
+        g_star[6]={0,10,4,14,4,10},g_hash[6]={5,15,5,15,5,0},
         g_dollar[6]={7,10,6,5,14,6},g_amp[6]={6,9,6,10,9,7},
         g_quote[6]={10,10,10,0,0,0},g_semi[6]={0,6,6,0,6,4},
         g_under[6]={0,0,0,0,0,15},g_lbrack[6]={7,4,4,4,4,7},
@@ -882,7 +849,9 @@ static const uint8_t *glyph_4x6(char ch) {
         case '~':return g_tilde;default:return g_space;
     }
 }
-/* Horizontal clip for small text, full screen by default. */
+/* Horizontal clip for small text, full screen by default. The deck
+ * builder narrows it to repaint just the glyphs its outer frame
+ * covers, instead of redrawing whole rows. */
 static int text_clip_x0 = 0;
 static int text_clip_x1 = SCREEN_W;
 static void draw_text_small(int x, int y, const char *str, int scale, uint16_t color) {
@@ -901,7 +870,7 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
                         for (int sx = 0; sx < scale; sx++) {
                             int px = cx + c * scale + sx;
                             if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W)
-                                g_draw_dst[py * SCREEN_W + px] = color;
+                                VRAM[py * SCREEN_W + px] = color;
                         }
                     }
             }
@@ -909,72 +878,33 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
         cx += 5 * scale;
     }
 }
-/* Proportional small text inside max_w. Narrow glyphs (space, I, ! and
- * punctuation) take less room, so long names spend the width on the
- * letters that need it instead of every character being squeezed to
- * the same cell and losing its left edge. When compression is still
- * needed, each glyph column maps through a fixed table that always
- * keeps column 0, so no letter loses its left side. */
-static int small_char_adv(char ch) {
-    if (ch == ' ' || ch == '.' || ch == ',' || ch == ':' || ch == ';' || ch == '\'') return 3;
-    if (ch == 'I' || ch == 'i' || ch == '!') return 4;
-    return 5;
-}
-static int text_small_fit_width(const char *str, int max_w) {
-    int natural = 0;
-    if (!str || max_w <= 0) return 0;
-    for (int i = 0; str[i] != '\0'; i++) natural += small_char_adv(str[i]);
-    return (natural < max_w) ? natural : max_w;
-}
-static void draw_glyph_small_mapped(int x, int y, char ch, int glyph_w, uint16_t color) {
-    static const int8_t map1[4] = {0, 0, 0, 0};
-    static const int8_t map2[4] = {0, 0, 1, 1};
-    static const int8_t map3[4] = {0, 1, 1, 2};
-    const int8_t *map = (glyph_w >= 4) ? (const int8_t *)0 :
-                        ((glyph_w == 3) ? map3 : ((glyph_w == 2) ? map2 : map1));
-    const uint8_t *rows = glyph_4x6(ch);
-    for (int r = 0; r < 6; r++) {
-        uint8_t bits = rows[r];
-        int py = y + r;
-        if (!bits || py < 0 || py >= SCREEN_H) continue;
-        for (int c = 0; c < 4; c++) if (bits & (1 << (3 - c))) {
-            int px = x + (map ? map[c] : c);
-            if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W)
-                g_draw_dst[py * SCREEN_W + px] = color;
-        }
-    }
-}
+/* Small-font text inside max_w, compressing evenly when it does not fit. */
 static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16_t color) {
-    int len = 0, natural = 0;
+    int len = 0;
     if (!str || max_w <= 0) return;
     if (x >= text_clip_x1 || x + max_w <= text_clip_x0) return;
-    while (str[len] != '\0') { natural += small_char_adv(str[len]); len++; }
+    while (str[len] != '\0') len++;
     if (len <= 0) return;
-    if (natural <= max_w) {
-        int cx = x;
-        for (int i = 0; i < len; i++) {
-            int adv = small_char_adv(str[i]);
-            if (adv >= 5) {
-                char buf[2]; buf[0] = str[i]; buf[1] = '\0';
-                draw_text_small(cx, y, buf, 1, color);
-            } else if (str[i] != ' ') {
-                draw_glyph_small_mapped(cx, y, str[i], adv - 1, color);
-            }
-            cx += adv;
-        }
-        return;
-    }
-    int cum = 0;
+    if (len * 5 <= max_w) { draw_text_small(x, y, str, 1, color); return; }
+    int glyph_w = max_w / len;
+    if (glyph_w > 4) glyph_w = 4;
+    if (glyph_w < 2) glyph_w = 2;
     for (int i = 0; i < len; i++) {
-        int adv = small_char_adv(str[i]);
-        int cx = x + (cum * max_w) / natural;
-        int nx = x + ((cum + adv) * max_w) / natural;
-        int glyph_w = nx - cx - 1;
-        if (glyph_w < 1) glyph_w = 1;
-        if (glyph_w > 4) glyph_w = 4;
-        if (str[i] != ' ' && cx < text_clip_x1 && cx + 4 > text_clip_x0)
-            draw_glyph_small_mapped(cx, y, str[i], glyph_w, color);
-        cum += adv;
+        int cx = x + (i * max_w) / len;
+        if (cx >= text_clip_x1) break;
+        if (cx + 4 <= text_clip_x0) continue;
+        const uint8_t *rows = glyph_4x6(str[i]);
+        for (int r = 0; r < 6; r++) {
+            uint8_t bits = rows[r];
+            int py = y + r;
+            if (py < 0 || py >= SCREEN_H) continue;
+            for (int c = 0; c < 4; c++) {
+                if (!(bits & (1 << (3 - c)))) continue;
+                int px = cx + (c * glyph_w) / 4;
+                if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W)
+                    VRAM[py * SCREEN_W + px] = color;
+            }
+        }
     }
 }
 static void draw_two_digits_small(int x, int y, int val, uint16_t color) {
@@ -986,70 +916,31 @@ static void draw_two_digits_small(int x, int y, int val, uint16_t color) {
     buf[p] = '\0';
     draw_text_small(x, y, buf, 1, color);
 }
-/* 5x7 text inside max_w, same proportional scheme as the small font:
- * narrow glyphs give their spare pixels to wide ones, and compressed
- * glyph columns map through tables that keep column 0, so long
- * PRISMATIC names stay readable instead of losing letter edges. */
-static int text_char_adv(char ch) {
-    if (ch == ' ' || ch == 'I' || ch == 'i' || ch == '!' || ch == '.' ||
-        ch == ',' || ch == ':' || ch == ';' || ch == '\'') return 4;
-    if (ch == '1') return 5;
-    return 6;
-}
-static int text_fit_width(const char *str, int max_w) {
-    int natural = 0;
-    if (!str || max_w <= 0) return 0;
-    for (int i = 0; str[i] != '\0'; i++) natural += text_char_adv(str[i]);
-    return (natural < max_w) ? natural : max_w;
-}
-static void draw_glyph_mapped(int x, int y, char ch, int glyph_w, uint16_t color) {
-    static const int8_t map1[5] = {0, 0, 0, 0, 0};
-    static const int8_t map2[5] = {0, 0, 1, 1, 1};
-    static const int8_t map3[5] = {0, 0, 1, 2, 2};
-    static const int8_t map4[5] = {0, 1, 1, 2, 3};
-    const int8_t *map = (glyph_w >= 5) ? (const int8_t *)0 :
-                        ((glyph_w == 4) ? map4 :
-                         ((glyph_w == 3) ? map3 : ((glyph_w == 2) ? map2 : map1)));
-    const uint8_t *rows = glyph_5x7(ch);
-    for (int r = 0; r < 7; r++) {
-        uint8_t bits = rows[r];
-        int py = y + r;
-        if (!bits || py < 0 || py >= SCREEN_H) continue;
-        for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c))) {
-            int px = x + (map ? map[c] : c);
-            if (px >= 0 && px < SCREEN_W) g_draw_dst[py * SCREEN_W + px] = color;
-        }
-    }
-}
+/* Draw text inside max_w: normal 6px step when it fits, otherwise the
+ * step (and glyph width) compress evenly so long PRISMATIC names
+ * (up to 23 chars) are never truncated. */
 static void draw_text_fit(int x, int y, const char *str, int max_w, uint16_t color) {
-    int len = 0, natural = 0;
+    int len = 0;
     if (!str || max_w <= 0) return;
-    while (str[len] != '\0') { natural += text_char_adv(str[len]); len++; }
+    while (str[len] != '\0') len++;
     if (len <= 0) return;
-    if (natural <= max_w) {
-        int cx = x;
-        for (int i = 0; i < len; i++) {
-            int adv = text_char_adv(str[i]);
-            if (adv >= 6) {
-                char buf[2]; buf[0] = str[i]; buf[1] = '\0';
-                draw_text_5x7(cx, y, buf, 1, color);
-            } else if (str[i] != ' ') {
-                draw_glyph_mapped(cx, y, str[i], adv - 1, color);
-            }
-            cx += adv;
-        }
-        return;
-    }
-    int cum = 0;
+    if (len * 6 <= max_w) { draw_text_5x7(x, y, str, 1, color); return; }
+    int glyph_w = max_w / len;
+    if (glyph_w > 5) glyph_w = 5;
+    if (glyph_w < 2) glyph_w = 2;
     for (int i = 0; i < len; i++) {
-        int adv = text_char_adv(str[i]);
-        int cx = x + (cum * max_w) / natural;
-        int nx = x + ((cum + adv) * max_w) / natural;
-        int glyph_w = nx - cx - 1;
-        if (glyph_w < 1) glyph_w = 1;
-        if (glyph_w > 5) glyph_w = 5;
-        if (str[i] != ' ') draw_glyph_mapped(cx, y, str[i], glyph_w, color);
-        cum += adv;
+        int cx = x + (i * max_w) / len;
+        const uint8_t *rows = glyph_5x7(str[i]);
+        for (int r = 0; r < 7; r++) {
+            uint8_t bits = rows[r];
+            int py = y + r;
+            if (py < 0 || py >= SCREEN_H) continue;
+            for (int c = 0; c < 5; c++) {
+                if (!(bits & (1 << (4 - c)))) continue;
+                int px = cx + (c * glyph_w) / 5;
+                if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = color;
+            }
+        }
     }
 }
 static void draw_two_digits(int x, int y, int val, int scale, uint16_t color) {
@@ -1090,7 +981,7 @@ static void draw_digit_3x5(int x, int y, int d, uint16_t color) {
         for (int c = 0; c < 3; c++) if (bits & (1 << (2 - c))) {
             int px = x + c, py = y + r;
             if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                g_draw_dst[py * SCREEN_W + px] = color;
+                VRAM[py * SCREEN_W + px] = color;
         }
     }
 }
@@ -2631,7 +2522,7 @@ static void draw_text_small_crystal(int x, int y, const char *str, int scale, in
                         /* Scale-2 titles keep a 1px top/left highlight
                          * instead of a whole 2px block edge. */
                         int edge = (scale > 1 && ((r == 0 && sy == 0) || (c == 0 && sx == 0)));
-                        g_draw_dst[py * SCREEN_W + px] = edge ? hi : body;
+                        VRAM[py * SCREEN_W + px] = edge ? hi : body;
                     }
                 }
             }
@@ -2722,10 +2613,10 @@ static void draw_crystal_rect_outline_ex_clip(int x, int y, int w, int h, int ph
                    clip_x0 <= x - 2 && clip_y0 <= y - 2 &&
                    clip_x1 >= x + w + 2 && clip_y1 >= y + h + 2);
     #define RC_PUT(px, py, col) do { \
-        if (rc_fast) g_draw_dst[(py) * SCREEN_W + (px)] = (col); \
+        if (rc_fast) VRAM[(py) * SCREEN_W + (px)] = (col); \
         else if ((px) >= clip_x0 && (px) < clip_x1 && (py) >= clip_y0 && (py) < clip_y1 && \
                  (px) >= 0 && (px) < SCREEN_W && (py) >= 0 && (py) < SCREEN_H) \
-            g_draw_dst[(py) * SCREEN_W + (px)] = (col); \
+            VRAM[(py) * SCREEN_W + (px)] = (col); \
     } while (0)
     /* Index ranges whose writes can land inside the clip rect, so a
      * narrow bezel-strip repair does not even hash the other edges.
@@ -4931,114 +4822,31 @@ static void draw_menu_crystal_finish(void) {
     draw_menu_crystal_finish_clip(0, 0, SCREEN_W, SCREEN_H);
 }
 
-/* Offscreen compose for the two list screens. Dirty rows/header are
- * painted into float_bg_snapshot (g_draw_dst) while the old frame stays
- * on screen, then the finished rects are blitted in vblank. Painting
- * straight into VRAM after vsync ran past the raster on scroll steps
- * (every row changes at once), so rows were caught blanked but not yet
- * repainted: the long horizontal background lines through the list.
- * Only rects that were fully repainted in RAM are marked for blit. */
-#define COMPOSE_MAX_RECTS 32
-static int compose_rects[COMPOSE_MAX_RECTS][4];
-static int compose_rect_count = 0;
-static void compose_begin(void) {
-    g_draw_dst = float_bg_snapshot;
-    compose_rect_count = 0;
-}
-static void compose_mark(int x, int y, int w, int h) {
-    if (w <= 0 || h <= 0) return;
-    if (x < 0) { w += x; x = 0; }
-    if (y < 0) { h += y; y = 0; }
-    if (x + w > SCREEN_W) w = SCREEN_W - x;
-    if (y + h > SCREEN_H) h = SCREEN_H - y;
-    if (w <= 0 || h <= 0) return;
-    if (compose_rect_count == 1 && compose_rects[0][0] == 0 &&
-        compose_rects[0][1] == 0 && compose_rects[0][2] == SCREEN_W &&
-        compose_rects[0][3] == SCREEN_H) return; /* full frame already */
-    if (compose_rect_count > 0) {
-        int *p = compose_rects[compose_rect_count - 1];
-        if (p[0] == x && p[2] == w && y <= p[1] + p[3] && y + h >= p[1]) {
-            int y0 = (p[1] < y) ? p[1] : y;
-            int y1 = (p[1] + p[3] > y + h) ? p[1] + p[3] : y + h;
-            p[1] = y0; p[3] = y1 - y0;
-            return;
-        }
-    }
-    if (compose_rect_count >= COMPOSE_MAX_RECTS) {
-        int *p = compose_rects[compose_rect_count - 1];
-        int x0 = (p[0] < x) ? p[0] : x;
-        int y0 = (p[1] < y) ? p[1] : y;
-        int x1 = (p[0] + p[2] > x + w) ? p[0] + p[2] : x + w;
-        int y1 = (p[1] + p[3] > y + h) ? p[1] + p[3] : y + h;
-        p[0] = x0; p[1] = y0; p[2] = x1 - x0; p[3] = y1 - y0;
-        return;
-    }
-    compose_rects[compose_rect_count][0] = x;
-    compose_rects[compose_rect_count][1] = y;
-    compose_rects[compose_rect_count][2] = w;
-    compose_rects[compose_rect_count][3] = h;
-    compose_rect_count++;
-}
-static void compose_blit_rect(int x, int y, int w, int h) {
-    for (int py = y; py < y + h; py++) {
-        volatile uint16_t *dst = &VRAM[py * SCREEN_W + x];
-        const uint16_t *src = &float_bg_snapshot[py * SCREEN_W + x];
-        int n = w, i = 0;
-        if ((x & 1) && n > 0) { dst[0] = src[0]; i = 1; n--; }
-        volatile uint32_t *d32 = (volatile uint32_t *)(dst + i);
-        const uint32_t *s32 = (const uint32_t *)(src + i);
-        int pairs = n / 2;
-        for (int p = 0; p < pairs; p++) d32[p] = s32[p];
-        if (n & 1) dst[i + pairs * 2] = src[i + pairs * 2];
-    }
-}
-/* Blit the composed rects in vblank. If composing already finished
- * inside the caller's vblank, blit immediately; if it overran into
- * active display, wait for the next vblank (old frame intact) and
- * report the extra frame so hold-to-scroll timing can compensate. */
-static int compose_end(void) {
-    int waited = 0;
-    g_draw_dst = VRAM;
-    if (compose_rect_count <= 0) return 0;
-    if (REG_VCOUNT < 160) { vsync(); waited = 1; }
-    for (int i = 0; i < compose_rect_count; i++)
-        compose_blit_rect(compose_rects[i][0], compose_rects[i][1],
-                          compose_rects[i][2], compose_rects[i][3]);
-    compose_rect_count = 0;
-    return waited;
-}
-
 static void draw_card_list_screen(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
-    card_list_build_order(); /* sort scratch: before compose takes the buffer */
-    /* Everything lives inside the menu bezel (walls at x 3-7 / 232-236,
-     * y 3-7 / 152-156): text starts at x 11, ends by x 228, and there
-     * is no second inner frame for rows to blend into. */
-    int shell_new = (!card_list_shell_drawn || !g_menu_bezel_on_screen);
-    compose_begin();
+    card_list_build_order();
+    int shell_new = !card_list_shell_drawn;
     if (shell_new) {
-        clear_draw_fast(bg);
-        compose_mark(0, 0, SCREEN_W, SCREEN_H);
-        draw_text_small_crystal(11, 10, "CARD INDEX", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
-        draw_text_small(199, 20, "/11001", 1, RGB15(15,18,22));
-        draw_text_small(11, 136, "R ART  L DESC  SELECT SORT", 1, RGB15(15,19,24));
-        draw_text_small(11, 144, "B BACK", 1, cyan);
+        clear_vram_fast(bg);
+        draw_crystal_rect_outline(4, 4, 232, 152, (int)(g_coin_anim_frame & 0x7FFFu));
+        draw_text_small_crystal(10, 9, "CARD INDEX", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        draw_text_small(198, 21, "/11001", 1, RGB15(15,18,22));
+        draw_text_small(10, 139, "R ART  L DESC  SELECT SORT", 1, RGB15(15,19,24));
+        draw_text_small(10, 147, "B BACK", 1, cyan);
         card_list_shell_drawn = 1;
         cl_cache_valid = 0;
         cl_cache_cursor = -1;
     }
     /* Sort label & cursor counter only when they actually changed */
     if (shell_new || cl_cache_sort != card_list_sort) {
-        fill_rect(11, 19, 70, 8, bg);
-        compose_mark(11, 19, 70, 8);
-        draw_text_small(11, 20, card_sort_labels[card_list_sort], 1, cyan);
+        fill_rect(10, 19, 70, 9, bg);
+        draw_text_small(10, 21, card_sort_labels[card_list_sort], 1, cyan);
     }
     if (shell_new || cl_cache_cursor != card_list_cursor) {
-        fill_rect(164, 19, 35, 8, bg);
-        compose_mark(164, 19, 35, 8);
+        fill_rect(164, 19, 34, 9, bg);
         int v = card_list_cursor + 1, rev[6], n = 0;
         do { rev[n++] = v % 10; v /= 10; } while (v && n < 6);
-        { char b[8]; int q=0; while(n) b[q++] = (char)('0'+rev[--n]); b[q]=0; draw_text_small(199 - q * 5, 20, b, 1, gold); }
+        { char b[8]; int q=0; while(n) b[q++] = (char)('0'+rev[--n]); b[q]=0; draw_text_small(198 - q * 5,21,b,1,gold); }
     }
     /* Stable window: scroll only when the cursor leaves the page,
      * so ordinary moves keep every other row's card in place. */
@@ -5050,37 +4858,35 @@ static void draw_card_list_screen(void) {
         if (card_list_cursor < card_list_first) card_list_first = card_list_cursor;
         if (card_list_cursor >= card_list_first + 8) card_list_first = card_list_cursor - 7;
     }
+    int rows_dirty = 0;
     for (int row = 0; row < 8; row++) {
         int pos = card_list_first + row;
-        int y = 32 + row * 13;
+        int y = 34 + row * 13;
         int in_range = (pos >= 0 && pos < SORTABLE_COUNT);
         int selected = in_range && (pos == card_list_cursor);
         uint16_t id = in_range ? card_list_order[pos] : (uint16_t)0xFFFFu;
         uint16_t cnt = in_range ? card_inv_count(id) : 0;
         int discovered = in_range ? card_is_discovered(id) : 0;
-        /* The selected row repaints every time: its crystal outline
-         * nubs reach into the rows above/below, and a neighbour's
-         * repaint would otherwise nick them. */
-        if (!selected && cl_cache_valid && cl_cache_sort == card_list_sort &&
+        if (cl_cache_valid && cl_cache_sort == card_list_sort &&
             cl_row_pos[row] == pos && cl_row_id[row] == id &&
             cl_row_cnt[row] == cnt && cl_row_sel[row] == selected &&
             cl_row_disc[row] == discovered)
             continue; /* row already on screen: do not blank/redraw it */
+        rows_dirty = 1;
         cl_row_pos[row] = pos;
         cl_row_id[row] = id;
         cl_row_cnt[row] = cnt;
         cl_row_sel[row] = (uint8_t)selected;
         cl_row_disc[row] = (uint8_t)discovered;
-        fill_rect(11, y - 3, 218, 13, bg);
-        compose_mark(9, y - 4, 222, 14);
+        fill_rect(8, y - 3, 224, 14, bg);
         if (!in_range) continue;
         if (selected) {
-            fill_rect(11, y - 2, 218, 10, RGB15(2,10,16));
-            draw_crystal_rect_outline(11, y - 2, 218, 10, (int)(g_coin_anim_frame & 0x7FFFu));
+            fill_rect(8, y - 2, 224, 12, RGB15(2,10,16));
+            draw_crystal_rect_outline(8, y - 2, 224, 12, (int)(g_coin_anim_frame & 0x7FFFu));
         }
         char line[24];
         card_display_name(id, line, 24);
-        draw_text_small_fit(15, y + 1, line, 170, discovered
+        draw_text_small(12, y + 1, line, 1, discovered
             ? (selected ? gold : (id >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,23,27)))
             : (selected ? RGB15(24,24,18) : RGB15(13,15,19)));
         {
@@ -5091,15 +4897,21 @@ static void draw_card_list_screen(void) {
             while (qv > 0 && qn < 5) { qrev[qn++] = qv % 10; qv /= 10; }
             while (qn > 0) qbuf[qp++] = (char)('0' + qrev[--qn]);
             qbuf[qp] = 0;
-            draw_text_small(192, y + 1, qbuf, 1, cnt ? (selected ? cyan : RGB15(14,20,24)) : RGB15(10,12,16));
+            draw_text_small(190, y + 1, qbuf, 1, cnt ? (selected ? cyan : RGB15(14,20,24)) : RGB15(10,12,16));
         }
     }
     cl_cache_valid = 1;
     cl_cache_sort = card_list_sort;
     cl_cache_cursor = card_list_cursor;
 
-    draw_menu_crystal_finish(); /* into RAM; shell_new marks the full frame */
-    if (compose_end()) card_list_hold_frames++;
+    /* Row fills/outlines only nick the bezel's side walls (selected
+     * outline nubs at x 6-7 and 232-233); repair just those strips
+     * instead of repainting the whole bezel every step. */
+    if (!g_menu_bezel_on_screen) draw_menu_crystal_finish();
+    else if (rows_dirty) {
+        draw_menu_crystal_finish_clip(3, 28, 8, 138);
+        draw_menu_crystal_finish_clip(232, 28, 237, 138);
+    }
 }
 
 /* Text-only number, 0..9999 */
@@ -5114,13 +4926,11 @@ static int draw_number(int x, int y, int val, uint16_t color) {
 }
 
 #define DB_ROWS    11
-#define DB_ROW_H   9
-#define DB_LIST_Y  27
-#define DB_PANE_W  106
+#define DB_ROW_H   10
+#define DB_LIST_Y  26
+#define DB_PANE_W  116
 
-/* One list row: name, stat (cost, or ATK/HP when sorting by it), copy
- * count. All inside the pane: name x+3..x+86, stat x+88..x+94,
- * copies x+99..x+103, pane edge x+105. */
+/* One list row: name, stat (cost, or ATK/HP when sorting by it), copy count */
 static void draw_deck_row(int x, int y, int id, int copies, int selected) {
     char nm[24];
     struct Card c;
@@ -5128,23 +4938,24 @@ static void draw_deck_row(int x, int y, int id, int copies, int selected) {
     card_display_name(id, nm, 24);
     get_catalog_card(id, &c);
     int stat = (deck_sort_mode == SORT_ATK) ? c.atk : (deck_sort_mode == SORT_HP) ? c.hp : c.cost;
-    draw_text_small_fit(x + 3, y + 1, nm, 84, discovered
+    draw_text_small_fit(x + 2, y + 1, nm, 92, discovered
         ? (selected ? RGB15(31,31,24) : (id >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,22,26)))
         : (selected ? RGB15(24,24,18) : RGB15(13,15,19)));
     if (discovered)
-        draw_two_digits_3x5(x + 88, y + 1, stat, RGB15(14,22,28));
+        draw_two_digits_3x5(x + 96, y + 1, stat, RGB15(14,22,28));
     else
-        draw_text_small(x + 90, y + 1, "?", 1, RGB15(13,15,19));
+        draw_text_small(x + 98, y + 1, "?", 1, RGB15(13,15,19));
     if (copies > 0)
-        draw_number(x + 99, y + 1, copies, (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,12,8) : RGB15(4,30,31));
+        draw_number(x + 109, y + 1, copies, (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,12,8) : RGB15(4,30,31));
 }
 
-/* Flicker-free repaint state. The window only scrolls when the cursor
- * leaves it, and only rows whose card, copy count or selection
- * actually changed are repainted: a normal cursor move redraws just
- * the old and new selected rows. Repaints are composed offscreen and
- * blitted in vblank (see compose_begin), so even a full 22-row scroll
- * step never shows a half-blanked list. */
+/* Flicker-free repaint state. The old screen blanked and redrew the
+ * header, both pane titles and all 22 rows on every cursor move, and
+ * re-centred the list window on the cursor, so every step shifted and
+ * repainted the whole list well past VBlank. Now the window only
+ * scrolls when the cursor leaves it, and only rows whose card, copy
+ * count or selection actually changed are repainted: a normal cursor
+ * move redraws just the old and new selected rows. */
 static int16_t deck_pane_first[2] = { 0, 0 }; /* first visible row per pane */
 static int16_t db_cache_slot = -1, db_cache_cnt = -1, db_cache_active = -1;
 static int16_t db_cache_sort = -1, db_cache_focus = -1, db_cache_pool = -1;
@@ -5153,31 +4964,24 @@ static uint8_t db_cache_valid = 0;
 static uint8_t db_row_copies[2][DB_ROWS];
 static uint8_t db_row_selected[2][DB_ROWS];
 
-/* Two-list deck builder: deck on the left, unlocked cards on the
- * right. Everything sits inside the menu bezel: header text y 10,
- * pane titles y 19, rows x 11..116 / 123..228 with the crystal
- * divider at x 119-120, hints above the bottom wall. Nothing paints
- * over the bezel, so no repair/repaint-over-frame passes are needed. */
+/* Two-list deck builder: deck on the left, unlocked cards on the right */
 static void draw_deck_builder_screen(int slot) {
     init_deck_slots();
     if (slot < 0) slot = 0;
     if (slot >= DECK_SLOT_COUNT) slot = DECK_SLOT_COUNT - 1;
-    uint16_t bg_col = RGB15(0,0,1), cyan = RGB15(4,30,31), dim = RGB15(14,16,20);
-    uint16_t pane_lo = RGB15(8,10,14), hint = RGB15(18,22,28);
-    int shell_new = (!deck_builder_shell_drawn || !g_menu_bezel_on_screen);
-    compose_begin();
-    if (shell_new) {
+    uint16_t bg_col = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6), dim = RGB15(14,16,20);
+    uint16_t pane_hi = RGB15(4,28,31), pane_lo = RGB15(8,10,14), hint = RGB15(18,22,28);
+    if (!deck_builder_shell_drawn) {
         bgs_off(); title_star_prev_valid = 0;
-        clear_draw_fast(bg_col);
-        compose_mark(0, 0, SCREEN_W, SCREEN_H);
-        for (int py = 26; py <= 125; py++)
-            for (int px = 119; px <= 120; px++)
-                g_draw_dst[py * SCREEN_W + px] = rock_candy_facet_color(px, py, (int)(g_coin_anim_frame & 0x7FFFu), 1, 1);
-        for (int py = 129; py <= 131; py++)
-            for (int px = 11; px <= 228; px++)
-                g_draw_dst[py * SCREEN_W + px] = rock_candy_facet_color(px, py, (int)(g_coin_anim_frame & 0x7FFFu), 1, 1);
-        draw_text_small(11, 134, "A ADD/RM  L SLOT  SELECT SORT", 1, hint);
-        draw_text_small(11, 143, "R ART/DESC  <> LIST  START USE", 1, hint);
+        clear_vram_fast(bg_col);
+        for (int py = 14; py < 136; py++)
+            for (int px = 118; px <= 120; px++)
+                VRAM[py * SCREEN_W + px] = rock_candy_facet_color(px, py, (int)(g_coin_anim_frame & 0x7FFFu), 1, 1);
+        for (int py = 136; py <= 138; py++)
+            for (int px = 0; px < SCREEN_W; px++)
+                VRAM[py * SCREEN_W + px] = rock_candy_facet_color(px, py, (int)(g_coin_anim_frame & 0x7FFFu), 1, 1);
+        draw_text_small(3, 142, "A ADD/RM  L SLOT  SELECT SORT", 1, hint);
+        draw_text_small(3, 152, "R ART/DESC  <> LIST  START USE", 1, hint);
         deck_builder_shell_drawn = 1;
         db_cache_valid = 0; /* shell was cleared: repaint everything once */
     }
@@ -5187,44 +4991,35 @@ static void draw_deck_builder_screen(int slot) {
     int header_dirty = (!db_cache_valid || db_cache_slot != slot || db_cache_cnt != cnt ||
         db_cache_active != active_deck_slot || db_cache_sort != deck_sort_mode);
     if (header_dirty) {
-        fill_rect(9, 8, 222, 9, bg_col);
-        compose_mark(9, 8, 222, 9);
-        draw_text_small_crystal(11, 10, "DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
-        draw_number(34, 10, slot + 1, cyan);
+        fill_rect(0, 0, SCREEN_W, 12, bg_col);
+        (void)gold;
+        draw_text_small_crystal(3, 4, "DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        draw_number(33, 4, slot + 1, cyan);
         {
-            int x = draw_number(52, 10, cnt, (cnt >= DECK_MIN) ? RGB15(8,31,14) : RGB15(31,20,6));
-            draw_text_small(x, 10, "/100", 1, dim);
+            int x = draw_number(54, 4, cnt, (cnt >= DECK_MIN) ? RGB15(8,31,14) : RGB15(31,20,6));
+            draw_text_small(x, 4, "/100", 1, dim);
         }
-        if (cnt < DECK_MIN) draw_text_small(92, 10, "NEED 40", 1, RGB15(31,20,6));
-        else if (slot == active_deck_slot) draw_text_small(92, 10, "ACTIVE", 1, RGB15(8,31,18));
-        else draw_text_small(92, 10, "START=USE", 1, dim);
-        {
-            const char *lbl = card_sort_labels[deck_sort_mode];
-            int llen = 0;
-            while (lbl[llen] != '\0') llen++;
-            draw_text_small(228 - llen * 5, 10, lbl, 1, cyan);
-        }
+        if (cnt < DECK_MIN) draw_text_small(102, 4, "NEED 40", 1, RGB15(31,20,6));
+        else if (slot == active_deck_slot) draw_text_small(102, 4, "ACTIVE", 1, RGB15(8,31,18));
+        else draw_text_small(102, 4, "START=USE", 1, dim);
+        draw_text_small(171, 4, card_sort_labels[deck_sort_mode], 1, cyan);
     }
 
     int pane_dirty = (!db_cache_valid || db_cache_focus != deck_focus_pane || db_cache_pool != deck_pool_count);
     if (pane_dirty) {
-        fill_rect(9, 17, 110, 9, bg_col);
-        fill_rect(121, 17, 110, 9, bg_col);
-        compose_mark(9, 17, 110, 9);
-        compose_mark(121, 17, 110, 9);
-        if (deck_focus_pane == 0) draw_text_small_crystal(11, 19, ">DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
-        else draw_text_small(11, 19, " DECK", 1, pane_lo);
-        if (deck_focus_pane == 1) draw_text_small_crystal(123, 19, ">CARDS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 4);
-        else draw_text_small(123, 19, " CARDS", 1, pane_lo);
-        {
-            int pw = 5, v = deck_pool_count;
-            while (v >= 10) { v /= 10; pw += 5; }
-            draw_number(228 - pw, 19, deck_pool_count, dim);
-        }
+        fill_rect(0, 14, 117, 10, bg_col);
+        fill_rect(123, 14, 117, 10, bg_col);
+        if (deck_focus_pane == 0) draw_text_small_crystal(2, 16, ">DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        else draw_text_small(2, 16, " DECK", 1, pane_lo);
+        if (deck_focus_pane == 1) draw_text_small_crystal(123, 16, ">CARDS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 4);
+        else draw_text_small(123, 16, " CARDS", 1, pane_lo);
+        (void)pane_hi;
+        draw_number(171, 16, deck_pool_count, dim);
     }
 
+    int row_dirty[2] = { 0, 0 };
     for (int pane = 0; pane < 2; pane++) {
-        int x = pane ? 123 : 11;
+        int x = pane ? 122 : 1;
         int total = pane ? deck_pool_count : deck_row_count(slot);
         int *cursor = pane ? &deck_pool_cursor : &deck_list_cursor;
         if (*cursor >= total) *cursor = total - 1;
@@ -5255,15 +5050,15 @@ static void draw_deck_builder_screen(int slot) {
                 db_row_id[pane][r] == id && db_row_copies[pane][r] == copies &&
                 db_row_selected[pane][r] == selected)
                 continue; /* row already on screen: do not blank/redraw it */
+            row_dirty[pane] = 1;
             fill_rect(x, y - 1, DB_PANE_W, DB_ROW_H - 1, selected ? RGB15(2,8,14) : bg_col);
-            compose_mark(x, y - 1, DB_PANE_W, DB_ROW_H);
             if (id >= 0) draw_deck_row(x, y, id, copies, selected);
             if (selected) {
                 for (int px = x; px < x + DB_PANE_W; px++)
-                    g_draw_dst[(y + 7) * SCREEN_W + px] = rock_candy_facet_color(px, y + 7, (int)(g_coin_anim_frame & 0x7FFFu), 0, 0);
-                for (int py = y - 1; py < y + 7; py++) {
-                    g_draw_dst[py * SCREEN_W + x] = rock_candy_facet_color(x, py, (int)(g_coin_anim_frame & 0x7FFFu), 0, 0);
-                    g_draw_dst[py * SCREEN_W + x + 1] = rock_candy_facet_color(x + 1, py, (int)(g_coin_anim_frame & 0x7FFFu), 0, 0);
+                    VRAM[(y + 8) * SCREEN_W + px] = rock_candy_facet_color(px, y + 8, (int)(g_coin_anim_frame & 0x7FFFu), 0, 0);
+                for (int py = y - 1; py < y + 8; py++) {
+                    VRAM[py * SCREEN_W + x] = rock_candy_facet_color(x, py, (int)(g_coin_anim_frame & 0x7FFFu), 0, 0);
+                    VRAM[py * SCREEN_W + x + 1] = rock_candy_facet_color(x + 1, py, (int)(g_coin_anim_frame & 0x7FFFu), 0, 0);
                 }
             }
             db_row_id[pane][r] = id;
@@ -5280,8 +5075,78 @@ static void draw_deck_builder_screen(int slot) {
     db_cache_pool = deck_pool_count;
     db_cache_valid = 1;
 
-    draw_menu_crystal_finish(); /* into RAM; shell_new marks the full frame */
-    if (compose_end()) deck_hold_frames++;
+    /* Bezel: full draw only when it is not on screen yet (shell
+     * clear). Otherwise repair just the strips this repaint
+     * damaged: header fill hits the top wall, pane/row fills hit
+     * the side walls. A normal cursor move now repairs two short
+     * side strips instead of repainting the whole bezel. */
+    int bezel_full = !g_menu_bezel_on_screen;
+    if (bezel_full) {
+        draw_menu_crystal_finish();
+    } else {
+        if (header_dirty) {
+            draw_menu_crystal_finish_clip(3, 3, 237, 8);
+            draw_menu_crystal_finish_clip(3, 8, 8, 12);
+            draw_menu_crystal_finish_clip(232, 8, 237, 12);
+        }
+        if (pane_dirty || row_dirty[0]) draw_menu_crystal_finish_clip(3, 14, 8, 137);
+        if (pane_dirty || row_dirty[1]) draw_menu_crystal_finish_clip(232, 14, 237, 137);
+    }
+
+    /* The bezel walls sit over this screen's edge text (header,
+     * pane titles, hints, first letters of left-pane names,
+     * right-pane copy counts), so repaint just the glyphs the
+     * repair above painted over. */
+    if (bezel_full || header_dirty) {
+        draw_text_small_crystal(3, 4, "DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        draw_number(33, 4, slot + 1, cyan);
+        {
+            int hx = draw_number(54, 4, cnt, (cnt >= DECK_MIN) ? RGB15(8,31,14) : RGB15(31,20,6));
+            draw_text_small(hx, 4, "/100", 1, dim);
+        }
+        if (cnt < DECK_MIN) draw_text_small(102, 4, "NEED 40", 1, RGB15(31,20,6));
+        else if (slot == active_deck_slot) draw_text_small(102, 4, "ACTIVE", 1, RGB15(8,31,18));
+        else draw_text_small(102, 4, "START=USE", 1, dim);
+        draw_text_small(171, 4, card_sort_labels[deck_sort_mode], 1, cyan);
+    }
+    if (bezel_full || pane_dirty || row_dirty[0]) {
+        if (deck_focus_pane == 0) draw_text_small_crystal(2, 16, ">DECK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        else draw_text_small(2, 16, " DECK", 1, pane_lo);
+    }
+    if (bezel_full || pane_dirty) {
+        if (deck_focus_pane == 1) draw_text_small_crystal(123, 16, ">CARDS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 4);
+        else draw_text_small(123, 16, " CARDS", 1, pane_lo);
+        draw_number(171, 16, deck_pool_count, dim);
+    }
+    if (bezel_full) {
+        draw_text_small(3, 142, "A ADD/RM  L SLOT  SELECT SORT", 1, hint);
+        draw_text_small(3, 152, "R ART/DESC  <> LIST  START USE", 1, hint);
+    }
+    if (bezel_full || pane_dirty || row_dirty[0]) {
+        text_clip_x0 = 0; text_clip_x1 = 9;
+        for (int r = 0; r < DB_ROWS; r++) {
+            int id = db_row_id[0][r];
+            if (id < 0) continue;
+            char nm[24];
+            card_display_name(id, nm, 24);
+            draw_text_small_fit(3, DB_LIST_Y + r * DB_ROW_H + 1, nm, 92,
+                card_is_discovered(id)
+                    ? (db_row_selected[0][r] ? RGB15(31,31,24)
+                       : (id >= PRISMATIC_FIRST_IDX ? RGB15(31,16,31) : RGB15(20,22,26)))
+                    : (db_row_selected[0][r] ? RGB15(24,24,18) : RGB15(13,15,19)));
+        }
+        text_clip_x0 = 0; text_clip_x1 = SCREEN_W;
+    }
+    if (bezel_full || pane_dirty || row_dirty[1]) {
+        text_clip_x0 = 231; text_clip_x1 = SCREEN_W;
+        for (int r = 0; r < DB_ROWS; r++) {
+            int copies = db_row_copies[1][r];
+            if (db_row_id[1][r] >= 0 && copies > 0)
+                draw_number(231, DB_LIST_Y + r * DB_ROW_H + 1, copies,
+                            (copies >= MAX_COPIES_PER_CARD) ? RGB15(31,12,8) : RGB15(4,30,31));
+        }
+        text_clip_x0 = 0; text_clip_x1 = SCREEN_W;
+    }
 }
 
 static void draw_sub_menu_stub(enum SubMenuKind kind) {
@@ -8236,7 +8101,9 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
         if (card_is_foil(card)) draw_prismatic_frame(bx, by, bw, bh, 1);
         const char *nm = card_name(card);
-        int tw = text_fit_width(nm, bw - 18);
+        int len = str_len_simple(nm);
+        int tw = len * 6;
+        if (tw > bw - 18) tw = bw - 18;
         int tx = bx + (bw - 14 - tw) / 2;
         if (tx < bx + 3) tx = bx + 3;
         draw_text_fit(tx, by + 2, nm, bw - 18, name_col);
@@ -10148,9 +10015,9 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
         line3 = "A / B OK";
     fill_rect(bx, by, bw, bh, RGB15(1, 2, 4));
     draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
-    { int tw = text_small_fit_width(line1, bw - 8);
+    { int tw = str_len_simple(line1) * 5; if (tw > bw - 8) tw = bw - 8;
       draw_text_small_fit(bx + (bw - tw) / 2, by + 6, line1, bw - 8, RGB15(31, 26, 6)); }
-    { int tw = text_small_fit_width(line2, bw - 8);
+    { int tw = str_len_simple(line2) * 5; if (tw > bw - 8) tw = bw - 8;
       draw_text_small_fit(bx + (bw - tw) / 2, by + 18, line2, bw - 8, RGB15(31, 31, 24)); }
     draw_text_small(bx + (bw - str_len_simple(line3) * 5) / 2, by + 30, line3, 1, RGB15(18, 22, 31));
 }
@@ -14032,7 +13899,7 @@ static void animate_atom_field_birth(int cx, int cy) {
  * 4-ability card to a 1-ability card leaves no old text behind.
  * Text is 6px per character; every line below is at most 30 chars,
  * drawn at px+28, so it ends at x=216 inside the 224px-wide panel.
- */
+ * (The 5x7 font has no colon glyph, so lines use a dash instead.) */
 static int desc_append_text(char *buf, int pos, int cap, const char *s) {
     while (*s && pos < cap - 1) buf[pos++] = *s++;
     buf[pos] = '\0';
@@ -14049,8 +13916,9 @@ static int desc_append_num(char *buf, int pos, int cap, int v) {
     return desc_append_text(buf, pos, cap, tmp);
 }
 static void draw_desc_centered(int px, int pw, int y, const char *s, uint16_t col) {
-    int tw = text_small_fit_width(s, pw - 20);
-    draw_text_small_fit(px + (pw - tw) / 2, y + 1, s, pw - 20, col);
+    int len = str_len_simple(s);
+    if (len * 5 <= pw - 20) draw_text_small(px + (pw - len * 5) / 2, y + 1, s, 1, col);
+    else draw_text_small_fit(px + 10, y + 1, s, pw - 20, col);
 }
 static __attribute__((unused)) void draw_desc_ability(int px, int y, uint8_t flag, uint16_t col,
                               const char *line1, const char *line2) {
@@ -17386,10 +17254,8 @@ static void __attribute__((unused)) draw_full_art_custom_frame(int x, int y, int
 static void draw_shop_booster_pack(int cx, int cy, int open_top) {
     const int pw = 52, ph = 70;
     int px = cx - pw / 2, py = cy - ph / 2;
-    /* open_top just skips the torn-off strip rows. The HD sprite is
-     * the only pack drawn: no flat corner blocks or diagonal lines
-     * from the old pixel pack on top of it. */
     int top_skip = open_top ? 8 : 0;
+    uint16_t gold = RGB15(31, 26, 6);
     for (int dy = top_skip; dy < ph; dy++) {
         int sy = py + dy;
         if (sy < 0 || sy >= SCREEN_H) continue;
@@ -17405,14 +17271,11 @@ static void draw_shop_booster_pack(int cx, int cy, int open_top) {
         for (int p = 0; p < pairs; p++) d32[p] = s32[p];
         if (n & 1) dst[i + pairs * 2] = s[i + pairs * 2];
     }
-}
-/* One half of the torn-off top strip, from the HD sprite's own top
- * rows (26x9). Callers keep it fully on screen. */
-static void draw_pack_strip_half(int x, int y, int src_col) {
-    for (int dy = 0; dy < 9; dy++) {
-        const uint16_t *row = &k_booster_pack_spr[dy * 52 + src_col];
-        volatile uint16_t *dst = &VRAM[(y + dy) * SCREEN_W + x];
-        for (int dx = 0; dx < 26; dx++) dst[dx] = row[dx];
+    if (open_top) {
+        fill_rect(px - 2, py, 12, 8, RGB15(8, 4, 16));
+        fill_rect(px + pw - 10, py, 12, 8, RGB15(8, 4, 16));
+        draw_line_15(px, py + 8, px + 14, py, gold);
+        draw_line_15(px + pw, py + 8, px + pw - 14, py, gold);
     }
 }
 
@@ -17660,6 +17523,7 @@ static void pack_draw_list(const struct Card revealed[PACK_SIZE], const int idx[
 static void pack_draw_tearing(int cx, int cy, int tear_px) {
     const int pw = 52, ph = 70;
     int px = cx - pw / 2, py = cy - ph / 2, seam = py + 10;
+    uint16_t gold = RGB15(31, 26, 6);
     if (tear_px == 0) {
         /* HD pack body below the seam, painted once. */
         for (int dy = 10; dy < ph; dy++) {
@@ -17682,6 +17546,7 @@ static void pack_draw_tearing(int cx, int cy, int tear_px) {
             volatile uint16_t *dst = &VRAM[(py - lift + dy) * SCREEN_W + px + col];
             for (int dx = 0; dx < wcol; dx++) dst[dx] = row[dx];
         }
+        fill_rect(px + col, py - lift, wcol, 1, gold);
     }
     for (int x = 0; x < tear_px && x < pw; x++) {
         int jy = ((x * 5) & 3) - 1;
@@ -18052,7 +17917,7 @@ static void __attribute__((unused)) pack_ram_text(int x, int y, const char *str,
         cx += 6;
     }
 }
-static void __attribute__((unused)) pack_ram_line(int x0, int y0, int x1, int y1, uint16_t col) {
+static void pack_ram_line(int x0, int y0, int x1, int y1, uint16_t col) {
     int dx = x1 - x0, dy = y1 - y0, sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
     if (dx < 0) dx = -dx;
     if (dy < 0) dy = -dy;
@@ -18096,8 +17961,8 @@ static void pack_ram_card_back(int x, int y, int w, int h) {
 static void pack_ram_open_pack(int cx, int cy) {
     int pw = 52, ph = 70;
     int px = cx - pw / 2, py = cy - ph / 2;
-    /* HD pack sprite (top torn off), same art as the sealed pack.
-     * No old-pack corner blocks or diagonal lines over it. */
+    uint16_t gold = RGB15(31, 26, 6);
+    /* HD pack sprite (top torn off), same art as the sealed pack. */
     for (int dy = 8; dy < ph; dy++) {
         int sy = py + dy;
         if (sy < 0 || sy >= SCREEN_H) continue;
@@ -18105,6 +17970,10 @@ static void pack_ram_open_pack(int cx, int cy) {
         uint16_t *dst = &float_bg_snapshot[sy * SCREEN_W + px];
         for (int dx = 0; dx < pw; dx++) dst[dx] = row[dx];
     }
+    pack_ram_fill(px - 2, py, 12, 8, RGB15(8, 4, 16));
+    pack_ram_fill(px + pw - 10, py, 12, 8, RGB15(8, 4, 16));
+    pack_ram_line(px, py + 8, px + 14, py, gold);
+    pack_ram_line(px + pw, py + 8, px + pw - 14, py, gold);
 }
 static void pack_blit_rise_stage(void) {
     for (int ry = 0; ry < PACK_RISE_H; ry++) {
@@ -18281,8 +18150,10 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                 draw_shop_booster_pack(pcx, pcy, 1);
                 if (vf < 8) {
                     int fy = pcy - 35 - 12 - vf;
-                    draw_pack_strip_half(pcx - 26 - vf * 2, fy, 0);
-                    draw_pack_strip_half(pcx + vf * 2, fy, 26);
+                    fill_rect(pcx - 26 - vf * 2, fy, 26, 9, RGB15(8, 4, 16));
+                    draw_rect_outline(pcx - 26 - vf * 2, fy, 26, 9, RGB15(31, 26, 6));
+                    fill_rect(pcx + vf * 2, fy, 26, 9, RGB15(8, 4, 16));
+                    draw_rect_outline(pcx + vf * 2, fy, 26, 9, RGB15(31, 26, 6));
                     for (int r = 0; r < 7; r++) {
                         int rx = pcx - 21 + r * 7;
                         draw_line_15(rx, pcy - 27, rx + (r - 3) * 4, pcy - 42 - vf * 2, ray_cols[(r + vf) % 6]);
@@ -18306,7 +18177,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
      * sinking pack, fading as it drops. Final stack position is
      * exactly stage 5's, so there is no 1px jump between stages.
      * Flicker fix: the whole rise rect (black background, stack,
-     * pack) is composed offscreen before vsync
+     * pack, gold mouth strip) is composed offscreen before vsync
      * and blitted in one pair copy inside vblank, so no half-drawn
      * pack or stack is ever scanned out and no ghost row is left
      * behind by the rising stack or the sinking pack. */
@@ -18325,6 +18196,7 @@ static void pack_open_one(const struct Card revealed[PACK_SIZE], const int idx[P
                     pack_ram_card_back(pcx - PACK_CARD_W / 2 + j * 3 - 6,
                                        stack_y + j * 2 - 4, PACK_CARD_W, PACK_CARD_H);
                 pack_ram_open_pack(pcx, pack_cy);
+                pack_ram_fill(pcx - 24, pack_cy - 27, 48, 2, RGB15(31, 28, 8));
                 prev_vf = vf;
             }
             vsync();
