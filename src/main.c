@@ -2870,7 +2870,6 @@ static void draw_main_menu_shell(void) {
     bgs_off(); /* starfield removed from behind the main menu */
     clear_vram_fast(bg_col);
     draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
-    draw_prismatic_mana_wallet(26, 18);
 }
 
 static int menu_fill_width_px(int fill_val) {
@@ -2905,7 +2904,7 @@ __attribute__((unused)) static void erase_menu_particles(struct MenuSparkPt spar
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining; (void)fill_val;
     static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "SHOP", "OPTIONS" };
-    int bw = 140, bh = 16, gap = 8, bx = (SCREEN_W - bw) / 2, start_y = 36;
+    int bw = 140, bh = 16, gap = 8, bx = (SCREEN_W - bw) / 2, start_y = 24;
     int by = start_y + i * (bh + gap);
     int is_sel = (i == selected_idx);
     int phase = (int)(g_coin_anim_frame & 0x7FFFu);
@@ -8121,8 +8120,8 @@ static void draw_crystal_arena_backdrop(uint16_t bg_color, int hand_count,
     draw_arena_wall_rows(ARENA_WALL_Y0, ARENA_WALL_Y1, 1);
     draw_arena_rail(0, 44, 190, 2);             /* top edge, between the HUDs */
     draw_arena_rail(159, 42, 196, 1);           /* bottom edge */
-    draw_arena_rail(55, 8, SCREEN_W - 8, 2);    /* between the creature rows */
-    draw_arena_rail(91, 8, SCREEN_W - 8, 1);
+    /* The old bright horizontal lane dividers at y=55 and y=91 crossed
+     * the center of the battlefield and were visually distracting. */
     draw_arena_hand_seam(8, SCREEN_W - 9, hand_count, lift, -1);
 }
 
@@ -9836,43 +9835,47 @@ static int fieldwipe_prompt_confirm(void) {
 }
 
 /* ---- Attack prompt: DIRECT (whole ready board) or PICK TARGET (one monster) ---- */
-#define ATK_PROMPT_W 108
-#define ATK_PROMPT_H 65
+#define ATK_PROMPT_W 148
+#define ATK_PROMPT_H 82
 #define ATK_PROMPT_X ((SCREEN_W - ATK_PROMPT_W) / 2)
 #define ATK_PROMPT_Y ((SCREEN_H - ATK_PROMPT_H) / 2)
 
 static void draw_attack_prompt(int sel, int can_attack, int can_pick_target) {
-    static const char *opts[3] = { "DIRECT", "PICK TARGET", "END TURN" };
-    uint16_t box_bg = RGB15(1,2,4), rim = RGB15(4,30,31);
-    int bx = ATK_PROMPT_X, by = ATK_PROMPT_Y, bw = ATK_PROMPT_W, bh = ATK_PROMPT_H;
-    fill_rect(bx, by, bw, bh, box_bg);
-    (void)rim;
-    draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
-    draw_text_small_crystal(bx + (bw - 6 * 5) / 2, by + 6, "ATTACK", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+    static const char *opts[3] = { "DIRECT ATTACK", "PICK TARGET", "END TURN" };
+    const uint16_t panel = RGB15(0, 1, 4);
+    const uint16_t rim = RGB15(7, 23, 29);
+    const uint16_t row_idle = RGB15(2, 5, 9);
+    const uint16_t row_selected = RGB15(4, 15, 21);
+    const uint16_t text_idle = RGB15(25, 29, 31);
+    const uint16_t text_selected = RGB15(31, 31, 28);
+    const uint16_t text_disabled = RGB15(10, 12, 15);
+    int bx = ATK_PROMPT_X, by = ATK_PROMPT_Y;
+    int bw = ATK_PROMPT_W, bh = ATK_PROMPT_H;
+
+    /* Solid, static chrome avoids shimmer/overdraw while the cursor moves. */
+    fill_rect(bx, by, bw, bh, panel);
+    draw_rect_outline(bx, by, bw, bh, rim);
+    draw_text_small((SCREEN_W - 6 * 5) / 2, by + 7, "ATTACK", 1, RGB15(31, 28, 10));
+
     for (int i = 0; i < 3; i++) {
-        int oy = by + 16 + i * 13;
+        int oy = by + 21 + i * 15;
         int is_sel = (i == sel);
         int is_disabled = ((i == 0 || i == 1) && !can_attack) || (i == 1 && !can_pick_target);
-        /* Disabled attack choices stay visibly grey and never receive the
-         * active cyan selection treatment. */
-        uint16_t row_bg = (is_sel && !is_disabled) ? RGB15(4,16,20) : box_bg;
-        uint16_t fg = is_disabled ? RGB15(9,10,12) : (is_sel ? RGB15(31,31,24) : RGB15(20,24,28));
-        fill_rect(bx + 8, oy - 2, bw - 16, 11, row_bg);
-        if (is_sel && !is_disabled) draw_crystal_rect_outline(bx + 8, oy - 2, bw - 16, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
-        else if (!is_disabled) draw_crystal_rect_outline_dim(bx + 8, oy - 2, bw - 16, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
+        uint16_t fg = is_disabled ? text_disabled : (is_sel ? text_selected : text_idle);
+        fill_rect(bx + 8, oy, bw - 16, 12, is_sel ? row_selected : row_idle);
         if (is_sel && !is_disabled) {
-            /* Small right-pointing cursor triangle (no '>' glyph in the 5x7 font). */
+            draw_rect_outline(bx + 8, oy, bw - 16, 12, RGB15(8, 27, 31));
+            /* Crisp triangular pointer, kept separate from the label. */
             for (int r = 0; r < 7; r++) {
                 int wdt = (r < 4) ? (r + 1) : (7 - r);
-                fill_rect(bx + 12, oy + r, wdt, 1, fg);
+                fill_rect(bx + 13, oy + 2 + r, wdt, 1, RGB15(31, 27, 8));
             }
         }
-        const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
-        draw_text_small(bx + (bw - len * 5) / 2, oy, lbl, 1, fg);
+        draw_text_small(bx + 25, oy + 3, opts[i], 1, fg);
+        if (is_sel && !is_disabled)
+            draw_text_small(bx + 26, oy + 3, opts[i], 1, fg);
     }
-    if (sel >= 0 && sel < 3 && !((sel == 0 || sel == 1) && !can_attack) && !(sel == 1 && !can_pick_target))
-        draw_crystal_rect_outline(bx + 8, by + 14 + sel * 13, bw - 16, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (sel << 5));
-    draw_text_small(bx + (bw - 12 * 5) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
+    draw_text_small((SCREEN_W - str_len_simple("A SELECT  B BACK") * 5) / 2, by + bh - 9, "A SELECT  B BACK", 1, RGB15(19, 24, 29));
 }
 
 /* Modal mid-screen prompt. Returns 0 = DIRECT, 1 = PICK TARGET, 2 = END TURN, -1 = cancel.
@@ -9978,6 +9981,24 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
     { int tw = str_len_simple(line2) * 5; if (tw > bw - 8) tw = bw - 8;
       draw_text_small_fit(bx + (bw - tw) / 2, by + 18, line2, bw - 8, RGB15(31, 31, 24)); }
     draw_text_small(bx + (bw - str_len_simple(line3) * 5) / 2, by + 30, line3, 1, RGB15(18, 22, 31));
+}
+
+/* Redraw the complete friendly creature row while choosing a gear target.
+ * Adjacent mini-card frames overlap by a pixel, so repainting the entire row
+ * and drawing the selected gold frame last prevents stale/clipped highlights. */
+static void draw_gear_target_row(int pick, const struct Card creatures[ZONE_COUNT],
+                                 uint16_t bg_color, uint16_t creature_color,
+                                 uint16_t glow_outer, uint16_t glow_inner) {
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        int x = C_START_X + z * (C_W + C_GAP);
+        fill_rect(x - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, bg_color);
+        draw_creature_slot_at(x, PLR_CREATURE_Y, (z == pick), 0, &creatures[z],
+                              bg_color, creature_color, RGB15(1, 2, 4), glow_outer, glow_inner);
+    }
+    if (pick >= 0 && pick < ZONE_COUNT && creatures[pick].active) {
+        int x = C_START_X + pick * (C_W + C_GAP);
+        draw_rect_outline(x - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, RGB15(31, 22, 4));
+    }
 }
 
 /* ---- Difficulty prompt: shown when DUEL is pressed on the main menu ----
@@ -23962,7 +23983,7 @@ static void draw_widget_menu(int sel) {
     if (widget_menu_on_screen) widget_menu_on_screen = 0;
     (void)bg; (void)gold;
     clear_vram_fast(RGB15(0,0,0));
-    draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, (int)(g_coin_anim_frame & 0x7FFFu));
+    /* The shared menu finish below is the single outer crystal bezel. */
     int tlen = 0; while (title[tlen]) tlen++;
     draw_text_small_crystal((SCREEN_W - tlen * 5) / 2, 19, title, 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     for (int i = 0; i < visible; i++) {
@@ -29257,26 +29278,32 @@ reset_duel:
                                     float_bg_snapshot[ry * SCREEN_W + rx] = VRAM[ry * SCREEN_W + rx];
                             vsync();
                             draw_gear_equip_banner(&played, &plr_cre[pick], 0);
-                            for (int z = 0; z < ZONE_COUNT; z++) {
-                                int zx = C_START_X + z * (C_W + C_GAP);
-                                fill_rect(zx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, bg_color);
-                                draw_creature_slot_at(zx, PLR_CREATURE_Y, (z == pick), 0, &plr_cre[z], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                                if (z == pick)
-                                    draw_rect_outline(zx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, RGB15(31, 22, 4));
-                            }
-                            /* Next slot's clear can clip the gold frame's
-                             * right edge: repaint it once the row is done. */
-                            draw_rect_outline(C_START_X + pick * (C_W + C_GAP) - 2, PLR_CREATURE_Y - 2,
-                                              C_W + 4, C_H + 4, RGB15(31, 22, 4));
+                            draw_gear_target_row(pick, plr_cre, bg_color, creature_color, glow_outer, glow_inner);
                             {
                                 uint16_t gp_prev = ~REG_KEYINPUT;
+                                int gear_repeat_timer = 0;
                                 while (1) {
                                     vsync();
                                     uint16_t gk = ~REG_KEYINPUT;
                                     uint16_t gpr = gk & ~gp_prev;
                                     gp_prev = gk;
-                                    if (gpr & (KEY_LEFT | KEY_RIGHT)) {
-                                        int dir = (gpr & KEY_RIGHT) ? 1 : -1;
+                                    int dir = 0;
+                                    if (gpr & (KEY_LEFT | KEY_UP)) {
+                                        dir = -1;
+                                        gear_repeat_timer = 14;
+                                    } else if (gpr & (KEY_RIGHT | KEY_DOWN)) {
+                                        dir = 1;
+                                        gear_repeat_timer = 14;
+                                    } else if (gk & (KEY_LEFT | KEY_UP | KEY_RIGHT | KEY_DOWN)) {
+                                        if (gear_repeat_timer > 0) gear_repeat_timer--;
+                                        else {
+                                            dir = (gk & (KEY_LEFT | KEY_UP)) ? -1 : 1;
+                                            gear_repeat_timer = 7;
+                                        }
+                                    } else {
+                                        gear_repeat_timer = 0;
+                                    }
+                                    if (dir != 0) {
                                         int cand = pick;
                                         int next = pick;
                                         for (int st = 0; st < ZONE_COUNT; st++) {
@@ -29287,20 +29314,16 @@ reset_duel:
                                             }
                                         }
                                         if (next != pick) {
-                                            int ox = C_START_X + pick * (C_W + C_GAP);
-                                            int nx = C_START_X + next * (C_W + C_GAP);
-                                            fill_rect(ox - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, bg_color);
-                                            draw_creature_slot_at(ox, PLR_CREATURE_Y, 0, 0, &plr_cre[pick], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
                                             pick = next;
-                                            fill_rect(nx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, bg_color);
-                                            draw_creature_slot_at(nx, PLR_CREATURE_Y, 1, 0, &plr_cre[pick], bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
-                                            draw_rect_outline(nx - 2, PLR_CREATURE_Y - 2, C_W + 4, C_H + 4, RGB15(31, 22, 4));
+                                            draw_gear_target_row(pick, plr_cre, bg_color, creature_color, glow_outer, glow_inner);
                                             draw_gear_equip_banner(&played, &plr_cre[pick], 0);
                                         }
-                                    } else if (gpr & KEY_B) {
+                                    }
+                                    if (gpr & KEY_B) {
                                         ally = -1;
                                         break;
-                                    } else if (gpr & KEY_A) {
+                                    }
+                                    if (gpr & KEY_A) {
                                         if (pick >= 0 && pick < ZONE_COUNT && plr_cre[pick].active) {
                                             ally = pick;
                                             break;
@@ -29317,6 +29340,10 @@ reset_duel:
                             bgs_draw_current();
                             }
                         }
+                        /* The picker consumes its own A/B and D-pad input. Sync the
+                         * outer loop with the live keys so a held input cannot leak
+                         * out of the modal and move the battlefield cursor. */
+                        keys = ~REG_KEYINPUT;
                         if (ally >= 0 && ally < ZONE_COUNT && plr_cre[ally].active) {
                             /* Equip: the stats stay on the picked monster
                              * for good (gear stacks), the gear card itself
