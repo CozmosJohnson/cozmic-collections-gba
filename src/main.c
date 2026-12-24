@@ -8703,6 +8703,11 @@ static char gb_msg[64], gb_msg2[64];
 static int gcr_collect_count(int set);
 static int gcr_legacy_souls(void);
 static void gcr_cabin_draw(void);
+static void gcr_fish_draw(void);
+static void gcr_cook_paint(void);
+static void gcr_pause_paint(void);
+static void gcr_intro_draw(void);
+static void gcr_draw_map_full(void);
 static void gcr_arrival_draw(void);
 static void gcr_heirloom_pick_draw(void);
 static void gcr_blob2_init(void);
@@ -10783,6 +10788,7 @@ static __attribute__((unused)) int gcr_legacy_pct(void) {
 /* ---- intro / class select ---- */
 static void gcr_intro_draw2(int full) {
     char buf[72];
+    g_vofs = 0;
     if (full) {
     gcr_clear_screen();
     gcr_art_backdrop();
@@ -10886,7 +10892,7 @@ static void gcr_intro_draw2(int full) {
     gcr_text_c_fit(120, 146, buf, 228, RGB15(18, 22, 28));
 }
 static void gcr_intro_draw(void) { gcr_intro_draw2(1); }
-static void gcr_intro_paint(void) { gcr_intro_draw2(0); }
+static void gcr_intro_paint(void) { gcr_intro_draw2(1); } /* full redraw avoids residual pixels */
 /* ---- run start / suspend / summary ---- */
 static void gcr_clear_suspend(void) {
     for (int i = 0; i < 5; i++) g_records.crypt_suspend[i] = 0;
@@ -11725,19 +11731,674 @@ static void gcr_catch_hold_set(const char *title, const char *detail) {
     gcr_fish_hold = 1;
 }
 static int gcr_area;
-static int gcr_season, gcr_season_casts; /* spring summer autumn winter */
+/* ---- weather / seasons / day-night (playtime driven) ----
+ * Advances only while inside Gem Crypt (gcr_tick): cabin, dock, kitchen,
+ * class select, map — not duels or the outer menus. Day and night are long
+ * on purpose so fishing sessions are not strobed by the sky. */
+static int gcr_season, gcr_season_casts; /* casts still nudge the clock a little */
+static int gcr_day_phase;               /* 0 dawn 1 day 2 dusk 3 night */
+static uint32_t gcr_play_frames;        /* frames spent in the crypt this session */
+static uint32_t gcr_phase_elapsed;      /* frames spent in the current day-phase */
+static uint32_t gcr_days_in_season;     /* complete dawn->night cycles in this season */
+static int gcr_popup_kind;              /* 0 none 1 season 2 day */
+static int gcr_popup_lock;              /* frames before A/B can close */
+static int gcr_popup_msg_i;             /* which line in the active table */
+static int gcr_season_msg_rot;          /* rotation so lines rarely repeat */
+static int gcr_day_msg_rot[4];
 static const char *const gcr_season_name[4] = {"SPRING", "SUMMER", "AUTUMN", "WINTER"};
-static void gcr_season_fall(int x, int y, int w, int h, int n) { /* petals, fireflies, leaves, snow */
-    static const uint16_t c[4] = {RGB15(31, 20, 25), RGB15(30, 31, 10), RGB15(31, 14, 2), RGB15(31, 31, 31)};
-    for (int i = 0; i < n; i++)
-        fill_rect(x + (i * 71 + 13) % (w - 2), y + (i * 37) % (h - 2), gcr_season == 2 ? 3 : 2, 2, c[gcr_season]);
+static const char *const gcr_day_name[4] = {"DAWN", "DAY", "DUSK", "NIGHT"};
+/* Phase lengths at ~60 fps (GBA). Day is long; night a bit shorter; dawn/dusk are bridges. */
+#define GCR_FPS            60u
+#define GCR_MIN(m)         ((uint32_t)(m) * 60u * GCR_FPS)
+static const uint32_t gcr_phase_len[4] = {
+    GCR_MIN(4),   /* DAWN  ~4 minutes  */
+    GCR_MIN(20),  /* DAY   ~20 minutes */
+    GCR_MIN(4),   /* DUSK  ~4 minutes  */
+    GCR_MIN(15)   /* NIGHT ~15 minutes */
+};
+/* A full day cycle is ~43 min. Keep a season for a few of those. */
+#define GCR_DAYS_PER_SEASON  3u
+
+/* 64 lines per season / day-phase — rotate so repeats are rare */
+#define GCR_MSG_COUNT 64
+static const char *const gcr_season_msgs[4][GCR_MSG_COUNT] = {
+  { /* SPRING */
+    "SPRING. Petals drift past the window.",
+    "SPRING. The lake woke up soft and green.",
+    "SPRING. New growth along the bank.",
+    "SPRING. Pink petals stick to the dock boards.",
+    "SPRING. Birds are back. The water is clear.",
+    "SPRING. Fresh air pushes through the cabin.",
+    "SPRING. Melt is done. Time to fish the shallows.",
+    "SPRING. Buds on the willows by the cove.",
+    "SPRING. Soft rain last night. Good casting light.",
+    "SPRING. The path to the dock is muddy again.",
+    "SPRING. Crystal bees hum near the kitchen.",
+    "SPRING. A warm spell. Open the window a crack.",
+    "SPRING. First mayflies. Night fish will rise later.",
+    "SPRING. Grandpa always said spring fish are bold.",
+    "SPRING. Green tips on every pine by the falls.",
+    "SPRING. The trophy wall needs a new plaque soon.",
+    "SPRING. Crocuses by the cabin steps.",
+    "SPRING. The woodpile is low. Restock after fishing.",
+    "SPRING. A rainbow over the cove for a minute.",
+    "SPRING. Tadpoles in the ditch by the path.",
+    "SPRING. Line freezes less. Hands are happier.",
+    "SPRING. The anvil room smells less like smoke.",
+    "SPRING. Dock planks expanded in the damp.",
+    "SPRING. A pair of geese crossed the open water.",
+    "SPRING. Kitchen window is propped for the breeze.",
+    "SPRING. Soft thunder far past the falls.",
+    "SPRING. Baitfish are back in the shallows.",
+    "SPRING. Moss on the north wall is bright again.",
+    "SPRING. The heirloom chest lid does not stick today.",
+    "SPRING. Petals in the coffee if you left the cup out.",
+    "SPRING. First shirt-sleeve afternoon of the year.",
+    "SPRING. The private dock boards need a scrub.",
+    "SPRING. Frogs after dark. Loud and welcome.",
+    "SPRING. Clear runoff in the stream by the crypt.",
+    "SPRING. A good week to re-tie leaders.",
+    "SPRING. Sparrows nested under the eaves.",
+    "SPRING. The museum cases need a dust cloth.",
+    "SPRING. Mild night. Sleep with the window cracked.",
+    "SPRING. New reeds at Willow Bay.",
+    "SPRING. The skillet wall catches the morning light.",
+    "SPRING. Mud tracks from the dock to the rug. Again.",
+    "SPRING. A kingfisher dived twice and missed both.",
+    "SPRING. Soft soil. Easy walking to Moon Deep.",
+    "SPRING. The tournament bell will sound better outdoors.",
+    "SPRING. Cabin door sticks less in the humidity.",
+    "SPRING. First green on the far ridge.",
+    "SPRING. Cherry bloom somewhere upwind.",
+    "SPRING. The rod rack feels less crowded somehow.",
+    "SPRING. A clean south wind. Cast into it.",
+    "SPRING. Dew on every line left out overnight.",
+    "SPRING. The basement door is less cold to the touch.",
+    "SPRING. Minnows under the dock posts.",
+    "SPRING. The path stones are back under the mud.",
+    "SPRING. A long golden evening ahead.",
+    "SPRING. Cabin cats would love this if you had any.",
+    "SPRING. The lure wall colors look brighter.",
+    "SPRING. Smoke from the chimney runs straight up.",
+    "SPRING. Time to oil the hinges on the kitchen door.",
+    "SPRING. A soft mist at first light only.",
+    "SPRING. The falls are louder with meltwater.",
+    "SPRING. Pack a light jacket. Nights still bite.",
+    "SPRING. New scratches on the dock from winter ice are fading.",
+    "SPRING. The whole crypt wing feels less closed-in.",
+    "SPRING. Put a fresh log on and go fish before dusk."
+  },
+  { /* SUMMER */
+    "SUMMER. Long days. Bright water.",
+    "SUMMER. Heat shimmers over the dock.",
+    "SUMMER. Fireflies after dusk. Watch the lake.",
+    "SUMMER. The deep spots are holding big fish.",
+    "SUMMER. Noon glare. Shade under the arbor helps.",
+    "SUMMER. Warm nights. Moonlit casts pay off.",
+    "SUMMER. Cicadas in the pines. Lake is glass.",
+    "SUMMER. Bring water. The path is dry and hot.",
+    "SUMMER. Storm somewhere past the falls.",
+    "SUMMER. Lily pads thick in Willow Bay.",
+    "SUMMER. The cabin smells like wood and sun.",
+    "SUMMER. Best time for surface lures.",
+    "SUMMER. Stars late. Night phase is long.",
+    "SUMMER. Cold spring water still runs under.",
+    "SUMMER. Tournament weather if you are ready.",
+    "SUMMER. Keep ice for the kitchen catch box.",
+    "SUMMER. Sweat on the rod grip. Wipe it.",
+    "SUMMER. A hawk over the cove all morning.",
+    "SUMMER. The rug by the fire is too warm to stand on.",
+    "SUMMER. Dragonflies stitching the air above the dock.",
+    "SUMMER. High sun. Deeper presentations win.",
+    "SUMMER. The kitchen stays cooler if you cook at dusk.",
+    "SUMMER. Dust in the sunbeams through the window.",
+    "SUMMER. A sudden breeze. Leaves turn silver.",
+    "SUMMER. Bare feet on the warm dock boards.",
+    "SUMMER. Thunderheads building. Watch the horizon.",
+    "SUMMER. The anvil rings farther in dry air.",
+    "SUMMER. Night swimming for the bold. Not you. Fish.",
+    "SUMMER. Lanterns on early. Long evenings.",
+    "SUMMER. The private dock needs another nail.",
+    "SUMMER. A perfect still morning for topwater.",
+    "SUMMER. Haze on the far hills.",
+    "SUMMER. The egg room is the coolest place in the cabin.",
+    "SUMMER. Salt on your lips from sweat and lake air.",
+    "SUMMER. A good day to air out the bedrolls.",
+    "SUMMER. Fish are deep at noon. Shallow at dusk.",
+    "SUMMER. The museum glass shows every fingerprint.",
+    "SUMMER. Crickets already at the edge of dark.",
+    "SUMMER. Shade under the pines on the path.",
+    "SUMMER. A lost hat would float forever out there.",
+    "SUMMER. The fireplace can rest. Almost.",
+    "SUMMER. Bright sky. Polarized eyes help if you had them.",
+    "SUMMER. The falls spray feels good from the bank.",
+    "SUMMER. Long twilight. One more cast set.",
+    "SUMMER. Cabin shutters block the worst heat.",
+    "SUMMER. A green heron hunting the reeds.",
+    "SUMMER. Dry boards creak under every step.",
+    "SUMMER. The rod tips need new guides before fall.",
+    "SUMMER. Warm rain for ten minutes. Then steam.",
+    "SUMMER. Night air is thick and full of wings.",
+    "SUMMER. The kitchen screen door bangs in the wind.",
+    "SUMMER. Clear water. You can see the bottom at the posts.",
+    "SUMMER. A long fishing day is still only half the light.",
+    "SUMMER. Put a pitcher of water on the mantel.",
+    "SUMMER. The crypt stays cool. Retreat there at noon.",
+    "SUMMER. Berries along the path if you look.",
+    "SUMMER. The lake smells green and alive.",
+    "SUMMER. Soft slap of waves under the dock.",
+    "SUMMER. A good week for the huge kitchen.",
+    "SUMMER. Firefly season is short. Stay out after dusk.",
+    "SUMMER. The trophy fish looks brighter in this light.",
+    "SUMMER. Pack light. Heat is the real load.",
+    "SUMMER. Evening swallows over the open water.",
+    "SUMMER. The cabin will keep until you get back."
+  },
+  { /* AUTUMN */
+    "AUTUMN. Red leaves on the wind.",
+    "AUTUMN. The lake took on a copper tint.",
+    "AUTUMN. Crisp air. Fish feed hard before winter.",
+    "AUTUMN. Leaves pile on the dock. Sweep later.",
+    "AUTUMN. Smoke from the fireplace smells right.",
+    "AUTUMN. Low sun. Long shadows on the planks.",
+    "AUTUMN. Migration runs. Watch the deep channel.",
+    "AUTUMN. Fog at dawn. Go slow on the path.",
+    "AUTUMN. The willows are gold and dropping.",
+    "AUTUMN. Perfect skillet weather. Kitchen waits.",
+    "AUTUMN. North wind. Try the sheltered cove.",
+    "AUTUMN. Night comes early. Plan your casts.",
+    "AUTUMN. Acorns under the window. Squirrels busy.",
+    "AUTUMN. Trophy fish put on weight now.",
+    "AUTUMN. The cabin feels smaller and warmer.",
+    "AUTUMN. Last easy fishing before the freeze.",
+    "AUTUMN. Apple smell on the wind from somewhere.",
+    "AUTUMN. A V of geese high and loud.",
+    "AUTUMN. The rug needs a shake. Leaf litter.",
+    "AUTUMN. Cool mornings. Jacket on the chair.",
+    "AUTUMN. Brown pine needles on every path.",
+    "AUTUMN. The falls are lower. Rock shows.",
+    "AUTUMN. Golden hour lasts all afternoon.",
+    "AUTUMN. A good day to sort the lure wall.",
+    "AUTUMN. Woodsmoke sticks in your coat.",
+    "AUTUMN. The lake surface is busy with leaves.",
+    "AUTUMN. Early dark. Lantern oil check.",
+    "AUTUMN. Crunch underfoot on the cabin steps.",
+    "AUTUMN. Fish staged on the drop-offs.",
+    "AUTUMN. The museum windows show the weather.",
+    "AUTUMN. A sudden cold front. Fish turned on.",
+    "AUTUMN. The kitchen is the heart of the cabin now.",
+    "AUTUMN. Grey skies. Soft light for long sessions.",
+    "AUTUMN. The private dock is half buried in leaves.",
+    "AUTUMN. A stag at the tree line at dusk.",
+    "AUTUMN. Chimney draws well in this air.",
+    "AUTUMN. Last tournament of the mild weather.",
+    "AUTUMN. The rod grips feel better with cool hands.",
+    "AUTUMN. Orange light on the trophy plaque.",
+    "AUTUMN. Wind strips the far ridge bare.",
+    "AUTUMN. Soup on the stove after a long cast day.",
+    "AUTUMN. The crypt door is cold again.",
+    "AUTUMN. Flock of blackbirds turning as one.",
+    "AUTUMN. Soft rain. No reason to quit fishing.",
+    "AUTUMN. The egg room is quiet and still.",
+    "AUTUMN. A perfect day to oil leather and line.",
+    "AUTUMN. Shadows stretch to the water early.",
+    "AUTUMN. The anvil room holds the day's warmth.",
+    "AUTUMN. Leaf boats drift under the dock.",
+    "AUTUMN. Clear cold nights. Stars hard and bright.",
+    "AUTUMN. The path is slippery with wet leaves.",
+    "AUTUMN. A last warm afternoon. Use it.",
+    "AUTUMN. Smoke hangs low in the cove.",
+    "AUTUMN. The window frame needs a new coat next year.",
+    "AUTUMN. Fish are packing on before the deep cold.",
+    "AUTUMN. Cabin lamps on by late afternoon.",
+    "AUTUMN. A hawk and a crow arguing over the pines.",
+    "AUTUMN. The skillet collection looks ready for stew.",
+    "AUTUMN. Wind off the water has an edge now.",
+    "AUTUMN. Gather firewood before the next rain.",
+    "AUTUMN. The lake turns over. Scent changes.",
+    "AUTUMN. A quiet pride in a full trophy wall.",
+    "AUTUMN. Hold the mild days. Winter is patient.",
+    "AUTUMN. One more dock sit before the snow."
+  },
+  { /* WINTER */
+    "WINTER. Snow on the sill.",
+    "WINTER. The lake is dark and slow.",
+    "WINTER. Ice at the edges. Mind the boards.",
+    "WINTER. Short days. Make the light count.",
+    "WINTER. Fireplace is earning its keep.",
+    "WINTER. Breath fogs the window. Wipe a circle.",
+    "WINTER. Deep fish only. Travel light.",
+    "WINTER. Stars sharp. Night fishing is cold.",
+    "WINTER. Snow banks along the dock posts.",
+    "WINTER. Quiet woods. You can hear the line.",
+    "WINTER. Stew weather. Check the kitchen stores.",
+    "WINTER. Moon on snow. The path is bright.",
+    "WINTER. Gloves help. The rod grip is freezing.",
+    "WINTER. A rare clear noon. Get out there.",
+    "WINTER. The cabin is the warmest place left.",
+    "WINTER. Hold on. Spring is not far now.",
+    "WINTER. Ice ticks under the dock at night.",
+    "WINTER. A fox track across the path at dawn.",
+    "WINTER. The falls wear a white beard.",
+    "WINTER. Coal-red embers last until morning.",
+    "WINTER. Line stiffens in the cold. Warm it.",
+    "WINTER. The private dock is a white rectangle.",
+    "WINTER. Silence so complete it rings.",
+    "WINTER. A weak sun. Still worth a few casts.",
+    "WINTER. Frost ferns on the cabin glass.",
+    "WINTER. Deep snow. Stick to the marked path.",
+    "WINTER. The kitchen stays the gathering room.",
+    "WINTER. Fish are lazy. Slow presentations.",
+    "WINTER. Boot prints fill with powder behind you.",
+    "WINTER. The trophy wall looks solemn in firelight.",
+    "WINTER. A clear night. Moon makes a path on the ice edge.",
+    "WINTER. Chimney smoke goes nowhere in still air.",
+    "WINTER. The crypt is warmer than the wind outside.",
+    "WINTER. Hot drink before you step onto the dock.",
+    "WINTER. Crows the only birds for a mile.",
+    "WINTER. The rod guides ice up. Check them.",
+    "WINTER. A long evening by the hearth is no failure.",
+    "WINTER. Grey day. Soft shadows. Easy on the eyes.",
+    "WINTER. The museum is a good place to wait out a squall.",
+    "WINTER. Snow sift on the wind. Visibility drops.",
+    "WINTER. The lake holds its secrets under dark water.",
+    "WINTER. Kindling is low. Sort that before dark.",
+    "WINTER. A bright cold that hurts the teeth.",
+    "WINTER. Tracks of something large along the bank.",
+    "WINTER. The anvil is too cold to touch bare.",
+    "WINTER. Short light. Plan the walk and the casts.",
+    "WINTER. Cabin beams settle and tick in the freeze.",
+    "WINTER. A hole of open water still fishing.",
+    "WINTER. Wool and patience. That is the season.",
+    "WINTER. The egg room humidity feels like luxury.",
+    "WINTER. Stars between snow squalls.",
+    "WINTER. The dock boards are slick. One hand free.",
+    "WINTER. Firelight makes the whole room gold.",
+    "WINTER. A still afternoon. Smoke stands in a column.",
+    "WINTER. Deep cold. Fish deeper.",
+    "WINTER. The path is a trench through the drifts.",
+    "WINTER. Windows rattle. The walls hold.",
+    "WINTER. A thaw for a day. Mud and hope.",
+    "WINTER. Keep the home fire. The lake will wait.",
+    "WINTER. Night comes like a door closing.",
+    "WINTER. The skillet collection waits for thick stew.",
+    "WINTER. Quiet pride in a warm cabin earned.",
+    "WINTER. Count the days. Spring is a rumor with legs.",
+    "WINTER. One careful cast into the black water."
+  }
+};
+
+static const char *const gcr_day_msgs[4][GCR_MSG_COUNT] = {
+  { /* DAWN */
+    "DAWN. The sky is going peach. Good time to walk the dock.",
+    "DAWN. Mist on the water. Night fish are settling.",
+    "DAWN. First light. The path is still quiet.",
+    "DAWN. Coffee weather. Then a few casts before the sun is high.",
+    "DAWN. Birds starting up. Lake is calm.",
+    "DAWN. Pink edge on the clouds. Open the window.",
+    "DAWN. Best hour for shy species near the bank.",
+    "DAWN. Embers still in the fireplace. Kick them up.",
+    "DAWN. Cold air, warm light. Dress in layers.",
+    "DAWN. The dock boards are damp. Watch your step.",
+    "DAWN. A good time to check your lines and leave.",
+    "DAWN. Shadows are long. Fish still deep.",
+    "DAWN. Quiet enough to hear a rise out on the bay.",
+    "DAWN. Season light is soft. Colours look true.",
+    "DAWN. If you were in the crypt all night, the lake is waiting.",
+    "DAWN. New day in the cabin. Make it count.",
+    "DAWN. Thin smoke from the chimney. Someone was up early. You.",
+    "DAWN. The east window is the first to light.",
+    "DAWN. Fog lifting in sheets off the cove.",
+    "DAWN. A good hour to walk without meeting anyone.",
+    "DAWN. Rods by the door. Habit of a fisher.",
+    "DAWN. The path frost will melt under the first sun.",
+    "DAWN. Night's last stars fading over the falls.",
+    "DAWN. Soft pink on the underside of every cloud.",
+    "DAWN. The kitchen kettle is the right sound.",
+    "DAWN. Fish that fed all night are easing off.",
+    "DAWN. A clean start. Leave yesterday on the rug.",
+    "DAWN. Lanterns can go out. Light is enough.",
+    "DAWN. Tracks from the night are still readable.",
+    "DAWN. The trophy wall is grey until the fire is built.",
+    "DAWN. Cool air in the lungs. Worth getting up.",
+    "DAWN. The dock is empty. It will not stay that way.",
+    "DAWN. A heron already hunting the shallows.",
+    "DAWN. Cabin floor cold under bare feet.",
+    "DAWN. Horizon line sharpening minute by minute.",
+    "DAWN. Good light for checking leaders and knots.",
+    "DAWN. The museum cases still hold last night's dark.",
+    "DAWN. A thin wind. Nothing that stops a cast.",
+    "DAWN. The private dock faces the best of the morning.",
+    "DAWN. Sparrows argue in the eaves. Day has begun.",
+    "DAWN. Embers to flame. Then the path.",
+    "DAWN. Water is a mirror until the first breeze.",
+    "DAWN. Pack a snack. Morning sessions run long.",
+    "DAWN. The crypt can wait an hour. The lake cannot always.",
+    "DAWN. Soft gold on the far pines.",
+    "DAWN. A day to be proud of starts this quiet.",
+    "DAWN. Wipe the window. See what the season brought.",
+    "DAWN. The rod rack looks ready. Are you?",
+    "DAWN. Mist in the hollows. Clear on the ridge.",
+    "DAWN. First coffee. Second thoughts about more sleep.",
+    "DAWN. The falls are a pale ribbon in early light.",
+    "DAWN. Boot laces. Jacket. Door. Dock.",
+    "DAWN. Night species clocks are winding down.",
+    "DAWN. A pale moth still out. Day will take it.",
+    "DAWN. The cabin holds warmth. Share it with the morning.",
+    "DAWN. Good hour for the quiet bays.",
+    "DAWN. Sky gradients only last minutes. Look up.",
+    "DAWN. The anvil is cold. Leave it. Go fish.",
+    "DAWN. A promise of weather in the cloud shapes.",
+    "DAWN. The path knows your feet by now.",
+    "DAWN. Light enough to see a rise. Go.",
+    "DAWN. Yesterday's catch is already a story.",
+    "DAWN. Open the door. Smell the day.",
+    "DAWN. The lake is awake. Match it."
+  },
+  { /* DAY */
+    "DAY. Full light on the lake. Easy to see the structure.",
+    "DAY. Sun is up. Surface fish may go quiet at noon.",
+    "DAY. Bright enough for any lure colour.",
+    "DAY. Shadows under the dock posts. Fish rest there.",
+    "DAY. Good travel light. Walk to a new area.",
+    "DAY. The window is warm. Curtains open.",
+    "DAY. Clear view of the falls from the path.",
+    "DAY. High sun. Deeper water holds the better fish.",
+    "DAY. Hang laundry? No. Hang more trophies.",
+    "DAY. Plenty of time before dusk. One more cast set.",
+    "DAY. Glare on the water. Tilt your hat.",
+    "DAY. Cabin chores can wait. The lake is open.",
+    "DAY. Birds circling. Baitfish near the surface.",
+    "DAY. Solid light for reading the water colour.",
+    "DAY. If you need night species, wait for dusk.",
+    "DAY. Blue sky season light. Enjoy it while it lasts.",
+    "DAY. The path is dry enough for a quick trip back.",
+    "DAY. Noon is a good time to sort the kitchen catch.",
+    "DAY. Hard shadows. Structure is obvious.",
+    "DAY. A warm board under you on the dock.",
+    "DAY. The museum looks its best in full light.",
+    "DAY. Clouds for a minute. Then bright again.",
+    "DAY. Good hour for the open water beyond the posts.",
+    "DAY. The cabin roof ticks as it expands.",
+    "DAY. Fish deeper or find shade lines.",
+    "DAY. A long stretch of usable light ahead.",
+    "DAY. The private dock is fully in sun.",
+    "DAY. Check hydration if you are walking far.",
+    "DAY. Bright day. Dark lures still work in the deep.",
+    "DAY. The anvil room is hot. Work later.",
+    "DAY. Clear enough to spot a log under the surface.",
+    "DAY. A good day to photograph nothing and remember everything.",
+    "DAY. Wind from the west. Cast into it or with it.",
+    "DAY. The egg room stays even. Ignore the heat outside.",
+    "DAY. Lunch on the dock is a valid plan.",
+    "DAY. Light scrapes every ripple into silver.",
+    "DAY. The trophy plaque catches a hard highlight.",
+    "DAY. Plenty of day left for a second area.",
+    "DAY. Shade under the pines is a short rest.",
+    "DAY. The kitchen door is open for the cross-breeze.",
+    "DAY. High light. Low excuses.",
+    "DAY. A hawk hangs in the blue like a nail.",
+    "DAY. Boards too hot for bare feet at the end of the dock.",
+    "DAY. The crypt is a cool errand between sessions.",
+    "DAY. Fish are where the light is not.",
+    "DAY. A clean horizon. Weather is holding.",
+    "DAY. Time enough to try three lures properly.",
+    "DAY. The path dust rises behind you.",
+    "DAY. Bright day energy. Use it on the water.",
+    "DAY. The falls flash white in full sun.",
+    "DAY. Cabin windows need a wash after this wind.",
+    "DAY. Good light for finding lost tackle on the boards.",
+    "DAY. A long still spell. Then a breeze.",
+    "DAY. The rod tips nod with every small wave.",
+    "DAY. Day fish rules. Keep moving if it is slow.",
+    "DAY. Sun on your neck. Worth it.",
+    "DAY. The lake is a working day. Clock in.",
+    "DAY. Clear water near the bank. Spooky fish.",
+    "DAY. A solid stretch for mapping new spots.",
+    "DAY. Full day. Full chances.",
+    "DAY. The home fire can wait until the light softens.",
+    "DAY. Bright enough to see a follow behind the lure.",
+    "DAY. Make the daylight earn its keep.",
+    "DAY. When the sun is high, the story is still yours."
+  },
+  { /* DUSK */
+    "DUSK. Light is going gold. Fish will start to move.",
+    "DUSK. Long shadows. Time to think about night gear.",
+    "DUSK. The window is orange. Step outside soon.",
+    "DUSK. Rise activity picking up near the reeds.",
+    "DUSK. Pack a lantern if you are staying out.",
+    "DUSK. Cooler air. The cabin will feel good later.",
+    "DUSK. Last clear look at the far bank.",
+    "DUSK. Switch to darker lures. Matching the sky.",
+    "DUSK. Bats over the cove. Night is close.",
+    "DUSK. One more area change before it is full dark.",
+    "DUSK. Smoke from the chimney looks right at this hour.",
+    "DUSK. The path is still easy to see. Head out or head in.",
+    "DUSK. Surface film. Soft takes coming.",
+    "DUSK. If you are hunting night-only fish, stay ready.",
+    "DUSK. Purple edge on the hills. Pretty, then gone.",
+    "DUSK. Fireplace time soon. Or one more tournament cast.",
+    "DUSK. The dock lanterns earn their oil now.",
+    "DUSK. Golden water. A short perfect window.",
+    "DUSK. Birds going to roost. Fish coming up.",
+    "DUSK. The trophy wall goes warm in this light.",
+    "DUSK. A good hour to leave the crypt for the lake.",
+    "DUSK. Cool wind off the water. Jacket time.",
+    "DUSK. Shadows connect under the pines.",
+    "DUSK. The kitchen window holds the last of the day.",
+    "DUSK. Feed is on. Stay with it.",
+    "DUSK. Orange to rose to ash. Do not watch too long.",
+    "DUSK. The private dock faces a painted sky.",
+    "DUSK. Line visibility drops. Feel more. See less.",
+    "DUSK. A last look at the falls before they grey out.",
+    "DUSK. Cabin lamps should be lit when you return.",
+    "DUSK. The path is a dark ribbon soon.",
+    "DUSK. Soft takes. Soft light. Soft hands on the rod.",
+    "DUSK. Night species clocks are winding up.",
+    "DUSK. A heron flaps home across the cove.",
+    "DUSK. The anvil silhouette is sharp against the sky.",
+    "DUSK. One more cast. Then admit it is two more.",
+    "DUSK. The museum glass mirrors the sunset.",
+    "DUSK. Air cools fast. Fish feel it too.",
+    "DUSK. Gold on the rod guides.",
+    "DUSK. The egg room does not care about the sky. You do.",
+    "DUSK. A thin moon already up in the blue.",
+    "DUSK. Time to choose: long night session or early fire.",
+    "DUSK. The boards creak differently as they cool.",
+    "DUSK. Purple water under the dock.",
+    "DUSK. Good light for one careful photo of the catch.",
+    "DUSK. The horizon is a bright line. Then not.",
+    "DUSK. Switch on the lantern before you need it.",
+    "DUSK. A quiet pride in staying for the change.",
+    "DUSK. The cabin door will feel like a welcome.",
+    "DUSK. Feeding window. Do not waste it walking.",
+    "DUSK. Shadows are longer than the day left.",
+    "DUSK. The sky does the work. You just show up.",
+    "DUSK. Last glare fades off the water.",
+    "DUSK. Night is not here. But it is coming honest.",
+    "DUSK. A soft hour for soft plastics and soft voices.",
+    "DUSK. The path markers matter more now.",
+    "DUSK. Fireflies if the season allows.",
+    "DUSK. The lake takes a breath. So do you.",
+    "DUSK. Orange glass in the west window.",
+    "DUSK. Decide your night plan before the light is gone.",
+    "DUSK. One clean retrieve in the gold water.",
+    "DUSK. The day did its part. Your turn in the dim.",
+    "DUSK. Home fire or night fish. Both are right.",
+    "DUSK. The first star. You are still casting."
+  },
+  { /* NIGHT */
+    "NIGHT. Stars are out. Night fish are on the move.",
+    "NIGHT. Moon on the water. Good casting light if it is clear.",
+    "NIGHT. If you wanted night species, this is the window.",
+    "NIGHT. Dock lanterns help. Watch the edge of the boards.",
+    "NIGHT. Quiet cabin. The lake sounds louder.",
+    "NIGHT. Cold air off the water. Layer up.",
+    "NIGHT. Deep casts. Day fish are down.",
+    "NIGHT. Owl somewhere past the pines.",
+    "NIGHT. Fireflies if it is summer. Snow glow if winter.",
+    "NIGHT. You can finish the crypt wing and still fish before dawn.",
+    "NIGHT. Dark water. Trust the rod tip more than your eyes.",
+    "NIGHT. The window is mostly black. Stars in the corners.",
+    "NIGHT. Safe to leave the path markers lit.",
+    "NIGHT. Night-only variants show up more on the line now.",
+    "NIGHT. Embers in the fireplace. Come home when you are done.",
+    "NIGHT. Hold the fort. Dawn is a few phases away.",
+    "NIGHT. The dock is a narrow world of lantern light.",
+    "NIGHT. A splash out in the dark. Not yours yet.",
+    "NIGHT. Constellations over the falls.",
+    "NIGHT. Slow retrieves. The fish have all night. So do you.",
+    "NIGHT. Cabin windows are gold squares from the path.",
+    "NIGHT. Dew already on the boards.",
+    "NIGHT. Sound carries. Soft feet, soft voices.",
+    "NIGHT. The private dock feels farther after dark.",
+    "NIGHT. Moon path on the water. Cast across it.",
+    "NIGHT. Cold hands. Warm core. Keep moving.",
+    "NIGHT. The kitchen can wait. Night feed will not.",
+    "NIGHT. A satellite crawls between the stars.",
+    "NIGHT. Trust knots you tied in daylight.",
+    "NIGHT. The trophy wall waits in the dark house.",
+    "NIGHT. Bats work the air above the cove.",
+    "NIGHT. Lantern fuel is part of the tackle now.",
+    "NIGHT. The crypt mouth is a darker dark.",
+    "NIGHT. Eyes adjust. Then a rise you can almost see.",
+    "NIGHT. Still air. Every line whisper is loud.",
+    "NIGHT. A long session starts with one careful step on the dock.",
+    "NIGHT. The museum is locked light. Leave it.",
+    "NIGHT. Fish bump the lure you barely feel.",
+    "NIGHT. Milky Way if the season and clouds allow.",
+    "NIGHT. The path is a memory. Walk it true.",
+    "NIGHT. Home fire is a reason to return, not to quit early.",
+    "NIGHT. Rod tip ticks. Set. Night fight.",
+    "NIGHT. Fog possible toward dawn. Mark your spot.",
+    "NIGHT. The anvil is invisible. The lake is not.",
+    "NIGHT. Cool success feels different from day success.",
+    "NIGHT. Stars in the lake when it is calm enough.",
+    "NIGHT. Pack patience. Night fishing is a long sentence.",
+    "NIGHT. The egg room hums. Outside is older.",
+    "NIGHT. A coyote far off. You and the fish closer.",
+    "NIGHT. Lantern moths. Ignore them.",
+    "NIGHT. Deep night is the honest middle of the phase.",
+    "NIGHT. Boards wet with dew. Soft steps.",
+    "NIGHT. The cabin will smell like smoke and sleep when you return.",
+    "NIGHT. Cast into the dark as if you know what is there.",
+    "NIGHT. Moonrise changes the whole cove.",
+    "NIGHT. Night species. Night rules. Night stories later.",
+    "NIGHT. Keep one hand for the rail on the dock.",
+    "NIGHT. The falls are a white noise wall.",
+    "NIGHT. Time blurs. Check the phase by the sky.",
+    "NIGHT. A clean release in the dark is still a clean release.",
+    "NIGHT. The window will show stars until dawn takes them.",
+    "NIGHT. You are exactly where a fisher should be.",
+    "NIGHT. Hold the rod. Hold the hour.",
+    "NIGHT. Dawn will come. Until then, the lake is yours."
+  }
+};
+
+static void gcr_season_fall(int x, int y, int w, int h, int n) {
+    /* petals, fireflies, leaves, snow — colour and size by season */
+    static const uint16_t c[4] = {
+        RGB15(31, 20, 25), RGB15(30, 31, 10), RGB15(31, 14, 2), RGB15(31, 31, 31)
+    };
+    int pw = (gcr_season == 2) ? 3 : 2;
+    int ph = (gcr_season == 3) ? 2 : 2;
+    uint16_t col = c[gcr_season & 3];
+    if (gcr_day_phase == 3) col = (uint16_t)((col >> 1) & 0x3DEF);
+    for (int i = 0; i < n; i++) {
+        int px = x + (i * 71 + 13 + (int)(gcr_play_frames / 8)) % (w > 2 ? w - 2 : 1);
+        int py = y + (i * 37 + (int)(gcr_play_frames / 11)) % (h > 2 ? h - 2 : 1);
+        fill_rect(px, py, pw, ph, col);
+    }
 }
-static int gcr_night(void) { return (gcr_season_casts / 10) & 1; }
+static int gcr_night(void) { return gcr_day_phase >= 3; }
+static int gcr_dusk(void) { return gcr_day_phase == 2; }
 static uint16_t gcr_leaf_col(void) {
     static const uint16_t c[4] = {RGB15(8, 19, 9), RGB15(3, 11, 5), RGB15(23, 10, 2), RGB15(22, 25, 29)};
-    return gcr_night() ? (uint16_t)((c[gcr_season] >> 1) & 0x3DEF) : c[gcr_season];
+    uint16_t col = c[gcr_season & 3];
+    if (gcr_day_phase >= 2) col = (uint16_t)((col >> 1) & 0x3DEF);
+    return col;
 }
 static int gcr_dark(void) { return gcr_night() || gcr_area == 3; }
+
+static void gcr_popup_show_season(void) {
+    int s = gcr_season & 3;
+    gcr_popup_kind = 1;
+    gcr_popup_lock = 30; /* half second before dismiss */
+    gcr_popup_msg_i = gcr_season_msg_rot % GCR_MSG_COUNT;
+    gcr_season_msg_rot = (gcr_season_msg_rot + 1) % GCR_MSG_COUNT;
+    (void)s;
+}
+static void gcr_popup_show_day(void) {
+    int p = gcr_day_phase & 3;
+    gcr_popup_kind = 2;
+    gcr_popup_lock = 30;
+    gcr_popup_msg_i = gcr_day_msg_rot[p] % GCR_MSG_COUNT;
+    gcr_day_msg_rot[p] = (gcr_day_msg_rot[p] + 1) % GCR_MSG_COUNT;
+}
+static void gcr_popup_draw(void) {
+    const char *title;
+    const char *body;
+    g_vofs = 0; /* always on real screen */
+    if (gcr_popup_kind == 1) {
+        title = "SEASON CHANGE";
+        body = gcr_season_msgs[gcr_season & 3][gcr_popup_msg_i % GCR_MSG_COUNT];
+    } else if (gcr_popup_kind == 2) {
+        title = gcr_day_name[gcr_day_phase & 3];
+        body = gcr_day_msgs[gcr_day_phase & 3][gcr_popup_msg_i % GCR_MSG_COUNT];
+    } else return;
+    /* dim veil */
+    for (int y = 20; y < 140; y++)
+        for (int x = 16; x < 224; x++)
+            if (((x + y) & 1) == 0) {
+                uint16_t p = VRAM[y * SCREEN_W + x];
+                VRAM[y * SCREEN_W + x] = (uint16_t)((p >> 1) & 0x3DEF);
+            }
+    gcr_panel(24, 40, 192, 72);
+    gcr_text_c(120, 48, title, RGB15(31, 26, 10));
+    gcr_text_c_wrap2(120, 64, body, 176, RGB15(28, 28, 26));
+    gcr_text_c(120, 100, "A / B  CONTINUE", RGB15(20, 24, 28));
+}
+/* returns 1 if popup ate the input (caller should skip other handling) */
+static int gcr_popup_handle(uint16_t pressed) {
+    if (!gcr_popup_kind) return 0;
+    if (gcr_popup_lock > 0) { gcr_popup_lock--; return 1; }
+    if (pressed & (KEY_A | KEY_B | KEY_START)) {
+        gcr_popup_kind = 0;
+        /* force a clean redraw of whatever screen we are on */
+        if (gcr_state == GS_CABIN) gcr_cabin_draw();
+        else if (gcr_state == GS_FISH) gcr_fish_draw();
+        else if (gcr_state == GS_MAP) gcr_draw_map_full();
+        else if (gcr_state == GS_COOK) gcr_cook_paint();
+        else if (gcr_state == GS_PAUSE) gcr_pause_paint();
+        else if (gcr_state == GS_INTRO) gcr_intro_draw();
+        return 1;
+    }
+    return 1; /* still up: block gameplay input */
+}
+static void gcr_weather_tick(void) {
+    /* Only runs from gcr_tick, which only runs in PHASE_GEM_CRYPT. */
+    gcr_play_frames++;
+    gcr_phase_elapsed++;
+    {
+        int phase = gcr_day_phase & 3;
+        uint32_t need = gcr_phase_len[phase];
+        if (gcr_phase_elapsed >= need) {
+            gcr_phase_elapsed = 0;
+            phase = (phase + 1) & 3;
+            gcr_day_phase = phase;
+            if (!gcr_popup_kind) gcr_popup_show_day();
+            /* Finished night -> completed one full day cycle for the season clock */
+            if (phase == 0) {
+                gcr_days_in_season++;
+                if (gcr_days_in_season >= GCR_DAYS_PER_SEASON) {
+                    gcr_days_in_season = 0;
+                    gcr_season = (gcr_season + 1) & 3;
+                    if (!gcr_popup_kind) gcr_popup_show_season();
+                }
+            }
+        }
+    }
+}
 static void gcr_present(void) {
     g_vofs = 0;
     vsync();
@@ -11813,9 +12474,17 @@ static void gcr_lake_area(int k, int x) {
             fill_rect(x + (i * 83) % 220, 66 + (i * 17) % 54, 10 + i % 3 * 4, 3, RGB15(24, 28, 31));
     }
     gcr_season_fall(x, 4, 240, 112, 34);
-    for (int i = 0; i < 4; i++) /* fish shadows */
-        gcr_art_fish(x + 40 + i * 52, 80 + (i * 19) % 26, 18 + i * 3,
-                     gcr_shade(sea[k], 2, 3), gcr_shade(sea[k], 2, 3), 2);
+    /* No surface fish sprites — they read as cardboard on the water.
+     * Subtle submerged darts only, fully below the waterline. */
+    for (int i = 0; i < 3; i++) {
+        int fx = x + 50 + i * 60 + (int)((gcr_play_frames / 20 + i * 17) % 40);
+        int fy = 88 + (i * 11 + (int)(gcr_play_frames / 30)) % 20;
+        if (fy < 70) fy = 70;
+        uint16_t shadow = gcr_shade(sea[k], 1, 3);
+        fill_rect(fx, fy, 10, 2, shadow);
+        fill_rect(fx + 2, fy - 1, 6, 1, shadow);
+        fill_rect(fx + 10, fy, 3, 1, shadow); /* tail flick */
+    }
 }
 static void gcr_dock_scene(int cam) {
     int lv = gcr_dock_level();
@@ -11872,8 +12541,8 @@ static void gcr_fish_draw(void) {
         };
         static const char *const place[4] = {"SUNSET COVE", "WILLOW BAY", "THE FALLS", "MOON DEEP"};
         gcr_text_c(120, 6, gcr_fish_event % 6 ? ev[gcr_fish_event % 6] : place[gcr_area], RGB15(31, 28, 16));
-        gcr_text_c(206, 38, gcr_season_name[gcr_season], RGB15(31, 31, 31));
-        gcr_text_c(34, 38, gcr_night() ? "NIGHT" : "DAY", RGB15(31, 31, 31));
+        gcr_text_c(206, 38, gcr_season_name[gcr_season & 3], RGB15(31, 31, 31));
+        gcr_text_c(34, 38, gcr_day_name[gcr_day_phase & 3], RGB15(31, 31, 31));
     }
     if (gcr_fish_hold) {
         /* catch stays on screen, meter frozen, until A is pressed */
@@ -12174,15 +12843,28 @@ static void gcr_skillet_wall(void) {
         RGB15(19,23,31), RGB15(31,15,3), RGB15(31,12,27)};
     gcr_panel(184, 32, 52, 106);
     for (int k = 0; k < 12; k++) {
-        int x = 198 + (k & 1) * 24, y = 41 + (k / 2) * 17, own = gcr_skillets & (1 << k);
-        fill_rect(x, y - 7, 1, 2, RGB15(28, 28, 28)); /* nail */
-        if (!own) { draw_filled_circle(x, y + 3, 5, RGB15(3, 2, 1)); continue; }
-        fill_rect(x - 2, y - 6, 4, 6, gcr_shade(c[k], 2, 3)); /* handle, hung up */
-        draw_filled_circle(x, y + 3, 7, gcr_shade(c[k], 1, 2));
-        draw_filled_circle(x, y + 3, 6, c[k]);
-        draw_filled_circle(x, y + 3, 4, gcr_shade(c[k], 2, 3));
-        draw_line_15(x - 3, y + 2, x, y - 1, RGB15(31, 31, 31));
-        fill_rect(x + 2, y + 5, 1, 1, RGB15(31, 31, 31));
+        int x = 198 + (k & 1) * 24, y = 41 + (k / 2) * 17;
+        int own = gcr_skillets & (1 << k);
+        uint16_t gem = c[k], dark = gcr_shade(gem, 2, 3), mid = gcr_shade(gem, 1, 2);
+        fill_rect(x - 1, y - 8, 3, 2, RGB15(20, 20, 22));
+        fill_rect(x, y - 9, 1, 1, RGB15(28, 28, 28));
+        if (!own) {
+            draw_filled_circle(x, y + 4, 6, RGB15(4, 3, 3));
+            draw_filled_circle(x, y + 4, 4, RGB15(2, 2, 2));
+            fill_rect(x - 1, y - 6, 3, 5, RGB15(5, 4, 4));
+            continue;
+        }
+        fill_rect(x - 1, y - 7, 3, 5, dark);
+        fill_rect(x - 2, y - 6, 5, 2, mid);
+        draw_filled_circle(x, y - 3, 2, gem);
+        draw_filled_circle(x, y + 5, 8, RGB15(28, 28, 30));
+        draw_filled_circle(x, y + 5, 7, mid);
+        draw_filled_circle(x, y + 5, 6, gem);
+        draw_filled_circle(x, y + 5, 4, dark);
+        draw_filled_circle(x, y + 5, 3, RGB15(2, 2, 3));
+        fill_rect(x - 5, y + 1, 2, 2, RGB15(31, 31, 31));
+        fill_rect(x - 4, y + 11, 9, 1, dark);
+        fill_rect(x - 3, y + 12, 7, 1, mid);
     }
 }
 static void gcr_case_draw(void) {
@@ -13269,58 +13951,167 @@ static void gcr_cabin_draw(void) {
     char buf[72];
     gcr_clear_screen();
     if (gcr_cabin_sub == 0) {
-        gcr_art_logs(118);
+        /* ========== FAMILY CABIN — HOME SCREEN ========== */
+        int night = gcr_night();
+        int dusk = gcr_day_phase == 2;
+
+        /* log walls with a warm fire-glow bias on the left */
+        for (int y = 0; y < 118; y++) {
+            int base = 5 + (y % 12 == 0 ? 0 : (y % 12 < 6 ? 2 : 1));
+            int warm = (y < 70) ? (12 - y / 8) : 0;
+            if (warm < 0) warm = 0;
+            uint16_t row = RGB15(base + warm / 2, (base * 5 / 9) + warm / 3, base / 4);
+            fill_rect(0, y, SCREEN_W, 1, row);
+        }
+        for (int y = 6; y < 110; y += 14) {
+            for (int x = 8 + (y * 5) % 30; x < 230; x += 52) {
+                fill_rect(x, y, 7, 1, RGB15(8, 4, 2));
+                fill_rect(x + 2, y - 1, 2, 3, RGB15(16, 10, 5));
+            }
+        }
         gcr_art_wood(0, 118, SCREEN_W, 42);
         fill_rect(0, 116, SCREEN_W, 3, RGB15(6, 3, 1));
-        /* fireplace left, lake window right, trophy fish center */
-        for (int y = 10; y < 54; y += 7)
-            for (int x = 10; x < 62; x += 13) {
-                int g = 10 + ((x * 3 + y) % 7);
-                fill_rect(x, y, 13, 7, RGB15(5, 4, 4));
-                fill_rect(x + 1, y + 1, 11, 5, RGB15(g, g - 1, g - 2));
+        /* rug in front of the fire */
+        fill_rect(8, 100, 58, 16, RGB15(12, 5, 4));
+        fill_rect(10, 102, 54, 12, RGB15(18, 7, 5));
+        fill_rect(12, 104, 50, 8, RGB15(22, 9, 6));
+        for (int i = 0; i < 5; i++)
+            fill_rect(14 + i * 10, 105, 6, 6, RGB15(14 + (i & 1) * 4, 6, 4));
+
+        /* ---- FIREPLACE ---- */
+        fill_rect(4, 4, 66, 96, RGB15(6, 6, 9));
+        for (int by = 4; by < 100; by += 8) {
+            fill_rect(4, by, 66, 1, RGB15(9, 9, 13));
+            int off = ((by / 8) & 1) ? 11 : 0;
+            for (int bx = 4 + off; bx < 68; bx += 22)
+                fill_rect(bx, by, 1, 8, RGB15(9, 9, 13));
+        }
+        fill_rect(8, 8, 58, 88, RGB15(4, 4, 7));
+        fill_rect(16, 28, 42, 52, RGB15(2, 1, 1));
+        for (int a = 0; a < 8; a++) {
+            int inset = a < 4 ? a : 7 - a;
+            fill_rect(16 + inset, 24 + a, 42 - inset * 2, 1, RGB15(2, 1, 1));
+            fill_rect(15 + inset, 24 + a, 1, 1, RGB15(10, 9, 12));
+            fill_rect(57 - inset, 24 + a, 1, 1, RGB15(10, 9, 12));
+        }
+        draw_rect_outline(15, 24, 44, 57, RGB15(12, 11, 15));
+        fill_rect(15, 80, 44, 3, RGB15(10, 9, 12));
+        fill_rect(22, 72, 3, 8, RGB15(8, 7, 6));
+        fill_rect(49, 72, 3, 8, RGB15(8, 7, 6));
+        fill_rect(20, 70, 34, 4, RGB15(14, 8, 3));
+        fill_rect(24, 66, 26, 5, RGB15(18, 11, 5));
+        fill_rect(28, 62, 18, 5, RGB15(12, 7, 3));
+        draw_filled_circle(37, 58, 14, RGB15(18, 6, 1));
+        draw_filled_circle(37, 56, 11, RGB15(28, 10, 2));
+        draw_filled_circle(37, 54, 8, RGB15(31, 16, 4));
+        draw_filled_circle(37, 52, 5, RGB15(31, 24, 8));
+        draw_filled_circle(37, 50, 3, RGB15(31, 30, 18));
+        fill_rect(35, 44, 4, 8, RGB15(31, 22, 6));
+        fill_rect(33, 48, 2, 6, RGB15(31, 14, 3));
+        fill_rect(39, 47, 2, 7, RGB15(31, 18, 4));
+        fill_rect(30, 40, 1, 1, RGB15(31, 28, 12));
+        fill_rect(42, 38, 1, 1, RGB15(31, 26, 10));
+        fill_rect(35, 36, 1, 1, RGB15(31, 30, 20));
+        fill_rect(18, 84, 38, 4, RGB15(16, 8, 3));
+        fill_rect(20, 88, 34, 3, RGB15(12, 6, 2));
+        fill_rect(22, 91, 30, 2, RGB15(8, 4, 2));
+        fill_rect(6, 12, 62, 6, RGB15(18, 11, 5));
+        fill_rect(6, 12, 62, 1, RGB15(24, 16, 8));
+        fill_rect(6, 17, 62, 1, RGB15(8, 4, 2));
+        fill_rect(12, 6, 2, 7, RGB15(28, 26, 20));
+        draw_filled_circle(13, 5, 2, RGB15(31, 26, 10));
+        fill_rect(14, 4, 1, 2, RGB15(31, 30, 18));
+        fill_rect(56, 6, 2, 7, RGB15(28, 26, 20));
+        draw_filled_circle(57, 5, 2, RGB15(31, 26, 10));
+        fill_rect(58, 4, 1, 2, RGB15(31, 30, 18));
+        gcr_art_diamond(36, 8, 7, 9, RGB15(24, 10, 31));
+        fill_rect(44, 5, 8, 7, RGB15(10, 8, 6));
+        fill_rect(45, 6, 6, 5, RGB15(18, 14, 10));
+
+        /* ---- LAKE WINDOW (season + day phase) ---- */
+        {
+            uint16_t sky, water;
+            if (night) {
+                sky = RGB15(2, 3, 11);
+                water = gcr_season == 3 ? RGB15(9, 11, 16) : RGB15(1, 4, 8);
+            } else if (dusk) {
+                sky = gcr_season == 2 ? RGB15(28, 12, 8) : RGB15(24, 14, 18);
+                water = RGB15(6, 10, 16);
+            } else if (gcr_day_phase == 0) { /* dawn */
+                sky = RGB15(28, 18, 16);
+                water = RGB15(8, 14, 20);
+            } else {
+                sky = gcr_season == 2 ? RGB15(31, 18, 10)
+                    : gcr_season == 3 ? RGB15(14, 17, 22)
+                    : RGB15(12, 22, 30);
+                water = gcr_season == 3 ? RGB15(22, 26, 30) : RGB15(3, 12, 20);
             }
-        fill_rect(7, 7, 58, 5, RGB15(19, 12, 5)); /* mantel */
-        fill_rect(7, 12, 58, 2, RGB15(7, 4, 2));
-        fill_rect(20, 28, 32, 26, RGB15(4, 2, 2));
-        draw_filled_circle(36, 46, 9, RGB15(31, 16, 6));
-        draw_filled_circle(36, 43, 5, RGB15(31, 24, 8));
-        fill_rect(34, 34, 3, 6, RGB15(31, 20, 6));
-        fill_rect(176, 10, 54, 30, gcr_season == 2 ? RGB15(31, 20, 12) : gcr_season == 3 ? RGB15(16, 19, 24) : RGB15(13, 23, 31));
-        fill_rect(176, 40, 54, 14, gcr_season == 3 ? RGB15(24, 28, 31) : RGB15(4, 14, 22));
-        if (gcr_night()) {
-            fill_rect(176, 10, 54, 30, RGB15(2, 3, 11));
-            fill_rect(176, 40, 54, 14, gcr_season == 3 ? RGB15(11, 13, 19) : RGB15(1, 5, 9));
-            for (int i = 0; i < 9; i++) fill_rect(179 + (i * 17) % 48, 13 + (i * 7) % 16, 1, 1, RGB15(31, 31, 31));
-            draw_filled_circle(192, 19, 5, RGB15(29, 30, 25));
+            fill_rect(172, 6, 62, 52, RGB15(8, 5, 3));
+            fill_rect(176, 10, 54, 30, sky);
+            fill_rect(176, 40, 54, 14, water);
+            if (night) {
+                for (int i = 0; i < 10; i++)
+                    fill_rect(179 + (i * 17) % 48, 13 + (i * 7) % 16, 1, 1, RGB15(31, 31, 28));
+                draw_filled_circle(196, 20, 5, RGB15(28, 29, 24));
+                draw_filled_circle(196, 20, 3, RGB15(24, 25, 20));
+            } else if (dusk) {
+                draw_filled_circle(210, 24, 5, RGB15(31, 18, 8));
+            } else {
+                draw_filled_circle(210, gcr_season == 3 ? 18 : 22, 6, RGB15(31, 28, 14));
+                draw_filled_circle(210, gcr_season == 3 ? 18 : 22, 3, RGB15(31, 30, 22));
+            }
+            for (int t = 0; t < 5; t++) {
+                int tx = 180 + t * 11;
+                for (int r = 0; r < 12; r++)
+                    fill_rect(tx - r / 3, 28 + r, r / 3 * 2 + 1, 1, gcr_leaf_col());
+            }
+            gcr_season_fall(176, 10, 54, 44, 12);
+            /* winter frost on the glass at night */
+            if (gcr_season == 3 && night) {
+                for (int i = 0; i < 12; i++)
+                    fill_rect(178 + (i * 13) % 50, 12 + (i * 5) % 28, 2, 1, RGB15(24, 28, 31));
+            }
+            draw_rect_outline(174, 8, 58, 48, RGB15(20, 12, 6));
+            draw_rect_outline(176, 10, 54, 44, RGB15(14, 8, 4));
+            draw_line_15(203, 10, 203, 54, RGB15(18, 11, 5));
+            draw_line_15(176, 32, 230, 32, RGB15(18, 11, 5));
+            fill_rect(174, 54, 58, 4, RGB15(16, 10, 5));
+            fill_rect(172, 8, 4, 48, RGB15(14, 6, 8));
+            fill_rect(230, 8, 4, 48, RGB15(14, 6, 8));
         }
-        for (int t = 0; t < 4; t++) {
-            int tx = 183 + t * 13;
-            for (int r = 0; r < 14; r++)
-                fill_rect(tx - r / 3, 26 + r, r / 3 * 2 + 1, 1, gcr_leaf_col());
-        }
-        gcr_season_fall(176, 10, 54, 44, 14);
-        draw_rect_outline(176, 10, 54, 44, RGB15(24, 16, 8));
-        draw_line_15(203, 10, 203, 54, RGB15(24, 16, 8));
-        draw_line_15(176, 32, 230, 32, RGB15(24, 16, 8));
-        gcr_panel(70, 8, 100, 42);
+
+        /* ---- TROPHY PLAQUE ---- */
+        fill_rect(72, 6, 96, 50, RGB15(10, 6, 3));
+        draw_rect_outline(72, 6, 96, 50, RGB15(22, 14, 7));
+        draw_rect_outline(74, 8, 92, 46, RGB15(16, 10, 5));
+        fill_rect(76, 10, 88, 42, RGB15(6, 4, 2));
+        fill_rect(80, 48, 80, 5, RGB15(22, 16, 6));
+        fill_rect(80, 48, 80, 1, RGB15(28, 22, 10));
         if (gcr_biggest_wt() > 0) {
             int bt, bty, bv;
             gcr_fish_decode(gcr_biggest_fish(), &bt, &bty, &bv);
-            gcr_art_fish(120, 29, 76, gcr_palette[bt % 12],
+            gcr_art_fish(120, 30, 72, gcr_palette[bt % 12],
                          gcr_palette[(bty + bv) % 12], bv == 11 ? 3 : 2);
         } else {
-            gcr_art_fish(120, 29, 76, RGB15(16, 20, 26), RGB15(10, 28, 28), 2);
+            gcr_art_fish(120, 30, 72, RGB15(14, 18, 22), RGB15(8, 22, 24), 2);
         }
+        fill_rect(118, 0, 4, 6, RGB15(12, 8, 4));
+        draw_filled_circle(120, 10, 7, RGB15(20, 14, 6));
+        draw_filled_circle(120, 10, 5, RGB15(31, 24, 10));
+        draw_filled_circle(120, 10, 2, RGB15(31, 30, 20));
+        fill_rect(116, 14, 8, 2, RGB15(16, 10, 4));
+
         buf[0] = '\0';
-        gcr_cat(buf, (int)sizeof(buf), "FAMILY CABIN GEN ");
+        gcr_cat(buf, (int)sizeof(buf), "FAMILY CABIN  GEN ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_generation());
-        gcr_cat(buf, (int)sizeof(buf), "  EGGS ");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_egg_count());
-        gcr_cat(buf, (int)sizeof(buf), "  TABLES ");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_museum_count());
-        gcr_text_c_fit(120, 54, buf, 232, RGB15(31, 28, 20));
+        gcr_cat(buf, (int)sizeof(buf), "  ");
+        gcr_cat(buf, (int)sizeof(buf), gcr_season_name[gcr_season & 3]);
+        gcr_cat(buf, (int)sizeof(buf), " ");
+        gcr_cat(buf, (int)sizeof(buf), gcr_day_name[gcr_day_phase & 3]);
+        gcr_text_c_fit(120, 58, buf, 232, RGB15(28, 24, 16));
+
         for (int i = 0; i < 14; i++) gcr_cabin_room_button(i);
-        gcr_text_c(120, 150, "D-PAD CHOOSE   A ENTER   B MENU", RGB15(26, 28, 24));
+        gcr_text_c(120, 150, "D-PAD CHOOSE   A ENTER   B MENU", RGB15(24, 26, 22));
         if (gcr_toast_t > 0) gcr_toast_panel(30);
         return;
     }
@@ -13685,10 +14476,20 @@ static void gcr_enter(void) {
     gcr_retro_seed_xp();
     gcr_state = GS_INTRO;
     gcr_toast_t = 0;
+    gcr_popup_kind = 0;
+    gcr_popup_lock = 0;
+    /* keep play_frames / season across re-entry in the same boot so time
+     * feels continuous while you are in the crypt this session */
     gcr_intro_draw();
 }
 static int gcr_tick(uint16_t keys, uint16_t pressed) {
     gcr_frame++;
+    gcr_weather_tick(); /* playtime seasons + day phase; may queue a popup */
+    if (gcr_popup_kind) {
+        gcr_popup_draw();
+        gcr_popup_handle(pressed);
+        return 0; /* gem crypt only path already; block all other input */
+    }
     if (gcr_toast_t > 0) {
         gcr_toast_t--;
         if (gcr_toast_t == 0 && !pressed) {
@@ -13704,7 +14505,9 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 else gcr_cabin_draw();
             }
             else if (gcr_state == GS_PAUSE) gcr_pause_paint();
-            else if (gcr_state == GS_FISH) gcr_fish_draw();
+            else if (gcr_state == GS_FISH) {
+                if (!gcr_fish_hold) gcr_fish_draw(); /* never reflash catch-hold */
+            }
             else if (gcr_state == GS_COOK) gcr_cook_paint();
             else if (gcr_state == GS_MAP) gcr_draw_map_full();
         }
@@ -13775,6 +14578,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             /* frozen on the catch until A; nothing redraws, nothing moves */
             if (pressed & KEY_A) {
                 gcr_fish_hold = 0;
+                gcr_toast_t = 0;
                 if (gcr_fish_casts <= 0) {
                     if (gcr_tourney_active) {
                         gcr_tourney_finish();
@@ -13792,6 +14596,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             }
             return 0;
         }
+        g_vofs = 0; /* meter strip on real VRAM only */
         gcr_fish_pos += gcr_fish_dir * 3;
         if (gcr_fish_pos >= 199) { gcr_fish_pos = 199; gcr_fish_dir = -1; }
         if (gcr_fish_pos <= 0) { gcr_fish_pos = 0; gcr_fish_dir = 1; }
@@ -13812,6 +14617,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             gcr_fish_draw();
         } else if (pressed & KEY_SELECT) {
             gcr_season = (gcr_season + 1) % 4;
+            gcr_popup_show_season();
             gcr_fish_draw();
         } else if (pressed & KEY_L) {
             gcr_bait = (gcr_bait + 1) % (GCR_INGREDIENTS + 1);
@@ -13819,7 +14625,11 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         } else if (pressed & KEY_A) {
             gcr_fish_catch();
             gcr_fish_casts--;
-            if (++gcr_season_casts >= 100) { gcr_season_casts = 0; gcr_season = (gcr_season + 1) % 4; }
+            if (++gcr_season_casts >= 100) {
+                gcr_season_casts = 0;
+                gcr_season = (gcr_season + 1) % 4;
+                gcr_popup_show_season();
+            }
             /* hold shows the catch first; leaving waits for the next A,
              * even on the last cast */
             gcr_fish_draw();
@@ -24478,12 +25288,16 @@ static uint16_t ua_col(int shade, int x, int y) {
     }
     return c;
 }
+/* When set, universal art paints into this buffer instead of live VRAM so
+ * the player never sees the character assemble mid-frame. */
+static uint16_t *ua_target = 0;
 static inline void ua_put_c(int x, int y, uint16_t col) {
     int px, py;
     if (x < 0 || x >= ua_aw || y < 0 || y >= ua_ah) return;
     px = ua_ax + x; py = ua_ay + y;
-    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-        VRAM[py * SCREEN_W + px] = col;
+    if (px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) return;
+    if (ua_target) ua_target[py * SCREEN_W + px] = col;
+    else VRAM[py * SCREEN_W + px] = col;
 }
 static inline void ua_put(int x, int y, int shade) { ua_put_c(x, y, ua_col(shade, x, y)); }
 static void ua_rect_c(int x, int y, int w, int h, uint16_t col) {
@@ -24498,7 +25312,9 @@ static void ua_rect_c(int x, int y, int w, int h, uint16_t col) {
         if (py < 0 || py >= SCREEN_H) continue;
         for (xx = x; xx < x + w; xx++) {
             int px = ua_ax + xx;
-            if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = col;
+            if (px < 0 || px >= SCREEN_W) continue;
+            if (ua_target) ua_target[py * SCREEN_W + px] = col;
+            else VRAM[py * SCREEN_W + px] = col;
         }
     }
 }
@@ -24799,13 +25615,26 @@ static void ua_backdrop(void) {
 static void ua_eyes(int cx, int cy, int dx, int style) { /* 0 slit 1 glow 2 hollow 3 cute */
     int s;
     for (s = -1; s <= 1; s += 2) {
-        int x = cx + s * dx;
-        if (style == 0) { ua_ellipse(x, cy, 5, 6, UA_GOLD, 1); ua_rect(x, cy - 5, 1, 10, UA_INK); }
-        else if (style == 1) { ua_ellipse(x, cy, 4, 4, UA_ACC2, 1); ua_put(x, cy, UA_WHITE); }
-        else if (style == 2) { ua_ellipse(x, cy, 4, 6, UA_MOUTH, 0); }
-        else { ua_ellipse(x, cy, 4, 5, UA_INK, 0); ua_put_c(x - 1, cy - 2, RGB15(31,31,31)); }
+        int ex = cx + s * dx;
+        if (style == 0) { /* slit */
+            ua_ellipse(ex, cy, 5, 3, UA_INK, 0);
+            ua_rect(ex - 1, cy - 1, 2, 3, UA_ACC);
+        } else if (style == 1) { /* glow */
+            ua_ellipse(ex, cy, 6, 6, UA_INK, 0);
+            ua_ellipse(ex, cy, 4, 4, UA_ACC, 0);
+            ua_ellipse(ex - 1, cy - 1, 2, 2, UA_HI, 0);
+        } else if (style == 2) { /* hollow */
+            ua_ellipse(ex, cy, 6, 5, UA_INK, 1);
+            ua_ellipse(ex, cy, 3, 2, UA_DEEP, 0);
+        } else { /* cute */
+            ua_ellipse(ex, cy, 5, 6, UA_INK, 0);
+            ua_ellipse(ex, cy, 3, 4, UA_WHITE, 0);
+            ua_ellipse(ex + 1, cy + 1, 2, 2, UA_INK, 0);
+            ua_put(ex - 1, cy - 2, UA_WHITE);
+        }
     }
 }
+
 static void ua_mouth(int cx, int cy, int w, int h, int fangs, int tongue) {
     int i;
     ua_ellipse(cx, cy, w / 2, h / 2, UA_MOUTH, 1);
@@ -25514,15 +26343,37 @@ static int ua_effect_sub(const struct Card *card) {
 
 /* Entry: resolve the card's name identity exactly as card_name() does,
  * then paint backdrop (origin) + subject (noun) in gem colours. */
+static void ua_blit_art_to_screen(int ax, int ay, int aw, int ah) {
+    int x, y;
+    if (ax < 0) { aw += ax; ax = 0; }
+    if (ay < 0) { ah += ay; ay = 0; }
+    if (ax + aw > SCREEN_W) aw = SCREEN_W - ax;
+    if (ay + ah > SCREEN_H) ah = SCREEN_H - ay;
+    if (aw <= 0 || ah <= 0) return;
+    for (y = 0; y < ah; y++) {
+        const uint16_t *src = &float_bg_snapshot[(ay + y) * SCREEN_W + ax];
+        volatile uint16_t *dst = &VRAM[(ay + y) * SCREEN_W + ax];
+        for (x = 0; x < aw; x++) dst[x] = src[x];
+    }
+}
+
 static void draw_universal_card_art(const struct Card *card, int ax, int ay, int aw, int ah) {
     int idx, cat, sub, occ, pair_occ, p, gem, origin, rarity, pris, seed;
     int shape = 0, tier = 0, gear_pris;
     ua_ax = ax; ua_ay = ay; ua_aw = aw; ua_ah = ah;
-    if (aw < 40 || ah < 40) { fill_rect(ax, ay, aw, ah, RGB15(2,4,8)); return; }
+    /* Compose off-screen so full-art never "builds" the character live. */
+    ua_target = float_bg_snapshot;
+    if (aw < 40 || ah < 40) {
+        fill_rect(ax, ay, aw, ah, RGB15(2,4,8)); /* uses VRAM via fill_rect */
+        ua_target = 0;
+        return;
+    }
     if (!card || !card->active) {
         ua_setup(28, 5, RARITY_COMMON, 1, 0);
         ua_backdrop();
         ua_egg(48, 54, 20, 27, UA_LIGHT, 0);
+        ua_target = 0;
+        ua_blit_art_to_screen(ax, ay, aw, ah);
         return;
     }
     idx = (int)card->card_id - 1;
@@ -25625,6 +26476,13 @@ ua_paint:
     else if (cat == CATCAT_CONT) ua_cont(sub, pris);
     else ua_signature(sub);
     ua_ability(card);
+    /* Soft ground shadow under subject so figures sit in the scene */
+    {
+        int sx = ua_aw / 2, sy = ua_ah - 10;
+        ua_ellipse_c(sx, sy, ua_aw / 5, 4, ua_mix(ua_sky_bot, RGB15(0,0,0), 10));
+    }
+    ua_target = 0;
+    ua_blit_art_to_screen(ax, ay, aw, ah);
 }
 
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
