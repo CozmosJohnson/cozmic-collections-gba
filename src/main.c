@@ -570,8 +570,10 @@ void *memset(void *dst, int c, unsigned int n) {
     return dst;
 }
 
-/* AAPCS: struct {quot,rem} returns in r0/r1 — matches __aeabi_uidivmod. */
-typedef struct { unsigned int q; unsigned int r; } aeabi_uldivmod_t;
+/* AAPCS divmod helpers are special: quot/rem return in registers
+   (r0/r1 for 32-bit, r0-r3 for 64-bit), not via a hidden struct
+   pointer. reg_return is what makes a C definition match that. */
+typedef struct __attribute__((reg_return)) { unsigned int q; unsigned int r; } aeabi_uldivmod_t;
 aeabi_uldivmod_t __aeabi_uidivmod(unsigned int num, unsigned int den) {
     aeabi_uldivmod_t out;
     out.q = udiv_u32(num, den);
@@ -583,7 +585,7 @@ unsigned int __aeabi_uidiv(unsigned int num, unsigned int den) {
     return udiv_u32(num, den);
 }
 
-typedef struct { int q; int r; } aeabi_idivmod_t;
+typedef struct __attribute__((reg_return)) { int q; int r; } aeabi_idivmod_t;
 aeabi_idivmod_t __aeabi_idivmod(int num, int den) {
     aeabi_idivmod_t out;
     if (den == 0) { out.q = 0; out.r = 0; return out; }
@@ -596,6 +598,67 @@ aeabi_idivmod_t __aeabi_idivmod(int num, int den) {
 
 int __aeabi_idiv(int num, int den) {
     return (int)idiv_s32((int32_t)num, (int32_t)den);
+}
+
+/* 64-bit divmod, for the fish-weight formula (k * len^3 * density
+   overflows 32 bits long before it reaches a 2,789 lb comet
+   goldfish). Written with 32-bit halves only: no 64-bit / or %
+   in here (that would call itself) and no variable 64-bit shifts
+   (those would pull in __aeabi_llsl/__aeabi_llsr, also not linked). */
+static void uldivmod64_core(uint32_t nlo, uint32_t nhi,
+                            uint32_t dlo, uint32_t dhi,
+                            uint32_t *qlo, uint32_t *qhi,
+                            uint32_t *rlo, uint32_t *rhi) {
+    uint32_t ql = 0, qh = 0, rl = 0, rh = 0;
+    if (dlo || dhi) {
+        for (int i = 63; i >= 0; i--) {
+            uint32_t bit = (i >= 32) ? ((nhi >> (i - 32)) & 1u)
+                                     : ((nlo >> i) & 1u);
+            rh = (rh << 1) | (rl >> 31);
+            rl = (rl << 1) | bit;
+            if (rh > dhi || (rh == dhi && rl >= dlo)) {
+                uint32_t borrow = (rl < dlo) ? 1u : 0u;
+                rl -= dlo;
+                rh -= dhi + borrow;
+                if (i >= 32) qh |= 1u << (i - 32);
+                else ql |= 1u << i;
+            }
+        }
+    }
+    *qlo = ql; *qhi = qh; *rlo = rl; *rhi = rh;
+}
+typedef struct __attribute__((reg_return)) {
+    unsigned long long q; unsigned long long r;
+} aeabi_ulldivmod_t;
+aeabi_ulldivmod_t __aeabi_uldivmod(unsigned long long num,
+                                   unsigned long long den) {
+    uint32_t qlo, qhi, rlo, rhi;
+    uldivmod64_core((uint32_t)num, (uint32_t)(num >> 32),
+                    (uint32_t)den, (uint32_t)(den >> 32),
+                    &qlo, &qhi, &rlo, &rhi);
+    aeabi_ulldivmod_t out;
+    out.q = ((unsigned long long)qhi << 32) | (unsigned long long)qlo;
+    out.r = ((unsigned long long)rhi << 32) | (unsigned long long)rlo;
+    return out;
+}
+typedef struct __attribute__((reg_return)) {
+    long long q; long long r;
+} aeabi_lldivmod_t;
+aeabi_lldivmod_t __aeabi_ldivmod(long long num, long long den) {
+    unsigned long long un = (num < 0) ? (0ull - (unsigned long long)num)
+                                      : (unsigned long long)num;
+    unsigned long long ud = (den < 0) ? (0ull - (unsigned long long)den)
+                                      : (unsigned long long)den;
+    uint32_t qlo, qhi, rlo, rhi;
+    uldivmod64_core((uint32_t)un, (uint32_t)(un >> 32),
+                    (uint32_t)ud, (uint32_t)(ud >> 32),
+                    &qlo, &qhi, &rlo, &rhi);
+    unsigned long long uq = ((unsigned long long)qhi << 32) | (unsigned long long)qlo;
+    unsigned long long ur = ((unsigned long long)rhi << 32) | (unsigned long long)rlo;
+    aeabi_lldivmod_t out;
+    out.q = (long long)(((num < 0) ^ (den < 0)) ? (0ull - uq) : uq);
+    out.r = (long long)((num < 0) ? (0ull - ur) : ur);
+    return out;
 }
 
 static int8_t clamp_stat_35(int v) {
@@ -2748,7 +2811,7 @@ static void draw_prismatic_candy_frame(int x, int y, int w, int h, int thick, ui
 }
 /* Cut gemstone for the art window of small prismatic cards. Static, so
  * it does not blink when the board redraws. */
-static void draw_mini_gemstone(int cx, int top, int rx, int gh, int hue) {
+static __attribute__((unused)) void draw_mini_gemstone(int cx, int top, int rx, int gh, int hue) {
     int crown = gh / 3;
     for (int r = 0; r < gh; r++) {
         int hw = (r <= crown) ? rx - (crown - r) : (rx * (gh - 1 - r)) / (gh - 1 - crown);
@@ -3333,7 +3396,7 @@ static uint8_t rc_title_facet_code_cached(int px, int py, int is_top_edge, int i
  * The base hue/shade are exactly rc_title_facet_code() (edge_dist == 0 is its
  * bright-top clamp), so this reuses the memoised code and only adds the
  * phase hue shift and the breathing glint on top. */
-static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist, int is_outer_glow) {
+static __attribute__((unused)) uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist, int is_outer_glow) {
     if (!rc_candy_lut_ready) rc_ensure_lut();
     phase = 0;
     /* Slow spectral travel keeps the crystal material rich, not frantic. */
@@ -8378,7 +8441,7 @@ static const char *const gcr_gem_name[GCR_GEMS] = {
     "RUBY","SAPPHIRE","EMERALD","TOPAZ","AMETHYST","OPAL",
     "GARNET","AQUAMARINE","JADE","ONYX","PEARL","DIAMOND"
 };
-static const char *const gcr_variant[6] = {
+static const char *const gcr_variant[6] __attribute__((unused)) = {
     "PEBBLE","CRYSTAL","EMBER","FROST","MOSS","GILDED"
 };
 static const char *const gcr_fish_pre[13] = {
@@ -8498,9 +8561,9 @@ static struct GcrGear gcr_gear[4]; /* weapon armor charm relic(charm2) */
 static uint8_t gcr_map[GCR_GRID_W * GCR_GRID_H];
 static int gcr_px = 1, gcr_py = 6, gcr_prev_px = 1, gcr_prev_py = 6, gcr_facing = 1;
 static uint32_t gcr_floor_seed = 1;
-static int gcr_boss_pending = 0, gcr_elite_pending = 0, gcr_forced_kind = -1;
-static int gcr_run_kills = 0, gcr_run_xp = 0, gcr_summary_done = 0, gcr_summary_dead = 0;
-static int gcr_summary_bonus = 0, gcr_fairy_cd = 0, gcr_hold_t = 0;
+static int gcr_boss_pending = 0, gcr_elite_pending = 0, gcr_forced_kind __attribute__((unused)) = -1;
+static int gcr_run_kills = 0, gcr_run_xp = 0, gcr_summary_done = 0, gcr_summary_dead __attribute__((unused)) = 0;
+static int gcr_summary_bonus __attribute__((unused)) = 0, gcr_fairy_cd = 0, gcr_hold_t = 0;
 static char gcr_toast[80];
 static int gcr_toast_t = 0;
 static int gcr_od_sel_type = 0, gcr_od_sel_trigger = 0;
@@ -8518,8 +8581,8 @@ static int gcr_recent_fish[5];      /* species, -1 empty */
 static uint32_t gcr_recent_wt[5];   /* milligrams */
 static int gcr_recent_len[5];       /* hundredths of an inch */
 static int gp_undying_used = 0;
-static char gcr_msg1[64], gcr_msg2[64];
-static int gcr_msg_action = 0;
+static char gcr_msg1[64] __attribute__((unused)), gcr_msg2[64] __attribute__((unused));
+static int gcr_msg_action __attribute__((unused)) = 0;
 static struct GcrGear gcr_found;
 static int gcr_found_slot = 0;
 /* battle */
@@ -8796,7 +8859,7 @@ static void gcr_od_gain(int n) {
     gcr_od = gcr_clamp(gcr_od + n, 0, 300);
 }
 static void gcr_pet_od_gain(int n) { gcr_pet_od = gcr_clamp(gcr_pet_od + n, 0, 100); }
-static const char *gcr_evo_prefix(void) {
+static __attribute__((unused)) const char *gcr_evo_prefix(void) {
     return gcr_evo >= 2 ? "ETERNAL " : gcr_evo == 1 ? "GREATER " : "";
 }
 /* ---- gear ---- */
@@ -9072,7 +9135,7 @@ static void gcr_record_catch(int idx, uint32_t wt, int len) {
         gcr_b2_u16_set(GCR_B2_HEADER + 20, len > 65535 ? 65535 : len);
     }
 }
-static void gcr_fmt_tenths(char *buf, int cap, int v) {
+static __attribute__((unused)) void gcr_fmt_tenths(char *buf, int cap, int v) {
     gcr_cat_int(buf, cap, v / 10);
     gcr_cat(buf, cap, ".");
     gcr_cat_int(buf, cap, v % 10);
@@ -9080,7 +9143,7 @@ static void gcr_fmt_tenths(char *buf, int cap, int v) {
 /* ---- adventurer cabin: bought with XP, upgraded forever.
  * blob[71]: owned1 dock2 kitchen2 trophy2. tackle: lure mask20 rod mask12.
  * equipped lure/rod ride in crypt_meta high bits. ---- */
-static int gcr_cabin_owned(void) { return 1; /* grandpa left it to you */ }
+static __attribute__((unused)) int gcr_cabin_owned(void) { return 1; /* grandpa left it to you */ }
 static int gcr_dock_level(void) { return (g_crypt_blob[71] >> 1) & 3; }
 static int gcr_kitchen_level(void) { return (g_crypt_blob[71] >> 3) & 3; }
 static int gcr_trophy_level(void) { return (g_crypt_blob[71] >> 5) & 3; }
@@ -9276,7 +9339,7 @@ static void gcr_egg_set(int count, int kinds, int biggest) {
         | ((uint32_t)count << 12) | ((uint32_t)(biggest & 3) << 30);
     gcr_b2_u16_set(GCR_B2_HEADER + 6, kinds);
 }
-static void gcr_egg_name(int kind, char *buf, int cap) {
+static __attribute__((unused)) void gcr_egg_name(int kind, char *buf, int cap) {
     kind %= GCR_EGG_KINDS;
     buf[0] = '\0';
     gcr_cat(buf, cap, gcr_egg_material[kind / 100]);
@@ -9863,7 +9926,7 @@ static void gcr_retro_seed_xp(void) {
     if (xp > 0) gcr_xp_bank_add((int)xp);
     gcr_check_unlocks();
 }
-static int gcr_legacy_pct(void) {
+static __attribute__((unused)) int gcr_legacy_pct(void) {
     int v = gcr_legacy_souls() + gcr_collect_count(0);
     return v > 50 ? 50 : v; /* +1% XP per legacy soul, cap 50% */
 }
@@ -13002,7 +13065,7 @@ static void draw_deck_builder_screen(int slot) {
         draw_number(171, 20, deck_pool_count, dim);
     }
 
-    int row_dirty[2] = { 0, 0 };
+    int row_dirty[2] __attribute__((unused)) = { 0, 0 };
     for (int pane = 0; pane < 2; pane++) {
         int x = pane ? 122 : 9;
         int total = pane ? deck_pool_count : deck_row_count(slot);
@@ -15712,7 +15775,7 @@ static int g_arena_pulse = 0;
 #define ARENA_WALL_Y1 SCREEN_H
 /* One pixel of the gem walls. u = 0 at the screen edge .. 5 facing the board.
  * Each gem is 16 rows: a pointed, faceted crystal with a glow beside it. */
-static uint16_t arena_wall_pixel(int u, int y, int side) {
+static __attribute__((unused)) uint16_t arena_wall_pixel(int u, int y, int side) {
     int v = (y - ARENA_WALL_Y0) & 15, gem = (y - ARENA_WALL_Y0) >> 4;
     uint16_t base = title_crystal_pal[(g_arena_seam_phase + (unsigned)(gem * 5 + side * 16)) & 31u];
     int dv = (v < 8) ? v : 15 - v;          /* 0 at the tips, 7 in the middle */
@@ -37025,10 +37088,10 @@ reset_duel:
     int duel_paused = 0, pause_sel = 0, ui_hidden_ss = 0;
     int opt_sel = 0, cas_sel = 0, coin_bet = 0, coin_side = 0, coin_phase = 0, coin_result = 0, coin_won = 0, coin_flip_timer = 0;
     int menu_fill[MENU_BTN_COUNT] = { 0 };
-    int prev_menu_fill_w[MENU_BTN_COUNT] = { -1, -1, -1, -1, -1 };
-    int menu_fill_acc[MENU_BTN_COUNT] = { 0 }, menu_drain_acc[MENU_BTN_COUNT] = { 0 }, menu_draining[MENU_BTN_COUNT] = { 0 }, menu_spark[MENU_BTN_COUNT] = { 0 };
-    struct MenuSparkPt menu_sparks[MENU_BTN_COUNT][3];
-    struct SandGrain menu_sand[MENU_BTN_COUNT][MENU_SAND_GRAINS];
+    int prev_menu_fill_w[MENU_BTN_COUNT] __attribute__((unused)) = { -1, -1, -1, -1, -1 };
+    int menu_fill_acc[MENU_BTN_COUNT] __attribute__((unused)) = { 0 }, menu_drain_acc[MENU_BTN_COUNT] __attribute__((unused)) = { 0 }, menu_draining[MENU_BTN_COUNT] = { 0 }, menu_spark[MENU_BTN_COUNT] __attribute__((unused)) = { 0 };
+    struct MenuSparkPt menu_sparks[MENU_BTN_COUNT][3] __attribute__((unused));
+    struct SandGrain menu_sand[MENU_BTN_COUNT][MENU_SAND_GRAINS] __attribute__((unused));
     for (int i = 0; i < MENU_BTN_COUNT; i++) {
         for (int p = 0; p < 3; p++) { menu_sparks[i][p].active = 0; menu_sparks[i][p].prev_active = 0; }
         for (int g = 0; g < MENU_SAND_GRAINS; g++) { menu_sand[i][g].life = 0; menu_sand[i][g].prev_active = 0; }
