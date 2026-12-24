@@ -18657,9 +18657,20 @@ static void draw_credits_screen(void) {
     draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
-static int g_brightness = 100; /* 1..100 */
+static int g_brightness = 100; /* 31..100 (displayed as 1..10) */
+static int brightness_to_level(int b) {
+    if (b <= 31) return 1;
+    if (b >= 100) return 10;
+    return 1 + ((b - 31) * 9 + 34) / 69;
+}
+static int level_to_brightness(int lvl) {
+    static const int k_brt_levels[10] = { 31, 39, 46, 54, 62, 69, 77, 85, 92, 100 };
+    if (lvl < 1) lvl = 1;
+    if (lvl > 10) lvl = 10;
+    return k_brt_levels[lvl - 1];
+}
 static void apply_brightness(void) {
-    if (g_brightness < 1) g_brightness = 1;
+    if (g_brightness < 31) g_brightness = 31;
     if (g_brightness > 100) g_brightness = 100;
     if (g_brightness >= 100) {
         REG_BLDCNT = 0;
@@ -18716,6 +18727,7 @@ static void draw_options_menu_overlay(int opt_sel) {
         draw_text_small_crystal(bx + (bw - 7 * 5) / 2, by + 9, "OPTIONS", 1, 0, 0);
     }
     for (int i = 0; i < 5; i++) {
+        if (!full && i != opt_sel && i != opt_prev_sel) continue;
         int ry = by + 21 + i * 18;
         int is_sel = (i == opt_sel);
         uint16_t bg = is_sel ? (i == 3 ? RGB15(14,3,5) : RGB15(3,7,14)) : box_bg;
@@ -18727,19 +18739,19 @@ static void draw_options_menu_overlay(int opt_sel) {
         if (is_sel) draw_crystal_rect_outline(bx + 12, ry, bw - 24, 15, 0);
         else draw_crystal_rect_outline_dim(bx + 12, ry, bw - 24, 15, 0);
         if (i == 0) {
-            /* Brightness 1-100 slider */
+            /* Brightness 1-10 slider (mapped to hardware 31..100) */
+            int lvl = brightness_to_level(g_brightness);
             int bar_x = bx + 44, bar_y = ry + 5, bar_w = 56, bar_h = 5;
-            int fill_w = (g_brightness * bar_w) / 100;
-            if (fill_w < 1 && g_brightness > 0) fill_w = 1;
+            int fill_w = (lvl * bar_w) / 10;
+            if (fill_w < 1) fill_w = 1;
             if (fill_w > bar_w) fill_w = bar_w;
             draw_text_small(bx + 16, ry + 5, "BRT", 1, fg);
             fill_rect(bar_x, bar_y, bar_w, bar_h, RGB15(2, 4, 8));
             fill_rect(bar_x, bar_y, fill_w, bar_h, is_sel ? RGB15(10, 30, 31) : RGB15(6, 18, 22));
             char num_buf[8];
-            int v = g_brightness, pos = 0;
-            if (v >= 100) { num_buf[pos++] = '1'; num_buf[pos++] = '0'; num_buf[pos++] = '0'; }
-            else if (v >= 10) { num_buf[pos++] = (char)('0' + (v / 10)); num_buf[pos++] = (char)('0' + (v % 10)); }
-            else { num_buf[pos++] = (char)('0' + v); }
+            int pos = 0;
+            if (lvl >= 10) { num_buf[pos++] = '1'; num_buf[pos++] = '0'; }
+            else { num_buf[pos++] = (char)('0' + lvl); }
             num_buf[pos] = '\0';
             draw_text_small(bx + 106, ry + 5, num_buf, 1, fg);
         } else {
@@ -18749,7 +18761,7 @@ static void draw_options_menu_overlay(int opt_sel) {
     }
     opt_prev_sel = opt_sel;
 
-    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
+    if (full || !g_menu_bezel_on_screen) draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 /* Repaint menu + Options so no edge of a larger dialog is left behind
@@ -27738,14 +27750,12 @@ reset_duel:
             if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 4 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
             else if (opt_sel == 0 && (pressed & (KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R))) {
-                int delta = 0;
-                if (pressed & KEY_LEFT) delta -= 5;
-                if (pressed & KEY_RIGHT) delta += 5;
-                if (pressed & KEY_L) delta -= 1;
-                if (pressed & KEY_R) delta += 1;
-                g_brightness += delta;
-                if (g_brightness < 1) g_brightness = 1;
-                if (g_brightness > 100) g_brightness = 100;
+                int lvl = brightness_to_level(g_brightness);
+                if (pressed & (KEY_LEFT | KEY_L)) lvl -= 1;
+                if (pressed & (KEY_RIGHT | KEY_R)) lvl += 1;
+                if (lvl < 1) lvl = 1;
+                if (lvl > 10) lvl = 10;
+                g_brightness = level_to_brightness(lvl);
                 apply_brightness();
                 vsync(); draw_options_menu_overlay(opt_sel);
             }
