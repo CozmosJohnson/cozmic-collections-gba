@@ -8628,7 +8628,19 @@ static int gcr_level = 1, gcr_prestige = 0, gcr_xp_into = 0;
 static int gcr_floor = 1, gcr_hp = 30, gcr_mp = 10, gcr_od = 0, gcr_pet_od = 0;
 static int gcr_gold = 0, gcr_crystals = 0, gcr_salvage = 0;
 static int gcr_potions = 3, gcr_elixirs = 1;
-static uint8_t gcr_fish_inv[GCR_FISH];
+/* Fish inventory: 1 byte x 19968 species. As its own array this was
+ * 19968 bytes of IWRAM .bss and overflowed IWRAM by 9752 bytes;
+ * EWRAM_BSS is not the answer either, EWRAM is nearly full too.
+ * It lives in float_bg_snapshot instead, like the card sort scratch:
+ * the inventory is only live inside the Gem Crypt (start/resume
+ * clear and rebuild it, suspend stores only the capped total, and
+ * leaving is only possible from the intro/summary), no crypt code
+ * uses the snapshot, and the snapshot is re-taken before every
+ * later use outside the crypt. gcr_enter clears it so the shared
+ * bytes never read as fish. */
+#define gcr_fish_inv ((uint8_t *)(void *)float_bg_snapshot)
+_Static_assert(GCR_FISH <= SCREEN_W * SCREEN_H * 2,
+               "fish inventory outgrew float_bg_snapshot");
 static uint8_t gcr_ing[GCR_INGREDIENTS];
 static uint8_t gcr_meal[GCR_RECIPES];
 static uint8_t gcr_gems[GCR_GEMS];
@@ -12576,6 +12588,7 @@ static void gcr_cabin_draw(void) {
 
 /* ---- tick ---- */
 static void gcr_enter(void) {
+    memset(gcr_fish_inv, 0, GCR_FISH); /* shared snapshot bytes: not fish yet */
     gcr_blob2_init();
     gcr_retro_seed_xp();
     gcr_state = GS_INTRO;
