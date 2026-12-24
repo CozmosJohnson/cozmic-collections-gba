@@ -650,7 +650,9 @@ static void screen_shake_tick(void) {
     g_screen_shake_frames--;
     g_screen_shake_active = 1;
 }
-static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
+static int g_screen_hidden = 0;
+static void screen_hide(void) { REG_DISPCNT &= (uint16_t)~BG2_ENABLE; g_screen_hidden = 1; }
+static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; } g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 /* Menu crystal bezel (draw_menu_crystal_finish) state: 1 while the
  * 5,5,230x150 bezel is intact on screen. A full clear erases it;
@@ -780,10 +782,12 @@ static uint16_t title_whiten(uint16_t col, int k);
 static uint16_t candy_ink(uint16_t c, int x) {
     int r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
     int hi = r > g ? r : g, lo = r < g ? r : g;
+    (void)x;
     if (b > hi) hi = b;
     if (b < lo) lo = b;
-    if (hi < 12 || hi - lo > 14) return c;
-    return title_whiten(title_crystal_pal[(x >> 3) & 31], hi >= 28 ? 12 : 9);
+    if (hi < 12 || hi - lo > 10) return c;
+    r += (31 - r) / 2; g += (31 - g) / 2; b += (31 - b) / 2;
+    return (uint16_t)(r | (g << 5) | (b << 10));
 }
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
     int cx = x;
@@ -969,7 +973,7 @@ static void draw_two_digits(int x, int y, int val, int scale, uint16_t color) {
 }
 /* Hero lifepoints: like draw_two_digits but up to 999 (MEDIUM 100 /
  * HARD 150 / NIGHTMARE 250 overflowed the old 99 clamp). */
-static void draw_hp_value(int x, int y, int val, uint16_t color) {
+static __attribute__((unused)) void draw_hp_value(int x, int y, int val, uint16_t color) {
     if (val < 0) val = 0;
     if (val > 999) val = 999;
     if (val < 100) { draw_two_digits(x, y, val, 1, color); return; }
@@ -2699,6 +2703,7 @@ static const uint16_t prismatic_candy_hash_rom[9600] = {
     0x9B9D, 0xCEEB, 0xBF6C, 0xC193, 0x8540, 0xCD89, 0x9477, 0x72D0, 0x892B, 0x1D5F, 0xCE8B, 0x2253,
 };
 static uint16_t prismatic_candy_frame_pixel(int px, int py, int depth, int thick, uint32_t phase) {
+    phase = 0; /* steady, no twinkle */
     uint16_t hc;
     if ((unsigned)px < SCREEN_W && (unsigned)py < SCREEN_H) {
         hc = prismatic_candy_hash_rom[((unsigned)py >> 1) * 120u + ((unsigned)px >> 1)];
@@ -3329,6 +3334,7 @@ static uint8_t rc_title_facet_code_cached(int px, int py, int is_top_edge, int i
  * phase hue shift and the breathing glint on top. */
 static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist, int is_outer_glow) {
     if (!rc_candy_lut_ready) rc_ensure_lut();
+    phase = 0;
     /* Slow spectral travel keeps the crystal material rich, not frantic. */
     int shift = 0; (void)phase; /* keep menu crystal shades stable while scrolling */
     if (is_outer_glow) {
@@ -3361,7 +3367,8 @@ static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist,
 static void draw_text_small_crystal(int x, int y, const char *str, int scale, int phase, int offset) {
     int cx = x;
     for (int i = 0; str[i] != '\0'; i++) {
-        int hue = ((phase >> 4) + offset + i) & 31;
+        (void)phase;
+        int hue = (offset + i) & 31;
         uint16_t body = title_whiten(title_crystal_pal[hue], (scale == 1) ? 9 : 5);
         uint16_t hi = title_whiten(title_crystal_pal[hue], 12);
         const uint8_t *rows = glyph_4x6(str[i]);
@@ -6165,7 +6172,7 @@ static void draw_crystal_rect_outline_ex_clip(int x, int y, int w, int h, int ph
     rc_ensure_lut();
     /* A slower spectral drift gives the crystal a premium glass feel
      * and keeps large menus from looking electrically busy. */
-    int shift = (phase >> 4) & 31;
+    int shift = 0; (void)phase; /* steady colours, no blinking */
     int thick = (dim || h <= 22) ? 2 : 3; /* buttons: thin walls, readable text */
 
     /* Most frames sit fully on screen (outline included): skip the
@@ -6408,14 +6415,12 @@ static void big_title(const char *t) {
     draw_text_small_crystal((SCREEN_W - (n * 10 - 2)) / 2, 17, t, 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
 }
 static void big_button(int row, const char *lbl, int is_sel, int danger) {
-    int x = 22, y = 40 + row * 35, w = 196, h = 30;
+    int w = 148, h = 20, x = (SCREEN_W - w) / 2, y = 46 + row * 30;
     int n = 0; while (lbl[n]) n++;
-    int phase = (int)(g_coin_anim_frame & 0x7FFFu) + (row << 5);
-    fill_rect(x - 2, y - 2, w + 4, h + 4, RGB15(0,0,0));
-    if (is_sel) fill_rect(x, y, w, h, danger ? RGB15(14,3,5) : RGB15(3,7,14));
-    if (is_sel) draw_crystal_rect_outline(x, y, w, h, phase);
-    else draw_crystal_rect_outline_dim(x, y, w, h, phase);
-    draw_text_5x7(x + (w - (n * 12 - 2)) / 2, y + 8, lbl, 2,
+    int sc = (n * 12 - 2 <= w - 4) ? 2 : 1; /* very long names use small text */
+    fill_rect(x, y, w, h, is_sel ? (danger ? RGB15(14,3,5) : RGB15(3,7,14)) : RGB15(0,0,0));
+    draw_rect_outline(x, y, w, h, is_sel ? RGB15(31,31,31) : RGB15(8,10,15));
+    draw_text_5x7(x + (w - (n * 6 * sc - sc)) / 2, y + (h - 7 * sc) / 2, lbl, sc,
                   is_sel ? RGB15(31,31,31) : (danger ? RGB15(31,10,10) : RGB15(25,28,31)));
 }
 static void big_arrows(int scroll, int count) {
@@ -6431,7 +6436,7 @@ static int main_menu_scroll = 0;
 static void draw_main_menu_shell(void) {
     title_star_prev_valid = 0;
     bgs_off(); /* starfield removed from behind the main menu */
-    clear_vram_fast(RGB15(0,0,0));
+    screen_hide(); clear_vram_fast(RGB15(0,0,0));
     g_menu_bezel_on_screen = 0;
     draw_menu_crystal_finish();
     big_title("MAIN MENU");
@@ -8418,7 +8423,7 @@ static void draw_card_list_screen(void) {
     card_list_build_order();
     int shell_new = !card_list_shell_drawn;
     if (shell_new) {
-        clear_vram_fast(bg);
+        screen_hide(); clear_vram_fast(bg);
         draw_crystal_rect_outline(4, 4, 232, 152, (int)(g_coin_anim_frame & 0x7FFFu));
         draw_text_small_crystal(11, 11, "CARD INDEX", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_text_small(198, 21, "/11001", 1, RGB15(15,18,22));
@@ -8473,7 +8478,7 @@ static void draw_card_list_screen(void) {
         if (!in_range) continue;
         if (selected) {
             fill_rect(11, y - 2, 218, 11, RGB15(2,5,11));
-            draw_crystal_rect_outline(11, y - 2, 218, 11, (int)(g_coin_anim_frame & 0x7FFFu));
+            draw_rect_outline(11, y - 2, 218, 11, RGB15(4,30,31));
         }
         char line[CARD_NAME_BUFLEN];
         card_display_name(id, line, CARD_NAME_BUFLEN);
@@ -8564,13 +8569,9 @@ static void draw_deck_builder_screen(int slot) {
     uint16_t pane_hi = RGB15(4,28,31), pane_lo = RGB15(8,10,14), hint = RGB15(18,22,28);
     if (!deck_builder_shell_drawn) {
         bgs_off(); title_star_prev_valid = 0;
-        clear_vram_fast(bg_col);
-        for (int py = 18; py < 130; py++)
-            for (int px = 118; px <= 120; px++)
-                VRAM[py * SCREEN_W + px] = rock_candy_facet_color(px, py, (int)(g_coin_anim_frame & 0x7FFFu), 1, 1);
-        for (int py = 130; py <= 131; py++)
-            for (int px = 9; px < 231; px++)
-                VRAM[py * SCREEN_W + px] = rock_candy_facet_color(px, py, (int)(g_coin_anim_frame & 0x7FFFu), 1, 1);
+        screen_hide(); clear_vram_fast(bg_col);
+        fill_rect(119, 18, 1, 112, RGB15(8,10,14));
+        fill_rect(9, 130, 222, 1, RGB15(8,10,14));
         draw_text_small(11, 135, "A ADD/REMOVE  L SLOT  SELECT SORT", 1, hint);
         draw_text_small(11, 144, "R ART/DESC  <> LIST  START USE", 1, hint);
         deck_builder_shell_drawn = 1;
@@ -8646,14 +8647,7 @@ static void draw_deck_builder_screen(int slot) {
              * which the old DB_ROW_H-1 fill left behind as a coloured line. */
             fill_rect(x, y - 1, DB_PANE_W, DB_ROW_H, selected ? RGB15(2,8,14) : bg_col);
             if (id >= 0) draw_deck_row(x, y, id, copies, selected);
-            if (selected) {
-                for (int px = x; px < x + DB_PANE_W; px++)
-                    VRAM[(y + 8) * SCREEN_W + px] = rock_candy_facet_color(px, y + 8, (int)(g_coin_anim_frame & 0x7FFFu), 0, 0);
-                for (int py = y - 1; py < y + 8; py++) {
-                    VRAM[py * SCREEN_W + x] = rock_candy_facet_color(x, py, (int)(g_coin_anim_frame & 0x7FFFu), 0, 0);
-                    VRAM[py * SCREEN_W + x + 1] = rock_candy_facet_color(x + 1, py, (int)(g_coin_anim_frame & 0x7FFFu), 0, 0);
-                }
-            }
+            if (selected) draw_rect_outline(x, y - 1, DB_PANE_W, DB_ROW_H, RGB15(4,30,31));
             db_row_id[pane][r] = id;
             db_row_copies[pane][r] = copies;
             db_row_selected[pane][r] = selected;
@@ -10422,20 +10416,9 @@ static void draw_prismatic_heart_mini(int ax, int ay, int aw, int ah) {
 }
 
 /* No prismatic / foil frames — type color only for easy eye-ID */
-/* Rock-candy facets in the caller's colour, so card types stay
- * readable. Very dark colours are erasers and stay flat. */
-static uint16_t gem_tint(uint16_t c, int px, int py) {
-    static const uint8_t k[8] = { 9, 9, 9, 11, 13, 16, 20, 25 };
-    if ((c & 31) < 8 && ((c >> 5) & 31) < 8 && ((c >> 10) & 31) < 8) return c;
-    int v = k[rc_title_facet_code_cached(px, py, 0, 0) >> 5];
-    return v > 16 ? title_whiten(c, v - 16) : title_darken(c, v);
-}
-static void gem_put(int px, int py, uint16_t c) {
-    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) VRAM[py * SCREEN_W + px] = gem_tint(c, px, py);
-}
 static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
-    for (int i = 0; i < w; i++) { gem_put(x + i, y, color); gem_put(x + i, y + h - 1, color); }
-    for (int j = 1; j < h - 1; j++) { gem_put(x, y + j, color); gem_put(x + w - 1, y + j, color); }
+    fill_rect(x, y, w, 1, color); fill_rect(x, y + h - 1, w, 1, color);
+    fill_rect(x, y, 1, h, color); fill_rect(x + w - 1, y, 1, h, color);
 }
 
 static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, int armed, const struct Card *card,
@@ -10453,7 +10436,7 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
     if (occupied && (card->card_id == 11001 || card->card_id == 11002)) {
         /* Special tiny card: prismatic frame, no icons, 8-bit sprite in art window */
         fill_rect(x, y, w, h, RGB15(4, 1, 10));
-        draw_prismatic_frame(x, y, w, h, 2);
+        { draw_rect_outline(x, y, w, h, RGB15(31,12,28)); draw_rect_outline(x + 1, y + 1, w - 2, h - 2, RGB15(2,26,28)); }
         if (h >= 14 && w >= 14) {
             int art_x = x + 3, art_y = y + 3, art_w = w - 6, art_h = h - 6;
             if (art_w > 2 && art_h > 2) {
@@ -10508,7 +10491,6 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         }
         fill_rect(x, y, w, h, fill);
         draw_rect_outline(x, y, w, h, frame_col);
-        draw_rect_outline(x + 1, y + 1, w - 2, h - 2, frame_col);
 
         /* Filled secret-row slots get no black inner art box: the
          * slot fill, frame, icon and value are the whole card. */
@@ -10571,11 +10553,10 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
             if (is_prismatic && !is_trap_row_slot && w >= 22 && h >= 24) {
                 int gh = h - 13;
                 if (gh > 19) gh = 19;
-                draw_mini_gemstone(x + w / 2, y + 3 + (h - 13 - gh) / 2, (w - 10) / 2 + 1, gh,
-                                   (int)(((uint32_t)card->card_id * 7u) & 31u));
+                (void)gh;
             }
             (void)compact_hand_foil;
-            draw_prismatic_frame(x, y, w, h, 2);
+            { draw_rect_outline(x, y, w, h, RGB15(31,12,28)); draw_rect_outline(x + 1, y + 1, w - 2, h - 2, RGB15(2,26,28)); }
         }
         if (is_prismatic && w >= 22 && h >= 14) {
             /* Clean stat strip inside the frame: bottom numbers sit
@@ -10799,10 +10780,9 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
         }
     } else {
         fill_rect(x, y, w, h, RGB15(1, 2, 4));
-        draw_rect_outline(x, y, w, h, dim_rgb15(zone_neon, 1));
-        draw_rect_outline(x + 1, y + 1, w - 2, h - 2, dim_rgb15(zone_neon, 1));
+        draw_rect_outline(x, y, w, h, dim_rgb15(zone_neon, 2));
         if (h >= 14)
-            draw_text_5x7(x + (w > 14 ? (w - 11) / 2 : 1), y + (h - 7) / 2, "--", 1, RGB15(9, 11, 16));
+            draw_text_5x7(x + (w > 14 ? (w - 11) / 2 : 1), y + (h - 7) / 2, "--", 1, RGB15(6, 8, 12));
     }
         /* Shield oval stays on the field monster for as long as the
          * shield is up: static pixels, identical on every redraw, so
@@ -11369,21 +11349,9 @@ static void draw_arena_wall_rows(int y0, int y1, int side) {
     if (y0 < ARENA_WALL_Y0) y0 = ARENA_WALL_Y0;
     if (y1 > ARENA_WALL_Y1) y1 = ARENA_WALL_Y1;
     for (int y = y0; y < y1; y++)
-        for (int u = 0; u < 6; u++)
-            VRAM[y * SCREEN_W + (side ? SCREEN_W - 1 - u : u)] = arena_wall_pixel(u, y, side);
+        VRAM[y * SCREEN_W + (side ? SCREEN_W - 3 : 2)] = RGB15(5, 9, 14);
 }
-/* Called every frame on the duel board: only repaints around the pulse. */
-static void arena_energy_tick(void) {
-    int old = g_arena_pulse;
-    g_arena_pulse += 1;
-    if (g_arena_pulse > ARENA_WALL_Y1 + 8) g_arena_pulse = ARENA_WALL_Y0 - 8;
-    for (int side = 0; side < 2; side++) {
-        int was = side ? (ARENA_WALL_Y1 + ARENA_WALL_Y0 - old) : old;
-        int now = side ? (ARENA_WALL_Y1 + ARENA_WALL_Y0 - g_arena_pulse) : g_arena_pulse;
-        draw_arena_wall_rows(was - 8, was + 9, side);
-        draw_arena_wall_rows(now - 8, now + 9, side);
-    }
-}
+static void arena_energy_tick(void) { }
 static void erase_card_delta_strips(int index, int hand_count, int old_lift, int new_lift,
                                     const int lift[MAX_HAND], uint16_t bg_color) {
     (void)lift;
@@ -11530,6 +11498,68 @@ static int g_plr_mana_last_cur = -1, g_plr_mana_last_mx = -1;
 static uint16_t g_plr_mana_last_bg = 0;
 static int g_hovered_hud_cache_valid = 0;
 
+/* === Galaxy-gem HUD pieces. All colours are fixed: nothing blinks. === */
+static void hud_plate(int x, int y, int w, int h, uint16_t rim) {
+    fill_rect(x, y, w, h, RGB15(3, 1, 7));
+    draw_rect_outline(x, y, w, h, rim);
+}
+/* Cut-gem digits: pale top facet, rich middle, deep base, dark shadow. */
+static void hud_gem_text(int x, int y, const char *str, const uint16_t *tone) {
+    for (int i = 0; str[i]; i++, x += 6) {
+        const uint8_t *rows = glyph_5x7(str[i]);
+        for (int pass = 0; pass < 2; pass++) /* all shadow first, then face */
+            for (int r = 0; r < 7; r++)
+                for (int c = 0; c < 5; c++) if (rows[r] & (1 << (4 - c))) {
+                    int px = x + c + (pass ? 0 : 1), py = y + r + (pass ? 0 : 1);
+                    if (px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) continue;
+                    VRAM[py * SCREEN_W + px] = pass ? tone[r < 2 ? 0 : (r < 5 ? 1 : 2)] : RGB15(0, 0, 0);
+                }
+    }
+}
+static int hud_put_num(char *b, int p, int v) {
+    if (v < 0) v = 0;
+    if (v > 999) v = 999;
+    if (v >= 100) b[p++] = (char)('0' + v / 100);
+    if (v >= 10) b[p++] = (char)('0' + (v / 10) % 10);
+    b[p++] = (char)('0' + v % 10);
+    b[p] = 0;
+    return p;
+}
+static void hud_sprite(int x, int y, const char *const *spr, int rows, const uint16_t *tone) {
+    for (int r = 0; r < rows; r++)
+        for (int c = 0; spr[r][c]; c++) {
+            char ch = spr[r][c];
+            if (ch == '.') continue;
+            uint16_t col = ch == 'w' ? RGB15(31,31,31) : ch == 'a' ? tone[0]
+                         : ch == 'b' ? tone[1] : ch == 'c' ? tone[2] : RGB15(8,2,12);
+            VRAM[(y + r) * SCREEN_W + x + c] = col;
+        }
+}
+static void hud_mana(int y, int cur, int mx) {
+    static const uint16_t tone[3] = { RGB15(24,31,31), RGB15(6,24,31), RGB15(13,10,31) };
+    static const char *const gem[9] = {
+        "..a..", ".wab.", "awabb", "aabbc", "abbcc", "bbbcc", ".bcc.", ".bc..", "..c.."
+    };
+    char b[10]; int p = hud_put_num(b, 0, cur);
+    b[p++] = '/'; hud_put_num(b, p, mx);
+    hud_plate(2, y, 38, 11, RGB15(9, 12, 27));
+    hud_sprite(3, y + 1, gem, 9, tone);
+    hud_gem_text(9, y + 2, b, tone);
+}
+static void hud_life(int y, int hp) {
+    static const uint16_t tone[3] = { RGB15(31,27,30), RGB15(31,11,23), RGB15(20,6,27) };
+    static const char *const heart[9] = {
+        ".ooo...ooo.", "owaao.oaabo", "owaaaoaabbo", "oaaaaaabbbo", "oaaabbbbcco",
+        ".oabbbbcco.", "..obbbcco..", "...obcco...", "....oco...."
+    };
+    char b[6]; hud_put_num(b, 0, hp);
+    hud_plate(196, y, 42, 11, RGB15(23, 7, 24));
+    hud_sprite(198, y + 1, heart, 9, tone);
+    hud_gem_text(213, y + 2, b, tone);
+    VRAM[(y + 2) * SCREEN_W + 234] = RGB15(31,31,31); /* one still star */
+    VRAM[(y + 8) * SCREEN_W + 232] = RGB15(14,18,31);
+}
+
 static void draw_enemy_mana_hud(int ai_mana, int ai_max_mana, uint16_t bg_color) {
     int cur = ai_mana, mx = ai_max_mana;
     if (mx < 0) mx = 0;
@@ -11540,11 +11570,7 @@ static void draw_enemy_mana_hud(int ai_mana, int ai_max_mana, uint16_t bg_color)
         mx == g_enemy_mana_last_mx && bg_color == g_enemy_mana_last_bg) return;
     g_enemy_mana_last_cur = cur; g_enemy_mana_last_mx = mx;
     g_enemy_mana_last_bg = bg_color; g_enemy_mana_cache_valid = 1;
-    /* Clean boxless mana counter with clear spacing */
-    fill_rect(6, 0, 42, 10, bg_color);
-    draw_two_digits(7, 1, cur, 1, RGB15(12, 28, 31));
-    draw_text_5x7(21, 1, "/", 1, RGB15(14, 20, 24));
-    draw_two_digits(28, 1, mx, 1, RGB15(10, 22, 28));
+    hud_mana(0, cur, mx);
 }
 
 static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
@@ -11557,11 +11583,7 @@ static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
         mx == g_plr_mana_last_mx && bg_color == g_plr_mana_last_bg) return;
     g_plr_mana_last_cur = cur; g_plr_mana_last_mx = mx;
     g_plr_mana_last_bg = bg_color; g_plr_mana_cache_valid = 1;
-    /* Clean boxless mana counter with clear spacing */
-    fill_rect(6, 149, 42, 10, bg_color);
-    draw_two_digits(7, 151, cur, 1, RGB15(12, 28, 31));
-    draw_text_5x7(21, 151, "/", 1, RGB15(14, 20, 24));
-    draw_two_digits(28, 151, mx, 1, RGB15(10, 22, 28));
+    hud_mana(148, cur, mx);
 }
 
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
@@ -11582,9 +11604,7 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     draw_enemy_mana_hud(g_ai_mana + g_ai_temp_mana, g_ai_max_mana, bg_color);
 
     /* TOP-RIGHT: enemy HP — one heart only */
-    fill_rect(196, 1, 42, 12, bg_color);
-    draw_simple_heart(198, 2);
-    draw_hp_value(208, 3, a_hp, RGB15(31, 25, 31));
+    hud_life(0, a_hp);
     if (a_hit_ticks) for (int k = 0; k < 4; k++) {
         int sx = 197 + ((k * 5 + (int)(g_coin_anim_frame & 3u)) % 11);
         int sy = 1 + ((k * 3 + (int)(g_coin_anim_frame & 1u)) % 9);
@@ -11595,9 +11615,7 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
 
     /* BOTTOM-RIGHT: player HP — one heart only */
-    fill_rect(196, 147, 42, 13, bg_color);
-    draw_simple_heart(198, 149);
-    draw_hp_value(208, 150, p_hp, RGB15(31, 25, 31));
+    hud_life(148, p_hp);
     if (p_hit_ticks) for (int k = 0; k < 4; k++) {
         int sx = 197 + ((k * 5 + (int)(g_coin_anim_frame & 3u)) % 11);
         int sy = 148 + ((k * 3 + (int)(g_coin_anim_frame & 1u)) % 9);
@@ -11624,7 +11642,7 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
      * right beside it (x 42..59), then the name bar (x 62..193,
      * same size and style as before), so cost and mana read together
      * and nothing covers the lifepoint counter (x 196..237). */
-    const int bw = 132, bh = 11;
+    const int bw = 133, bh = 11;
     const int cw = 18;
     const int cx = 42, by = 148;
     const int bx = cx + cw + 2;
@@ -11653,16 +11671,18 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
                    (card->spell_effect == SPELL_FIREBOLT || card->spell_effect == SPELL_DIRECT)) {
             rim = RGB15(31, 6, 6); name_col = RGB15(31, 13, 13);
         }
-        fill_rect(bx, by, bw, bh, RGB15(1, 2, 4));
-        draw_rect_outline(bx, by, bw, bh, dim_rgb15(rim, 1));
-        if (card_is_foil(card)) draw_prismatic_frame(bx, by, bw, bh, 1);
+        fill_rect(bx, by, bw, bh, RGB15(0, 0, 0));
+        draw_rect_outline(bx, by, bw, bh, rim);
         const char *nm = card_name(card);
         int len = str_len_simple(nm);
-        int tw = len * 6;
-        if (tw > bw - 18) tw = bw - 18;
-        int tx = bx + (bw - 14 - tw) / 2;
-        if (tx < bx + 3) tx = bx + 3;
-        draw_text_fit(tx, by + 2, nm, bw - 18, name_col);
+        int avail = bw - ((card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) ? 14 : 4);
+        if (len * 6 <= avail) {
+            draw_text_5x7(bx + 2 + (avail - len * 6 + 1) / 2, by + 2, nm, 1, name_col);
+        } else {
+            /* long names: the narrower font keeps every letter whole */
+            int tw = len * 5 < avail ? len * 5 : avail;
+            draw_text_small_fit(bx + 2 + (avail - tw) / 2, by + 3, nm, tw, name_col);
+        }
         if (card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
 
 
@@ -11720,7 +11740,7 @@ static void draw_full_board_screen(int focus_row, int hand_count, int hand_sel, 
     g_enemy_mana_cache_valid = 0;
     g_plr_mana_cache_valid = 0;
     g_hovered_hud_cache_valid = 0;
-    clear_vram_fast(bg_color);
+    screen_hide(); clear_vram_fast(bg_color);
     draw_board_inplace_after_ai(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                  plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, phase,
                                  bg_color, creature_col, cre_occ_fill, trap_col, trap_occ_fill, mid_col, card_fill, card_border, glow_outer, glow_inner);
@@ -19349,7 +19369,7 @@ ua_paint:
     ua_ability(card);
 }
 
-static void update_inspection_slot_inner(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
+static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
     uint16_t panel_bg = RGB15(1,2,4);
     uint16_t gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
     const char *nm = card_name(card);
@@ -19516,19 +19536,6 @@ static void update_inspection_slot_inner(enum ViewMode mode, enum ArtSide art_si
     }
     (void)focus_row; (void)slot_index;
 }
-static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
-    update_inspection_slot_inner(mode, art_side, detail_side, focus_row, slot_index, card, glow_outer, glow_inner);
-    if (mode != VIEW_FULL_ART || art_side != ART_FRONT) return;
-    if (card && card->active && (card_is_foil(card) || card->card_id == 11001 || card->card_id == 11002)) {
-        draw_prismatic_frame(FA_X, FA_Y, FA_W, FA_H, 3);
-        return;
-    }
-    uint16_t bg, rim, in;
-    full_art_frame_colors(card, &bg, &rim, &in);
-    if (!card || card->kind == CARD_CREATURE) rim = RGB15(28, 17, 6); /* amber gem */
-    for (int t = 0; t < 3; t++)
-        draw_rect_outline(FA_X + t, FA_Y + t, FA_W - 2 * t, FA_H - 2 * t, t == 2 ? in : rim);
-}
 /* inplace: repaint over the inspection page already on screen instead of
  * clearing first, so flipping to the next card never blinks.
  * clear_interior (details only): 0 = same detail side, content boxes
@@ -19537,6 +19544,7 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
 static void draw_full_art_custom_frame(int x, int y, int use_gold);
 static void draw_inspection_card_body_ex(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner, int inplace, int clear_interior) {
     uint16_t panel_bg = RGB15(1,2,4);
+    if (!inplace) screen_hide();
     if (mode == VIEW_FULL_ART) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
         if (art_side == ART_FRONT) {
@@ -19565,7 +19573,8 @@ static void draw_inspection_card_body_ex(enum ViewMode mode, enum ArtSide art_si
         if (!inplace || clear_interior == 2) {
             fill_rect(px, py, pw, ph, panel_bg);
             /* Match the L-button details panel to the gold double frame on the R-button card. */
-            draw_prismatic_frame(px, py, pw, ph, 4);
+            draw_rect_outline(px, py, pw, ph, RGB15(24, 18, 4));
+            draw_rect_outline(px + 2, py + 2, pw - 4, ph - 4, RGB15(31, 27, 10));
         } else if (clear_interior == 1) {
             fill_rect(px + 5, py + 5, pw - 10, ph - 10, panel_bg);
         }
@@ -22172,7 +22181,7 @@ static void draw_shop_screen(int sel) {
     if (!shop_shell_drawn) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(bg_col);
+        screen_hide(); clear_vram_fast(bg_col);
         /* Single outer crystal bezel only (draw_menu_crystal_finish below).
          * A second inner frame at (10,6) was stacking and looked like a
          * nested box / extra lag on first open. */
@@ -23596,7 +23605,7 @@ static void draw_options_menu_overlay(int opt_sel) {
         if (need_shell || step_changed) {
             title_star_prev_valid = 0;
             bgs_off();
-            clear_vram_fast(screen_bg);
+            screen_hide(); clear_vram_fast(screen_bg);
             g_menu_bezel_on_screen = 0;
             draw_menu_crystal_finish();
             draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 10, "OPTIONS", 1, phase, 0);
@@ -23625,7 +23634,7 @@ static void draw_options_menu_overlay(int opt_sel) {
         if (need_shell || step_changed) {
             title_star_prev_valid = 0;
             bgs_off();
-            clear_vram_fast(screen_bg);
+            screen_hide(); clear_vram_fast(screen_bg);
             g_menu_bezel_on_screen = 0;
             draw_menu_crystal_finish();
             draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 10, "OPTIONS", 1, phase, 0);
@@ -23648,7 +23657,7 @@ static void draw_options_menu_overlay(int opt_sel) {
     if (full) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(screen_bg);
+        screen_hide(); clear_vram_fast(screen_bg);
         g_menu_bezel_on_screen = 0;
         draw_menu_crystal_finish();
         big_title("OPTIONS");
@@ -23726,7 +23735,7 @@ static void casino_wagers(int y, const int *vals, int n, int sel) {
 }
 static void draw_casino_chrome(const char *title) {
     uint16_t cyan = RGB15(4, 30, 31);
-    clear_vram_fast(RGB15(0, 0, 0));
+    screen_hide(); clear_vram_fast(RGB15(0, 0, 0));
     (void)cyan;
     g_menu_bezel_on_screen = 0;
     draw_menu_crystal_finish();
@@ -23750,7 +23759,7 @@ static void draw_casino_menu(int cas_sel) {
     if (full) {
         title_star_prev_valid = 0;
         bgs_off();
-        clear_vram_fast(RGB15(0,0,0));
+        screen_hide(); clear_vram_fast(RGB15(0,0,0));
         g_menu_bezel_on_screen = 0;
         draw_menu_crystal_finish();
         draw_text_small_crystal(16, 17, "CASINO", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
@@ -29410,7 +29419,7 @@ static void draw_widget_menu(int sel) {
     if (bgs_on) bgs_off();
     int full = !(widget_menu_on_screen && widget_menu_drawn_page == widget_menu_page);
     if (full) {
-        clear_vram_fast(RGB15(0,0,0));
+        screen_hide(); clear_vram_fast(RGB15(0,0,0));
         g_menu_bezel_on_screen = 0;
         draw_menu_crystal_finish();
         big_title(title);
@@ -29446,7 +29455,7 @@ static void draw_game_console_menu(int full) {
         gc_drawn_sel = gc_sel;
         return;
     }
-    clear_vram_fast(bg);
+    screen_hide(); clear_vram_fast(bg);
     (void)gold;
     g_menu_bezel_on_screen = 0;
     draw_menu_crystal_finish();
