@@ -10785,48 +10785,30 @@ static __attribute__((unused)) int gcr_legacy_pct(void) {
     int v = gcr_legacy_souls() + gcr_collect_count(0);
     return v > 50 ? 50 : v; /* +1% XP per legacy soul, cap 50% */
 }
-/* ---- intro / class select ---- */
-static void gcr_intro_draw2(int full) {
-    char buf[72];
-    g_vofs = 0;
-    if (full) {
-    gcr_clear_screen();
-    gcr_art_backdrop();
-    gcr_panel(4, 4, 232, 30);
-    gcr_art_torch(14, 6);
-    gcr_art_torch(226, 6);
-    gcr_text_c(120, 6, "GEM CRYPT", RGB15(31, 28, 20));
-    gcr_text_c(120, 15, "GRANDPA'S CABIN. BASEMENT = CRYPT.", RGB15(20, 26, 30));
-    buf[0] = '\0';
-    gcr_cat(buf, (int)sizeof(buf), "GEN ");
-    gcr_cat_int(buf, (int)sizeof(buf), gcr_generation());
-    gcr_cat(buf, (int)sizeof(buf), "  XP BANK ");
-    gcr_cat_int(buf, (int)sizeof(buf), (int)g_records.crypt_xp_bank);
-    gcr_cat(buf, (int)sizeof(buf), "  SOULS ");
-    gcr_cat_int(buf, (int)sizeof(buf), gcr_legacy_souls());
-    gcr_text_c_fit(120, 24, buf, 196, RGB15(28, 16, 31));
+/* Redraw one class button without touching the rest of the scene. */
+static void gcr_intro_class_button_draw(int cls, int page) {
+    int i = cls - page * 8;
+    if (i < 0 || i >= 8) return;
+    int x = 6 + (i % 2) * 114;
+    int y = 37 + (i / 2) * 15;
+    int sel = cls == gcr_class_sel;
+    gcr_art_button(x, y, 111, 14, sel, 0);
+    if (gcr_class_unlocked(cls)) {
+        gcr_art_diamond(x + 9, y + 7, 7, 10, gcr_palette[cls % 12]);
+        draw_text_fit(x + 17, y + 3, gcr_class_name[cls], 90,
+                      sel ? RGB15(31, 30, 24) : RGB15(18, 22, 28));
     } else {
-        gcr_art_backdrop_clip(35, SCREEN_H);
+        gcr_art_diamond(x + 9, y + 7, 7, 10, RGB15(12, 12, 18));
+        draw_text_fit(x + 17, y + 3, "??? LOCKED", 90, RGB15(12, 14, 20));
     }
-    /* 8 classes per page, 2 cols x 4 rows, full-size names */
-    int page = gcr_class_sel / 8;
-    for (int i = 0; i < 8; i++) {
-        int cls = page * 8 + i;
-        int x = 6 + (i % 2) * 114;
-        int y = 37 + (i / 2) * 15;
-        int sel = cls == gcr_class_sel;
-        gcr_art_button(x, y, 111, 14, sel, 0);
-        if (gcr_class_unlocked(cls)) {
-            gcr_art_diamond(x + 9, y + 7, 7, 10, gcr_palette[cls % 12]);
-            draw_text_fit(x + 17, y + 3, gcr_class_name[cls], 90,
-                          sel ? RGB15(31, 30, 24) : RGB15(18, 22, 28));
-        } else {
-            gcr_art_diamond(x + 9, y + 7, 7, 10, RGB15(12, 12, 18));
-            draw_text_fit(x + 17, y + 3, "??? LOCKED", 90, RGB15(12, 14, 20));
-        }
-    }
-    gcr_panel(4, 98, 232, 44);
+}
+
+/* The information panel is the only large region that changes when a
+ * class is selected. Keep the preview data and its presentation together. */
+static void gcr_intro_details_draw(void) {
+    char buf[72];
     int cls = gcr_class_sel;
+    gcr_panel(4, 98, 232, 44);
     if (gcr_class_unlocked(cls)) {
         gcr_class = cls;
         gcr_level = 1;
@@ -10855,12 +10837,14 @@ static void gcr_intro_draw2(int full) {
         gcr_cat(buf, (int)sizeof(buf), " DEF ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_def());
         draw_text_fit(10, 112, buf, 198, RGB15(24, 28, 24));
-        char wname[40];
-        gcr_gear_name(0, &gcr_gear[0], wname, (int)sizeof(wname));
-        buf[0] = '\0';
-        gcr_cat(buf, (int)sizeof(buf), "WEAPON: ");
-        gcr_cat(buf, (int)sizeof(buf), wname);
-        draw_text_fit(10, 122, buf, 198, RGB15(22, 26, 28));
+        {
+            char wname[40];
+            gcr_gear_name(0, &gcr_gear[0], wname, (int)sizeof(wname));
+            buf[0] = '\0';
+            gcr_cat(buf, (int)sizeof(buf), "WEAPON: ");
+            gcr_cat(buf, (int)sizeof(buf), wname);
+            draw_text_fit(10, 122, buf, 198, RGB15(22, 26, 28));
+        }
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "SPELLS: ");
         for (int sp = 0; sp < 2; sp++) {
@@ -10882,6 +10866,10 @@ static void gcr_intro_draw2(int full) {
         gcr_cat(buf, (int)sizeof(buf), " XP (A)");
         gcr_text_c_fit(120, 132, buf, 224, RGB15(28, 16, 31));
     }
+}
+
+static void gcr_intro_footer_draw(int page) {
+    char buf[72];
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "PAGE ");
     gcr_cat_int(buf, (int)sizeof(buf), page + 1);
@@ -10891,8 +10879,53 @@ static void gcr_intro_draw2(int full) {
         gcr_cat(buf, (int)sizeof(buf), "/6  A: ENTER  L/R: PAGE  B: BACK");
     gcr_text_c_fit(120, 146, buf, 228, RGB15(18, 22, 28));
 }
+
+/* Full draw is for entering the selector. Movement only redraws the two
+ * changed buttons and the class detail panel; changing pages repaints just
+ * the class-list window, never the top-level crypt scene. */
+static void gcr_intro_update(int old_sel) {
+    int page = gcr_class_sel / 8;
+    int old_page = old_sel / 8;
+    if (old_page != page) {
+        gcr_art_backdrop_clip(35, 98);
+        for (int i = 0; i < 8; i++) gcr_intro_class_button_draw(page * 8 + i, page);
+    } else {
+        gcr_intro_class_button_draw(old_sel, page);
+        if (old_sel != gcr_class_sel)
+            gcr_intro_class_button_draw(gcr_class_sel, page);
+    }
+    gcr_intro_details_draw();
+    gcr_intro_footer_draw(page);
+}
+
+static void gcr_intro_draw2(int full) {
+    if (full) {
+        gcr_clear_screen();
+        gcr_art_backdrop();
+        gcr_panel(4, 4, 232, 30);
+        gcr_art_torch(14, 6);
+        gcr_art_torch(226, 6);
+        gcr_text_c(120, 6, "GEM CRYPT", RGB15(31, 28, 20));
+        gcr_text_c(120, 15, "GRANDPA'S CABIN. BASEMENT = CRYPT.", RGB15(20, 26, 30));
+        char buf[72];
+        buf[0] = '\0';
+        gcr_cat(buf, (int)sizeof(buf), "GEN ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_generation());
+        gcr_cat(buf, (int)sizeof(buf), "  XP BANK ");
+        gcr_cat_int(buf, (int)sizeof(buf), (int)g_records.crypt_xp_bank);
+        gcr_cat(buf, (int)sizeof(buf), "  SOULS ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_legacy_souls());
+        gcr_text_c_fit(120, 24, buf, 196, RGB15(28, 16, 31));
+    } else {
+        gcr_art_backdrop_clip(35, 98);
+    }
+    int page = gcr_class_sel / 8;
+    for (int i = 0; i < 8; i++) gcr_intro_class_button_draw(page * 8 + i, page);
+    gcr_intro_details_draw();
+    gcr_intro_footer_draw(page);
+}
 static void gcr_intro_draw(void) { gcr_intro_draw2(1); }
-static void gcr_intro_paint(void) { gcr_intro_draw2(1); } /* full redraw avoids residual pixels */
+static void gcr_intro_paint(int old_sel) { gcr_intro_update(old_sel); }
 /* ---- run start / suspend / summary ---- */
 static void gcr_clear_suspend(void) {
     for (int i = 0; i < 5; i++) g_records.crypt_suspend[i] = 0;
@@ -13949,7 +13982,11 @@ static void gcr_cabin_trophy_paint(void) {
 }
 static void gcr_cabin_draw(void) {
     char buf[72];
-    gcr_clear_screen();
+    /* Cabin screens paint their complete backdrop themselves. Avoid the
+     * clear-to-black frame from gcr_clear_screen() on every room change. */
+    title_star_prev_valid = 0;
+    bgs_off();
+    g_menu_bezel_on_screen = 0;
     if (gcr_cabin_sub == 0) {
         /* ========== FAMILY CABIN — HOME SCREEN ========== */
         int night = gcr_night();
@@ -14514,13 +14551,14 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     }
     if (gcr_state == GS_INTRO) {
         int moved = 0;
+        int old_class_sel = gcr_class_sel;
         if (pressed & KEY_LEFT) { gcr_class_sel = (gcr_class_sel + GCR_CLASSES - 1) % GCR_CLASSES; moved = 1; }
         if (pressed & KEY_RIGHT) { gcr_class_sel = (gcr_class_sel + 1) % GCR_CLASSES; moved = 1; }
         if (pressed & KEY_UP) { gcr_class_sel = (gcr_class_sel + GCR_CLASSES - 2) % GCR_CLASSES; moved = 1; }
         if (pressed & KEY_DOWN) { gcr_class_sel = (gcr_class_sel + 2) % GCR_CLASSES; moved = 1; }
         if (pressed & KEY_L) { gcr_class_sel = (gcr_class_sel + GCR_CLASSES - 8) % GCR_CLASSES; moved = 1; }
         if (pressed & KEY_R) { gcr_class_sel = (gcr_class_sel + 8) % GCR_CLASSES; moved = 1; }
-        if (moved) gcr_intro_paint();
+        if (moved) gcr_intro_paint(old_class_sel);
         else if ((pressed & KEY_START) && (g_records.crypt_suspend[0] & 1u)) gcr_resume_run();
         else if (pressed & KEY_A) {
             if (gcr_class_unlocked(gcr_class_sel)) gcr_start_run();
@@ -19277,7 +19315,7 @@ static const uint16_t *fireball_pick_palette(void) {
  * grows, so 70 balls stream much faster per ball than 35.
  * Returns the last ball's palette so the caller's big explosion can
  * match the final hit. power <= 0 fires nothing and returns NULL. */
-#define FB_VOLLEY_SLOTS 24
+#define FB_VOLLEY_SLOTS 16 /* max 9 live shots at 3-frame minimum spacing */
 struct FbVolleyShot {
     const uint16_t *pal;
     int sx, sy, tx, ty, dx_n, dy_n;
@@ -19453,7 +19491,7 @@ static void draw_rock_candy_chunk(int cx, int cy, int hue, int rot, int cracked)
  * cracks and scatters small shards on impact. No arrow/teardrop fallback. */
 static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const int *from_ys,
                                                      const int *src_powers, int n_src,
-                                                     int to_x, int to_y, int power) {
+                                                     int to_x, int to_y, int power, int card_mode) {
     if (power <= 0 || n_src <= 0) return NULL;
     if (n_src > ZONE_COUNT) n_src = ZONE_COUNT;
     snapshot_vram_fast();
@@ -19467,6 +19505,14 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     if (flight > 20) flight = 20;
     if (power >= 46 && flight > 17) flight = 17;
     else if (power >= 29 && flight > 18) flight = 18;
+    /* Direct-damage cards launch from a tiny moving hand-card region and
+     * travel across the whole board to the HUD. Shorten their flight and
+     * reduce concurrent trail work so the VRAM update stays comfortably
+     * inside the GBA blanking window. */
+    if (card_mode) {
+        flight = (flight * 4 + 2) / 5;
+        if (flight < 12) flight = 12;
+    }
 
     /* Frames between launches, as a fraction so spacing can tighten
      * smoothly past one ball every two frames. */
@@ -19478,6 +19524,9 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     else if (power <= 12) { gap_num = 3; gap_den = 1; }
     else if (power <= 18) { gap_num = 5; gap_den = 2; }
     else                  { gap_num = 3; gap_den = 1; }
+    /* Card volleys retain a clear, evenly-spaced stream at high power.
+     * This caps the number of simultaneous dirty rectangles. */
+    if (card_mode && power > 12) { gap_num = 4; gap_den = 1; }
     int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
     int total = launch_span + flight + 7;
 
@@ -19567,7 +19616,8 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             struct FbVolleyShot *sh = &shots[s];
             int age = f - sh->launch;
             if (age < 0 || age > flight + 5) continue;
-            /* Head plus five recent path samples form the candy sparkle trail. */
+            /* Head plus a short recent path forms the candy sparkle trail.
+             * Card-origin shots deliberately use fewer trail samples. */
             int px_arr[6], py_arr[6], p_ok[6];
             for (int t = 0; t < 6; t++) {
                 int a = age - t;
@@ -19589,7 +19639,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
              * all five frames of shatter shards with one compact dirty box. */
             int bx0 = cx - 11, bx1 = cx + 11;
             int by0 = cy - 11, by1 = cy + 12;
-            for (int t = 1; t < 6; t++) {
+            for (int t = 1; t <= (card_mode ? 3 : 5); t++) {
                 if (!p_ok[t]) continue;
                 if (px_arr[t] - 3 < bx0) bx0 = px_arr[t] - 3;
                 if (px_arr[t] + 3 > bx1) bx1 = px_arr[t] + 3;
@@ -19612,7 +19662,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                  * spray out, fall, and fade -- one shatter per point of ATK. */
                 int hue = sh->hue + age;
                 if (age <= flight) {
-                    for (int t = 5; t >= 1; t--) {
+                    for (int t = (card_mode ? 3 : 5); t >= 1; t--) {
                         if (!p_ok[t]) continue;
                         int ox = (int)((sh->seed >> (t * 3)) & 3u) - 1;
                         int oy = (int)((sh->seed >> (t * 3 + 2)) & 3u) - 1;
@@ -19688,7 +19738,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
 static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x, int to_y, int power) {
     int xs[1], ys[1], ps[1];
     xs[0] = from_x; ys[0] = from_y; ps[0] = power;
-    return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power);
+    return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power, 0);
 }
 
 /* Prismatic monster attack, SMG style: the charge orb swells once at
@@ -19823,11 +19873,10 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
     }
     int heart_x = 201;
     int heart_y = is_ai_hp_target ? 5 : 152;
-    (void)normal_monster;
     int candy = (n_fire > 0);
     const uint16_t *fpal = (n_fire > 0)
         ? animate_fireball_volley_multi(fxs, fys, fps, n_fire,
-                                        heart_x, heart_y, fire_power)
+                                        heart_x, heart_y, fire_power, !normal_monster)
         : 0;
     static const uint16_t prismatic_exp_cols[4] = {
         RGB15(31, 31, 28), RGB15(31, 12, 28), RGB15(8, 20, 31), RGB15(20, 10, 31)
