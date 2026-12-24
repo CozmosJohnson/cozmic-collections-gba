@@ -1817,13 +1817,15 @@ static int title_lit_cur = 0;
 static int title_redraw_letter = 0;
 static unsigned title_intro_tick = 0;
 static int title_letter_yoff = 0;
-/* Intro runs once per vsync (not on the 2-frame star clock): each letter
- * rises 44px over 40 frames with a smoothstep ease, staggered 5 frames
- * apart, so it moves 1px most frames and never jumps 4px at a time. */
-#define TITLE_INTRO_STAGGER 5
-#define TITLE_INTRO_RISE    40
+/* Intro runs once per vsync: each letter rises from fully off the bottom
+ * of the screen (space) into place over TITLE_INTRO_RISE frames with a
+ * smooth ease, staggered so the banner floats up as a cascade. Offsets
+ * are int16 so travel can exceed the old 44px (and int8) limit. */
+#define TITLE_INTRO_STAGGER 4
+#define TITLE_INTRO_RISE    56
+#define TITLE_INTRO_START   132
 #define TITLE_INTRO_TICKS   ((TITLE_LETTERS - 1) * TITLE_INTRO_STAGGER + TITLE_INTRO_RISE + 4)
-static int8_t title_intro_prev_off[TITLE_LETTERS];
+static int16_t title_intro_prev_off[TITLE_LETTERS];
 
 static void build_title_text_mask(void) {
     for (int i = 0; i < (int)sizeof(title_fg_mask); i++) title_fg_mask[i] = 0;
@@ -2069,15 +2071,21 @@ static void title_candy_draw_letter_opaque(int li, int off) {
     int gx, gy;
     char ch;
     title_letter_info(li, &gx, &gy, &ch);
-    volatile uint16_t *dst = VRAM + (gy - TITLE_PAD + off) * SCREEN_W + (gx - TITLE_PAD);
+    int base_y = gy - TITLE_PAD + off;
+    int base_x = gx - TITLE_PAD;
     const uint8_t *src = &TTL->candy[li][0][0];
     for (int y = 0; y < TITLE_CELL_H; y++) {
-        for (int x = 0; x < TITLE_CELL_W; x++) {
-            int code = src[x];
-            dst[x] = TTL->candy_lut[code & 31][code >> 5];
+        int py = base_y + y;
+        if (py >= 0 && py < SCREEN_H) {
+            volatile uint16_t *dst = VRAM + py * SCREEN_W + base_x;
+            for (int x = 0; x < TITLE_CELL_W; x++) {
+                int px = base_x + x;
+                if (px < 0 || px >= SCREEN_W) continue;
+                int code = src[x];
+                dst[x] = TTL->candy_lut[code & 31][code >> 5];
+            }
         }
         src += TITLE_CELL_W;
-        dst += SCREEN_W;
     }
 }
 static void title_glint_pixel(int li, int x, int y, int shift, int k) {
@@ -2110,7 +2118,7 @@ static void draw_title_banner_solid(void) {
     title_lit_cur = 0;
     title_redraw_letter = 0;
     title_intro_tick = 0;
-    title_letter_yoff = 44;
+    title_letter_yoff = TITLE_INTRO_START;
     title_dust_seed ^= (uint32_t)REG_VCOUNT * 2654435761u + 0x9E3779B9u;
     for (int i = 0; i < TITLE_DUST_COUNT; i++) {
         TTL->dust[i].age = 0;
@@ -2123,9 +2131,9 @@ static void draw_title_banner_solid(void) {
     }
     title_build_luts();
     for (int li = 0; li < TITLE_LETTERS; li++) {
-        title_intro_prev_off[li] = 44;
+        title_intro_prev_off[li] = (int16_t)TITLE_INTRO_START;
         title_candy_build_letter(li);
-        title_candy_draw_letter(li, 0);
+        /* Letters start fully below the screen; first intro tick draws them. */
     }
     for (int y = PROMPT_Y - 2; y < PROMPT_Y + 7 * PROMPT_SCALE + 2; y++)
         for (int x = PROMPT_X - 2; x < PROMPT_X + PROMPT_W + 2; x++) title_solid_set(x, y);
@@ -2186,31 +2194,43 @@ static void title_crystal_dust_tick(void) {
          * plus the 1-2px strip their bottom vacated. Nothing else on
          * screen is touched: no full-screen black wipe for scanout to
          * catch, and no comet streak / white shard above the letters. */
-        static const int8_t rise_off[TITLE_INTRO_RISE + 1] = {
-            44, 44, 44, 43, 43, 42, 41, 40, 39, 38,
-            37, 36, 34, 33, 32, 30, 29, 27, 25, 24,
-            22, 20, 19, 17, 15, 14, 12, 11, 10, 8,
-            7, 6, 5, 4, 3, 2, 1, 1, 0, 0, 0
+        /* Smooth ease from TITLE_INTRO_START down to 0. No repeated early
+         * plateaus — motion starts on the first frame so the float-in
+         * does not hitch, then decelerates into the final seat. */
+        static const int16_t rise_off[TITLE_INTRO_RISE + 1] = {
+            132, 129, 126, 122, 118, 114, 110, 105, 100, 95,
+             90,  85,  80,  75,  70,  65,  60,  56,  52, 48,
+             44,  41,  38,  35,  32,  29,  27,  25,  23, 21,
+             19,  17,  15,  14,  12,  11,  10,   9,   8,  7,
+              6,   5,   4,   3,   3,   2,   2,   1,   1,  1,
+              0,   0,   0,   0,   0,   0,   0
         };
         int prompt_dirty = 0;
         for (int li = 0; li < TITLE_LETTERS; li++) {
             int age = (int)title_intro_tick - li * TITLE_INTRO_STAGGER;
-            int off = (age <= 0) ? 44 :
-                      (age >= TITLE_INTRO_RISE) ? 0 : rise_off[age];
-            int prev = title_intro_prev_off[li];
+            int off = (age <= 0) ? TITLE_INTRO_START :
+                      (age >= TITLE_INTRO_RISE) ? 0 : (int)rise_off[age];
+            int prev = (int)title_intro_prev_off[li];
             if (off == prev) continue;
             title_candy_draw_letter_opaque(li, off);
             if (prev > off) {
                 int gx, gy; char ch;
                 title_letter_info(li, &gx, &gy, &ch); (void)ch;
-                fill_rect(gx - TITLE_PAD, gy - TITLE_PAD + off + TITLE_CELL_H,
-                          TITLE_CELL_W, prev - off, RGB15(0, 0, 0));
-                /* Line-2 letters start low enough to cover PRESS START;
-                 * restore it after they pass, as the old wipe did. */
+                int clear_y = gy - TITLE_PAD + off + TITLE_CELL_H;
+                int clear_h = prev - off;
+                if (clear_y < SCREEN_H && clear_h > 0) {
+                    if (clear_y < 0) { clear_h += clear_y; clear_y = 0; }
+                    if (clear_h > 0 && clear_y < SCREEN_H) {
+                        if (clear_y + clear_h > SCREEN_H) clear_h = SCREEN_H - clear_y;
+                        if (clear_h > 0)
+                            fill_rect(gx - TITLE_PAD, clear_y, TITLE_CELL_W, clear_h, RGB15(0, 0, 0));
+                    }
+                }
+                /* Line-2 letters pass over PRESS START; restore after they clear. */
                 if (gy - TITLE_PAD + prev + TITLE_CELL_H > PROMPT_Y)
                     prompt_dirty = 1;
             }
-            title_intro_prev_off[li] = (int8_t)off;
+            title_intro_prev_off[li] = (int16_t)off;
         }
         if (prompt_dirty)
             draw_text_5x7(PROMPT_X, PROMPT_Y, PROMPT_STR, PROMPT_SCALE, RGB15(31, 28, 10));
@@ -2894,7 +2914,7 @@ __attribute__((unused)) static void erase_menu_particles(struct MenuSparkPt spar
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining; (void)fill_val;
     static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "SHOP", "OPTIONS" };
-    int bw = 140, bh = 14, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 49;
+    int bw = 140, bh = 16, gap = 8, bx = (SCREEN_W - bw) / 2, start_y = 42;
     int by = start_y + i * (bh + gap);
     int is_sel = (i == selected_idx);
     int phase = (int)(g_coin_anim_frame & 0x7FFFu);
@@ -2910,11 +2930,11 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     int len = 0; while (lbl[len] != '\0') len++;
     int tx = bx + (bw - len * 5) / 2;
     if (is_sel) {
-        draw_text_small(tx, by + 4, lbl, 1, RGB15(31,31,31));
-        draw_text_small(bx + 8, by + 4, ">", 1, RGB15(31,28,8));
-        draw_text_small(bx + bw - 12, by + 4, "<", 1, RGB15(31,28,8));
+        draw_text_small(tx, by + 5, lbl, 1, RGB15(31,31,31));
+        draw_text_small(bx + 8, by + 5, ">", 1, RGB15(31,28,8));
+        draw_text_small(bx + bw - 12, by + 5, "<", 1, RGB15(31,28,8));
     } else {
-        draw_text_small_crystal(tx, by + 4, lbl, 1, phase + i * 12, i * 2);
+        draw_text_small_crystal(tx, by + 5, lbl, 1, phase + i * 12, i * 2);
     }
 }
 
@@ -9996,23 +10016,23 @@ static void draw_difficulty_prompt(int sel) {
     draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
     draw_text_small_crystal(bx + (bw - 10 * 5) / 2, by + 6, "DIFFICULTY", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     for (int i = 0; i < 4; i++) {
-        int oy = by + 18 + i * 13;
+        int oy = by + 18 + i * 16;
         int is_sel = (i == sel);
         uint16_t fg = is_sel ? cols[i] : dim_cols[i];
-        fill_rect(bx + 8, oy, bw - 16, 11, is_sel ? row_bgs[i] : box_bg);
-        if (is_sel) draw_crystal_rect_outline(bx + 8, oy, bw - 16, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
-        else draw_crystal_rect_outline_dim(bx + 8, oy, bw - 16, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
+        fill_rect(bx + 8, oy, bw - 16, 14, is_sel ? row_bgs[i] : box_bg);
+        if (is_sel) draw_crystal_rect_outline(bx + 8, oy, bw - 16, 14, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
+        else draw_crystal_rect_outline_dim(bx + 8, oy, bw - 16, 14, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
         if (is_sel) {
             for (int r = 0; r < 7; r++) {
                 int wdt = (r < 4) ? (r + 1) : (7 - r);
-                fill_rect(bx + 12, oy + 2 + r, wdt, 1, fg);
+                fill_rect(bx + 12, oy + 3 + r, wdt, 1, fg);
             }
         }
         const char *lbl = labels[i]; int len = 0; while (lbl[len] != '\0') len++;
-        draw_text_small(bx + (bw - len * 5) / 2, oy + 3, lbl, 1, fg);
+        draw_text_small(bx + (bw - len * 5) / 2, oy + 4, lbl, 1, fg);
     }
     if (sel >= 0 && sel < 4)
-        draw_crystal_rect_outline(bx + 8, by + 18 + sel * 13, bw - 16, 11, (int)(g_coin_anim_frame & 0x7FFFu) + (sel << 5));
+        draw_crystal_rect_outline(bx + 8, by + 18 + sel * 16, bw - 16, 14, (int)(g_coin_anim_frame & 0x7FFFu) + (sel << 5));
     draw_text_small(bx + (bw - 12 * 5) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
 }
 
@@ -18753,7 +18773,11 @@ static void draw_options_menu_overlay(int opt_sel) {
     }
 
     static const char *opts[5] = { "BRIGHTNESS", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
-    int bw = 152, bh = 118, bx = (SCREEN_W - bw) / 2, by = 30;
+    /* Buttons sit centered in the outer crystal frame only — no second
+     * inset dialog box around the list. */
+    int bw = 148, bh = 16, gap = 8;
+    int bx = (SCREEN_W - bw) / 2;
+    int start_y = 40;
     int full = need_shell;
 
     if (full) {
@@ -18768,14 +18792,14 @@ static void draw_options_menu_overlay(int opt_sel) {
 
     for (int i = 0; i < 5; i++) {
         if (!full && i != opt_sel && i != opt_prev_sel) continue;
-        int ry = by + 21 + i * 18;
+        int ry = start_y + i * (bh + gap);
         int is_sel = (i == opt_sel);
-        uint16_t bg = is_sel ? (i == 3 ? RGB15(14,3,5) : RGB15(3,7,14)) : box_bg;
+        uint16_t bg = is_sel ? (i == 3 ? RGB15(14,3,5) : RGB15(3,7,14)) : RGB15(0,0,0);
         uint16_t fg = is_sel ? RGB15(31,31,31) : (i == 3 ? RGB15(31,16,16) : RGB15(22,26,30));
-        fill_rect(bx + 6, ry - 2, bw - 12, 18, box_bg);
-        fill_rect(bx + 12, ry, bw - 24, 15, bg);
-        if (is_sel) draw_crystal_rect_outline(bx + 12, ry, bw - 24, 15, phase + (i << 4));
-        else draw_crystal_rect_outline_dim(bx + 12, ry, bw - 24, 15, phase + (i << 4));
+        fill_rect(bx - 2, ry - 2, bw + 4, bh + 4, screen_bg);
+        fill_rect(bx, ry, bw, bh, bg);
+        if (is_sel) draw_crystal_rect_outline(bx, ry, bw, bh, phase + (i << 4));
+        else draw_crystal_rect_outline_dim(bx, ry, bw, bh, phase + (i << 4));
         if (i == 0) {
             int lvl = brightness_to_level(g_brightness);
             int bar_x = bx + 44, bar_y = ry + 5, bar_w = 56, bar_h = 5;
@@ -18855,7 +18879,7 @@ static __attribute__((unused)) void draw_slots_wallet_right(void) {
 static int cas_scroll = 0;
 static void draw_casino_row_at(int opt_idx, int row_y, int cas_sel) {
     static const char *opts[CASINO_OPT_COUNT] = { "50/50", "BLACKJACK", "SLOTS", "HOLD EM", "WAR" };
-    int bw = 140, bh = 16, bx = (SCREEN_W - bw) / 2;
+    int bw = 140, bh = 18, bx = (SCREEN_W - bw) / 2;
     int by = row_y;
     int is_sel = (opt_idx == cas_sel);
     uint16_t neon = is_sel ? RGB15(4,30,31) : RGB15(2,15,16);
@@ -18888,7 +18912,7 @@ static void draw_casino_menu(int cas_sel) {
         draw_prismatic_mana_wallet(26, 18);
         for (int v = 0; v < CASINO_VISIBLE; v++) {
             int oi = cas_scroll + v;
-            if (oi < CASINO_OPT_COUNT) draw_casino_row_at(oi, 48 + v * 20, cas_sel);
+            if (oi < CASINO_OPT_COUNT) draw_casino_row_at(oi, 46 + v * 24, cas_sel);
         }
         /* subtle scroll hint */
         if (cas_scroll > 0) draw_text_small(SCREEN_W/2 - 2, 40, "^", 1, RGB15(4,30,31));
@@ -18902,7 +18926,7 @@ static void draw_casino_menu(int cas_sel) {
         fill_rect(40, 38, SCREEN_W - 80, 96, RGB15(0,0,0));
         for (int v = 0; v < CASINO_VISIBLE; v++) {
             int oi = cas_scroll + v;
-            if (oi < CASINO_OPT_COUNT) draw_casino_row_at(oi, 48 + v * 20, cas_sel);
+            if (oi < CASINO_OPT_COUNT) draw_casino_row_at(oi, 46 + v * 24, cas_sel);
         }
         if (cas_scroll > 0) draw_text_small(SCREEN_W/2 - 2, 40, "^", 1, RGB15(4,30,31));
         if (cas_scroll + CASINO_VISIBLE < CASINO_OPT_COUNT) draw_text_small(SCREEN_W/2 - 2, 130, "v", 1, RGB15(4,30,31));
@@ -23910,8 +23934,8 @@ static void draw_widget_menu(int sel) {
     if (widget_menu_sel < widget_menu_scroll) widget_menu_scroll = widget_menu_sel;
     if (widget_menu_sel >= widget_menu_scroll + visible) widget_menu_scroll = widget_menu_sel - visible + 1;
     if (widget_menu_scroll < 0) widget_menu_scroll = 0;
-    int row_step = 24;
-    int start_y = 39;
+    int row_step = 26;
+    int start_y = 38;
     int box_h = 18;
     title_star_prev_valid = 0;
     if (bgs_on) bgs_off();
