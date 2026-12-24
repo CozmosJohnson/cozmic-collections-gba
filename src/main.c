@@ -1821,8 +1821,8 @@ static int title_letter_yoff = 0;
  * of the screen (space) into place over TITLE_INTRO_RISE frames with a
  * smooth ease, staggered so the banner floats up as a cascade. Offsets
  * are int16 so travel can exceed the old 44px (and int8) limit. */
-#define TITLE_INTRO_STAGGER 4
-#define TITLE_INTRO_RISE    56
+#define TITLE_INTRO_STAGGER 5
+#define TITLE_INTRO_RISE    46
 #define TITLE_INTRO_START   132
 #define TITLE_INTRO_TICKS   ((TITLE_LETTERS - 1) * TITLE_INTRO_STAGGER + TITLE_INTRO_RISE + 4)
 static int16_t title_intro_prev_off[TITLE_LETTERS];
@@ -2194,16 +2194,18 @@ static void title_crystal_dust_tick(void) {
          * plus the 1-2px strip their bottom vacated. Nothing else on
          * screen is touched: no full-screen black wipe for scanout to
          * catch, and no comet streak / white shard above the letters. */
-        /* Smooth ease from TITLE_INTRO_START down to 0. No repeated early
-         * plateaus — motion starts on the first frame so the float-in
-         * does not hitch, then decelerates into the final seat. */
+        /* The eased launch and landing wrap a steady mid-flight glide:
+         * the letters keep moving cleanly instead of visibly easing down
+         * halfway through the cascade. */
+        /* 1px / 2px launch, a clean 3px cruise, then a short 2px / 1px
+         * settle. This keeps the cascade's overall timing while avoiding
+         * the long series of tiny end-of-flight steps that looked like a hitch. */
         static const int16_t rise_off[TITLE_INTRO_RISE + 1] = {
-            132, 129, 126, 122, 118, 114, 110, 105, 100, 95,
-             90,  85,  80,  75,  70,  65,  60,  56,  52, 48,
-             44,  41,  38,  35,  32,  29,  27,  25,  23, 21,
-             19,  17,  15,  14,  12,  11,  10,   9,   8,  7,
-              6,   5,   4,   3,   3,   2,   2,   1,   1,  1,
-              0,   0,   0,   0,   0,   0,   0
+            132, 131, 129, 126, 123, 120, 117, 114, 111, 108,
+            105, 102, 99, 96, 93, 90, 87, 84, 81, 78,
+            75, 72, 69, 66, 63, 60, 57, 54, 51, 48,
+            45, 42, 39, 36, 33, 30, 27, 24, 21, 18,
+            15, 12, 9, 6, 3, 1, 0
         };
         int prompt_dirty = 0;
         for (int li = 0; li < TITLE_LETTERS; li++) {
@@ -2398,9 +2400,9 @@ static int prismatic_mana_wallet_width(void) {
     uint32_t v = prismatic_mana;
     if (v > MANA_MAX_DISPLAY) v = MANA_MAX_DISPLAY;
     int digits = mana_digit_count(v);
-    int text_w = digits * 12 - 2;
-    int cap_w = text_w + 16;
-    if (cap_w < 36) cap_w = 36;
+    int text_w = digits * 6 - 1;
+    int cap_w = text_w + 12;
+    if (cap_w < 28) cap_w = 28;
     return cap_w;
 }
 
@@ -2419,40 +2421,29 @@ static void draw_prismatic_mana_wallet(int x, int y) {
     }
     buf[pos] = '\0';
     int digits = pos > 0 ? pos : 1;
-    /* scale-2 glyph width ~12px per digit; pad inside capsule */
-    int text_w = digits * 12 - 2;
-    int cap_h = 22;
-    int cap_w = text_w + 16; /* side padding grows with digits */
-    if (cap_w < 36) cap_w = 36;
+    int text_w = digits * 6 - 1;
+    int cap_h = 16;
+    int cap_w = text_w + 12;
+    if (cap_w < 28) cap_w = 28;
     int cx = x, cy = y;
-    /* Match main-menu cyan border palette */
+    /* Compact cyan crystal capsule: preserves the wallet's palette and
+     * prismatic edge while freeing six pixels of vertical menu space. */
     uint16_t cyan_hi = RGB15(18, 30, 31);
     uint16_t cyan_md = RGB15(4, 22, 28);
     uint16_t cyan_lo = RGB15(2, 12, 18);
     uint16_t rim_hi  = RGB15(4, 30, 31);
     uint16_t hole    = RGB15(0, 2, 4);
-    /* Outer cyan capsule (rounded rect) */
-    fill_rect(cx + 2, cy, cap_w - 4, cap_h, cyan_md);
-    fill_rect(cx, cy + 2, cap_w, cap_h - 4, cyan_md);
+    fill_rect(cx + 1, cy, cap_w - 2, cap_h, cyan_md);
+    fill_rect(cx, cy + 1, cap_w, cap_h - 2, cyan_md);
     fill_rect(cx + 1, cy + 1, cap_w - 2, cap_h - 2, cyan_hi);
-    /* Bright inner rim plus the title-screen rock-candy crystal bezel.
-     * The crystal is drawn just outside the capsule so the number well
-     * and all digits remain completely unobstructed. */
     draw_rect_outline(cx, cy, cap_w, cap_h, rim_hi);
     draw_rect_outline(cx + 1, cy + 1, cap_w - 2, cap_h - 2, cyan_lo);
-    draw_prismatic_candy_frame(cx - 2, cy - 2, cap_w + 4, cap_h + 4, 2, g_coin_anim_frame);
-    /* Dark well for digits */
-    fill_rect(cx + 4, cy + 3, cap_w - 8, cap_h - 6, hole);
-    /* Single bright strike: the old shadow + vertical-bold triple
-     * draw filled in the digit counters at this size and read smudged. */
-    /* Digits a little smaller than the capsule (size unchanged) so
-     * they sit clear of the well walls. */
-    int tx = cx + (cap_w - (digits * 10 - 2)) / 2;
+    draw_prismatic_candy_frame(cx - 1, cy - 1, cap_w + 2, cap_h + 2, 1, g_coin_anim_frame);
+    fill_rect(cx + 3, cy + 2, cap_w - 6, cap_h - 4, hole);
+    int tx = cx + (cap_w - text_w) / 2;
     int ty = cy + 5;
-    (void)text_w;
-    draw_text_small(tx, ty, buf, 2, RGB15(28, 31, 31));
+    draw_text_small(tx, ty, buf, 1, RGB15(28, 31, 31));
 }
-
 /* Title-screen crystal rainbow helpers shared by Main Menu, Widget Menu & Screensaver Menu */
 static uint16_t ui_crystal_col(int phase, int offset) {
     return title_crystal_pal[((phase >> 3) + offset) & 31];
@@ -2914,11 +2905,10 @@ __attribute__((unused)) static void erase_menu_particles(struct MenuSparkPt spar
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining; (void)fill_val;
     static const char *labels[MENU_BTN_COUNT] = { "DUEL", "DECK", "CARDS", "SHOP", "OPTIONS" };
-    int bw = 140, bh = 16, gap = 8, bx = (SCREEN_W - bw) / 2, start_y = 42;
+    int bw = 140, bh = 16, gap = 8, bx = (SCREEN_W - bw) / 2, start_y = 36;
     int by = start_y + i * (bh + gap);
     int is_sel = (i == selected_idx);
     int phase = (int)(g_coin_anim_frame & 0x7FFFu);
-    uint16_t row_col = ui_crystal_col(phase, i * 4);
     fill_rect(bx - 2, by - 2, bw + 4, bh + 4, RGB15(0,0,0));
     fill_rect(bx, by, bw, bh, is_sel ? RGB15(3,4,10) : RGB15(0,0,0));
     if (is_sel) {
@@ -2966,7 +2956,7 @@ static __attribute__((unused)) void draw_menu_particles(struct MenuSparkPt spark
     }
 }
 
-static void step_menu_sand(struct SandGrain sand[MENU_SAND_GRAINS], int cap_x, int cap_y, int spawning, uint32_t *seed) {
+static __attribute__((unused)) void step_menu_sand(struct SandGrain sand[MENU_SAND_GRAINS], int cap_x, int cap_y, int spawning, uint32_t *seed) {
     for (int g = 0; g < MENU_SAND_GRAINS; g++) {
         struct SandGrain *gr = &sand[g];
         if (gr->life > 0) {
@@ -2983,7 +2973,7 @@ static void step_menu_sand(struct SandGrain sand[MENU_SAND_GRAINS], int cap_x, i
     }
 }
 
-static void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x, int cap_y, uint32_t *seed) {
+static __attribute__((unused)) void step_menu_sparks(struct MenuSparkPt pts[3], int spark_val, int cap_x, int cap_y, uint32_t *seed) {
     if (spark_val <= 0) { for (int p = 0; p < 3; p++) pts[p].active = 0; return; }
     int age = MENU_SPARK_FRAMES - spark_val, bx = cap_x + age * 2;
     pts[0].x = (int16_t)(bx + (int)((lcg_next(seed) >> 30) & 1u)); pts[0].y = (int16_t)(cap_y - 3 - age); pts[0].col = prismatic_star_color(lcg_next(seed), 2); pts[0].active = 1;
@@ -18730,10 +18720,10 @@ static void draw_options_menu_overlay(int opt_sel) {
             title_star_prev_valid = 0;
             bgs_off();
             clear_vram_fast(screen_bg);
-            draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
-            draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 22, "OPTIONS", 1, phase, 0);
-            g_options_shell_drawn = 1;
+            g_menu_bezel_on_screen = 0;
             draw_menu_crystal_finish();
+            draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 10, "OPTIONS", 1, phase, 0);
+            g_options_shell_drawn = 1;
         }
         int bw = 168, bh = 74, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
         fill_rect(bx, by, bw, bh, box_bg);
@@ -18759,10 +18749,10 @@ static void draw_options_menu_overlay(int opt_sel) {
             title_star_prev_valid = 0;
             bgs_off();
             clear_vram_fast(screen_bg);
-            draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
-            draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 22, "OPTIONS", 1, phase, 0);
-            g_options_shell_drawn = 1;
+            g_menu_bezel_on_screen = 0;
             draw_menu_crystal_finish();
+            draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 10, "OPTIONS", 1, phase, 0);
+            g_options_shell_drawn = 1;
         }
         int bw = 168, bh = 58, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
         fill_rect(bx, by, bw, bh, box_bg);
@@ -18777,17 +18767,17 @@ static void draw_options_menu_overlay(int opt_sel) {
      * inset dialog box around the list. */
     int bw = 148, bh = 16, gap = 8;
     int bx = (SCREEN_W - bw) / 2;
-    int start_y = 40;
+    int start_y = (SCREEN_H - (5 * bh + 4 * gap)) / 2;
     int full = need_shell;
 
     if (full) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(screen_bg);
-        draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
-        draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 18, "OPTIONS", 1, phase, 0);
-        g_options_shell_drawn = 1;
+        g_menu_bezel_on_screen = 0;
         draw_menu_crystal_finish();
+        draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 10, "OPTIONS", 1, phase, 0);
+        g_options_shell_drawn = 1;
     }
 
     for (int i = 0; i < 5; i++) {
@@ -27338,37 +27328,17 @@ reset_duel:
                 prev_keys = keys; continue;
             }
 
-            int bw = 140, bh = 13, gap = 4, bx = (SCREEN_W - bw) / 2, start_y = 50;
-            for (int i = 0; i < MENU_BTN_COUNT; i++) {
-                if (menu_spark[i] > 0) menu_spark[i]--;
-                int left_cap_x = bx - 5, right_cap_x = bx + bw + 5, cap_y = start_y + i * (bh + gap) + bh / 2;
-                if (i == menu_sel) {
-                    menu_drain_acc[i] = 0; menu_draining[i] = 0; step_menu_sand(menu_sand[i], left_cap_x, cap_y, 0, &rng_seed);
-                    if (menu_fill[i] < MENU_FILL_MAX) {
-                        menu_fill_acc[i] += MENU_FILL_ACC_ADD;
-                        while (menu_fill_acc[i] >= MENU_FILL_ACC_MOD && menu_fill[i] < MENU_FILL_MAX) {
-                            menu_fill_acc[i] -= MENU_FILL_ACC_MOD; menu_fill[i]++;
-                            if (menu_fill[i] == MENU_FILL_MAX) menu_spark[i] = MENU_SPARK_FRAMES;
-                        }
-                    }
-                } else {
-                    menu_spark[i] = 0; menu_fill_acc[i] = 0;
-                    if (menu_fill[i] > 0) {
-                        menu_draining[i] = 1; step_menu_sand(menu_sand[i], left_cap_x, cap_y, 0, &rng_seed);
-                        menu_drain_acc[i] += MENU_DRAIN_ACC_ADD;
-                        while (menu_drain_acc[i] >= MENU_DRAIN_ACC_MOD && menu_fill[i] > 0) { menu_drain_acc[i] -= MENU_DRAIN_ACC_MOD; menu_fill[i]--; }
-                    } else { menu_draining[i] = 0; step_menu_sand(menu_sand[i], left_cap_x, cap_y, 0, &rng_seed); }
-                }
-                step_menu_sparks(menu_sparks[i], menu_spark[i], right_cap_x, cap_y, &rng_seed);
-            }
+            /* The old fill/sand/spark simulation is visually disabled, so
+             * do not run it on every idle frame. Keep the exact crystal row
+             * artwork and redraw only the two rows affected by cursor motion. */
             vsync();
-            for (int i = 0; i < MENU_BTN_COUNT; i++) {
-                int fw = menu_fill_width_px(menu_fill[i]);
-                int selection_changed = (menu_sel != prev_menu_sel && (i == menu_sel || i == prev_menu_sel));
-                if (selection_changed || prev_menu_fill_w[i] < 0) draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
-                prev_menu_fill_w[i] = fw;
+            if (menu_sel != prev_menu_sel) {
+                if (prev_menu_sel >= 0 && prev_menu_sel < MENU_BTN_COUNT)
+                    draw_main_menu_row_box(prev_menu_sel, menu_sel, 0, 0);
+                draw_main_menu_row_box(menu_sel, menu_sel, 0, 0);
+                prev_menu_sel = menu_sel;
             }
-            prev_menu_sel = menu_sel; bgs_draw_current();
+            bgs_draw_current();
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_SUB_MENU) {
