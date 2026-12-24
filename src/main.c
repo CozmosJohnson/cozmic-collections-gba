@@ -572,28 +572,67 @@ void *memset(void *dst, int c, unsigned int n) {
 
 /* AAPCS divmod helpers are special: quot/rem return in registers
    (r0/r1 for 32-bit, r0-r3 for 64-bit), not via a hidden struct
-   pointer. reg_return is what makes a C definition match that. */
-typedef struct __attribute__((reg_return)) { unsigned int q; unsigned int r; } aeabi_uldivmod_t;
-aeabi_uldivmod_t __aeabi_uidivmod(unsigned int num, unsigned int den) {
-    aeabi_uldivmod_t out;
-    out.q = udiv_u32(num, den);
-    out.r = num - out.q * den;
-    return out;
+   pointer. GCC does not implement reg_return (it warns the attribute
+   is ignored), and a struct over 4 bytes would be returned through a
+   hidden pointer in r0, shifting every argument. So each divmod is a
+   naked wrapper: it spills the argument registers to a stack buffer,
+   calls a plain C core that rewrites that buffer with quot/rem, then
+   reloads the result registers. Cores are non-static + used, like
+   boot_init_sections, because they are called by name from asm. */
+void __attribute__((used, noinline)) aeabi_uidivmod_core(uint32_t *regs) {
+    uint32_t num = regs[0];
+    uint32_t den = regs[1];
+    uint32_t q = udiv_u32(num, den);
+    regs[0] = q;
+    regs[1] = num - q * den;
+}
+__attribute__((naked, used)) void __aeabi_uidivmod(void) {
+    __asm__ volatile (
+        "stmdb sp!, {r4, lr}\n\t"
+        "sub sp, sp, #8\n\t"
+        "str r0, [sp]\n\t"
+        "str r1, [sp, #4]\n\t"
+        "mov r0, sp\n\t"
+        "bl aeabi_uidivmod_core\n\t"
+        "ldr r0, [sp]\n\t"
+        "ldr r1, [sp, #4]\n\t"
+        "add sp, sp, #8\n\t"
+        "ldmia sp!, {r4, lr}\n\t"
+        "bx lr\n\t"
+    );
 }
 
 unsigned int __aeabi_uidiv(unsigned int num, unsigned int den) {
     return udiv_u32(num, den);
 }
 
-typedef struct __attribute__((reg_return)) { int q; int r; } aeabi_idivmod_t;
-aeabi_idivmod_t __aeabi_idivmod(int num, int den) {
-    aeabi_idivmod_t out;
-    if (den == 0) { out.q = 0; out.r = 0; return out; }
-    out.q = (int)idiv_s32((int32_t)num, (int32_t)den);
+void __attribute__((used, noinline)) aeabi_idivmod_core(uint32_t *regs) {
+    int32_t num = (int32_t)regs[0];
+    int32_t den = (int32_t)regs[1];
+    if (den == 0) { regs[0] = 0; regs[1] = 0; return; }
     /* Unsigned math: avoids signed overflow (e.g. INT_MIN / -1) and
        must not use / or % here, or this would call itself. */
-    out.r = (int)((uint32_t)num - (uint32_t)out.q * (uint32_t)den);
-    return out;
+    uint32_t un = (num < 0) ? (0u - (uint32_t)num) : (uint32_t)num;
+    uint32_t ud = (den < 0) ? (0u - (uint32_t)den) : (uint32_t)den;
+    uint32_t uq = udiv_u32(un, ud);
+    uint32_t ur = un - uq * ud;
+    regs[0] = ((num < 0) ^ (den < 0)) ? (0u - uq) : uq;
+    regs[1] = (num < 0) ? (0u - ur) : ur;
+}
+__attribute__((naked, used)) void __aeabi_idivmod(void) {
+    __asm__ volatile (
+        "stmdb sp!, {r4, lr}\n\t"
+        "sub sp, sp, #8\n\t"
+        "str r0, [sp]\n\t"
+        "str r1, [sp, #4]\n\t"
+        "mov r0, sp\n\t"
+        "bl aeabi_idivmod_core\n\t"
+        "ldr r0, [sp]\n\t"
+        "ldr r1, [sp, #4]\n\t"
+        "add sp, sp, #8\n\t"
+        "ldmia sp!, {r4, lr}\n\t"
+        "bx lr\n\t"
+    );
 }
 
 int __aeabi_idiv(int num, int den) {
@@ -627,38 +666,67 @@ static void uldivmod64_core(uint32_t nlo, uint32_t nhi,
     }
     *qlo = ql; *qhi = qh; *rlo = rl; *rhi = rh;
 }
-typedef struct __attribute__((reg_return)) {
-    unsigned long long q; unsigned long long r;
-} aeabi_ulldivmod_t;
-aeabi_ulldivmod_t __aeabi_uldivmod(unsigned long long num,
-                                   unsigned long long den) {
+void __attribute__((used, noinline)) aeabi_uldivmod_core(uint32_t *regs) {
     uint32_t qlo, qhi, rlo, rhi;
-    uldivmod64_core((uint32_t)num, (uint32_t)(num >> 32),
-                    (uint32_t)den, (uint32_t)(den >> 32),
+    uldivmod64_core(regs[0], regs[1], regs[2], regs[3],
                     &qlo, &qhi, &rlo, &rhi);
-    aeabi_ulldivmod_t out;
-    out.q = ((unsigned long long)qhi << 32) | (unsigned long long)qlo;
-    out.r = ((unsigned long long)rhi << 32) | (unsigned long long)rlo;
-    return out;
+    regs[0] = qlo; regs[1] = qhi; regs[2] = rlo; regs[3] = rhi;
 }
-typedef struct __attribute__((reg_return)) {
-    long long q; long long r;
-} aeabi_lldivmod_t;
-aeabi_lldivmod_t __aeabi_ldivmod(long long num, long long den) {
-    unsigned long long un = (num < 0) ? (0ull - (unsigned long long)num)
-                                      : (unsigned long long)num;
-    unsigned long long ud = (den < 0) ? (0ull - (unsigned long long)den)
-                                      : (unsigned long long)den;
+__attribute__((naked, used)) void __aeabi_uldivmod(void) {
+    __asm__ volatile (
+        "stmdb sp!, {r4, lr}\n\t"
+        "sub sp, sp, #16\n\t"
+        "str r0, [sp]\n\t"
+        "str r1, [sp, #4]\n\t"
+        "str r2, [sp, #8]\n\t"
+        "str r3, [sp, #12]\n\t"
+        "mov r0, sp\n\t"
+        "bl aeabi_uldivmod_core\n\t"
+        "ldr r0, [sp]\n\t"
+        "ldr r1, [sp, #4]\n\t"
+        "ldr r2, [sp, #8]\n\t"
+        "ldr r3, [sp, #12]\n\t"
+        "add sp, sp, #16\n\t"
+        "ldmia sp!, {r4, lr}\n\t"
+        "bx lr\n\t"
+    );
+}
+static void neg64_halves(uint32_t *lo, uint32_t *hi) {
+    uint32_t l = *lo;
+    *lo = 0u - l;
+    *hi = ~(*hi) + ((l == 0u) ? 1u : 0u);
+}
+void __attribute__((used, noinline)) aeabi_ldivmod_core(uint32_t *regs) {
+    uint32_t nlo = regs[0], nhi = regs[1];
+    uint32_t dlo = regs[2], dhi = regs[3];
+    int num_neg = (nhi >> 31) != 0u;
+    int den_neg = (dhi >> 31) != 0u;
     uint32_t qlo, qhi, rlo, rhi;
-    uldivmod64_core((uint32_t)un, (uint32_t)(un >> 32),
-                    (uint32_t)ud, (uint32_t)(ud >> 32),
-                    &qlo, &qhi, &rlo, &rhi);
-    unsigned long long uq = ((unsigned long long)qhi << 32) | (unsigned long long)qlo;
-    unsigned long long ur = ((unsigned long long)rhi << 32) | (unsigned long long)rlo;
-    aeabi_lldivmod_t out;
-    out.q = (long long)(((num < 0) ^ (den < 0)) ? (0ull - uq) : uq);
-    out.r = (long long)((num < 0) ? (0ull - ur) : ur);
-    return out;
+    if (num_neg) neg64_halves(&nlo, &nhi);
+    if (den_neg) neg64_halves(&dlo, &dhi);
+    uldivmod64_core(nlo, nhi, dlo, dhi, &qlo, &qhi, &rlo, &rhi);
+    if (num_neg ^ den_neg) neg64_halves(&qlo, &qhi);
+    if (num_neg) neg64_halves(&rlo, &rhi);
+    regs[0] = qlo; regs[1] = qhi; regs[2] = rlo; regs[3] = rhi;
+}
+__attribute__((naked, used)) void __aeabi_ldivmod(void) {
+    __asm__ volatile (
+        "stmdb sp!, {r4, lr}\n\t"
+        "sub sp, sp, #16\n\t"
+        "str r0, [sp]\n\t"
+        "str r1, [sp, #4]\n\t"
+        "str r2, [sp, #8]\n\t"
+        "str r3, [sp, #12]\n\t"
+        "mov r0, sp\n\t"
+        "bl aeabi_ldivmod_core\n\t"
+        "ldr r0, [sp]\n\t"
+        "ldr r1, [sp, #4]\n\t"
+        "ldr r2, [sp, #8]\n\t"
+        "ldr r3, [sp, #12]\n\t"
+        "add sp, sp, #16\n\t"
+        "ldmia sp!, {r4, lr}\n\t"
+        "bx lr\n\t"
+    );
 }
 
 static int8_t clamp_stat_35(int v) {
@@ -10004,7 +10072,7 @@ static void gcr_intro_draw(void) {
     gcr_panel(4, 4, 232, 30);
     gcr_text_c(120, 6, "GEM CRYPT", RGB15(31, 28, 20));
     gcr_text_c(120, 15, "GRANDPA'S CABIN. BASEMENT = CRYPT.", RGB15(20, 26, 30));
-    buf[0] = ' ';
+    buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "GEN ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_generation());
     gcr_cat(buf, (int)sizeof(buf), "  XP BANK ");
@@ -10035,7 +10103,7 @@ static void gcr_intro_draw(void) {
         gcr_class = cls;
         gcr_level = 1;
         gcr_starting_gear(cls);
-        buf[0] = ' ';
+        buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), gcr_class_name[cls]);
         gcr_cat(buf, (int)sizeof(buf), " - ");
         gcr_cat(buf, (int)sizeof(buf), gcr_class_theme[cls]);
@@ -10046,7 +10114,7 @@ static void gcr_intro_draw(void) {
         gcr_cat(buf, (int)sizeof(buf), "/");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 2));
         draw_text_fit(10, 102, buf, 220, gcr_palette[cls % 12]);
-        buf[0] = ' ';
+        buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "HP ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_max_hp());
         gcr_cat(buf, (int)sizeof(buf), " MP ");
@@ -10060,11 +10128,11 @@ static void gcr_intro_draw(void) {
         draw_text_fit(10, 112, buf, 220, RGB15(24, 28, 24));
         char wname[40];
         gcr_gear_name(0, &gcr_gear[0], wname, (int)sizeof(wname));
-        buf[0] = ' ';
+        buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "WEAPON: ");
         gcr_cat(buf, (int)sizeof(buf), wname);
         draw_text_fit(10, 122, buf, 220, RGB15(22, 26, 28));
-        buf[0] = ' ';
+        buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "SPELLS: ");
         for (int sp = 0; sp < 2; sp++) {
             char sn[32];
@@ -10078,13 +10146,13 @@ static void gcr_intro_draw(void) {
         gcr_text_c(120, 102, "A SEALED CLASS SLEEPS HERE", RGB15(20, 22, 30));
         gcr_unlock_text(cls, buf, (int)sizeof(buf));
         gcr_text_c_wrap2(120, 112, buf, 224, RGB15(31, 26, 8));
-        buf[0] = ' ';
+        buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "OR WAKE IT NOW FOR ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_unlock_cost(cls));
         gcr_cat(buf, (int)sizeof(buf), " XP (A)");
         gcr_text_c_fit(120, 132, buf, 224, RGB15(28, 16, 31));
     }
-    buf[0] = ' ';
+    buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "PAGE ");
     gcr_cat_int(buf, (int)sizeof(buf), page + 1);
     if (g_records.crypt_suspend[0] & 1u)
@@ -11023,11 +11091,11 @@ static void gcr_cook_draw(void) {
     char buf[64];
     gcr_clear_screen();
     gcr_panel(4, 4, 232, 26);
-    buf[0] = ' ';
+    buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), gcr_cook_from_cabin ? "CABIN KITCHEN LV " : "CRYSTAL KITCHEN LV ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_cook_from_cabin ? gcr_kitchen_level() + 1 : gcr_cook_level());
     gcr_text_c_fit(120, 7, buf, 224, RGB15(31, 24, 16));
-    buf[0] = ' ';
+    buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "FISH ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_fish_total());
     gcr_cat(buf, (int)sizeof(buf), "  PAGE ");
@@ -11049,14 +11117,14 @@ static void gcr_cook_draw(void) {
         gcr_recipe_name(idx, rn, (int)sizeof(rn));
         draw_text_fit(20, y + 2, rn, 150,
                       sel ? RGB15(31, 28, 8) : can ? RGB15(24, 28, 24) : RGB15(14, 16, 22));
-        buf[0] = ' ';
+        buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), gcr_ingredient[ing]);
         gcr_cat(buf, (int)sizeof(buf), " x");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_meal[idx]);
         draw_text_fit(226 - gcr_text_w(buf), y + 2, buf, 90, RGB15(28, 26, 20));
     }
     int ing = gcr_cook_sel % GCR_INGREDIENTS;
-    buf[0] = ' ';
+    buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "NEEDS 1 FISH + 1 ");
     gcr_cat(buf, (int)sizeof(buf), gcr_ingredient[ing]);
     gcr_cat(buf, (int)sizeof(buf), " (HAVE ");
@@ -11174,7 +11242,7 @@ static void gcr_pause_draw(void) {
             draw_text_fit(20, y + 12, buf, 200, RGB15(18, 22, 28));
         }
     } else if (gcr_pause_sub == 3) {
-        buf[0] = ' ';
+        buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), gcr_class_name[gcr_class]);
         gcr_cat(buf, (int)sizeof(buf), " TALENTS  PTS ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_points());
@@ -11190,7 +11258,7 @@ static void gcr_pause_draw(void) {
                            gcr_palette[(gcr_class + b * 4) % 12]);
         }
         int rank = gcr_talent_rank(gcr_class, gcr_talent_branch);
-        buf[0] = ' ';
+        buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), gcr_branch_name[gcr_arch()][gcr_talent_branch]);
         gcr_cat(buf, (int)sizeof(buf), " RANK ");
         gcr_cat_int(buf, (int)sizeof(buf), rank);
@@ -11209,7 +11277,7 @@ static void gcr_pause_draw(void) {
             draw_text_fit(34, y, gcr_node_name[gcr_talent_branch][n], 130,
                           sel ? RGB15(31, 30, 24)
                           : on ? RGB15(26, 28, 22) : RGB15(14, 16, 22));
-            buf[0] = ' ';
+            buf[0] = '\0';
             gcr_cat(buf, (int)sizeof(buf), "RANK ");
             gcr_cat_int(buf, (int)sizeof(buf), need[n]);
             draw_text_fit(222 - gcr_text_w(buf), y, buf, 60, RGB15(18, 22, 28));
@@ -11237,7 +11305,7 @@ static void gcr_pause_draw(void) {
         gcr_text_c(120, 138, "R IN BATTLE: MANUAL OD", RGB15(16, 20, 26));
         gcr_text_c(120, 148, "B: BACK", RGB15(16, 20, 26));
     } else if (gcr_pause_sub == 5) {
-        buf[0] = ' ';
+        buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "PETS ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_pet_count());
         gcr_cat(buf, (int)sizeof(buf), "/50  PET LV ");
@@ -11759,7 +11827,7 @@ static void gcr_cabin_draw(void) {
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "SPECIES ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_fish_seen_count());
-        gcr_cat(buf, (int)sizeof(buf), /2496  CAUGHT ");
+        gcr_cat(buf, (int)sizeof(buf), "/2496  CAUGHT ");
         gcr_cat_int(buf, (int)sizeof(buf), (int)(g_records.crypt_fish_stats & 0xFFFFFu));
         gcr_text_c_fit(120, 18, buf, 224, RGB15(24, 28, 24));
         gcr_panel(14, 32, 212, 52);
