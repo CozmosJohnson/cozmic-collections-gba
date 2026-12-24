@@ -890,7 +890,13 @@ static const uint8_t *glyph_5x7(char ch) {
         g_lt[7]={2,4,8,16,8,4,2},
         g_gt[7]={8,4,2,1,2,4,8},
         g_apos[7]={4,4,8,0,0,0,0},g_comma[7]={0,0,0,0,6,2,4},
-        g_quest[7]={14,17,1,6,4,0,4},g_colon[7]={0,12,12,0,12,12,0};
+        g_quest[7]={14,17,1,6,4,0,4},g_colon[7]={0,12,12,0,12,12,0},
+        g_lpar[7]={2,4,8,8,8,4,2},g_rpar[7]={8,4,2,2,2,4,8},
+        g_lbrack[7]={14,8,8,8,8,8,14},g_rbrack[7]={14,2,2,2,2,2,14},
+        g_star[7]={0,21,14,31,14,21,0},g_under[7]={0,0,0,0,0,0,31},
+        g_amp[7]={12,18,20,8,21,18,13},g_semi[7]={0,12,12,0,12,4,8},
+        g_dollar[7]={4,15,20,14,5,30,4},g_hash[7]={10,10,31,10,31,10,10};
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
         case 'C':return g_c;case 'D':return g_d;case 'E':return g_e;case 'F':return g_f;
@@ -904,7 +910,12 @@ static const uint8_t *glyph_5x7(char ch) {
         case '+':return g_plus;case '.':return g_dot;case '/':return g_slash;
         case '=':return g_eq;case '%':return g_pct;case 'X':return g_x;
         case '<':return g_lt;case '>':return g_gt;case '\'':return g_apos;case ',':return g_comma;
-        case '?':return g_quest;case ':':return g_colon;default:return g_space;
+        case '?':return g_quest;case ':':return g_colon;
+        case '(':return g_lpar;case ')':return g_rpar;
+        case '[':return g_lbrack;case ']':return g_rbrack;
+        case '*':return g_star;case '_':return g_under;case '&':return g_amp;
+        case ';':return g_semi;case '$':return g_dollar;case '#':return g_hash;
+        default:return g_space;
     }
 }
 static const uint16_t title_crystal_pal[32];
@@ -8661,6 +8672,7 @@ static int gcr_cook_sel = 0, gcr_fish_casts = 0, gcr_bait = 0;
 static int gcr_cabin_sel = 0, gcr_cabin_sub = 0, gcr_lure_sel = 0, gcr_rod_sel = 0;
 static int gcr_fish_from_cabin = 0, gcr_cook_from_cabin = 0;
 static int gcr_museum_sel = 0, gcr_heirloom_sel = 0, gcr_enchant_sel = 1;
+static int gcr_trophy_pos = 0; /* index into discovered species */
 static int gcr_fish_event = 0, gcr_tourney_score = 0, gcr_tourney_active = 0;
 static int gcr_crypt_entered = 0;
 static int gcr_fish_pos = 0, gcr_fish_dir = 1;
@@ -8785,34 +8797,509 @@ static void gcr_text_c_wrap2(int cx, int y, const char *s, int max_w, uint16_t c
     gcr_text_c(cx, y, a, col);
     gcr_text_c(cx, y + 9, b, col);
 }
+/* ---- Gem Crypt art kit ----
+ * One visual language for the whole mode, from the reference doors:
+ * grey stone, bronze bands, purple and teal crystal, torchlight.
+ * Everything is static pixels: no phase, no random sparkle, so a
+ * repaint of the same screen is pixel-identical and never flickers. */
+static uint16_t gcr_shade(uint16_t c, int num, int den) {
+    int r = (c & 31) * num / den, g = ((c >> 5) & 31) * num / den, b = ((c >> 10) & 31) * num / den;
+    return RGB15(gcr_clamp(r, 0, 31), gcr_clamp(g, 0, 31), gcr_clamp(b, 0, 31));
+}
+static int gcr_art_isqrt(int v) {
+    int r = 0;
+    if (v <= 0) return 0;
+    while ((r + 1) * (r + 1) <= v) r++;
+    return r;
+}
+static void gcr_art_diamond(int cx, int cy, int w, int h, uint16_t col) {
+    if (w < 3) w = 3;
+    if (h < 3) h = 3;
+    for (int dy = -h / 2; dy <= h / 2; dy++) {
+        int t = h / 2 - (dy < 0 ? -dy : dy);
+        int half = (w / 2) * t / (h / 2 > 0 ? h / 2 : 1);
+        fill_rect(cx - half, cy + dy, half, 1, gcr_shade(col, 2, 3));
+        fill_rect(cx, cy + dy, half + 1, 1, gcr_shade(col, 5, 4));
+    }
+    if (w >= 7 && h >= 7) fill_rect(cx - w / 4, cy - h / 4, 2, 2, RGB15(31, 31, 31));
+}
+static void gcr_art_crystal(int x, int y, int h, uint16_t col, int lean) {
+    if (h < 4) h = 4;
+    for (int i = 0; i < h; i++) {
+        int half = (h - i) * (h / 3 + 2) / (2 * h);
+        int cx = x + lean * i / h;
+        fill_rect(cx - half, y - i, half, 1, gcr_shade(col, 2, 3));
+        fill_rect(cx, y - i, half + 1, 1, gcr_shade(col, 5, 4));
+    }
+    fill_rect(x + lean - 1, y - h + 2, 1, 2, RGB15(31, 31, 31));
+}
+static void gcr_art_cluster(int x, int y, int seed) {
+    uint16_t a = (seed & 1) ? RGB15(24, 10, 31) : RGB15(8, 28, 28);
+    uint16_t b = (seed & 1) ? RGB15(8, 28, 28) : RGB15(28, 14, 30);
+    fill_rect(x - 9, y - 2, 19, 3, RGB15(8, 8, 14));
+    fill_rect(x - 6, y - 4, 13, 2, RGB15(12, 12, 20));
+    gcr_art_crystal(x - 6, y - 3, 11, b, -3);
+    gcr_art_crystal(x + 6, y - 3, 13, a, 3);
+    gcr_art_crystal(x, y - 3, 19, a, 1);
+    gcr_art_diamond(x - 11, y - 1, 5, 5, b);
+    gcr_art_diamond(x + 12, y - 1, 5, 5, a);
+}
+static void gcr_art_torch(int x, int y) {
+    draw_filled_circle(x, y + 6, 9, RGB15(11, 7, 4));
+    fill_rect(x - 1, y + 13, 3, 9, RGB15(14, 9, 4));
+    fill_rect(x - 4, y + 11, 9, 3, RGB15(24, 16, 8));
+    fill_rect(x - 3, y + 14, 7, 2, RGB15(16, 10, 5));
+    draw_filled_circle(x, y + 7, 5, RGB15(31, 16, 4));
+    draw_filled_circle(x, y + 6, 3, RGB15(31, 24, 8));
+    fill_rect(x - 1, y, 2, 4, RGB15(31, 20, 6));
+    fill_rect(x, y + 4, 1, 3, RGB15(31, 31, 24));
+}
+static void gcr_art_stone(int x, int y, int w, int h) {
+    fill_rect(x, y, w, h, RGB15(3, 4, 10));
+    for (int by = y; by < y + h; by += 9) {
+        fill_rect(x, by, w, 1, RGB15(5, 6, 14));
+        int off = ((by / 9) & 1) ? 13 : 0;
+        for (int bx = x + off; bx < x + w; bx += 26)
+            fill_rect(bx, by, 1, by + 9 < y + h ? 9 : y + h - by, RGB15(5, 6, 14));
+    }
+}
+static void gcr_art_wood(int x, int y, int w, int h) {
+    fill_rect(x, y, w, h, RGB15(10, 6, 3));
+    for (int py = y; py < y + h; py += 9) {
+        fill_rect(x, py, w, 1, RGB15(5, 3, 2));
+        fill_rect(x, py + 1, w, 1, RGB15(15, 9, 4));
+        int joint = x + ((py * 29) % (w > 20 ? w - 16 : 1)) + 8;
+        fill_rect(joint, py, 1, py + 9 < y + h ? 9 : y + h - py, RGB15(5, 3, 2));
+        fill_rect(x + 3, py + 4, 2, 2, RGB15(20, 14, 7));
+        if (w > 24) fill_rect(x + w - 5, py + 4, 2, 2, RGB15(20, 14, 7));
+    }
+}
+static void gcr_art_backdrop_clip(int y0, int y1) {
+    if (y0 < 128) {
+        int bot = y1 < 128 ? y1 : 128;
+        fill_rect(0, y0, SCREEN_W, bot - y0, RGB15(4, 5, 11));
+        for (int by = 0; by < 128; by += 11) {
+            if (by >= y0 && by < bot) fill_rect(0, by, SCREEN_W, 1, RGB15(2, 3, 7));
+            int off = ((by / 11) & 1) ? 17 : 0;
+            for (int bx = off; bx < SCREEN_W; bx += 34) {
+                int top = by > y0 ? by : y0;
+                int end = by + 11 < bot ? by + 11 : bot;
+                if (end > top) fill_rect(bx, top, 1, end - top, RGB15(2, 3, 7));
+            }
+            if (((by / 11) % 3) == 1 && by + 5 >= y0 && by + 5 < bot)
+                fill_rect(20 + (by * 13) % 190, by + 5, 7, 2, RGB15(3, 8, 6));
+        }
+    }
+    if (y1 > 128) {
+        int top = y0 > 128 ? y0 : 128;
+        fill_rect(0, top, SCREEN_W, y1 - top, RGB15(7, 6, 10));
+        for (int fy = 128; fy < SCREEN_H; fy += 11)
+            if (fy >= top && fy < y1) fill_rect(0, fy, SCREEN_W, 1, RGB15(3, 3, 6));
+        for (int fx = 0; fx <= SCREEN_W; fx += 30) {
+            int end = y1 < SCREEN_H ? y1 : SCREEN_H;
+            if (end > top) fill_rect(fx, top, 1, end - top, RGB15(3, 3, 6));
+        }
+        if (top <= 140 && y1 > 140) {
+            gcr_art_diamond(34, 142, 5, 5, RGB15(24, 10, 31));
+            gcr_art_diamond(206, 146, 5, 5, RGB15(8, 28, 28));
+        }
+    }
+    if (y0 == 0) {
+        for (int i = 0; i < 4; i++) {
+            draw_line_15(0, 0, 26 - i * 6, 4 + i * 7, RGB15(13, 14, 19));
+            draw_line_15(SCREEN_W - 1, 0, SCREEN_W - 27 + i * 6, 4 + i * 7, RGB15(13, 14, 19));
+        }
+        draw_line_15(4, 16, 20, 6, RGB15(13, 14, 19));
+        draw_line_15(SCREEN_W - 5, 16, SCREEN_W - 21, 6, RGB15(13, 14, 19));
+    }
+    for (int sx = 0; sx < SCREEN_W; sx += 20) {
+        uint16_t c = ((sx / 20) & 1) ? RGB15(7, 24, 24) : RGB15(19, 8, 26);
+        if (y0 == 0) fill_rect(sx, 0, 19, 3, c);
+        if (y1 >= SCREEN_H) fill_rect(sx, SCREEN_H - 3, 19, 3, c);
+    }
+    for (int sy = 0; sy < SCREEN_H; sy += 20) {
+        uint16_t c = ((sy / 20) & 1) ? RGB15(19, 8, 26) : RGB15(7, 24, 24);
+        int top = sy > y0 ? sy : y0;
+        int end = sy + 19 < y1 ? sy + 19 : y1;
+        if (end > top) {
+            fill_rect(0, top, 3, end - top, c);
+            fill_rect(SCREEN_W - 3, top, 3, end - top, c);
+        }
+    }
+    if (y0 == 0) {
+        gcr_art_diamond(4, 4, 9, 9, RGB15(24, 10, 31));
+        gcr_art_diamond(SCREEN_W - 5, 4, 9, 9, RGB15(8, 28, 28));
+    }
+    if (y1 >= SCREEN_H) {
+        gcr_art_diamond(4, SCREEN_H - 5, 9, 9, RGB15(8, 28, 28));
+        gcr_art_diamond(SCREEN_W - 5, SCREEN_H - 5, 9, 9, RGB15(24, 10, 31));
+    }
+}
+static void gcr_art_backdrop(void) { gcr_art_backdrop_clip(0, SCREEN_H); }
+static void gcr_art_pillar(int x, int y, int h) {
+    fill_rect(x - 1, y, 14, 5, RGB15(14, 14, 22));
+    fill_rect(x - 1, y + h - 5, 14, 5, RGB15(14, 14, 22));
+    gcr_art_stone(x, y + 5, 12, h - 10);
+    draw_rect_outline(x, y + 5, 12, h - 10, RGB15(8, 9, 16));
+    fill_rect(x + 5, y + 8, 2, h - 16, RGB15(6, 7, 14));
+    gcr_art_diamond(x + 6, y + 13, 5, 7, RGB15(24, 10, 31));
+    if (h > 44) gcr_art_diamond(x + 6, y + h / 2, 5, 7, RGB15(8, 28, 28));
+    gcr_art_diamond(x + 6, y + h - 13, 5, 7, RGB15(24, 10, 31));
+    gcr_art_crystal(x + 3, y + h - 5, 8, RGB15(8, 28, 28), -1);
+    gcr_art_crystal(x + 9, y + h - 5, 6, RGB15(24, 10, 31), 1);
+}
+/* The sealed door: stone arch, bronze bands, six gem sockets.
+ * lit_mask bit i lights socket i: top, upper L/R, lower L/R, bottom. */
+static void gcr_art_door(int cx, int y, int w, int h, int lit_mask) {
+    uint16_t cols[6];
+    cols[0] = RGB15(26, 12, 31); cols[1] = RGB15(31, 18, 6);
+    cols[2] = RGB15(31, 10, 16); cols[3] = RGB15(10, 28, 28);
+    cols[4] = RGB15(24, 28, 8);  cols[5] = RGB15(22, 26, 31);
+    int r = w / 2;
+    int arch_cy = y + r;
+    for (int yy = y; yy < y + h; yy++) {
+        int half = r;
+        if (yy < arch_cy) {
+            int dy = arch_cy - yy;
+            half = gcr_art_isqrt(r * r - dy * dy);
+        }
+        fill_rect(cx - half, yy, half * 2, 1, RGB15(10, 10, 17));
+        if (half > 8) fill_rect(cx - half + 6, yy, (half - 6) * 2, 1, RGB15(6, 6, 12));
+    }
+    for (int yy = y + 10; yy < y + h; yy += 11) {
+        fill_rect(cx - r, yy, 6, 1, RGB15(5, 5, 10));
+        fill_rect(cx + r - 6, yy, 6, 1, RGB15(5, 5, 10));
+    }
+    fill_rect(cx - 1, y + 8, 2, h - 8, RGB15(16, 11, 5));
+    fill_rect(cx - r + 6, y + h / 2, w - 12, 3, RGB15(18, 12, 6));
+    for (int i = 0; i < 6; i++) {
+        int ry = y + 14 + i * (h - 24) / 5;
+        fill_rect(cx - r + 8, ry, 2, 2, RGB15(26, 19, 9));
+        fill_rect(cx + r - 10, ry, 2, 2, RGB15(26, 19, 9));
+    }
+    int hub_y = y + h * 54 / 100;
+    int sx[6], sy[6];
+    sx[0] = cx;                sy[0] = y + h * 24 / 100;
+    sx[1] = cx - w * 27 / 100; sy[1] = y + h * 40 / 100;
+    sx[2] = cx + w * 27 / 100; sy[2] = y + h * 40 / 100;
+    sx[3] = cx - w * 27 / 100; sy[3] = y + h * 70 / 100;
+    sx[4] = cx + w * 27 / 100; sy[4] = y + h * 70 / 100;
+    sx[5] = cx;                sy[5] = y + h * 84 / 100;
+    for (int i = 0; i < 6; i++)
+        draw_line_15(cx, hub_y, sx[i], sy[i], RGB15(20, 14, 7));
+    draw_filled_circle(cx, hub_y, w / 9 + 3, RGB15(20, 14, 7));
+    draw_filled_circle(cx, hub_y, w / 9, RGB15(12, 9, 6));
+    gcr_art_diamond(cx, hub_y, 7, 9, RGB15(24, 10, 31));
+    int sr = w / 11;
+    if (sr < 5) sr = 5;
+    if (sr > 10) sr = 10;
+    for (int i = 0; i < 6; i++) {
+        draw_filled_circle(sx[i], sy[i], sr, RGB15(22, 16, 8));
+        draw_filled_circle(sx[i], sy[i], sr - 2, RGB15(3, 3, 7));
+        if (lit_mask & (1 << i)) {
+            draw_filled_circle(sx[i], sy[i], sr - 1, gcr_shade(cols[i], 1, 2));
+            if (i == 2) {
+                draw_filled_circle(sx[i] - 2, sy[i] - 2, 3, cols[i]);
+                draw_filled_circle(sx[i] + 2, sy[i] - 2, 3, cols[i]);
+                gcr_art_diamond(sx[i], sy[i] + 2, 7, 9, cols[i]);
+            } else if (i == 5) {
+                draw_filled_circle(sx[i], sy[i], sr - 3, cols[i]);
+                draw_filled_circle(sx[i] + 2, sy[i] - 1, sr - 4, RGB15(6, 6, 12));
+            } else {
+                gcr_art_diamond(sx[i], sy[i], sr, sr + 4, cols[i]);
+            }
+        }
+    }
+    gcr_art_diamond(cx, y + 4, 7, 9, RGB15(24, 10, 31));
+    gcr_art_diamond(cx - r + 3, y + r / 2, 5, 7, RGB15(8, 28, 28));
+    gcr_art_diamond(cx + r - 3, y + r / 2, 5, 7, RGB15(8, 28, 28));
+    fill_rect(cx - r - 2, y + h, w + 4, 3, RGB15(12, 12, 19));
+}
+static void gcr_art_portal(int cx, int cy, int rx, int ry) {
+    uint16_t cols[8];
+    cols[0] = RGB15(16, 8, 28); cols[1] = RGB15(24, 10, 31);
+    cols[2] = RGB15(8, 24, 28); cols[3] = RGB15(28, 16, 10);
+    cols[4] = RGB15(12, 20, 31); cols[5] = RGB15(26, 14, 28);
+    cols[6] = RGB15(10, 28, 24); cols[7] = RGB15(4, 3, 12);
+    static const int8_t scale[8] = { 100, 84, 70, 57, 45, 34, 24, 14 };
+    for (int k = 0; k < 8; k++) {
+        int erx = rx * scale[k] / 100;
+        int ery = ry * scale[k] / 100;
+        int ox = (100 - scale[k]) / 7;
+        int oy = (100 - scale[k]) / 11;
+        for (int dy = -ery; dy <= ery; dy++) {
+            int half = ery > 0 ? erx * gcr_art_isqrt(ery * ery - dy * dy) / ery : 0;
+            fill_rect(cx + ox - half, cy + oy + dy, half * 2, 1, cols[k]);
+        }
+    }
+    static const int8_t dirx[16] = { 16, 15, 11, 6, 0, -6, -11, -15, -16, -15, -11, -6, 0, 6, 11, 15 };
+    static const int8_t diry[16] = { 0, 6, 11, 15, 16, 15, 11, 6, 0, -6, -11, -15, -16, -15, -11, -6 };
+    for (int t = 2; t < 44; t++) {
+        int d = (t * 3) % 16;
+        int rr = t * rx / 46;
+        int px = cx + dirx[d] * rr / 16;
+        int py = cy + diry[d] * rr * ry / (16 * (rx > 0 ? rx : 1));
+        fill_rect(px, py, 2, 2, (t & 1) ? RGB15(24, 28, 31) : RGB15(31, 22, 28));
+    }
+    gcr_art_diamond(cx - rx + 6, cy - ry / 2, 6, 8, RGB15(24, 10, 31));
+    gcr_art_diamond(cx + rx - 8, cy + ry / 3, 6, 8, RGB15(8, 28, 28));
+    gcr_art_diamond(cx + rx / 2, cy - ry + 6, 5, 7, RGB15(28, 20, 10));
+    gcr_art_diamond(cx - rx / 2, cy + ry - 6, 5, 7, RGB15(20, 24, 31));
+}
+/* Mounted fish. pattern: 0 stripes, 1 spots, 2 plain, 3 mimic teeth. */
+static void gcr_art_fish(int cx, int cy, int w, uint16_t col, uint16_t accent, int pattern) {
+    int hh = w / 5;
+    if (hh < 4) hh = 4;
+    for (int i = 0; i < hh; i++) {
+        int tw = i * (w / 6) / hh;
+        fill_rect(cx - w / 2 - w / 6 + tw, cy - hh + i, w / 6 - tw + 2, 1, gcr_shade(accent, 2, 3));
+        fill_rect(cx - w / 2 - w / 6 + tw, cy + hh - i, w / 6 - tw + 2, 1, gcr_shade(accent, 2, 3));
+    }
+    for (int dy = -hh; dy <= hh; dy++) {
+        int half = (w / 2) * gcr_art_isqrt(hh * hh - dy * dy) / hh;
+        uint16_t c = dy < -hh / 3 ? gcr_shade(col, 2, 3)
+                   : dy > hh / 3 ? gcr_shade(col, 4, 3) : col;
+        fill_rect(cx - half, cy + dy, half * 2, 1, c);
+    }
+    for (int i = 0; i < w / 5; i++)
+        fill_rect(cx - w / 8 + i, cy - hh - i / 2, 2, 3, gcr_shade(accent, 2, 3));
+    if (pattern == 0) {
+        for (int sx = cx - w / 4; sx < cx + w / 4; sx += 9) {
+            int dx = sx - cx;
+            int top = hh * gcr_art_isqrt((w / 2) * (w / 2) - dx * dx) / (w / 2);
+            if (top > 1) fill_rect(sx, cy - top + 1, 3, top * 2 - 2, gcr_shade(accent, 1, 2));
+        }
+    } else if (pattern == 1) {
+        for (int i = 0; i < 14; i++) {
+            int px = cx - w / 3 + (i * 17) % (w * 2 / 3);
+            int py = cy - hh / 2 + (i * 11) % (hh > 2 ? hh : 2);
+            draw_filled_circle(px, py, 2, accent);
+        }
+    }
+    draw_line_15(cx + w / 4, cy - hh + 2, cx + w / 4 - 4, cy + hh - 2, gcr_shade(col, 1, 2));
+    draw_filled_circle(cx + w / 3, cy - hh / 3, 3, RGB15(31, 31, 31));
+    draw_filled_circle(cx + w / 3, cy - hh / 3, 1, RGB15(4, 4, 8));
+    if (pattern == 3) {
+        fill_rect(cx + w / 4, cy + 2, w / 4, 4, RGB15(12, 2, 6));
+        for (int i = 0; i < 5; i++)
+            fill_rect(cx + w / 4 + 2 + i * (w / 22 + 1), cy + 2, 2, 3, RGB15(31, 31, 28));
+    } else {
+        draw_line_15(cx + w / 2 - 2, cy + 2, cx + w / 3, cy + 3, gcr_shade(col, 1, 2));
+    }
+    gcr_art_diamond(cx - w / 6, cy, 5, 7, accent);
+}
+static void gcr_art_chest(int cx, int cy, int w, int h, int glow) {
+    int x = cx - w / 2, y = cy - h / 2;
+    if (glow) {
+        for (int i = -2; i <= 2; i++)
+            draw_line_15(cx, y + 4, cx + i * w / 4, y - 12, RGB15(28, 22, 10));
+    }
+    gcr_art_wood(x, y + h / 3, w, h - h / 3);
+    for (int i = 0; i < h / 3; i++) {
+        int inset = (h / 3 - i) * (h / 3 - i) / (h / 2 + 1);
+        fill_rect(x + inset, y + i, w - inset * 2, 1,
+                  i < 3 ? RGB15(18, 11, 5) : RGB15(13, 8, 4));
+    }
+    fill_rect(x, y + h / 3, w, 3, RGB15(22, 16, 8));
+    if (glow) fill_rect(x + 3, y + h / 3 + 1, w - 6, 1, RGB15(31, 26, 14));
+    fill_rect(x + w / 6, y + 2, 5, h - 2, RGB15(20, 14, 7));
+    fill_rect(x + w * 5 / 6 - 5, y + 2, 5, h - 2, RGB15(20, 14, 7));
+    fill_rect(x, y + h - 4, w, 4, RGB15(16, 11, 5));
+    draw_rect_outline(x, y + h / 3, w, h - h / 3, RGB15(8, 5, 3));
+    fill_rect(cx - 7, y + h / 3 - 2, 14, 16, RGB15(24, 18, 9));
+    draw_rect_outline(cx - 7, y + h / 3 - 2, 14, 16, RGB15(10, 7, 3));
+    gcr_art_diamond(cx, y + h / 3 + 6, 8, 11, glow ? RGB15(28, 16, 31) : RGB15(16, 10, 22));
+    for (int i = 0; i < 4; i++)
+        fill_rect(x + 4 + i * (w - 8) / 3, y + h - 8, 2, 2, RGB15(28, 22, 12));
+}
+static void gcr_art_anvil(int cx, int cy) {
+    for (int i = 0; i < 10; i++)
+        fill_rect(cx - 44 + i * 2, cy + i, 88 - i * 2, 1,
+                  i < 3 ? RGB15(22, 24, 30) : RGB15(14, 16, 22));
+    fill_rect(cx - 44, cy, 88, 2, RGB15(28, 30, 31));
+    fill_rect(cx - 16, cy + 10, 32, 12, RGB15(10, 12, 18));
+    fill_rect(cx - 24, cy + 22, 48, 7, RGB15(16, 18, 24));
+    gcr_art_wood(cx - 34, cy + 29, 68, 14);
+    draw_line_15(cx + 30, cy - 16, cx + 12, cy - 2, RGB15(18, 11, 5));
+    fill_rect(cx + 26, cy - 20, 14, 7, RGB15(20, 22, 28));
+    fill_rect(cx + 26, cy - 20, 14, 2, RGB15(28, 30, 31));
+    for (int i = 0; i < 6; i++)
+        fill_rect(cx - 20 + i * 8, cy - 4 - (i % 3) * 3, 2, 2, RGB15(31, 24, 8));
+}
+static void gcr_art_shield(int cx, int cy, int w, int h, uint16_t col) {
+    for (int i = 0; i < h; i++) {
+        int half = w / 2;
+        if (i > h / 2) half = (w / 2) * (h - i) / (h / 2) + 1;
+        if (i < 4) half = w / 2 - (4 - i);
+        fill_rect(cx - half, cy - h / 2 + i, half * 2, 1, RGB15(20, 14, 7));
+        if (half > 4)
+            fill_rect(cx - half + 3, cy - h / 2 + i, (half - 3) * 2, 1,
+                      i < h / 3 ? gcr_shade(col, 4, 3) : col);
+    }
+    fill_rect(cx - 2, cy - h / 2 + 3, 4, h - 8, RGB15(16, 11, 5));
+    fill_rect(cx - w / 2 + 4, cy - 2, w - 8, 4, RGB15(16, 11, 5));
+    draw_filled_circle(cx, cy, w / 6 + 2, RGB15(22, 16, 8));
+    gcr_art_cluster(cx, cy + 2, 1);
+}
+static void gcr_art_sword(int hx, int hy, int tx, int ty, uint16_t col) {
+    draw_line_15(hx, hy, tx, ty, RGB15(24, 28, 31));
+    draw_line_15(hx + 1, hy, tx, ty - 1, gcr_shade(col, 5, 4));
+    draw_line_15(hx, hy + 1, tx - 1, ty, gcr_shade(col, 2, 3));
+    int gx = hx + (tx - hx) / 5, gy = hy + (ty - hy) / 5;
+    draw_line_15(gx - 7, gy + 5, gx + 5, gy - 7, RGB15(24, 18, 9));
+    draw_line_15(hx, hy, gx, gy, RGB15(16, 9, 4));
+    gcr_art_diamond(hx - 2, hy - 2, 7, 9, col);
+}
+static void gcr_art_egg(int cx, int cy, int r, uint16_t col) {
+    for (int dy = -r; dy <= r; dy++) {
+        int half = r * gcr_art_isqrt(r * r - dy * dy) / (r > 0 ? r : 1);
+        if (dy < 0) half = half * (r + dy / 2) / r;
+        fill_rect(cx - half, cy + dy, half, 1, gcr_shade(col, 2, 3));
+        fill_rect(cx, cy + dy, half, 1, gcr_shade(col, 5, 4));
+    }
+    draw_filled_circle(cx - r / 3, cy - r / 3, 2, RGB15(31, 31, 31));
+    gcr_art_diamond(cx, cy + r / 4, 5, 7, RGB15(31, 28, 24));
+}
+static void gcr_art_pot(int cx, int cy) {
+    draw_line_15(cx - 6, cy - 16, cx - 9, cy - 24, RGB15(18, 24, 28));
+    draw_line_15(cx + 2, cy - 17, cx + 5, cy - 26, RGB15(18, 24, 28));
+    draw_line_15(cx + 9, cy - 15, cx + 12, cy - 22, RGB15(18, 24, 28));
+    fill_rect(cx - 16, cy - 12, 32, 4, RGB15(24, 18, 9));
+    for (int i = 0; i < 16; i++) {
+        int half = 15 - (i > 10 ? (i - 10) * 2 : 0);
+        fill_rect(cx - half, cy - 8 + i, half * 2, 1,
+                  i < 4 ? RGB15(16, 15, 18) : RGB15(10, 10, 14));
+    }
+    fill_rect(cx - 12, cy - 6, 24, 3, RGB15(28, 18, 8));
+    draw_filled_circle(cx - 5, cy - 5, 2, RGB15(31, 24, 10));
+    draw_filled_circle(cx + 6, cy - 5, 2, RGB15(20, 28, 14));
+    draw_line_15(cx - 16, cy - 4, cx - 21, cy + 2, RGB15(20, 14, 7));
+    draw_line_15(cx + 16, cy - 4, cx + 21, cy + 2, RGB15(20, 14, 7));
+    draw_filled_circle(cx, cy + 12, 5, RGB15(31, 16, 4));
+    draw_filled_circle(cx, cy + 11, 3, RGB15(31, 24, 8));
+}
+static void gcr_art_cup(int cx, int cy) {
+    for (int i = 0; i < 12; i++) {
+        int half = 13 - i / 2;
+        fill_rect(cx - half, cy - 12 + i, half * 2, 1,
+                  i < 3 ? RGB15(31, 26, 10) : RGB15(24, 19, 7));
+    }
+    draw_line_15(cx - 13, cy - 10, cx - 19, cy - 4, RGB15(24, 19, 7));
+    draw_line_15(cx - 19, cy - 4, cx - 10, cy + 1, RGB15(24, 19, 7));
+    draw_line_15(cx + 13, cy - 10, cx + 19, cy - 4, RGB15(24, 19, 7));
+    draw_line_15(cx + 19, cy - 4, cx + 10, cy + 1, RGB15(24, 19, 7));
+    fill_rect(cx - 2, cy, 5, 8, RGB15(20, 15, 6));
+    fill_rect(cx - 9, cy + 8, 19, 4, RGB15(24, 19, 7));
+    gcr_art_diamond(cx, cy - 6, 7, 9, RGB15(24, 10, 31));
+}
+static void gcr_art_pedestal(int x, int y, int w, int h) {
+    fill_rect(x, y, w, 5, RGB15(16, 16, 24));
+    fill_rect(x + 3, y + 5, w - 6, h - 10, RGB15(9, 9, 16));
+    draw_rect_outline(x + 6, y + 8, w - 12, h - 16, RGB15(14, 14, 22));
+    fill_rect(x, y + h - 5, w, 5, RGB15(13, 13, 20));
+    gcr_art_diamond(x + w / 2, y + h / 2, 5, 7, RGB15(8, 28, 28));
+}
+/* Small icons: 0 potion 1 elixir 2 fish 3 meal 4 antidote
+ * 5 tonic 6 salt 7 smoke 8 coin 9 gem 10 heart 11 moon */
+static void gcr_art_icon(int kind, int cx, int cy, uint16_t col) {
+    if (kind == 0 || kind == 1) {
+        fill_rect(cx - 2, cy - 6, 4, 3, RGB15(20, 14, 7));
+        draw_filled_circle(cx, cy + 2, 5, gcr_shade(col, 2, 3));
+        draw_filled_circle(cx, cy + 3, 4, col);
+        fill_rect(cx - 2, cy, 2, 2, RGB15(31, 31, 31));
+    } else if (kind == 2) {
+        gcr_art_fish(cx, cy, 18, col, RGB15(8, 28, 28), 2);
+    } else if (kind == 3) {
+        fill_rect(cx - 6, cy - 2, 13, 7, RGB15(14, 13, 16));
+        fill_rect(cx - 7, cy - 4, 15, 3, RGB15(24, 18, 9));
+        draw_line_15(cx - 3, cy - 6, cx - 5, cy - 9, RGB15(18, 24, 28));
+        draw_line_15(cx + 3, cy - 6, cx + 5, cy - 9, RGB15(18, 24, 28));
+    } else if (kind == 4) {
+        draw_line_15(cx, cy + 6, cx, cy - 6, RGB15(10, 24, 10));
+        draw_filled_circle(cx - 3, cy - 2, 3, col);
+        draw_filled_circle(cx + 3, cy - 4, 3, gcr_shade(col, 4, 3));
+    } else if (kind == 5) {
+        gcr_art_diamond(cx, cy, 9, 13, col);
+        fill_rect(cx - 6, cy, 13, 1, RGB15(31, 28, 16));
+        fill_rect(cx, cy - 7, 1, 15, RGB15(31, 28, 16));
+    } else if (kind == 6) {
+        gcr_art_crystal(cx - 4, cy + 6, 9, col, -2);
+        gcr_art_crystal(cx + 3, cy + 6, 12, col, 2);
+    } else if (kind == 7) {
+        draw_filled_circle(cx - 4, cy + 2, 4, gcr_shade(col, 2, 3));
+        draw_filled_circle(cx + 3, cy, 5, col);
+        draw_filled_circle(cx, cy - 4, 3, gcr_shade(col, 4, 3));
+    } else if (kind == 8) {
+        draw_filled_circle(cx, cy, 6, RGB15(24, 19, 7));
+        draw_filled_circle(cx, cy, 4, RGB15(31, 26, 10));
+        gcr_art_diamond(cx, cy, 4, 6, RGB15(24, 10, 31));
+    } else if (kind == 10) {
+        draw_filled_circle(cx - 3, cy - 2, 3, col);
+        draw_filled_circle(cx + 3, cy - 2, 3, col);
+        gcr_art_diamond(cx, cy + 2, 8, 10, col);
+    } else if (kind == 11) {
+        draw_filled_circle(cx, cy, 6, col);
+        draw_filled_circle(cx + 3, cy - 2, 5, RGB15(2, 3, 9));
+    } else {
+        gcr_art_diamond(cx, cy, 9, 13, col);
+    }
+}
+static void gcr_art_button(int x, int y, int w, int h, int sel, int studs) {
+    fill_rect(x, y, w, h, sel ? RGB15(11, 13, 30) : RGB15(2, 3, 10));
+    if (sel) fill_rect(x + 1, y + 1, w - 2, 2, RGB15(20, 16, 34));
+    draw_rect_outline(x, y, w, h, sel ? RGB15(31, 26, 8) : RGB15(13, 17, 27));
+    if (sel) draw_rect_outline(x + 1, y + 1, w - 2, h - 2, RGB15(18, 12, 28));
+    if (studs) {
+        gcr_art_diamond(x + 6, y + h / 2, 5, 7,
+                        sel ? RGB15(31, 24, 10) : RGB15(14, 9, 22));
+        if (w > 90)
+            gcr_art_diamond(x + w - 7, y + h / 2, 5, 7,
+                            sel ? RGB15(10, 28, 28) : RGB15(7, 16, 18));
+    }
+}
+static void gcr_art_wood_button(int x, int y, int w, int h, int sel) {
+    fill_rect(x, y, w, h, sel ? RGB15(22, 13, 5) : RGB15(7, 4, 2));
+    fill_rect(x + 1, y + 1, w - 2, 1, sel ? RGB15(30, 19, 7) : RGB15(13, 8, 4));
+    draw_rect_outline(x, y, w, h, sel ? RGB15(31, 26, 8) : RGB15(18, 12, 6));
+    gcr_art_diamond(x + 5, y + h / 2, 4, 6,
+                    sel ? RGB15(24, 10, 31) : RGB15(12, 7, 16));
+    gcr_art_diamond(x + w - 6, y + h / 2, 4, 6,
+                    sel ? RGB15(8, 28, 28) : RGB15(6, 13, 14));
+}
 static void gcr_panel(int x, int y, int w, int h) {
-    fill_rect(x, y, w, h, RGB15(1, 2, 7));
-    draw_rect_outline(x, y, w, h, RGB15(12, 18, 28));
-    draw_rect_outline(x + 1, y + 1, w - 2, h - 2, RGB15(4, 7, 14));
+    gcr_art_stone(x, y, w, h);
+    draw_rect_outline(x, y, w, h, RGB15(17, 13, 7));
+    draw_rect_outline(x + 1, y + 1, w - 2, h - 2, RGB15(9, 16, 22));
+    gcr_art_diamond(x + 2, y + 2, 5, 5, RGB15(24, 10, 31));
+    gcr_art_diamond(x + w - 3, y + 2, 5, 5, RGB15(8, 28, 28));
+    gcr_art_diamond(x + 2, y + h - 3, 5, 5, RGB15(8, 28, 28));
+    gcr_art_diamond(x + w - 3, y + h - 3, 5, 5, RGB15(24, 10, 31));
+    if (h >= 44) {
+        gcr_art_diamond(x + 1, y + h / 2, 5, 7, RGB15(18, 9, 26));
+        gcr_art_diamond(x + w - 2, y + h / 2, 5, 7, RGB15(7, 20, 20));
+    }
 }
 static void gcr_toast_panel(int y) {
     gcr_panel(4, y, 232, 20);
     gcr_text_c_wrap2(120, y + 2, gcr_toast, 224, RGB15(31, 30, 24));
 }
 static void gcr_bar(int x, int y, int w, int h, int v, int max, uint16_t col) {
-    fill_rect(x, y, w, h, RGB15(3, 4, 9));
-    if (max > 0 && v > 0) {
+    fill_rect(x, y, w, h, RGB15(2, 3, 8));
+    if (max > 0 && v > 0 && h > 2) {
         int fw = (w - 2) * gcr_clamp(v, 0, max) / max;
-        if (fw > 0) fill_rect(x + 1, y + 1, fw, h - 2, col);
+        if (fw > 0) {
+            fill_rect(x + 1, y + 1, fw, 1, gcr_shade(col, 3, 2));
+            if (h > 3) fill_rect(x + 1, y + 2, fw, h - 4 > 0 ? h - 4 : 1, col);
+            fill_rect(x + 1, y + h - 2, fw, 1, gcr_shade(col, 2, 3));
+        }
     }
-    draw_rect_outline(x, y, w, h, RGB15(16, 20, 28));
-}
-static uint16_t gcr_shade(uint16_t c, int num, int den) {
-    int r = (c & 31) * num / den, g = ((c >> 5) & 31) * num / den, b = ((c >> 10) & 31) * num / den;
-    return RGB15(gcr_clamp(r, 0, 31), gcr_clamp(g, 0, 31), gcr_clamp(b, 0, 31));
+    for (int tx = x + 9; tx < x + w - 2; tx += 9)
+        fill_rect(tx, y + 1, 1, h - 2, RGB15(2, 3, 8));
+    draw_rect_outline(x, y, w, h, RGB15(18, 15, 9));
 }
 static void gcr_gem_shape(int cx, int cy, int w, int h, uint16_t col) {
-    for (int i = 0; i < h; i++) {
-        int ww = (i < h / 2) ? (w * (i + 1) / (h / 2 + 1)) : (w * (h - i) / (h / 2 + 1));
-        if (ww < 1) ww = 1;
-        fill_rect(cx - ww / 2, cy - h / 2 + i, ww, 1, col);
-    }
-    VRAM[(cy - h / 4) * SCREEN_W + cx] = RGB15(31, 31, 31);
+    gcr_art_diamond(cx, cy, w + 2, h + 2, gcr_shade(col, 1, 3));
+    gcr_art_diamond(cx, cy, w, h, col);
 }
 static void gcr_clear_screen(void) {
     title_star_prev_valid = 0;
@@ -9898,23 +10385,25 @@ static void gcr_draw_tile(int tx, int ty) {
         fill_rect(x + 1, y + 6, 6, 4, RGB15(7, 9, 17));
         fill_rect(x + 9, y + 6, 6, 4, RGB15(7, 9, 17));
         fill_rect(x + 5, y + 11, 6, 4, RGB15(7, 9, 17));
+        if (((tx * 7 + ty * 13) & 3) == 0)
+            fill_rect(x + 3 + (tx % 5), y + 12, 5, 2, RGB15(4, 12, 7));
+        if (((tx * 11 + ty * 5) & 7) == 0)
+            gcr_art_diamond(x + 12, y + 4, 4, 6, gcr_shade(accent, 1, 2));
         if (t == GT_HIDDEN && ((tx * 7 + ty * 13) & 3) == 0)
             VRAM[(y + 8) * SCREEN_W + x + 8] = accent;
         return;
     }
     fill_rect(x, y, 16, 16, ((tx + ty) & 1) ? RGB15(2, 3, 8) : RGB15(3, 4, 10));
     draw_rect_outline(x, y, 16, 16, RGB15(5, 7, 14));
+    if (((tx * 13 + ty * 7) & 5) == 0)
+        fill_rect(x + 3, y + 13, 6, 1, RGB15(4, 10, 7));
     int cx = x + 8, cy = y + 8;
     switch (t) {
         case GT_STAIRS:
-            fill_rect(x + 3, y + 11, 10, 3, accent);
-            fill_rect(x + 5, y + 8, 8, 3, gcr_shade(accent, 3, 4));
-            fill_rect(x + 7, y + 5, 6, 3, gcr_shade(accent, 1, 2));
+            gcr_art_door(cx, y + 1, 12, 14, 1 << (gcr_floor % 6));
             break;
         case GT_CHEST:
-            fill_rect(x + 3, y + 6, 10, 7, RGB15(20, 12, 5));
-            fill_rect(x + 3, y + 6, 10, 3, RGB15(28, 18, 7));
-            fill_rect(cx - 1, y + 8, 3, 3, RGB15(31, 26, 8));
+            gcr_art_chest(cx, cy + 1, 14, 11, 0);
             break;
         case GT_ENCOUNTER: gcr_gem_shape(cx, cy, 7, 11, RGB15(28, 10, 16)); break;
         case GT_DANGER: gcr_gem_shape(cx, cy, 8, 12, RGB15(31, 8, 10)); break;
@@ -9924,18 +10413,17 @@ static void gcr_draw_tile(int tx, int ty) {
             VRAM[(cy - 2) * SCREEN_W + cx] = RGB15(31, 31, 31);
             break;
         case GT_SHRINE: case GT_ALTAR:
-            fill_rect(x + 4, y + 10, 8, 4, RGB15(16, 18, 24));
-            gcr_gem_shape(cx, cy - 3, 5, 8, accent);
+            gcr_art_pedestal(x + 3, y + 10, 10, 5);
+            gcr_art_diamond(cx, cy - 3, 6, 9, accent);
             break;
-        case GT_VEIN: gcr_gem_shape(cx, cy, 6, 10, accent); break;
+        case GT_VEIN: gcr_art_cluster(cx, y + 14, tx + ty); break;
         case GT_SHROOM:
             fill_rect(cx - 1, cy, 3, 5, RGB15(28, 26, 22));
             draw_filled_circle(cx, cy - 1, 5, RGB15(16, 28, 18));
             break;
         case GT_FISH:
             fill_rect(x + 1, y + 4, 14, 9, RGB15(4, 14, 26));
-            draw_line_15(x + 3, cy, x + 10, cy - 3, RGB15(16, 28, 31));
-            draw_line_15(x + 3, cy, x + 10, cy + 3, RGB15(16, 28, 31));
+            gcr_art_icon(2, cx, cy, RGB15(16, 28, 31));
             break;
         case GT_FAIRY: case GT_RAINBOW:
             gcr_gem_shape(cx, cy, 5, 8, RGB15(31, 24, 28));
@@ -9943,28 +10431,23 @@ static void gcr_draw_tile(int tx, int ty) {
             VRAM[(cy - 6) * SCREEN_W + cx + 5] = RGB15(31, 31, 31);
             break;
         case GT_PORTAL:
-            draw_rect_outline(x + 3, y + 2, 10, 12, accent);
-            draw_rect_outline(x + 5, y + 4, 6, 8, gcr_shade(accent, 3, 2));
+            gcr_art_portal(cx, cy, 7, 7);
             break;
         case GT_EGG: case GT_NEST:
-            draw_filled_circle(cx, cy + 1, 5, RGB15(28, 26, 24));
-            gcr_gem_shape(cx, cy, 4, 6, accent);
+            gcr_art_egg(cx, cy + 1, 5, accent);
             break;
         case GT_KITCHEN:
-            fill_rect(x + 3, y + 8, 10, 5, RGB15(14, 14, 18));
-            draw_filled_circle(cx, y + 6, 4, RGB15(31, 18, 6));
+            gcr_art_icon(3, cx, cy, RGB15(31, 18, 6));
             break;
         case GT_UNICORN:
             draw_filled_circle(cx, cy + 1, 5, RGB15(30, 30, 31));
             draw_line_15(cx + 3, cy - 4, cx + 6, cy - 9, RGB15(31, 26, 8));
             break;
         case GT_BAG: case GT_GOLD:
-            draw_filled_circle(cx, cy + 2, 5, RGB15(28, 22, 6));
-            fill_rect(cx - 2, cy - 5, 5, 3, RGB15(31, 26, 8));
+            gcr_art_icon(8, cx, cy, RGB15(31, 26, 10));
             break;
         case GT_POTION:
-            fill_rect(cx - 2, cy - 2, 5, 7, RGB15(28, 10, 20));
-            fill_rect(cx - 1, cy - 5, 3, 3, RGB15(24, 24, 26));
+            gcr_art_icon(0, cx, cy, RGB15(28, 10, 20));
             break;
         case GT_TRAP:
             draw_line_15(x + 3, y + 12, cx, y + 4, RGB15(24, 24, 28));
@@ -9975,7 +10458,8 @@ static void gcr_draw_tile(int tx, int ty) {
 }
 static void gcr_draw_hud(void) {
     char buf[64];
-    fill_rect(0, 0, SCREEN_W, 16, RGB15(0, 1, 5));
+    gcr_art_stone(0, 0, SCREEN_W, 16);
+    fill_rect(0, 15, SCREEN_W, 1, RGB15(17, 13, 7));
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), gcr_class_theme[gcr_class]);
     gcr_cat(buf, (int)sizeof(buf), " LV");
@@ -9998,7 +10482,9 @@ static void gcr_draw_hud(void) {
     buf[0] = '\0'; gcr_cat(buf, (int)sizeof(buf), "FL ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_floor);
     draw_text_5x7(SCREEN_W - 3 - gcr_text_w(buf), 5, buf, 1, RGB15(31, 26, 8));
-    fill_rect(0, 144, SCREEN_W, 16, RGB15(0, 1, 5));
+    gcr_art_stone(0, 144, SCREEN_W, 16);
+    fill_rect(0, 144, SCREEN_W, 1, RGB15(17, 13, 7));
+    gcr_art_icon(8, 8, 152, RGB15(31, 26, 10));
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "G "); gcr_cat_int(buf, (int)sizeof(buf), gcr_gold);
     gcr_cat(buf, (int)sizeof(buf), " CRY "); gcr_cat_int(buf, (int)sizeof(buf), gcr_crystals);
@@ -10009,7 +10495,7 @@ static void gcr_draw_hud(void) {
         gcr_cat(buf, (int)sizeof(buf), " PET "); gcr_cat_int(buf, (int)sizeof(buf), gcr_pet_od);
         gcr_cat(buf, (int)sizeof(buf), "%");
     }
-    draw_text_fit(3, 149, buf, SCREEN_W - 6, RGB15(28, 26, 20));
+    draw_text_fit(17, 149, buf, SCREEN_W - 20, RGB15(28, 26, 20));
 }
 static void gcr_draw_map_full(void) {
     gcr_clear_screen();
@@ -10207,10 +10693,14 @@ static __attribute__((unused)) int gcr_legacy_pct(void) {
     return v > 50 ? 50 : v; /* +1% XP per legacy soul, cap 50% */
 }
 /* ---- intro / class select ---- */
-static void gcr_intro_draw(void) {
+static void gcr_intro_draw2(int full) {
     char buf[72];
+    if (full) {
     gcr_clear_screen();
+    gcr_art_backdrop();
     gcr_panel(4, 4, 232, 30);
+    gcr_art_torch(14, 6);
+    gcr_art_torch(226, 6);
     gcr_text_c(120, 6, "GEM CRYPT", RGB15(31, 28, 20));
     gcr_text_c(120, 15, "GRANDPA'S CABIN. BASEMENT = CRYPT.", RGB15(20, 26, 30));
     buf[0] = '\0';
@@ -10220,7 +10710,10 @@ static void gcr_intro_draw(void) {
     gcr_cat_int(buf, (int)sizeof(buf), (int)g_records.crypt_xp_bank);
     gcr_cat(buf, (int)sizeof(buf), "  SOULS ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_legacy_souls());
-    gcr_text_c_fit(120, 24, buf, 224, RGB15(28, 16, 31));
+    gcr_text_c_fit(120, 24, buf, 196, RGB15(28, 16, 31));
+    } else {
+        gcr_art_backdrop_clip(35, SCREEN_H);
+    }
     /* 8 classes per page, 2 cols x 4 rows, full-size names */
     int page = gcr_class_sel / 8;
     for (int i = 0; i < 8; i++) {
@@ -10228,14 +10721,14 @@ static void gcr_intro_draw(void) {
         int x = 6 + (i % 2) * 114;
         int y = 37 + (i / 2) * 15;
         int sel = cls == gcr_class_sel;
-        fill_rect(x, y, 111, 14, sel ? RGB15(6, 12, 22) : RGB15(1, 2, 7));
-        draw_rect_outline(x, y, 111, 14, sel ? RGB15(31, 28, 8) : RGB15(10, 14, 22));
+        gcr_art_button(x, y, 111, 14, sel, 0);
         if (gcr_class_unlocked(cls)) {
-            draw_filled_circle(x + 8, y + 7, 3, gcr_palette[cls % 12]);
-            draw_text_fit(x + 15, y + 3, gcr_class_name[cls], 92,
+            gcr_art_diamond(x + 9, y + 7, 7, 10, gcr_palette[cls % 12]);
+            draw_text_fit(x + 17, y + 3, gcr_class_name[cls], 90,
                           sel ? RGB15(31, 30, 24) : RGB15(18, 22, 28));
         } else {
-            draw_text_fit(x + 15, y + 3, "??? LOCKED", 92, RGB15(12, 14, 20));
+            gcr_art_diamond(x + 9, y + 7, 7, 10, RGB15(12, 12, 18));
+            draw_text_fit(x + 17, y + 3, "??? LOCKED", 90, RGB15(12, 14, 20));
         }
     }
     gcr_panel(4, 98, 232, 44);
@@ -10254,7 +10747,8 @@ static void gcr_intro_draw(void) {
         gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 1));
         gcr_cat(buf, (int)sizeof(buf), "/");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 2));
-        draw_text_fit(10, 102, buf, 220, gcr_palette[cls % 12]);
+        draw_text_fit(10, 102, buf, 198, gcr_palette[cls % 12]);
+        gcr_art_diamond(222, 120, 13, 20, gcr_palette[cls % 12]);
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "HP ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_max_hp());
@@ -10266,13 +10760,13 @@ static void gcr_intro_draw(void) {
         gcr_cat_int(buf, (int)sizeof(buf), gcr_mag());
         gcr_cat(buf, (int)sizeof(buf), " DEF ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_def());
-        draw_text_fit(10, 112, buf, 220, RGB15(24, 28, 24));
+        draw_text_fit(10, 112, buf, 198, RGB15(24, 28, 24));
         char wname[40];
         gcr_gear_name(0, &gcr_gear[0], wname, (int)sizeof(wname));
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "WEAPON: ");
         gcr_cat(buf, (int)sizeof(buf), wname);
-        draw_text_fit(10, 122, buf, 220, RGB15(22, 26, 28));
+        draw_text_fit(10, 122, buf, 198, RGB15(22, 26, 28));
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "SPELLS: ");
         for (int sp = 0; sp < 2; sp++) {
@@ -10282,9 +10776,10 @@ static void gcr_intro_draw(void) {
             gcr_cat(buf, (int)sizeof(buf), sn);
         }
         gcr_cat(buf, (int)sizeof(buf), " +4");
-        draw_text_fit(10, 132, buf, 220, RGB15(20, 24, 30));
+        draw_text_fit(10, 132, buf, 198, RGB15(20, 24, 30));
     } else {
         gcr_text_c(120, 102, "A SEALED CLASS SLEEPS HERE", RGB15(20, 22, 30));
+        gcr_art_diamond(222, 120, 13, 20, RGB15(14, 12, 22));
         gcr_unlock_text(cls, buf, (int)sizeof(buf));
         gcr_text_c_wrap2(120, 112, buf, 224, RGB15(31, 26, 8));
         buf[0] = '\0';
@@ -10300,8 +10795,10 @@ static void gcr_intro_draw(void) {
         gcr_cat(buf, (int)sizeof(buf), "/6 START:CONT A:ENTER B:BACK");
     else
         gcr_cat(buf, (int)sizeof(buf), "/6  A: ENTER  L/R: PAGE  B: BACK");
-    gcr_text_c_fit(120, 146, buf, 228, RGB15(16, 20, 26));
+    gcr_text_c_fit(120, 146, buf, 228, RGB15(18, 22, 28));
 }
+static void gcr_intro_draw(void) { gcr_intro_draw2(1); }
+static void gcr_intro_paint(void) { gcr_intro_draw2(0); }
 /* ---- run start / suspend / summary ---- */
 static void gcr_clear_suspend(void) {
     for (int i = 0; i < 5; i++) g_records.crypt_suspend[i] = 0;
@@ -10570,9 +11067,11 @@ static void gcr_draw_enemy_sprite(int cx, int cy) {
         fill_rect(cx - 7 + i * 4, eye_y + 10, 2, 3, RGB15(31, 31, 28));
     if (ge_boss) gcr_gem_shape(cx, cy - r - 8, 8, 12, RGB15(31, 24, 31));
 }
-static void gcr_battle_draw(void) {
+static void gcr_battle_draw2(int full) {
     char buf[72];
+    if (full) {
     gcr_clear_screen();
+    gcr_art_backdrop();
     gcr_panel(4, 4, 232, 28);
     gcr_enemy_name(buf, (int)sizeof(buf));
     draw_text_fit(10, 8, buf, 148, RGB15(31, 28, 22));
@@ -10582,19 +11081,17 @@ static void gcr_battle_draw(void) {
     gcr_cat_int(buf, (int)sizeof(buf), ge_max_hp);
     draw_text_5x7(230 - gcr_text_w(buf), 8, buf, 1, RGB15(28, 24, 20));
     gcr_bar(10, 18, 220, 7, ge_hp, ge_max_hp, RGB15(28, 12, 16));
-    fill_rect(4, 34, 232, 70, RGB15(2, 3, 9));
-    draw_rect_outline(4, 34, 232, 70, RGB15(10, 14, 24));
+    gcr_art_stone(4, 34, 232, 70);
+    draw_rect_outline(4, 34, 232, 70, RGB15(17, 13, 7));
     uint16_t accent = gcr_theme_col();
-    for (int i = 0; i < 9; i++) {
-        int x = 24 + i * 24;
-        gcr_gem_shape(x, 44, 5, 10, gcr_shade(accent, 1, 2));
-        gcr_gem_shape(x + 12, 96, 4, 8, gcr_shade(accent, 1, 3));
-    }
-    for (int a = 0; a < 12; a++) {
-        int x = 62 + a * 10;
-        int y = 40 + (a < 6 ? (5 - a) * 3 : (a - 6) * 3);
-        gcr_gem_shape(x, y, 4, 7, accent);
-    }
+    gcr_art_door(120, 36, 62, 66, (1 << (gcr_floor % 6)) | (ge_boss ? 63 : 0));
+    gcr_art_pillar(8, 38, 62);
+    gcr_art_pillar(220, 38, 62);
+    gcr_art_torch(34, 42);
+    gcr_art_torch(206, 42);
+    gcr_art_cluster(30, 102, gcr_floor);
+    gcr_art_cluster(210, 102, gcr_floor + 1);
+    (void)accent;
     if (gcr_node_unlocked(0, 3)) {
         draw_filled_circle(72, 70, 14, gcr_shade(gcr_palette[gcr_class % 12], 1, 3));
         draw_filled_circle(168, 70, 14, gcr_shade(gcr_palette[gcr_class % 12], 1, 3));
@@ -10622,10 +11119,9 @@ static void gcr_battle_draw(void) {
     {
         char wn[40];
         gcr_gear_name(0, &gcr_gear[0], wn, (int)sizeof(wn));
-        draw_line_15(226, 102, 204, 72, RGB15(28, 30, 31));
-        draw_line_15(224, 102, 202, 72, gcr_shade(gcr_palette[gcr_class % 12], 3, 2));
-        gcr_gem_shape(204, 70, 5, 8, gcr_palette[gcr_class % 12]);
+        gcr_art_sword(222, 100, 200, 68, gcr_palette[gcr_class % 12]);
         draw_text_fit(138, 94, wn, 94, RGB15(16, 20, 26));
+    }
     }
     gcr_panel(4, 106, 232, 50);
     buf[0] = '\0';
@@ -10649,31 +11145,30 @@ static void gcr_battle_draw(void) {
         for (int i = 0; i < 5; i++) {
             int x = 8 + i * 46;
             int sel = i == gb_sel;
-            fill_rect(x, 145, 44, 9, sel ? RGB15(8, 14, 26) : RGB15(1, 2, 7));
-            if (sel) draw_rect_outline(x, 145, 44, 9, RGB15(31, 28, 8));
+            gcr_art_button(x, 145, 44, 9, sel, 0);
             draw_text_fit(x + 3, 146, cmds[i], 39,
                                 sel ? RGB15(31, 28, 8) : RGB15(18, 22, 28));
         }
     } else if (gb_state == GB_SPELL) {
-        fill_rect(6, 126, 228, 28, RGB15(1, 2, 7));
+        fill_rect(6, 126, 228, 28, RGB15(3, 4, 10));
         for (int i = 0; i < 6; i++) {
             int x = 8 + (i % 2) * 114;
             int y = 127 + (i / 2) * 9;
             char sn[32];
             gcr_spell_name(gcr_class, i, sn, (int)sizeof(sn));
             int sel = i == gb_spell_sel;
-            fill_rect(x, y, 111, 8, sel ? RGB15(8, 14, 26) : RGB15(2, 3, 9));
-            if (sel) draw_rect_outline(x, y, 111, 8, RGB15(31, 28, 8));
+            gcr_art_button(x, y, 111, 8, sel, 0);
+            gcr_art_diamond(x + 5, y + 4, 5, 7, gcr_palette[(gcr_class + i) % 12]);
             if (gcr_spell_unlocked(i)) {
                 char lbl[40];
                 lbl[0] = '\0';
                 gcr_cat(lbl, (int)sizeof(lbl), sn);
                 gcr_cat(lbl, (int)sizeof(lbl), " ");
                 gcr_cat_int(lbl, (int)sizeof(lbl), gcr_spell_mp(i));
-                draw_text_fit(x + 3, y, lbl, 105,
+                draw_text_fit(x + 11, y, lbl, 97,
                                     sel ? RGB15(31, 28, 8) : RGB15(20, 24, 28));
             } else {
-                draw_text_fit(x + 3, y, "??? LOCKED", 105, RGB15(12, 14, 20));
+                draw_text_fit(x + 11, y, "??? LOCKED", 97, RGB15(12, 14, 20));
             }
         }
     } else if (gb_state == GB_ITEM) {
@@ -10683,22 +11178,25 @@ static void gcr_battle_draw(void) {
         counts[0] = gcr_potions; counts[1] = gcr_elixirs;
         counts[2] = gcr_fish_total(); counts[3] = gcr_meal_total();
         for (int i = 0; i < 4; i++) counts[4 + i] = gcr_item2_count(i);
-        fill_rect(6, 126, 228, 28, RGB15(1, 2, 7));
+        fill_rect(6, 126, 228, 28, RGB15(3, 4, 10));
         for (int i = 0; i < 8; i++) {
             int x = 8 + (i % 2) * 114;
             int y = 126 + (i / 2) * 7;
             int sel = i == gb_item_sel;
-            if (sel) fill_rect(x, y, 111, 7, RGB15(8, 14, 26));
+            if (sel) gcr_art_button(x, y, 111, 7, 1, 0);
+            gcr_art_icon(i, x + 7, y + 3, gcr_palette[i % 12]);
             char lbl[32];
             lbl[0] = '\0';
             gcr_cat(lbl, (int)sizeof(lbl), items[i]);
             gcr_cat(lbl, (int)sizeof(lbl), " x");
             gcr_cat_int(lbl, (int)sizeof(lbl), counts[i]);
-            draw_text_fit(x + 4, y, lbl, 103,
+            draw_text_fit(x + 15, y, lbl, 93,
                                 sel ? RGB15(31, 28, 8) : RGB15(20, 24, 28));
         }
     }
 }
+static void gcr_battle_draw(void) { gcr_battle_draw2(1); }
+static void gcr_battle_paint(void) { gcr_battle_draw2(0); }
 static void gcr_battle_msg(const char *a, const char *b) {
     gb_msg[0] = '\0'; gcr_cat(gb_msg, (int)sizeof(gb_msg), a);
     gb_msg2[0] = '\0'; if (b) gcr_cat(gb_msg2, (int)sizeof(gb_msg2), b);
@@ -11001,11 +11499,17 @@ static void gcr_cast_spell(int slot) {
 static void gcr_found_draw(void) {
     char buf[72], name[44], cur[44];
     gcr_clear_screen();
+    gcr_art_backdrop();
+    gcr_art_torch(12, 26);
+    gcr_art_torch(228, 26);
+    gcr_art_cluster(16, 152, 0);
+    gcr_art_cluster(224, 152, 1);
     gcr_panel(24, 24, 192, 112);
+    gcr_art_chest(120, 44, 44, 30, 1);
     gcr_text_c(120, 32, "TREASURE!", RGB15(31, 26, 8));
     gcr_gear_name(gcr_found_slot == 3 ? 2 : gcr_found_slot, &gcr_found,
                   name, (int)sizeof(name));
-    gcr_text_c_fit(120, 48, name, 180, RGB15(31, 30, 24));
+    gcr_text_c_fit(120, 62, name, 180, RGB15(31, 30, 24));
     gcr_gear_name(gcr_found_slot == 3 ? 2 : gcr_found_slot, &gcr_gear[gcr_found_slot],
                   cur, (int)sizeof(cur));
     buf[0] = '\0';
@@ -11015,11 +11519,11 @@ static void gcr_found_draw(void) {
     gcr_cat_int(buf, (int)sizeof(buf), gcr_found.def);
     gcr_cat(buf, (int)sizeof(buf), " BON ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_found.bonus);
-    gcr_text_c_fit(120, 64, buf, 180, RGB15(20, 28, 20));
+    gcr_text_c_fit(120, 74, buf, 180, RGB15(20, 28, 20));
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "NOW: ");
     gcr_cat(buf, (int)sizeof(buf), cur);
-    gcr_text_c_fit(120, 78, buf, 180, RGB15(18, 22, 28));
+    gcr_text_c_fit(120, 86, buf, 180, RGB15(18, 22, 28));
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "POW ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_gear[gcr_found_slot].power);
@@ -11027,8 +11531,12 @@ static void gcr_found_draw(void) {
     gcr_cat_int(buf, (int)sizeof(buf), gcr_gear[gcr_found_slot].def);
     gcr_cat(buf, (int)sizeof(buf), " BON ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_gear[gcr_found_slot].bonus);
-    gcr_text_c_fit(120, 88, buf, 180, RGB15(18, 22, 28));
-    gcr_text_c(120, 112, "A: EQUIP    B: SALVAGE TO XP", RGB15(28, 26, 20));
+    gcr_text_c_fit(120, 96, buf, 180, RGB15(18, 22, 28));
+    if (gcr_found_slot == 0) gcr_art_sword(38, 118, 58, 96, RGB15(24, 10, 31));
+    else if (gcr_found_slot == 1) gcr_art_shield(46, 106, 24, 30, RGB15(10, 28, 28));
+    else gcr_art_diamond(46, 106, 15, 22, gcr_palette[gcr_found.rarity % 12]);
+    gcr_art_diamond(196, 106, 11, 16, RGB15(31, 26, 10));
+    gcr_text_c(120, 120, "A: EQUIP    B: SALVAGE TO XP", RGB15(28, 26, 20));
 }
 /* ---- fishing ---- */
 static void gcr_catch_hold_set(const char *title, const char *detail) {
@@ -11045,7 +11553,10 @@ static void gcr_catch_hold_set(const char *title, const char *detail) {
 static void gcr_fish_draw(void) {
     char buf[64];
     gcr_clear_screen();
+    gcr_art_backdrop();
     gcr_panel(4, 4, 232, 34);
+    gcr_art_icon(2, 18, 16, RGB15(10, 28, 28));
+    gcr_art_icon(11, 222, 16, RGB15(28, 28, 24));
     {
         static const char *const ev[6] = {
             "CRYSTAL FISHING", "RAIN ON THE DOCK", "MOONLIT WATER",
@@ -11078,15 +11589,17 @@ static void gcr_fish_draw(void) {
     draw_filled_circle(198, 84, 13, RGB15(8, 24, 12));
     for (int i = 0; i < 4; i++) {
         int x = 58 + i * 42, y = 66 + (i & 1) * 22;
-        draw_line_15(x - 9, y, x + 6, y - 4, RGB15(4, 8, 16));
-        draw_line_15(x - 9, y, x + 6, y + 4, RGB15(4, 8, 16));
-        draw_line_15(x + 6, y - 4, x + 12, y, RGB15(4, 8, 16));
-        draw_line_15(x + 6, y + 4, x + 12, y, RGB15(4, 8, 16));
+        gcr_art_fish(x, y, 26, RGB15(5, 12, 24), RGB15(8, 20, 28), 2);
     }
+    gcr_art_wood(4, 102, 232, 8);
+    gcr_art_cluster(16, 104, 0);
+    gcr_art_cluster(224, 104, 1);
     if (gcr_fish_hold) {
         /* catch stays on screen, meter frozen, until A is pressed */
         gcr_panel(8, 40, 224, 84);
-        gcr_text_c_wrap2(120, 44, gcr_catch_title, 212, RGB15(31, 30, 24));
+        gcr_art_egg(24, 58, 8, RGB15(24, 10, 31));
+        gcr_art_diamond(216, 58, 11, 16, RGB15(8, 28, 28));
+        gcr_text_c_wrap2(120, 44, gcr_catch_title, 180, RGB15(31, 30, 24));
         if (gcr_catch_detail[0])
             gcr_text_c_wrap2(120, 62, gcr_catch_detail, 212, RGB15(28, 24, 16));
         if (gcr_catch_extra[0])
@@ -11296,10 +11809,17 @@ static void gcr_fish_catch(void) {
     }
 }
 /* ---- cooking ---- */
-static void gcr_cook_draw(void) {
+static void gcr_cook_draw2(int full) {
     char buf[64];
-    gcr_clear_screen();
+    if (full) {
+        gcr_clear_screen();
+        gcr_art_backdrop();
+    } else {
+        gcr_art_backdrop_clip(31, SCREEN_H);
+    }
     gcr_panel(4, 4, 232, 26);
+    gcr_art_icon(3, 18, 17, RGB15(31, 24, 16));
+    gcr_art_icon(2, 222, 17, RGB15(10, 28, 28));
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), gcr_cook_from_cabin ? "CABIN KITCHEN LV " : "CRYSTAL KITCHEN LV ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_cook_from_cabin ? gcr_kitchen_level() + 1 : gcr_cook_level());
@@ -11320,11 +11840,11 @@ static void gcr_cook_draw(void) {
         int sel = idx == gcr_cook_sel;
         int ing = idx % GCR_INGREDIENTS;
         int can = gcr_fish_total() > 0 && gcr_ing[ing] > 0;
-        fill_rect(14, y, 212, 12, sel ? RGB15(8, 14, 26) : RGB15(1, 2, 7));
-        if (sel) draw_rect_outline(14, y, 212, 12, RGB15(31, 28, 8));
+        gcr_art_button(14, y, 212, 12, sel, 0);
+        gcr_art_icon(3, 24, y + 6, gcr_palette[idx % 12]);
         char rn[40];
         gcr_recipe_name(idx, rn, (int)sizeof(rn));
-        draw_text_fit(20, y + 2, rn, 150,
+        draw_text_fit(36, y + 2, rn, 134,
                       sel ? RGB15(31, 28, 8) : can ? RGB15(24, 28, 24) : RGB15(14, 16, 22));
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), gcr_ingredient[ing]);
@@ -11340,9 +11860,12 @@ static void gcr_cook_draw(void) {
     gcr_cat_int(buf, (int)sizeof(buf), gcr_ing[ing]);
     gcr_cat(buf, (int)sizeof(buf), ")");
     gcr_panel(4, 140, 232, 16);
-    gcr_text_c_fit(120, 145, buf, 224, RGB15(24, 26, 28));
+    gcr_art_icon(2, 16, 148, RGB15(10, 28, 28));
+    gcr_text_c_fit(120, 145, buf, 196, RGB15(24, 26, 28));
     if (gcr_toast_t > 0) gcr_toast_panel(118);
 }
+static void gcr_cook_draw(void) { gcr_cook_draw2(1); }
+static void gcr_cook_paint(void) { gcr_cook_draw2(0); }
 static void gcr_cook_make(void) {
     int ing = gcr_cook_sel % GCR_INGREDIENTS;
     if (gcr_fish_total() <= 0 || gcr_ing[ing] <= 0) {
@@ -11378,10 +11901,17 @@ static const char *const gcr_pause_items[10] = {
     "SELL / XP EXCHANGE", "FAMILY CABIN", "SAVE + EXIT",
     "RETIRE / HEIRLOOM", "RESUME"
 };
-static void gcr_pause_draw(void) {
+static void gcr_pause_draw2(int full) {
     char buf[72];
-    gcr_clear_screen();
+    if (full) {
+        gcr_clear_screen();
+        gcr_art_backdrop();
+    } else {
+        gcr_art_backdrop_clip(29, SCREEN_H);
+    }
     gcr_panel(4, 4, 232, 24);
+    gcr_art_diamond(16, 16, 9, 13, gcr_palette[gcr_class % 12]);
+    gcr_art_icon(8, 224, 16, RGB15(31, 26, 10));
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), gcr_class_name[gcr_class]);
     gcr_cat(buf, (int)sizeof(buf), " LV");
@@ -11389,7 +11919,7 @@ static void gcr_pause_draw(void) {
     if (gcr_prestige) { gcr_cat(buf, (int)sizeof(buf), "+"); gcr_cat_int(buf, (int)sizeof(buf), gcr_prestige); }
     gcr_cat(buf, (int)sizeof(buf), "  XP BANK ");
     gcr_cat_int(buf, (int)sizeof(buf), (int)g_records.crypt_xp_bank);
-    gcr_text_c_fit(120, 8, buf, 224, RGB15(31, 28, 20));
+    gcr_text_c_fit(120, 8, buf, 192, RGB15(31, 28, 20));
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "ATK "); gcr_cat_int(buf, (int)sizeof(buf), gcr_atk());
     gcr_cat(buf, (int)sizeof(buf), " MAG "); gcr_cat_int(buf, (int)sizeof(buf), gcr_mag());
@@ -11397,16 +11927,19 @@ static void gcr_pause_draw(void) {
     gcr_cat(buf, (int)sizeof(buf), " SPD "); gcr_cat_int(buf, (int)sizeof(buf), gcr_spd());
     gcr_cat(buf, (int)sizeof(buf), " CRIT "); gcr_cat_int(buf, (int)sizeof(buf), gcr_crit_chance());
     gcr_cat(buf, (int)sizeof(buf), "% TALENT PTS "); gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_points());
-    gcr_text_c_fit(120, 18, buf, 224, RGB15(20, 26, 28));
+    gcr_text_c_fit(120, 18, buf, 192, RGB15(20, 26, 28));
     if (gcr_pause_sub == 0) {
         for (int i = 0; i < 10; i++) {
             int y = 32 + i * 12;
             int sel = i == gcr_pause_sel;
-            fill_rect(30, y, 180, 11, sel ? RGB15(8, 14, 26) : RGB15(1, 2, 7));
-            draw_rect_outline(30, y, 180, 11, sel ? RGB15(31, 28, 8) : RGB15(10, 14, 22));
+            gcr_art_button(30, y, 180, 11, sel, 1);
             gcr_text_c(120, y + 2, gcr_pause_items[i],
                        sel ? RGB15(31, 30, 24) : RGB15(20, 24, 28));
         }
+        gcr_art_torch(16, 44);
+        gcr_art_torch(224, 44);
+        gcr_art_cluster(16, 150, 0);
+        gcr_art_cluster(224, 150, 1);
     } else if (gcr_pause_sub == 1) {
         static const char *const names[8] = { "POTION", "ELIXIR", "EAT BEST FISH", "EAT BEST MEAL",
             "ANTIDOTE - CURE", "STAR TONIC - +OD", "AEGIS SALT - SHIELD", "SMOKE BOMB - ESCAPE" };
@@ -11417,8 +11950,8 @@ static void gcr_pause_draw(void) {
         for (int i = 0; i < 8; i++) {
             int y = 34 + i * 13;
             int sel = i == gcr_item_sel;
-            fill_rect(20, y, 200, 12, sel ? RGB15(8, 14, 26) : RGB15(1, 2, 7));
-            draw_rect_outline(20, y, 200, 12, sel ? RGB15(31, 28, 8) : RGB15(10, 14, 22));
+            gcr_art_button(20, y, 200, 12, sel, 0);
+            gcr_art_icon(i, 32, y + 6, gcr_palette[i % 12]);
             buf[0] = '\0';
             gcr_cat(buf, (int)sizeof(buf), names[i]);
             gcr_cat(buf, (int)sizeof(buf), "  x");
@@ -11442,13 +11975,16 @@ static void gcr_pause_draw(void) {
             gcr_cat(buf, (int)sizeof(buf), slots[i]);
             gcr_cat(buf, (int)sizeof(buf), ": ");
             gcr_cat(buf, (int)sizeof(buf), gn);
-            draw_text_fit(20, y + 3, buf, 200, RGB15(28, 28, 24));
+            if (i == 0) gcr_art_sword(24, y + 17, 40, y + 3, RGB15(24, 10, 31));
+            else if (i == 1) gcr_art_shield(32, y + 10, 20, 19, RGB15(10, 28, 28));
+            else gcr_art_diamond(32, y + 10, 12, 17, gcr_palette[(i * 4) % 12]);
+            draw_text_fit(48, y + 3, buf, 172, RGB15(28, 28, 24));
             buf[0] = '\0';
             gcr_cat(buf, (int)sizeof(buf), "POW "); gcr_cat_int(buf, (int)sizeof(buf), gcr_gear[i].power);
             gcr_cat(buf, (int)sizeof(buf), " DEF "); gcr_cat_int(buf, (int)sizeof(buf), gcr_gear[i].def);
             gcr_cat(buf, (int)sizeof(buf), " BON "); gcr_cat_int(buf, (int)sizeof(buf), gcr_gear[i].bonus);
             gcr_cat(buf, (int)sizeof(buf), " RARITY "); gcr_cat_int(buf, (int)sizeof(buf), gcr_gear[i].rarity);
-            draw_text_fit(20, y + 12, buf, 200, RGB15(18, 22, 28));
+            draw_text_fit(48, y + 12, buf, 172, RGB15(18, 22, 28));
         }
     } else if (gcr_pause_sub == 3) {
         buf[0] = '\0';
@@ -11461,8 +11997,7 @@ static void gcr_pause_draw(void) {
         for (int b = 0; b < 3; b++) {
             int x = 6 + b * 77;
             int sel = b == gcr_talent_branch;
-            fill_rect(x, 40, 74, 12, sel ? RGB15(8, 14, 26) : RGB15(1, 2, 7));
-            draw_rect_outline(x, 40, 74, 12, sel ? RGB15(31, 28, 8) : RGB15(10, 14, 22));
+            gcr_art_button(x, 40, 74, 12, sel, 0);
             gcr_text_c_fit(x + 37, 42, gcr_branch_name[gcr_arch()][b], 68,
                            gcr_palette[(gcr_class + b * 4) % 12]);
         }
@@ -11480,9 +12015,10 @@ static void gcr_pause_draw(void) {
             int y = 66 + n * 11;
             int sel = n == gcr_talent_node;
             int on = rank >= need[n];
-            if (sel) fill_rect(14, y - 2, 212, 11, RGB15(8, 14, 26));
-            draw_filled_circle(24, y + 3, 3,
-                               on ? RGB15(31, 26, 8) : RGB15(10, 12, 18));
+            if (sel) gcr_art_button(14, y - 2, 212, 11, 1, 0);
+            if (n > 0) draw_line_15(24, y - 8, 24, y, on ? RGB15(24, 18, 8) : RGB15(10, 12, 18));
+            gcr_art_diamond(24, y + 3, 8, 11,
+                            on ? RGB15(31, 26, 8) : RGB15(12, 13, 20));
             draw_text_fit(34, y, gcr_node_name[gcr_talent_branch][n], 130,
                           sel ? RGB15(31, 30, 24)
                           : on ? RGB15(26, 28, 22) : RGB15(14, 16, 22));
@@ -11503,9 +12039,9 @@ static void gcr_pause_draw(void) {
             int x = 6 + (i % 2) * 114;
             int y = 41 + (i / 2) * 12;
             int sel = idx == gcr_od_sel_type;
-            fill_rect(x, y, 111, 11, sel ? RGB15(10, 8, 26) : RGB15(1, 2, 7));
-            if (sel) draw_rect_outline(x, y, 111, 11, RGB15(31, 28, 8));
-            draw_text_fit(x + 4, y + 2, gcr_od_type[idx], 103,
+            gcr_art_button(x, y, 111, 11, sel, 0);
+            gcr_art_diamond(x + 7, y + 5, 6, 9, gcr_palette[idx % 12]);
+            draw_text_fit(x + 14, y + 2, gcr_od_type[idx], 93,
                           sel ? RGB15(31, 28, 8) : RGB15(18, 22, 28));
         }
         gcr_text_c(120, 105, "TRIGGER (UP/DOWN)", RGB15(31, 26, 8));
@@ -11530,17 +12066,18 @@ static void gcr_pause_draw(void) {
             int y = 42 + i * 12;
             int sel = idx == gcr_item_sel;
             int active = idx == gcr_pet_active();
-            fill_rect(14, y, 212, 11, sel ? RGB15(8, 14, 26) : RGB15(1, 2, 7));
-            if (sel) draw_rect_outline(14, y, 212, 11, RGB15(31, 28, 8));
+            gcr_art_button(14, y, 212, 11, sel, 0);
+            gcr_art_egg(24, y + 5, 4, gcr_pet_unlocked(idx)
+                        ? gcr_palette[idx % 12] : RGB15(12, 12, 18));
             if (gcr_pet_unlocked(idx)) {
                 char pn[40];
                 gcr_pet_name(idx, pn, (int)sizeof(pn));
-                draw_text_fit(20, y + 2, pn, 150,
+                draw_text_fit(34, y + 2, pn, 136,
                               active ? RGB15(31, 26, 8)
                               : sel ? RGB15(31, 30, 24) : RGB15(18, 22, 28));
                 if (active) draw_text_fit(176, y + 2, "ACTIVE", 44, RGB15(31, 26, 8));
             } else {
-                draw_text_fit(20, y + 2, "???", 150, RGB15(12, 14, 20));
+                draw_text_fit(34, y + 2, "???", 136, RGB15(12, 14, 20));
             }
         }
         gcr_text_c(120, 146, "A: SET ACTIVE   B: BACK", RGB15(16, 20, 26));
@@ -11564,8 +12101,9 @@ static void gcr_pause_draw(void) {
         for (int i = 0; i < 4; i++) {
             int y = 58 + i * 18;
             int sel = i == gcr_item_sel;
-            fill_rect(20, y, 200, 15, sel ? RGB15(8, 14, 26) : RGB15(1, 2, 7));
-            draw_rect_outline(20, y, 200, 15, sel ? RGB15(31, 28, 8) : RGB15(10, 14, 22));
+            gcr_art_button(20, y, 200, 15, sel, 1);
+            gcr_art_icon(i == 1 ? 9 : i == 2 ? 10 : 8, 36, y + 7,
+                         gcr_palette[(i * 3) % 12]);
             gcr_text_c_fit(120, y + 4, opts[i], 192,
                            sel ? RGB15(31, 30, 24) : RGB15(20, 24, 28));
         }
@@ -11573,11 +12111,21 @@ static void gcr_pause_draw(void) {
     }
     if (gcr_toast_t > 0) gcr_toast_panel(30);
 }
+static void gcr_pause_draw(void) { gcr_pause_draw2(1); }
+static void gcr_pause_paint(void) { gcr_pause_draw2(0); }
 /* ---- run end ---- */
 static void gcr_summary_draw(int died, int souls, int loot_xp) {
     char buf[72];
     gcr_clear_screen();
+    gcr_art_backdrop();
+    gcr_art_torch(12, 34);
+    gcr_art_torch(228, 34);
+    gcr_art_cluster(16, 152, 1);
+    gcr_art_cluster(224, 152, 0);
     gcr_panel(24, 18, 192, 124);
+    if (died) gcr_art_egg(42, 36, 9, RGB15(24, 10, 31));
+    else gcr_art_cup(42, 38);
+    gcr_art_diamond(198, 36, 11, 16, gcr_palette[gcr_class % 12]);
     gcr_text_c(120, 26, died ? "YOU DIED" : "RETIRED IN GLORY",
                died ? RGB15(31, 14, 18) : RGB15(31, 26, 8));
     buf[0] = '\0';
@@ -11932,9 +12480,12 @@ static void gcr_tourney_finish(void) {
 static void gcr_arrival_draw(void) {
     char buf[80];
     gcr_clear_screen();
-    fill_rect(0, 0, SCREEN_W, SCREEN_H, RGB15(8, 5, 3));
-    for (int y = 0; y < 8; y++) fill_rect(0, 6 + y * 18, SCREEN_W, 2, RGB15(5, 3, 2));
+    gcr_art_wood(0, 0, SCREEN_W, SCREEN_H);
     gcr_panel(16, 12, 208, 128);
+    gcr_art_torch(10, 16);
+    gcr_art_torch(230, 16);
+    gcr_art_cluster(14, 154, 0);
+    gcr_art_cluster(226, 154, 1);
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "GENERATION ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_generation());
@@ -11948,27 +12499,34 @@ static void gcr_arrival_draw(void) {
     gcr_text_c_fit(120, 118, "THE BASEMENT DOOR LEADS TO THE CRYPT.", 196, RGB15(28, 20, 28));
     gcr_text_c(120, 146, "A: ENTER THE FAMILY CABIN", RGB15(31, 26, 8));
 }
-static void gcr_heirloom_pick_draw(void) {
+static void gcr_heirloom_pick_draw2(int full) {
     char buf[80];
     static const char *const slots[4] = { "WEAPON", "ARMOR", "CHARM", "RELIC" };
-    gcr_clear_screen();
-    gcr_panel(8, 8, 224, 144);
-    gcr_text_c(120, 16, gcr_pending_died ? "THE FAMILY RECOVERS ONE THING"
-                                         : "CHOOSE YOUR HEIRLOOM", RGB15(31, 26, 8));
-    gcr_text_c_fit(120, 30, "IT GOES IN THE CHEST FOR YOUR GRANDKID.", 212, RGB15(24, 28, 24));
-    gcr_text_c_fit(120, 42, "AT THE FAMILY ANVIL IT CAN WAKE PRISMATIC.", 212, RGB15(20, 26, 30));
+    if (full) {
+        gcr_clear_screen();
+        gcr_art_backdrop();
+        gcr_panel(8, 8, 224, 144);
+        gcr_text_c(120, 16, gcr_pending_died ? "THE FAMILY RECOVERS ONE THING"
+                                             : "CHOOSE YOUR HEIRLOOM", RGB15(31, 26, 8));
+        gcr_text_c_fit(120, 30, "IT GOES IN THE CHEST FOR YOUR GRANDKID.", 212, RGB15(24, 28, 24));
+        gcr_text_c_fit(120, 42, "AT THE FAMILY ANVIL IT CAN WAKE PRISMATIC.", 212, RGB15(20, 26, 30));
+    } else {
+        gcr_panel(8, 52, 224, 100);
+    }
     for (int i = 0; i < 4; i++) {
         int y = 58 + i * 20;
         int sel = i == gcr_heirloom_sel;
-        fill_rect(24, y, 192, 17, sel ? RGB15(16, 10, 5) : RGB15(3, 4, 9));
-        draw_rect_outline(24, y, 192, 17, sel ? RGB15(31, 26, 8) : RGB15(14, 18, 26));
+        gcr_art_wood_button(24, y, 192, 17, sel);
+        if (i == 0) gcr_art_sword(34, y + 13, 46, y + 3, RGB15(24, 10, 31));
+        else if (i == 1) gcr_art_shield(40, y + 8, 15, 15, RGB15(10, 28, 28));
+        else gcr_art_diamond(40, y + 8, 9, 13, gcr_palette[(i * 3) % 12]);
         char gn[44];
         gcr_gear_name(i == 3 ? 2 : i, &gcr_gear[i], gn, (int)sizeof(gn));
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), slots[i]);
         gcr_cat(buf, (int)sizeof(buf), ": ");
         gcr_cat(buf, (int)sizeof(buf), gn);
-        draw_text_fit(32, y + 5, buf, 140, sel ? RGB15(31, 30, 24) : RGB15(22, 26, 28));
+        draw_text_fit(52, y + 5, buf, 118, sel ? RGB15(31, 30, 24) : RGB15(22, 26, 28));
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "P");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_gear[i].power);
@@ -11980,6 +12538,8 @@ static void gcr_heirloom_pick_draw(void) {
     }
     gcr_text_c(120, 140, "UP/DN CHOOSE   A: PASS IT ON", RGB15(24, 28, 24));
 }
+static void gcr_heirloom_pick_draw(void) { gcr_heirloom_pick_draw2(1); }
+static void gcr_heirloom_paint(void) { gcr_heirloom_pick_draw2(0); }
 
 /* ---- cabin partial redraws ----
  * Moving the cursor used to clear and repaint the whole cabin, which
@@ -11996,9 +12556,8 @@ static void gcr_cabin_room_button(int i) {
     int x = 8 + (i % 2) * 114;
     int y = 62 + (i / 2) * 12;
     int sel = i == gcr_cabin_sel;
-    fill_rect(x, y, 110, 11, sel ? RGB15(20, 12, 4) : RGB15(4, 3, 2));
-    draw_rect_outline(x, y, 110, 11, sel ? RGB15(31, 26, 8) : RGB15(16, 12, 6));
-    gcr_text_c_fit(x + 55, y + 2, gcr_cabin_rooms[i], 104,
+    gcr_art_wood_button(x, y, 110, 11, sel);
+    gcr_text_c_fit(x + 55, y + 2, gcr_cabin_rooms[i], 92,
                    sel ? RGB15(31, 30, 24) : RGB15(26, 24, 20));
 }
 static void gcr_cabin_main_move(int old_sel) {
@@ -12014,13 +12573,15 @@ static void gcr_cabin_lure_paint(void) {
     gcr_cat(buf, (int)sizeof(buf), "/60");
     gcr_text_c(120, 8, buf, RGB15(31, 26, 8));
     gcr_text_c_fit(120, 18, "D-PAD BROWSE  L/R JUMP  A EQUIP/BUY", 224, RGB15(22, 28, 30));
-    fill_rect(54, 32, 132, 84, RGB15(6, 4, 2));
-    draw_rect_outline(54, 32, 132, 84, RGB15(16, 10, 5));
+    gcr_art_wood(54, 32, 132, 84);
+    draw_rect_outline(54, 32, 132, 84, RGB15(24, 16, 8));
+    gcr_art_torch(30, 44);
+    gcr_art_torch(210, 44);
     if (gcr_lure_owned(gcr_lure_sel))
         gcr_draw_lure_big(120, 74, gcr_lure_sel);
     else
         gcr_text_c(120, 70, "? ? ?", RGB15(16, 18, 24));
-    fill_rect(4, 118, 232, 34, RGB15(0, 1, 4));
+    gcr_art_wood(4, 118, 232, 34);
     { char ln[44]; gcr_lure_name_fn(gcr_lure_sel, ln, (int)sizeof(ln));
       gcr_text_c_fit(120, 120, ln, 228, RGB15(31, 30, 24)); }
     { char ld[56]; gcr_lure_desc_fn(gcr_lure_sel, ld, (int)sizeof(ld));
@@ -12047,7 +12608,8 @@ static void gcr_cabin_rod_paint(void) {
     gcr_cat(buf, (int)sizeof(buf), "/36");
     gcr_text_c(120, 8, buf, RGB15(31, 26, 8));
     gcr_text_c_fit(120, 18, "A EQUIP/BUY  SELECT+START ENCHANT", 224, RGB15(22, 28, 30));
-    fill_rect(18, 38, 204, 78, RGB15(0, 1, 4));
+    gcr_art_wood(18, 38, 204, 78);
+    draw_rect_outline(18, 38, 204, 78, RGB15(24, 16, 8));
     for (int j = 0; j < 12; j++) {
         int i = (gcr_rod_sel / 12) * 12 + j;
         int x = 26 + j * 17;
@@ -12056,7 +12618,7 @@ static void gcr_cabin_rod_paint(void) {
         draw_filled_circle(x + 2, 96, 4, gcr_shade(col, 1, 2));
         if (i == gcr_rod_sel) draw_rect_outline(x - 4, 40, 17, 74, RGB15(31, 26, 8));
     }
-    fill_rect(4, 118, 232, 28, RGB15(0, 1, 4));
+    gcr_art_wood(4, 118, 232, 28);
     { char rn[44]; gcr_rod_name_fn(gcr_rod_sel, rn, (int)sizeof(rn));
       buf[0] = '\0'; gcr_cat(buf, (int)sizeof(buf), rn);
       gcr_cat(buf, (int)sizeof(buf), "  ");
@@ -12090,20 +12652,21 @@ static void gcr_cabin_collect_paint(void) {
     gcr_cat(buf, (int)sizeof(buf), "/12");
     gcr_text_c_fit(120, 8, buf, 224, RGB15(31, 26, 8));
     gcr_text_c_fit(120, 18, gcr_collect_bonus[set], 224, RGB15(20, 28, 20));
-    fill_rect(64, 32, 112, 76, RGB15(6, 4, 2));
-    draw_rect_outline(64, 32, 112, 76, RGB15(16, 10, 5));
+    gcr_art_wood(64, 32, 112, 76);
+    draw_rect_outline(64, 32, 112, 76, RGB15(24, 16, 8));
+    gcr_art_pedestal(104, 92, 32, 14);
     if (gcr_collect_owned(set, gcr_rod_sel % 12))
         gcr_draw_collect_big(120, 70, set, gcr_rod_sel % 12);
     else
         gcr_text_c(120, 66, "? ? ?", RGB15(16, 18, 24));
-    fill_rect(20, 110, 200, 16, RGB15(0, 1, 4));
+    gcr_art_wood(20, 110, 200, 16);
     for (int i = 0; i < 12; i++) {
         int x = 30 + i * 15;
-        draw_filled_circle(x, 118, 4,
-            gcr_collect_owned(set, i) ? gcr_palette[i % 12] : RGB15(10, 10, 14));
+        gcr_art_diamond(x, 118, 8, 11,
+            gcr_collect_owned(set, i) ? gcr_palette[i % 12] : RGB15(12, 12, 18));
         if (i == gcr_rod_sel % 12) draw_rect_outline(x - 6, 112, 12, 12, RGB15(31, 26, 8));
     }
-    fill_rect(4, 128, 232, 24, RGB15(0, 1, 4));
+    gcr_art_wood(4, 128, 232, 24);
     { char nm[36];
       gcr_collect_name(set, gcr_rod_sel % 12, nm, (int)sizeof(nm));
       gcr_text_c_fit(120, 130, nm, 228, RGB15(31, 30, 24)); }
@@ -12138,8 +12701,11 @@ static void gcr_cabin_upgrade_panel(int i) {
       gcr_cat(buf, (int)sizeof(buf), " LV ");
       gcr_cat_int(buf, (int)sizeof(buf), levels[i] + 1);
       gcr_cat(buf, (int)sizeof(buf), "/4");
-      draw_text_fit(32, y + 4, buf, 176, sel ? RGB15(31, 30, 24) : RGB15(22, 26, 28));
-      draw_text_fit(32, y + 14, up_desc[i], 130, RGB15(18, 22, 28));
+      if (i == 0) gcr_art_icon(2, 40, y + 15, RGB15(10, 28, 28));
+      else if (i == 1) gcr_art_pot(40, y + 16);
+      else gcr_art_cup(40, y + 16);
+      draw_text_fit(62, y + 4, buf, 146, sel ? RGB15(31, 30, 24) : RGB15(22, 26, 28));
+      draw_text_fit(62, y + 14, up_desc[i], 100, RGB15(18, 22, 28));
       buf[0] = '\0';
       if (levels[i] >= 3) gcr_cat(buf, (int)sizeof(buf), "MAX");
       else {
@@ -12162,7 +12728,7 @@ static void gcr_cabin_upgrade_paint(int old_i) {
 }
 static void gcr_cabin_museum_paint(void) {
     char buf[72];
-    fill_rect(4, 30, 232, 128, RGB15(0, 1, 4));
+    gcr_art_wood(4, 30, 232, 128);
     if (gcr_museum_count() == 0) {
         gcr_text_c_fit(120, 70, "NO TABLES YET.", 220, RGB15(28, 24, 20));
     } else {
@@ -12178,11 +12744,15 @@ static void gcr_cabin_museum_paint(void) {
         int slot = g_crypt_blob2[off] & 3;
         char gn[44];
         gcr_gear_name(slot == 3 ? 2 : slot, &g, gn, (int)sizeof(gn));
-        fill_rect(54, 96, 132, 10, RGB15(20, 12, 5));
+        gcr_art_wood(54, 96, 132, 10);
         fill_rect(64, 106, 10, 24, RGB15(14, 8, 4));
         fill_rect(166, 106, 10, 24, RGB15(14, 8, 4));
-        gcr_gem_shape(120, 72, 34, 46, gcr_palette[(sel * 5 + 3) % 12]);
-        draw_filled_circle(120, 72, 8, RGB15(31, 31, 31));
+        gcr_art_pedestal(102, 84, 36, 12);
+        if (slot == 0) gcr_art_sword(104, 86, 136, 48, gcr_palette[(sel * 5 + 3) % 12]);
+        else if (slot == 1) gcr_art_shield(120, 66, 38, 42, gcr_palette[(sel * 5 + 3) % 12]);
+        else gcr_art_diamond(120, 66, 30, 42, gcr_palette[(sel * 5 + 3) % 12]);
+        gcr_art_torch(24, 52);
+        gcr_art_torch(216, 52);
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "PRISMATIC ");
         gcr_cat(buf, (int)sizeof(buf), gn);
@@ -12203,30 +12773,122 @@ static void gcr_cabin_museum_paint(void) {
     }
     if (gcr_toast_t > 0) gcr_toast_panel(30);
 }
+/* Trophy wall browser: every discovered species on its own plaque.
+ * Old-pool species have an exact seen bitmap; a biggest catch from the
+ * new pool rides along as one extra mount at the end. */
+static int gcr_trophy_old_count(void) {
+    int n = 0;
+    for (int i = 0; i < GCR_FISH_OLD; i++) if (gcr_fish_seen(i)) n++;
+    return n;
+}
+static int gcr_trophy_count(void) {
+    int n = gcr_trophy_old_count();
+    if (gcr_biggest_wt() > 0 && !gcr_fish_seen(gcr_biggest_fish())) n++;
+    return n;
+}
+static int gcr_trophy_species(int pos) {
+    int n = 0;
+    for (int i = 0; i < GCR_FISH_OLD; i++) {
+        if (!gcr_fish_seen(i)) continue;
+        if (n == pos) return i;
+        n++;
+    }
+    return gcr_biggest_fish();
+}
+static void gcr_cabin_trophy_paint(void) {
+    char buf[80];
+    gcr_panel(4, 4, 232, 24);
+    gcr_text_c(120, 8, "TROPHY WALL", RGB15(31, 26, 8));
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "SPECIES ");
+    gcr_cat_int(buf, (int)sizeof(buf), gcr_fish_seen_count());
+    gcr_cat(buf, (int)sizeof(buf), "/19968  CAUGHT ");
+    gcr_cat_int(buf, (int)sizeof(buf), (int)(g_records.crypt_fish_stats & 0xFFFFFu));
+    gcr_text_c_fit(120, 18, buf, 224, RGB15(24, 28, 24));
+    gcr_art_cup(18, 17);
+    gcr_art_cup(222, 17);
+    gcr_art_wood(4, 30, 232, 128);
+    int count = gcr_trophy_count();
+    if (count == 0) {
+        gcr_panel(34, 52, 172, 44);
+        gcr_text_c(120, 66, "NO TROPHY YET.", RGB15(31, 30, 24));
+        gcr_text_c(120, 80, "GO FISH.", RGB15(24, 28, 24));
+    } else {
+        if (gcr_trophy_pos < 0) gcr_trophy_pos = 0;
+        if (gcr_trophy_pos >= count) gcr_trophy_pos = count - 1;
+        int idx = gcr_trophy_species(gcr_trophy_pos);
+        int tier, type, variant;
+        gcr_fish_decode(idx, &tier, &type, &variant);
+        gcr_art_torch(16, 40);
+        gcr_art_torch(224, 40);
+        gcr_panel(34, 34, 172, 56);
+        int pattern = variant == 11 ? 3 : variant == 3 ? 0 : variant == 2 ? 1 : 2;
+        gcr_art_fish(120, 60, 118, gcr_palette[tier % 12],
+                     gcr_palette[(type + variant) % 12], pattern);
+        gcr_art_diamond(24, 62, 7, 11, RGB15(31, 26, 8));
+        gcr_art_diamond(216, 62, 7, 11, RGB15(31, 26, 8));
+        char fn[44];
+        gcr_fish_name(idx, fn, (int)sizeof(fn));
+        gcr_text_c_fit(120, 94, fn, 228, RGB15(31, 30, 24));
+        char comp[36];
+        gcr_fish_composition(idx, comp, (int)sizeof(comp));
+        buf[0] = '\0';
+        gcr_cat(buf, (int)sizeof(buf), comp);
+        gcr_cat(buf, (int)sizeof(buf), "  MOUNT ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_trophy_pos + 1);
+        gcr_cat(buf, (int)sizeof(buf), "/");
+        gcr_cat_int(buf, (int)sizeof(buf), count);
+        gcr_text_c_fit(120, 106, buf, 228, RGB15(24, 28, 24));
+        if (gcr_biggest_wt() > 0 && idx == gcr_biggest_fish()) {
+            buf[0] = '\0';
+            gcr_cat(buf, (int)sizeof(buf), "BIGGEST CATCH  ");
+            gcr_fmt_weight(buf, (int)sizeof(buf), gcr_biggest_wt());
+            gcr_cat(buf, (int)sizeof(buf), "  ");
+            gcr_fmt_length(buf, (int)sizeof(buf), gcr_biggest_len());
+            gcr_text_c_fit(120, 118, buf, 228, RGB15(31, 26, 8));
+        }
+    }
+    gcr_text_c(120, 130, "LEGENDS", RGB15(28, 16, 31));
+    for (int i = 0; i < 6; i++) {
+        int idx = (i < 3 ? 12 : 11) * 16 + (i % 3);
+        gcr_art_diamond(84 + i * 15, 141, 9, 13,
+                        gcr_fish_seen(idx) ? gcr_palette[(i * 2 + 1) % 12]
+                                           : RGB15(12, 12, 18));
+    }
+    gcr_text_c_fit(120, 150, "L/R BROWSE  U/D JUMP  B BACK", 228, RGB15(24, 28, 24));
+    if (gcr_toast_t > 0) gcr_toast_panel(30);
+}
 static void gcr_cabin_draw(void) {
     char buf[72];
     gcr_clear_screen();
     if (gcr_cabin_sub == 0) {
-        fill_rect(0, 0, SCREEN_W, 160, RGB15(8, 5, 3));
-        for (int y = 0; y < 6; y++)
-            fill_rect(0, 8 + y * 14, SCREEN_W, 2, RGB15(5, 3, 2));
+        gcr_art_wood(0, 0, SCREEN_W, 118);
         fill_rect(0, 118, SCREEN_W, 42, RGB15(12, 8, 4));
         for (int x = 0; x < 8; x++)
             fill_rect(x * 32, 118, 2, 42, RGB15(7, 5, 2));
-        fill_rect(14, 62, 44, 56, RGB15(14, 12, 14));
-        fill_rect(22, 82, 28, 36, RGB15(4, 2, 2));
-        draw_filled_circle(36, 104, 10, RGB15(31, 16, 6));
-        draw_filled_circle(36, 100, 6, RGB15(31, 24, 8));
-        fill_rect(176, 18, 52, 44, RGB15(4, 14, 26));
-        draw_rect_outline(176, 18, 52, 44, RGB15(16, 10, 5));
-        draw_line_15(182, 48, 222, 48, RGB15(16, 28, 31));
-        gcr_gem_shape(202, 32, 6, 9, RGB15(28, 24, 28));
-        gcr_panel(76, 14, 88, 34);
-        draw_line_15(88, 31, 140, 24, RGB15(20, 28, 24));
-        draw_line_15(88, 31, 140, 38, RGB15(20, 28, 24));
-        draw_line_15(140, 24, 154, 31, RGB15(28, 24, 16));
-        draw_line_15(140, 38, 154, 31, RGB15(28, 24, 16));
-        draw_filled_circle(96, 29, 2, RGB15(31, 31, 31));
+        /* fireplace left, lake window right, trophy fish center */
+        gcr_art_stone(10, 10, 52, 44);
+        draw_rect_outline(10, 10, 52, 44, RGB15(17, 13, 7));
+        fill_rect(20, 28, 32, 26, RGB15(4, 2, 2));
+        draw_filled_circle(36, 46, 9, RGB15(31, 16, 6));
+        draw_filled_circle(36, 43, 5, RGB15(31, 24, 8));
+        fill_rect(34, 34, 3, 6, RGB15(31, 20, 6));
+        fill_rect(176, 10, 54, 44, RGB15(4, 14, 26));
+        draw_rect_outline(176, 10, 54, 44, RGB15(24, 16, 8));
+        draw_line_15(203, 10, 203, 54, RGB15(24, 16, 8));
+        draw_line_15(176, 32, 230, 32, RGB15(24, 16, 8));
+        gcr_art_icon(11, 190, 20, RGB15(28, 28, 24));
+        draw_line_15(182, 44, 196, 44, RGB15(16, 28, 31));
+        draw_line_15(210, 48, 224, 48, RGB15(16, 28, 31));
+        gcr_panel(70, 8, 100, 42);
+        if (gcr_biggest_wt() > 0) {
+            int bt, bty, bv;
+            gcr_fish_decode(gcr_biggest_fish(), &bt, &bty, &bv);
+            gcr_art_fish(120, 29, 76, gcr_palette[bt % 12],
+                         gcr_palette[(bty + bv) % 12], bv == 11 ? 3 : 2);
+        } else {
+            gcr_art_fish(120, 29, 76, RGB15(16, 20, 26), RGB15(10, 28, 28), 2);
+        }
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "FAMILY CABIN GEN ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_generation());
@@ -12240,8 +12902,11 @@ static void gcr_cabin_draw(void) {
         if (gcr_toast_t > 0) gcr_toast_panel(30);
         return;
     }
+    gcr_art_wood(0, 0, SCREEN_W, SCREEN_H);
     gcr_panel(4, 4, 232, 24);
     if (gcr_cabin_sub == 1) {
+        gcr_cabin_trophy_paint();
+    } else if (gcr_cabin_sub == 99) {
         gcr_text_c(120, 8, "TROPHY WALL", RGB15(31, 26, 8));
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "SPECIES ");
@@ -12399,8 +13064,11 @@ static void gcr_cabin_draw(void) {
             gcr_cat(buf, (int)sizeof(buf), " LV ");
             gcr_cat_int(buf, (int)sizeof(buf), levels[i] + 1);
             gcr_cat(buf, (int)sizeof(buf), "/4");
-            draw_text_fit(32, y + 4, buf, 176, sel ? RGB15(31, 30, 24) : RGB15(22, 26, 28));
-            draw_text_fit(32, y + 14, up_desc[i], 130, RGB15(18, 22, 28));
+            if (i == 0) gcr_art_icon(2, 40, y + 15, RGB15(10, 28, 28));
+            else if (i == 1) gcr_art_pot(40, y + 16);
+            else gcr_art_cup(40, y + 16);
+            draw_text_fit(62, y + 4, buf, 146, sel ? RGB15(31, 30, 24) : RGB15(22, 26, 28));
+            draw_text_fit(62, y + 14, up_desc[i], 100, RGB15(18, 22, 28));
             buf[0] = '\0';
             if (levels[i] >= 3) gcr_cat(buf, (int)sizeof(buf), "MAX");
             else {
@@ -12421,10 +13089,10 @@ static void gcr_cabin_draw(void) {
         gcr_cat_int(buf, (int)sizeof(buf), gcr_egg_kinds());
         gcr_cat(buf, (int)sizeof(buf), "/100000");
         gcr_text_c_fit(120, 18, buf, 224, RGB15(28, 24, 20));
-        fill_rect(4, 30, 232, 104, RGB15(8, 5, 3));
-        for (int y = 0; y < 5; y++)
-            fill_rect(4, 38 + y * 16, 232, 2, RGB15(5, 3, 2));
+        gcr_art_wood(4, 30, 232, 104);
         fill_rect(4, 122, 232, 12, RGB15(12, 8, 4));
+        gcr_art_torch(16, 38);
+        gcr_art_torch(224, 38);
         int count = gcr_egg_count();
         int rows = count == 0 ? 0 : count < 10 ? 1 : count < 50 ? 2
                  : count < 200 ? 3 : count < 1000 ? 4 : count < 5000 ? 5
@@ -12439,21 +13107,16 @@ static void gcr_cabin_draw(void) {
                 int x = 120 - in_row * 6 + i * 12 + jitter;
                 int r = 5 + (int)((seed >> 20) % 3);
                 uint16_t col = gcr_palette[(seed >> 24) % 12];
-                draw_filled_circle(x, y, r, col);
-                draw_filled_circle(x - 2, y - 2, 2, gcr_shade(col, 3, 2));
-                if (((seed >> 28) & 3) == 0)
-                    gcr_gem_shape(x, y, 3, 5, RGB15(31, 31, 31));
+                gcr_art_egg(x, y, r, col);
             }
         }
         if (count == 0)
             gcr_text_c(120, 84, "EMPTY. THE PILE AWAITS.", RGB15(22, 20, 16));
         for (int i = 0; i < 3; i++) {
             int x = 34 + i * 86;
-            fill_rect(x - 10, 122, 20, 4, RGB15(16, 10, 5));
-            if (gcr_egg_kinds() > (i == 0 ? 0 : i == 1 ? 10000 : 50000)) {
-                draw_filled_circle(x, 112, 9, gcr_palette[(i * 4 + 2) % 12]);
-                gcr_gem_shape(x, 112, 6, 10, RGB15(31, 31, 31));
-            }
+            gcr_art_pedestal(x - 11, 118, 22, 14);
+            if (gcr_egg_kinds() > (i == 0 ? 0 : i == 1 ? 10000 : 50000))
+                gcr_art_egg(x, 108, 9, gcr_palette[(i * 4 + 2) % 12]);
         }
         static const char *const sizes[4] = { "PEBBLE", "LARGE", "HUGE", "WORLD-SIZED" };
         if (gcr_last_egg_kind >= 0) {
@@ -12471,11 +13134,10 @@ static void gcr_cabin_draw(void) {
         gcr_text_c_fit(120, 146, buf, 228, RGB15(24, 26, 28));
     } else if (gcr_cabin_sub == 7) {
         gcr_text_c(120, 8, "HEIRLOOM CHEST", RGB15(31, 26, 8));
-        gcr_text_c_fit(120, 18, "GRANDPA'S OLD CHEST. IT REMEMBERS HANDS.", 224, RGB15(24, 28, 24));
-        fill_rect(64, 42, 112, 58, RGB15(14, 8, 4));
-        draw_rect_outline(64, 42, 112, 58, RGB15(31, 24, 10));
-        fill_rect(64, 42, 112, 16, RGB15(20, 12, 5));
-        fill_rect(112, 54, 16, 20, RGB15(31, 26, 8));
+        gcr_text_c_fit(120, 18, "GRANDPA'S OLD CHEST. IT REMEMBERS YOU.", 224, RGB15(24, 28, 24));
+        gcr_art_torch(28, 48);
+        gcr_art_torch(212, 48);
+        gcr_art_chest(120, 72, 118, 62, gcr_chest_flag() == 1);
         if (gcr_chest_flag() == 1) {
             char hn[56]; gcr_heirloom_name(hn, (int)sizeof(hn));
             gcr_text_c_fit(120, 108, hn, 228, RGB15(31, 30, 24));
@@ -12497,10 +13159,11 @@ static void gcr_cabin_draw(void) {
     } else if (gcr_cabin_sub == 8) {
         gcr_text_c(120, 8, "THE FAMILY ANVIL", RGB15(31, 26, 8));
         gcr_text_c_fit(120, 18, "FEED IT XP. WAKE THE OLD GLORY.", 224, RGB15(24, 28, 24));
-        fill_rect(76, 62, 88, 18, RGB15(16, 18, 24));
-        fill_rect(96, 80, 48, 22, RGB15(10, 12, 18));
-        fill_rect(84, 102, 72, 10, RGB15(20, 12, 5));
-        draw_filled_circle(120, 58, 7, gcr_chest_flag() >= 3 ? RGB15(31, 20, 31) : RGB15(31, 24, 8));
+        gcr_art_torch(28, 52);
+        gcr_art_torch(212, 52);
+        gcr_art_anvil(120, 66);
+        gcr_art_diamond(120, 56, 13, 18,
+                        gcr_chest_flag() >= 3 ? RGB15(31, 20, 31) : RGB15(31, 24, 8));
         if (gcr_chest_flag() >= 2) {
             char hn[56]; gcr_heirloom_name(hn, (int)sizeof(hn));
             gcr_text_c_fit(120, 34, hn, 228, RGB15(31, 30, 24));
@@ -12545,11 +13208,15 @@ static void gcr_cabin_draw(void) {
             int slot = g_crypt_blob2[off] & 3;
             char gn[44];
             gcr_gear_name(slot == 3 ? 2 : slot, &g, gn, (int)sizeof(gn));
-            fill_rect(54, 96, 132, 10, RGB15(20, 12, 5));
+            gcr_art_wood(54, 96, 132, 10);
             fill_rect(64, 106, 10, 24, RGB15(14, 8, 4));
             fill_rect(166, 106, 10, 24, RGB15(14, 8, 4));
-            gcr_gem_shape(120, 72, 34, 46, gcr_palette[(sel * 5 + 3) % 12]);
-            draw_filled_circle(120, 72, 8, RGB15(31, 31, 31));
+            gcr_art_pedestal(102, 84, 36, 12);
+            if (slot == 0) gcr_art_sword(104, 86, 136, 48, gcr_palette[(sel * 5 + 3) % 12]);
+            else if (slot == 1) gcr_art_shield(120, 66, 38, 42, gcr_palette[(sel * 5 + 3) % 12]);
+            else gcr_art_diamond(120, 66, 30, 42, gcr_palette[(sel * 5 + 3) % 12]);
+            gcr_art_torch(24, 52);
+            gcr_art_torch(216, 52);
             buf[0] = '\0';
             gcr_cat(buf, (int)sizeof(buf), "PRISMATIC ");
             gcr_cat(buf, (int)sizeof(buf), gn);
@@ -12570,6 +13237,9 @@ static void gcr_cabin_draw(void) {
         }
     } else if (gcr_cabin_sub == 10) {
         gcr_text_c(120, 8, "FISHING TOURNAMENT", RGB15(20, 28, 31));
+        gcr_art_cup(26, 44);
+        gcr_art_cup(214, 44);
+        gcr_art_fish(120, 64, 72, RGB15(10, 28, 28), RGB15(24, 10, 31), 1);
         gcr_text_c_fit(120, 24, "10 CASTS. HEAVIEST TOTAL WINS.", 220, RGB15(28, 24, 20));
         gcr_text_c_fit(120, 38, "BIG FISH, RARE VARIANTS, AND EGGS SCORE.", 220, RGB15(24, 28, 24));
         gcr_text_c_fit(120, 52, "THE WHOLE FAMILY HAS FISHED THIS DOCK.", 220, RGB15(22, 26, 28));
@@ -12578,7 +13248,7 @@ static void gcr_cabin_draw(void) {
         gcr_cat_int(buf, (int)sizeof(buf), g_crypt_blob2[GCR_B2_HEADER + 8]);
         gcr_cat(buf, (int)sizeof(buf), "   BEST SCORE ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_b2_u16(GCR_B2_HEADER + 9));
-        gcr_text_c_fit(120, 76, buf, 220, RGB15(31, 26, 8));
+        gcr_text_c_fit(120, 84, buf, 220, RGB15(31, 26, 8));
         gcr_text_c_fit(120, 96, "PRIZES: XP, EGGS, TACKLE, COLLECTIBLES", 220, RGB15(24, 28, 24));
         gcr_text_c(120, 122, "A: START TOURNAMENT", RGB15(31, 26, 8));
         gcr_text_c(120, 138, "B: BACK", RGB15(24, 28, 24));
@@ -12603,16 +13273,17 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             if (gcr_state == GS_CABIN) {
                 /* erase just the toast strip where a partial paint can
                  * restore what was under it; no full-screen blink */
-                if (gcr_cabin_sub == 2) { fill_rect(4, 30, 232, 20, RGB15(0, 1, 4)); gcr_cabin_lure_paint(); }
-                else if (gcr_cabin_sub == 3) { fill_rect(4, 30, 232, 20, RGB15(0, 1, 4)); gcr_cabin_rod_paint(); }
-                else if (gcr_cabin_sub == 4) { fill_rect(4, 30, 232, 20, RGB15(0, 1, 4)); gcr_cabin_collect_paint(); }
-                else if (gcr_cabin_sub == 5) { fill_rect(4, 30, 232, 20, RGB15(0, 1, 4)); gcr_cabin_upgrade_paint(gcr_cabin_sel % 3); }
+                if (gcr_cabin_sub == 2) { gcr_art_wood(4, 30, 232, 20); gcr_cabin_lure_paint(); }
+                else if (gcr_cabin_sub == 3) { gcr_art_wood(4, 30, 232, 20); gcr_cabin_rod_paint(); }
+                else if (gcr_cabin_sub == 4) { gcr_art_wood(4, 30, 232, 20); gcr_cabin_collect_paint(); }
+                else if (gcr_cabin_sub == 5) { gcr_art_wood(4, 30, 232, 20); gcr_cabin_upgrade_paint(gcr_cabin_sel % 3); }
                 else if (gcr_cabin_sub == 9) gcr_cabin_museum_paint();
+                else if (gcr_cabin_sub == 1) gcr_cabin_trophy_paint();
                 else gcr_cabin_draw();
             }
-            else if (gcr_state == GS_PAUSE) gcr_pause_draw();
+            else if (gcr_state == GS_PAUSE) gcr_pause_paint();
             else if (gcr_state == GS_FISH) gcr_fish_draw();
-            else if (gcr_state == GS_COOK) gcr_cook_draw();
+            else if (gcr_state == GS_COOK) gcr_cook_paint();
             else if (gcr_state == GS_MAP) gcr_draw_map_full();
         }
     }
@@ -12624,7 +13295,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         if (pressed & KEY_DOWN) { gcr_class_sel = (gcr_class_sel + 2) % GCR_CLASSES; moved = 1; }
         if (pressed & KEY_L) { gcr_class_sel = (gcr_class_sel + GCR_CLASSES - 8) % GCR_CLASSES; moved = 1; }
         if (pressed & KEY_R) { gcr_class_sel = (gcr_class_sel + 8) % GCR_CLASSES; moved = 1; }
-        if (moved) gcr_intro_draw();
+        if (moved) gcr_intro_paint();
         else if ((pressed & KEY_START) && (g_records.crypt_suspend[0] & 1u)) gcr_resume_run();
         else if (pressed & KEY_A) {
             if (gcr_class_unlocked(gcr_class_sel)) gcr_start_run();
@@ -12650,8 +13321,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         return 0;
     }
     if (gcr_state == GS_HEIRLOOM_PICK) {
-        if (pressed & KEY_UP) { gcr_heirloom_sel = (gcr_heirloom_sel + 3) % 4; gcr_heirloom_pick_draw(); }
-        else if (pressed & KEY_DOWN) { gcr_heirloom_sel = (gcr_heirloom_sel + 1) % 4; gcr_heirloom_pick_draw(); }
+        if (pressed & KEY_UP) { gcr_heirloom_sel = (gcr_heirloom_sel + 3) % 4; gcr_heirloom_paint(); }
+        else if (pressed & KEY_DOWN) { gcr_heirloom_sel = (gcr_heirloom_sel + 1) % 4; gcr_heirloom_paint(); }
         else if (pressed & KEY_A) {
             gcr_chest_set(1, gcr_heirloom_sel, &gcr_gear[gcr_heirloom_sel],
                           0, gcr_generation());
@@ -12740,8 +13411,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         if (pressed & KEY_RIGHT) { gcr_cook_sel = (gcr_cook_sel + 4) % GCR_RECIPES; moved = 1; }
         if (pressed & KEY_L) { gcr_cook_sel = (gcr_cook_sel + GCR_RECIPES - 8) % GCR_RECIPES; moved = 1; }
         if (pressed & KEY_R) { gcr_cook_sel = (gcr_cook_sel + 8) % GCR_RECIPES; moved = 1; }
-        if (moved) gcr_cook_draw();
-        else if (pressed & KEY_A) { gcr_cook_make(); gcr_cook_draw(); }
+        if (moved) gcr_cook_paint();
+        else if (pressed & KEY_A) { gcr_cook_make(); gcr_cook_paint(); }
         else if (pressed & KEY_B) {
             if (gcr_cook_from_cabin) { gcr_cook_from_cabin = 0; gcr_state = GS_CABIN; gcr_cabin_draw(); }
             else { gcr_state = GS_MAP; gcr_draw_map_full(); }
@@ -12771,7 +13442,21 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 } else if (sel == 1) { gcr_cabin_sub = 7; gcr_cabin_draw(); }
                 else if (sel == 2) { gcr_cabin_sub = 8; gcr_cabin_draw(); }
                 else if (sel == 3) { gcr_cabin_sub = 9; gcr_cabin_draw(); }
-                else if (sel == 4) { gcr_cabin_sub = 1; gcr_cabin_draw(); }
+                else if (sel == 4) {
+                    gcr_cabin_sub = 1;
+                    gcr_trophy_pos = 0;
+                    if (gcr_biggest_wt() > 0) {
+                        if (gcr_fish_seen(gcr_biggest_fish())) {
+                            int n = 0;
+                            for (int i = 0; i < gcr_biggest_fish(); i++)
+                                if (gcr_fish_seen(i)) n++;
+                            gcr_trophy_pos = n;
+                        } else {
+                            gcr_trophy_pos = gcr_trophy_count() - 1;
+                        }
+                    }
+                    gcr_cabin_draw();
+                }
                 else if (sel == 5) { gcr_cabin_sub = 2; gcr_cabin_draw(); }
                 else if (sel == 6) { gcr_cabin_sub = 3; gcr_cabin_draw(); }
                 else if (sel == 7) { gcr_cabin_sub = 4; gcr_cabin_sel = 0; gcr_rod_sel = 0; gcr_cabin_draw(); }
@@ -12805,7 +13490,17 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             gcr_cabin_draw();
             return 0;
         }
-        if (gcr_cabin_sub == 7) {
+        if (gcr_cabin_sub == 1) {
+            int count = gcr_trophy_count();
+            if (count > 0) {
+                int moved = 0;
+                if (pressed & (KEY_LEFT | KEY_L)) { gcr_trophy_pos = (gcr_trophy_pos + count - 1) % count; moved = 1; }
+                if (pressed & (KEY_RIGHT | KEY_R)) { gcr_trophy_pos = (gcr_trophy_pos + 1) % count; moved = 1; }
+                if (pressed & KEY_UP) { gcr_trophy_pos = (gcr_trophy_pos + count - 10 % count) % count; moved = 1; }
+                if (pressed & KEY_DOWN) { gcr_trophy_pos = (gcr_trophy_pos + 10) % count; moved = 1; }
+                if (moved) gcr_cabin_trophy_paint();
+            }
+        } else if (gcr_cabin_sub == 7) {
             if ((pressed & KEY_A) && gcr_chest_flag() == 1) {
                 struct GcrGear g = gcr_chest_gear();
                 int slot = gcr_chest_slot();
@@ -12988,8 +13683,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     }
     if (gcr_state == GS_PAUSE) {
         if (gcr_pause_sub == 0) {
-            if (pressed & KEY_UP) { gcr_pause_sel = (gcr_pause_sel + 9) % 10; gcr_pause_draw(); }
-            else if (pressed & KEY_DOWN) { gcr_pause_sel = (gcr_pause_sel + 1) % 10; gcr_pause_draw(); }
+            if (pressed & KEY_UP) { gcr_pause_sel = (gcr_pause_sel + 9) % 10; gcr_pause_paint(); }
+            else if (pressed & KEY_DOWN) { gcr_pause_sel = (gcr_pause_sel + 1) % 10; gcr_pause_paint(); }
             else if (pressed & KEY_B) {
                 if (gcr_crypt_entered) { gcr_state = GS_MAP; gcr_draw_map_full(); }
                 else { gcr_state = GS_CABIN; gcr_cabin_sub = 0; gcr_cabin_draw(); }
@@ -13021,12 +13716,12 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             }
             return 0;
         }
-        if (pressed & KEY_B) { gcr_pause_sub = 0; gcr_pause_draw(); return 0; }
+        if (pressed & KEY_B) { gcr_pause_sub = 0; gcr_pause_paint(); return 0; }
         if (gcr_pause_sub == 1) {
-            if (pressed & KEY_UP) { gcr_item_sel = (gcr_item_sel + 7) % 8; gcr_pause_draw(); }
-            else if (pressed & KEY_DOWN) { gcr_item_sel = (gcr_item_sel + 1) % 8; gcr_pause_draw(); }
-            else if (pressed & KEY_LEFT) { gcr_item_sel = (gcr_item_sel + 4) % 8; gcr_pause_draw(); }
-            else if (pressed & KEY_RIGHT) { gcr_item_sel = (gcr_item_sel + 4) % 8; gcr_pause_draw(); }
+            if (pressed & KEY_UP) { gcr_item_sel = (gcr_item_sel + 7) % 8; gcr_pause_paint(); }
+            else if (pressed & KEY_DOWN) { gcr_item_sel = (gcr_item_sel + 1) % 8; gcr_pause_paint(); }
+            else if (pressed & KEY_LEFT) { gcr_item_sel = (gcr_item_sel + 4) % 8; gcr_pause_paint(); }
+            else if (pressed & KEY_RIGHT) { gcr_item_sel = (gcr_item_sel + 4) % 8; gcr_pause_paint(); }
             else if (pressed & KEY_A) {
                 int heal = 0;
                 int ok = gcr_item_sel == 0 ? gcr_use_potion()
@@ -13041,7 +13736,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     gcr_cabin_draw();
                 } else {
                     gcr_toast_set(ok ? "USED!" : "CANNOT USE THAT");
-                    gcr_pause_draw();
+                    gcr_pause_paint();
                 }
             }
         } else if (gcr_pause_sub == 3) {
@@ -13050,11 +13745,11 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             if (pressed & KEY_RIGHT) { gcr_talent_branch = (gcr_talent_branch + 1) % 3; moved = 1; }
             if (pressed & KEY_UP) { gcr_talent_node = (gcr_talent_node + 4) % 5; moved = 1; }
             if (pressed & KEY_DOWN) { gcr_talent_node = (gcr_talent_node + 1) % 5; moved = 1; }
-            if (moved) gcr_pause_draw();
+            if (moved) gcr_pause_paint();
             else if (pressed & KEY_SELECT) {
                 for (int b = 0; b < 3; b++) gcr_talent_set_rank(gcr_class, b, 0);
                 gcr_toast_set("TALENTS RESPECCED");
-                gcr_pause_draw();
+                gcr_pause_paint();
             } else if (pressed & KEY_A) {
                 if (gcr_talent_points() > 0) {
                     int rank = gcr_talent_rank(gcr_class, gcr_talent_branch);
@@ -13067,30 +13762,30 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 } else {
                     gcr_toast_set("NO TALENT POINTS - LEVEL UP");
                 }
-                gcr_pause_draw();
+                gcr_pause_paint();
             }
         } else if (gcr_pause_sub == 4) {
-            if (pressed & KEY_L) { gcr_od_sel_type = (gcr_od_sel_type + GCR_OD_TYPES - 1) % GCR_OD_TYPES; gcr_pause_draw(); }
-            else if (pressed & KEY_R) { gcr_od_sel_type = (gcr_od_sel_type + 1) % GCR_OD_TYPES; gcr_pause_draw(); }
-            else if (pressed & KEY_UP) { gcr_od_sel_trigger = (gcr_od_sel_trigger + GCR_OD_TRIGGERS - 1) % GCR_OD_TRIGGERS; gcr_pause_draw(); }
-            else if (pressed & KEY_DOWN) { gcr_od_sel_trigger = (gcr_od_sel_trigger + 1) % GCR_OD_TRIGGERS; gcr_pause_draw(); }
+            if (pressed & KEY_L) { gcr_od_sel_type = (gcr_od_sel_type + GCR_OD_TYPES - 1) % GCR_OD_TYPES; gcr_pause_paint(); }
+            else if (pressed & KEY_R) { gcr_od_sel_type = (gcr_od_sel_type + 1) % GCR_OD_TYPES; gcr_pause_paint(); }
+            else if (pressed & KEY_UP) { gcr_od_sel_trigger = (gcr_od_sel_trigger + GCR_OD_TRIGGERS - 1) % GCR_OD_TRIGGERS; gcr_pause_paint(); }
+            else if (pressed & KEY_DOWN) { gcr_od_sel_trigger = (gcr_od_sel_trigger + 1) % GCR_OD_TRIGGERS; gcr_pause_paint(); }
         } else if (gcr_pause_sub == 5) {
             int moved = 0;
             if (pressed & KEY_LEFT) { gcr_item_sel = (gcr_item_sel + GCR_PETS - 8) % GCR_PETS; moved = 1; }
             if (pressed & KEY_RIGHT) { gcr_item_sel = (gcr_item_sel + 8) % GCR_PETS; moved = 1; }
             if (pressed & KEY_UP) { gcr_item_sel = (gcr_item_sel + GCR_PETS - 1) % GCR_PETS; moved = 1; }
             if (pressed & KEY_DOWN) { gcr_item_sel = (gcr_item_sel + 1) % GCR_PETS; moved = 1; }
-            if (moved) gcr_pause_draw();
+            if (moved) gcr_pause_paint();
             else if (pressed & KEY_A) {
                 if (gcr_pet_unlocked(gcr_item_sel)) {
                     gcr_pet_set_active(gcr_item_sel);
                     gcr_toast_set("PET SET ACTIVE");
                 }
-                gcr_pause_draw();
+                gcr_pause_paint();
             }
         } else if (gcr_pause_sub == 6) {
-            if (pressed & KEY_UP) { gcr_item_sel = (gcr_item_sel + 3) % 4; gcr_pause_draw(); }
-            else if (pressed & KEY_DOWN) { gcr_item_sel = (gcr_item_sel + 1) % 4; gcr_pause_draw(); }
+            if (pressed & KEY_UP) { gcr_item_sel = (gcr_item_sel + 3) % 4; gcr_pause_paint(); }
+            else if (pressed & KEY_DOWN) { gcr_item_sel = (gcr_item_sel + 1) % 4; gcr_pause_paint(); }
             else if (pressed & KEY_A) {
                 if (gcr_item_sel == 0) {
                     int v = gcr_sell_loot();
@@ -13120,7 +13815,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 } else {
                     gcr_pause_sub = 0;
                 }
-                gcr_pause_draw();
+                gcr_pause_paint();
             }
         }
         return 0;
@@ -13153,8 +13848,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             return 0;
         }
         if (gb_state == GB_MENU) {
-            if (pressed & KEY_LEFT) { gb_sel = (gb_sel + 4) % 5; gcr_battle_draw(); }
-            else if (pressed & KEY_RIGHT) { gb_sel = (gb_sel + 1) % 5; gcr_battle_draw(); }
+            if (pressed & KEY_LEFT) { gb_sel = (gb_sel + 4) % 5; gcr_battle_paint(); }
+            else if (pressed & KEY_RIGHT) { gb_sel = (gb_sel + 1) % 5; gcr_battle_paint(); }
             else if (pressed & KEY_A) {
                 if (gb_sel == 0) {
                     gcr_damage_enemy(gcr_atk(), 0, 1);
@@ -13172,8 +13867,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     }
                     gb_pet_acted = 0;
                     gcr_battle_after_player();
-                } else if (gb_sel == 1) { gb_state = GB_SPELL; gcr_battle_draw(); }
-                else if (gb_sel == 2) { gb_state = GB_ITEM; gcr_battle_draw(); }
+                } else if (gb_sel == 1) { gb_state = GB_SPELL; gcr_battle_paint(); }
+                else if (gb_sel == 2) { gb_state = GB_ITEM; gcr_battle_paint(); }
                 else if (gb_sel == 3) {
                     if (gcr_od >= 200) { gb_pet_acted = 0; gcr_fire_overdrive(1); }
                     else if (gcr_od >= 100) { gb_pet_acted = 0; gcr_fire_overdrive(0); }
@@ -13194,18 +13889,18 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 }
             }
         } else if (gb_state == GB_SPELL) {
-            if (pressed & KEY_LEFT) { gb_spell_sel = (gb_spell_sel + 5) % 6; gcr_battle_draw(); }
-            else if (pressed & KEY_RIGHT) { gb_spell_sel = (gb_spell_sel + 1) % 6; gcr_battle_draw(); }
-            else if (pressed & KEY_UP) { gb_spell_sel = (gb_spell_sel + 4) % 6; gcr_battle_draw(); }
-            else if (pressed & KEY_DOWN) { gb_spell_sel = (gb_spell_sel + 2) % 6; gcr_battle_draw(); }
-            else if (pressed & KEY_B) { gb_state = GB_MENU; gcr_battle_draw(); }
+            if (pressed & KEY_LEFT) { gb_spell_sel = (gb_spell_sel + 5) % 6; gcr_battle_paint(); }
+            else if (pressed & KEY_RIGHT) { gb_spell_sel = (gb_spell_sel + 1) % 6; gcr_battle_paint(); }
+            else if (pressed & KEY_UP) { gb_spell_sel = (gb_spell_sel + 4) % 6; gcr_battle_paint(); }
+            else if (pressed & KEY_DOWN) { gb_spell_sel = (gb_spell_sel + 2) % 6; gcr_battle_paint(); }
+            else if (pressed & KEY_B) { gb_state = GB_MENU; gcr_battle_paint(); }
             else if (pressed & KEY_A) gcr_cast_spell(gb_spell_sel);
         } else if (gb_state == GB_ITEM) {
-            if (pressed & KEY_LEFT) { gb_item_sel = (gb_item_sel + 7) % 8; gcr_battle_draw(); }
-            else if (pressed & KEY_RIGHT) { gb_item_sel = (gb_item_sel + 1) % 8; gcr_battle_draw(); }
-            else if (pressed & KEY_UP) { gb_item_sel = (gb_item_sel + 6) % 8; gcr_battle_draw(); }
-            else if (pressed & KEY_DOWN) { gb_item_sel = (gb_item_sel + 2) % 8; gcr_battle_draw(); }
-            else if (pressed & KEY_B) { gb_state = GB_MENU; gcr_battle_draw(); }
+            if (pressed & KEY_LEFT) { gb_item_sel = (gb_item_sel + 7) % 8; gcr_battle_paint(); }
+            else if (pressed & KEY_RIGHT) { gb_item_sel = (gb_item_sel + 1) % 8; gcr_battle_paint(); }
+            else if (pressed & KEY_UP) { gb_item_sel = (gb_item_sel + 6) % 8; gcr_battle_paint(); }
+            else if (pressed & KEY_DOWN) { gb_item_sel = (gb_item_sel + 2) % 8; gcr_battle_paint(); }
+            else if (pressed & KEY_B) { gb_state = GB_MENU; gcr_battle_paint(); }
             else if (pressed & KEY_A) {
                 int heal = 0;
                 int ok = gb_item_sel == 0 ? gcr_use_potion()
@@ -13234,7 +13929,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         gcr_pause_sub = 0;
         gcr_pause_sel = 0;
         gcr_state = GS_PAUSE;
-        gcr_pause_draw();
+        gcr_pause_paint();
         return 0;
     }
     int dx = 0, dy = 0;
