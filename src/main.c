@@ -17983,8 +17983,1322 @@ static void draw_description_panel(const struct Card *card) {
     g_desc_panel_key = key;
     g_desc_panel_scroll = g_desc_scroll;
 }
+
+/* ========================================================================
+ * UNIVERSAL NAME-DRIVEN FULL ART (inspection art window only)
+ * ------------------------------------------------------------------------
+ * One procedural painter fills every card's full-art window. The card
+ * NAME is the art direction, using the same ordering the catalog name
+ * generator already uses:
+ *
+ *   GEM word    -> palette. 32 gems, each a base colour + accent. The
+ *                  subject is painted in ink / deep / base / light / hi
+ *                  shades of that gem, so RUBY cards are red, JADE cards
+ *                  are green, ONYX cards are near-black violet, etc.
+ *   ORIGIN word -> backdrop. 16 origins (COZMIC nebula, LUNAR moon,
+ *                  SOLAR sun, CRYSTAL shards, HUNGRY maw, ATOMIC orbits,
+ *                  ANCIENT ruins, ...), all tinted by the gem.
+ *   NOUN word   -> subject silhouette. 18 creature bodies, 9 gear items
+ *                  (+3 prismatic), 6 spell cores, 6 secret traps,
+ *                  5 continuous engines, 10 signature mimics.
+ *   RARITY      -> ornament. Common is matte, uncommon sparkles, rare
+ *                  gains a rim ring, epic floating shards, legendary a
+ *                  halo ring, and PRISMATIC breaks the single-gem palette
+ *                  entirely: every shade becomes diagonal rock-candy
+ *                  rainbow facets from title_crystal_pal.
+ *
+ * Same noun + different gem = same silhouette recoloured. Same gem +
+ * different origin = same colours, different sky. No bitmaps, no ROM
+ * art tables beyond the 32x2 gem palette; the seed (catalog index /
+ * occurrence) only moves stars, speckles and sparkles, so a given card
+ * always paints identically and flipping cards never flickers.
+ * Mana Coin, The Atom and Cozmic Heart keep their bespoke painters;
+ * this runs only for the remaining cards in the inspection window.
+ * ======================================================================== */
+#define UA_INK    0
+#define UA_DEEP   1
+#define UA_BASE   2
+#define UA_LIGHT  3
+#define UA_HI     4
+#define UA_ACC    5
+#define UA_ACC2   6
+#define UA_WHITE  7
+#define UA_MOUTH  8
+#define UA_TONGUE 9
+#define UA_TEETH  10
+#define UA_GOLD   11
+
+static int ua_ax, ua_ay, ua_aw, ua_ah;
+static int ua_gem, ua_origin, ua_rarity, ua_prismatic, ua_seed, ua_hue;
+static uint16_t ua_pal[7];
+static uint16_t ua_sky_top, ua_sky_mid, ua_sky_bot;
+
+/* Gem palette in k_name_gem order: { base, accent }. */
+static const uint16_t ua_gem_pal[32][2] = {
+    { RGB15(24,28,30), RGB15(31,18,26) }, /* OPAL */
+    { RGB15(6,26,16),  RGB15(24,31,20) }, /* JADE */
+    { RGB15(8,6,14),   RGB15(24,10,31) }, /* ONYX */
+    { RGB15(28,5,10),  RGB15(31,20,16) }, /* RUBY */
+    { RGB15(29,27,29), RGB15(31,20,26) }, /* PEARL */
+    { RGB15(30,20,5),  RGB15(31,28,12) }, /* TOPAZ */
+    { RGB15(7,14,30),  RGB15(12,28,31) }, /* KYANITE */
+    { RGB15(8,28,24),  RGB15(20,31,28) }, /* BERYL */
+    { RGB15(30,14,11), RGB15(31,24,16) }, /* CORAL */
+    { RGB15(29,26,20), RGB15(24,18,10) }, /* IVORY */
+    { RGB15(30,16,4),  RGB15(31,26,8)  }, /* AMBER */
+    { RGB15(14,15,17), RGB15(24,26,28) }, /* FLINT */
+    { RGB15(22,20,29), RGB15(29,26,31) }, /* QUARTZ */
+    { RGB15(20,4,9),   RGB15(29,10,16) }, /* GARNET */
+    { RGB15(30,26,6),  RGB15(31,31,16) }, /* CITRINE */
+    { RGB15(18,29,7),  RGB15(28,31,14) }, /* PERIDOT */
+    { RGB15(5,9,28),   RGB15(30,24,8)  }, /* LAPIS */
+    { RGB15(4,24,12),  RGB15(16,31,20) }, /* EMERALD */
+    { RGB15(26,30,31), RGB15(12,24,31) }, /* DIAMOND */
+    { RGB15(16,7,29),  RGB15(8,28,31)  }, /* COZMITE */
+    { RGB15(16,13,15), RGB15(28,10,10) }, /* HEMATITE */
+    { RGB15(6,4,10),   RGB15(18,8,28)  }, /* OBSIDIAN */
+    { RGB15(5,11,29),  RGB15(14,22,31) }, /* SAPPHIRE */
+    { RGB15(19,9,28),  RGB15(28,18,31) }, /* AMETHYST */
+    { RGB15(18,19,24), RGB15(26,28,31) }, /* MOONROCK */
+    { RGB15(30,18,8),  RGB15(31,28,14) }, /* SUNSTONE */
+    { RGB15(7,24,26),  RGB15(29,12,12) }, /* ZIRCON */
+    { RGB15(7,3,12),   RGB15(26,6,28)  }, /* VOIDROCK */
+    { RGB15(27,24,19), RGB15(20,12,26) }, /* EGGSTONE */
+    { RGB15(24,16,29), RGB15(12,28,31) }, /* PRISMITE */
+    { RGB15(5,18,12),  RGB15(14,26,18) }, /* NEPHRITE */
+    { RGB15(29,9,17),  RGB15(31,22,24) }  /* HEARTGEM */
+};
+/* 16 compass directions, scaled by 16 (no trig in the painter). */
+static const int8_t ua_dir16[16][2] = {
+    {16,0},{15,6},{11,11},{6,15},{0,16},{-6,15},{-11,11},{-15,6},
+    {-16,0},{-15,-6},{-11,-11},{-6,-15},{0,-16},{6,-15},{11,-11},{15,-6}
+};
+
+static int ua_abs(int v) { return (v < 0) ? -v : v; }
+static uint32_t ua_hash(int x, int y, int salt) {
+    uint32_t h = ((uint32_t)x * 73856093u) ^ ((uint32_t)y * 19349663u) ^
+                 ((uint32_t)salt * 83492791u);
+    h ^= h >> 13; h *= 0x5BD1E995u; return h ^ (h >> 15);
+}
+static uint16_t ua_mix(uint16_t a, uint16_t b, int k) { /* k/16 of the way a->b */
+    int r = (a & 31) + ((((int)(b & 31)) - (int)(a & 31)) * k) / 16;
+    int g = ((a >> 5) & 31) + ((((int)((b >> 5) & 31)) - (int)((a >> 5) & 31)) * k) / 16;
+    int bl = ((a >> 10) & 31) + ((((int)((b >> 10) & 31)) - (int)((a >> 10) & 31)) * k) / 16;
+    return RGB15(r, g, bl);
+}
+static void ua_setup(int gem, int origin, int rarity, int seed, int prismatic) {
+    uint16_t base, accent;
+    ua_gem = gem & 31; ua_origin = origin & 15;
+    ua_rarity = rarity; ua_seed = seed; ua_hue = seed & 31;
+    ua_prismatic = prismatic || rarity >= RARITY_PRISMATIC;
+    base = ua_gem_pal[ua_gem][0]; accent = ua_gem_pal[ua_gem][1];
+    if (rarity == RARITY_COMMON) base = title_darken(base, 13);
+    else if (rarity == RARITY_UNCOMMON) base = title_darken(base, 15);
+    else if (rarity == RARITY_EPIC) base = title_whiten(base, 2);
+    else if (rarity >= RARITY_LEGENDARY) base = title_whiten(base, 3);
+    ua_pal[UA_INK] = ua_mix(title_darken(base, 4), RGB15(2,1,6), 8);
+    ua_pal[UA_DEEP] = title_darken(base, 8);
+    ua_pal[UA_BASE] = base;
+    ua_pal[UA_LIGHT] = title_whiten(base, 5);
+    ua_pal[UA_HI] = title_whiten(base, 10);
+    ua_pal[UA_ACC] = accent;
+    ua_pal[UA_ACC2] = title_whiten(accent, 6);
+    ua_sky_top = ua_mix(RGB15(1,2,7), title_darken(base, 5), 7);
+    ua_sky_mid = ua_mix(RGB15(2,3,10), title_darken(base, 7), 7);
+    ua_sky_bot = ua_mix(RGB15(4,4,12), title_darken(base, 10), 8);
+    if (ua_origin == 3 || ua_origin == 6 || ua_origin == 13) { /* solar/sunlit/radiant */
+        ua_sky_bot = ua_mix(ua_sky_bot, RGB15(24,12,4), 7);
+        ua_sky_mid = ua_mix(ua_sky_mid, RGB15(14,7,6), 5);
+    }
+    if (ua_origin == 2 || ua_origin == 5) { /* lunar/moonlit */
+        ua_sky_mid = ua_mix(ua_sky_mid, RGB15(8,10,20), 6);
+        ua_sky_bot = ua_mix(ua_sky_bot, RGB15(10,12,22), 6);
+    }
+    if (ua_origin == 15) { /* hungry: near-black maw sky */
+        ua_sky_top = RGB15(2,0,4); ua_sky_mid = RGB15(5,1,8); ua_sky_bot = RGB15(8,2,10);
+    }
+}
+static uint16_t ua_col(int shade, int x, int y) {
+    uint16_t c;
+    if (shade == UA_WHITE) return RGB15(31,31,31);
+    if (shade == UA_MOUTH) return RGB15(7,1,10);
+    if (shade == UA_TONGUE) return RGB15(19,7,25);
+    if (shade == UA_TEETH) return RGB15(30,29,24);
+    if (shade == UA_GOLD) return RGB15(31,23,6);
+    if (ua_prismatic && shade != UA_INK) {
+        int hue = (ua_hue + ((x + 2 * y) >> 4) + shade * 3) & 31;
+        if (shade == UA_ACC) hue = (hue + 16) & 31;
+        if (shade == UA_ACC2) hue = (hue + 8) & 31;
+        c = title_crystal_pal[hue];
+        if (shade == UA_DEEP) c = title_darken(c, 8);
+        else if (shade == UA_LIGHT) c = title_whiten(c, 4);
+        else if (shade == UA_HI) c = title_whiten(c, 9);
+        else if (shade == UA_ACC2) c = title_whiten(c, 3);
+        return c;
+    }
+    c = ua_pal[shade];
+    if (ua_gem == 29 && (shade == UA_BASE || shade == UA_LIGHT || shade == UA_ACC)) {
+        /* PRISMITE gem: faint rainbow bands even below prismatic rarity. */
+        c = ua_mix(c, title_crystal_pal[(ua_hue + ((x + y) >> 4)) & 31], 6);
+    }
+    if (shade >= UA_DEEP && shade <= UA_LIGHT) {
+        uint32_t h = ua_hash(x >> 2, y >> 2, ua_seed) % 9u;
+        if (h == 0u) c = title_whiten(c, 3);
+        else if (h == 1u) c = title_darken(c, 12);
+    }
+    return c;
+}
+static inline void ua_put_c(int x, int y, uint16_t col) {
+    int px, py;
+    if (x < 0 || x >= ua_aw || y < 0 || y >= ua_ah) return;
+    px = ua_ax + x; py = ua_ay + y;
+    if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+        VRAM[py * SCREEN_W + px] = col;
+}
+static inline void ua_put(int x, int y, int shade) { ua_put_c(x, y, ua_col(shade, x, y)); }
+static void ua_rect_c(int x, int y, int w, int h, uint16_t col) {
+    int xx, yy;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > ua_aw) w = ua_aw - x;
+    if (y + h > ua_ah) h = ua_ah - y;
+    if (w <= 0 || h <= 0) return;
+    for (yy = y; yy < y + h; yy++) {
+        int py = ua_ay + yy;
+        if (py < 0 || py >= SCREEN_H) continue;
+        for (xx = x; xx < x + w; xx++) {
+            int px = ua_ax + xx;
+            if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = col;
+        }
+    }
+}
+static int ua_shade_is_flat(int shade) {
+    /* Shades whose colour does not vary per pixel in this palette. */
+    if (shade == UA_INK || shade >= UA_WHITE) return 1;
+    if (ua_prismatic) return 0;
+    if (ua_gem == 29 && (shade == UA_BASE || shade == UA_LIGHT || shade == UA_ACC)) return 0;
+    return shade >= UA_ACC;
+}
+static void ua_rect(int x, int y, int w, int h, int shade) {
+    int xx, yy;
+    if (ua_shade_is_flat(shade)) { ua_rect_c(x, y, w, h, ua_col(shade, x, y)); return; }
+    for (yy = y; yy < y + h; yy++)
+        for (xx = x; xx < x + w; xx++) ua_put(xx, yy, shade);
+}
+static int ua_isqrt(int v) {
+    int r = 0, bit = 1 << 14;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return r;
+}
+static int ua_ellipse_span(int rx, int ry, int dy) {
+    int dx = rx * ua_isqrt(ry * ry - dy * dy) / ry;
+    while ((dx + 1) * (dx + 1) * ry * ry + dy * dy * rx * rx <= rx * rx * ry * ry) dx++;
+    while (dx > 0 && dx * dx * ry * ry + dy * dy * rx * rx > rx * rx * ry * ry) dx--;
+    return dx;
+}
+static void ua_ellipse_c(int cx, int cy, int rx, int ry, uint16_t col) {
+    int dy;
+    if (rx <= 0 || ry <= 0) return;
+    for (dy = -ry; dy <= ry; dy++) {
+        int dx = ua_ellipse_span(rx, ry, dy);
+        ua_rect_c(cx - dx, cy + dy, dx * 2 + 1, 1, col);
+    }
+}
+static void ua_ellipse(int cx, int cy, int rx, int ry, int shade, int outline) {
+    int xx, dy;
+    if (rx <= 0 || ry <= 0) return;
+    if (outline) ua_ellipse(cx, cy, rx + 2, ry + 2, UA_INK, 0);
+    if (ua_shade_is_flat(shade)) {
+        uint16_t col = ua_col(shade, cx, cy);
+        for (dy = -ry; dy <= ry; dy++) {
+            int dx = ua_ellipse_span(rx, ry, dy);
+            ua_rect_c(cx - dx, cy + dy, dx * 2 + 1, 1, col);
+        }
+        return;
+    }
+    for (dy = -ry; dy <= ry; dy++) {
+        int dx = ua_ellipse_span(rx, ry, dy);
+        for (xx = cx - dx; xx <= cx + dx; xx++) ua_put(xx, cy + dy, shade);
+    }
+}
+static void ua_ring(int cx, int cy, int rx, int ry, int shade, int th) {
+    int xx, yy, irx = rx - th, iry = ry - th;
+    if (irx < 1) irx = 1;
+    if (iry < 1) iry = 1;
+    for (yy = cy - ry; yy <= cy + ry; yy++)
+        for (xx = cx - rx; xx <= cx + rx; xx++) {
+            int d = (xx - cx) * (xx - cx) * ry * ry + (yy - cy) * (yy - cy) * rx * rx;
+            int di = (xx - cx) * (xx - cx) * iry * iry + (yy - cy) * (yy - cy) * irx * irx;
+            if (d <= rx * rx * ry * ry && di > irx * irx * iry * iry) ua_put(xx, yy, shade);
+        }
+}
+static int ua_tri_sign(int ax, int ay, int bx, int by, int cx, int cy) {
+    return (ax - cx) * (by - cy) - (bx - cx) * (ay - cy);
+}
+static void ua_tri(int x0, int y0, int x1, int y1, int x2, int y2, int shade, int outline) {
+    int xx, yy, minx, maxx, miny, maxy;
+    if (outline) {
+        int cx = (x0 + x1 + x2) / 3, cy = (y0 + y1 + y2) / 3;
+        int ax, ay, bx, by, dx, dy, m;
+        dx = x0 - cx; dy = y0 - cy; m = ua_abs(dx) > ua_abs(dy) ? ua_abs(dx) : ua_abs(dy); if (m < 1) m = 1;
+        ax = x0 + dx * 3 / m; ay = y0 + dy * 3 / m;
+        dx = x1 - cx; dy = y1 - cy; m = ua_abs(dx) > ua_abs(dy) ? ua_abs(dx) : ua_abs(dy); if (m < 1) m = 1;
+        bx = x1 + dx * 3 / m; by = y1 + dy * 3 / m;
+        dx = x2 - cx; dy = y2 - cy; m = ua_abs(dx) > ua_abs(dy) ? ua_abs(dx) : ua_abs(dy); if (m < 1) m = 1;
+        ua_tri(ax, ay, bx, by, x2 + dx * 3 / m, y2 + dy * 3 / m, UA_INK, 0);
+    }
+    minx = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+    maxx = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+    miny = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    maxy = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    for (yy = miny; yy <= maxy; yy++)
+        for (xx = minx; xx <= maxx; xx++) {
+            int d1 = ua_tri_sign(xx, yy, x0, y0, x1, y1);
+            int d2 = ua_tri_sign(xx, yy, x1, y1, x2, y2);
+            int d3 = ua_tri_sign(xx, yy, x2, y2, x0, y0);
+            if (!((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0)))
+                ua_put(xx, yy, shade);
+        }
+}
+static void ua_line_c(int x0, int y0, int x1, int y1, uint16_t col, int th) {
+    int steps = ua_abs(x1 - x0) > ua_abs(y1 - y0) ? ua_abs(x1 - x0) : ua_abs(y1 - y0);
+    int i, dx, dy, r = th / 2;
+    if (steps < 1) steps = 1;
+    for (i = 0; i <= steps; i++) {
+        int x = x0 + (x1 - x0) * i / steps;
+        int y = y0 + (y1 - y0) * i / steps;
+        for (dy = -r; dy <= r; dy++)
+            for (dx = -r; dx <= r; dx++)
+                if (dx * dx + dy * dy <= r * r + 1) ua_put_c(x + dx, y + dy, col);
+    }
+}
+static void ua_line(int x0, int y0, int x1, int y1, int shade, int th) {
+    if (ua_shade_is_flat(shade)) { ua_line_c(x0, y0, x1, y1, ua_col(shade, x0, y0), th); return; }
+    {
+    int steps = ua_abs(x1 - x0) > ua_abs(y1 - y0) ? ua_abs(x1 - x0) : ua_abs(y1 - y0);
+    int i, dx, dy, r = th / 2;
+    if (steps < 1) steps = 1;
+    for (i = 0; i <= steps; i++) {
+        int x = x0 + (x1 - x0) * i / steps;
+        int y = y0 + (y1 - y0) * i / steps;
+        for (dy = -r; dy <= r; dy++)
+            for (dx = -r; dx <= r; dx++)
+                if (dx * dx + dy * dy <= r * r + 1) ua_put(x + dx, y + dy, shade);
+    }
+    }
+}
+static void ua_diamond(int cx, int cy, int rx, int ry, int shade, int outline) {
+    ua_tri(cx, cy - ry, cx + rx, cy, cx, cy + ry, shade, outline);
+    ua_tri(cx, cy - ry, cx - rx, cy, cx, cy + ry, shade, 0);
+}
+static void ua_sparkle(int x, int y, int s, int shade) {
+    ua_line(x - s, y, x + s, y, shade, 1);
+    ua_line(x, y - s, x, y + s, shade, 1);
+    ua_put(x, y, UA_WHITE);
+}
+static void ua_dir_pt(int cx, int cy, int rx, int ry, int dir, int *x, int *y) {
+    *x = cx + ua_dir16[dir & 15][0] * rx / 16;
+    *y = cy + ua_dir16[dir & 15][1] * ry / 16;
+}
+
+/* ---- backdrop: ORIGIN word ---- */
+static void ua_backdrop(void) {
+    int x, y, i;
+    for (y = 0; y < ua_ah; y++) {
+        uint16_t c = (y < 48) ? ua_mix(ua_sky_top, ua_sky_mid, y * 16 / 48)
+                              : ua_mix(ua_sky_mid, ua_sky_bot, (y - 48) * 16 / 54);
+        ua_rect_c(0, y, ua_aw, 1, c);
+    }
+    switch (ua_origin) {
+    case 0: /* COZMIC: nebula + ringed planet */
+        ua_ellipse_c(24, 30, 26, 13, title_darken(ua_pal[UA_ACC], 6));
+        ua_ellipse_c(74, 66, 28, 14, title_darken(ua_pal[UA_BASE], 5));
+        ua_ellipse(80, 16, 7, 7, UA_LIGHT, 1);
+        ua_ring(80, 16, 13, 4, UA_ACC2, 2);
+        break;
+    case 1: { /* ASTRAL: constellation */
+        static const int8_t pts[7][2] = {{12,14},{28,26},{44,16},{62,30},{80,18},{70,44},{30,48}};
+        for (i = 0; i < 6; i++)
+            ua_line_c(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1],
+                      title_whiten(ua_pal[UA_ACC], 4), 1);
+        for (i = 0; i < 7; i++) ua_sparkle(pts[i][0], pts[i][1], 3, UA_ACC2);
+        break;
+    }
+    case 2: /* LUNAR: big moon */
+        ua_ellipse_c(72, 24, 17, 17, ua_mix(RGB15(20,22,28), ua_pal[UA_LIGHT], 5));
+        ua_ellipse_c(66, 20, 4, 4, RGB15(14,16,22));
+        ua_ellipse_c(78, 30, 3, 3, RGB15(14,16,22));
+        ua_ring(72, 24, 21, 21, UA_ACC2, 1);
+        break;
+    case 3: /* SOLAR: sun + rays */
+        for (i = 0; i < 16; i += 2) {
+            int px, py; ua_dir_pt(48, 44, 58, 58, i, &px, &py);
+            ua_line(48, 44, px, py, UA_DEEP, 5);
+        }
+        ua_ellipse_c(48, 44, 20, 20, ua_mix(RGB15(28,18,4), ua_pal[UA_ACC], 6));
+        break;
+    case 4: /* STARLIT: milky way band */
+        for (i = 0; i < 40; i++)
+            ua_ellipse_c(i * 2 + 4, 78 - i, 7, 3, ua_mix(ua_sky_mid, RGB15(16,18,26), 8));
+        break;
+    case 5: /* MOONLIT: crescent + mist */
+        ua_ellipse_c(76, 20, 13, 13, ua_mix(RGB15(22,24,30), ua_pal[UA_LIGHT], 5));
+        ua_ellipse_c(82, 16, 11, 11, ua_sky_top);
+        for (i = 0; i < 3; i++)
+            ua_ellipse_c(24 + i * 24, 78 + i * 8, 30, 5, ua_mix(ua_sky_bot, RGB15(14,16,24), 7));
+        break;
+    case 6: /* SUNLIT: dawn at the horizon */
+        ua_ellipse_c(48, 88, 26, 26, ua_mix(RGB15(30,20,6), ua_pal[UA_ACC], 7));
+        for (i = 8; i <= 16; i += 2) {
+            int px, py; ua_dir_pt(48, 88, 62, 62, i & 15, &px, &py);
+            ua_line(48, 88, px, py, UA_ACC2, 2);
+        }
+        break;
+    case 7: { /* CRYSTAL: shards rising from the floor */
+        static const int8_t sh[5][3] = {{8,44,1},{20,30,2},{76,36,1},{88,52,2},{64,24,3}};
+        for (i = 0; i < 5; i++) {
+            ua_tri(sh[i][0], 102, sh[i][0] + 7, 102 - sh[i][1], sh[i][0] + 14, 102, sh[i][2], 1);
+            ua_line(sh[i][0] + 7, 102 - sh[i][1], sh[i][0] + 7, 102, UA_HI, 1);
+        }
+        break;
+    }
+    case 8: /* PRISMAL: rainbow beams + prism */
+        for (i = 0; i < 6; i++) {
+            uint16_t c = title_darken(title_crystal_pal[(ua_hue + i * 5) & 31], 7);
+            ua_line_c(8, 10 + i * 7, 78, 45 + i * 7, c, 3);
+        }
+        ua_tri(74, 8, 88, 34, 60, 34, UA_LIGHT, 1);
+        break;
+    case 9: /* NEBULAR: layered clouds + dust lane */
+        ua_ellipse_c(30, 34, 30, 16, title_darken(ua_pal[UA_ACC], 6));
+        ua_ellipse_c(66, 58, 32, 18, title_darken(ua_pal[UA_BASE], 5));
+        ua_ellipse_c(48, 44, 34, 10, ua_sky_top);
+        break;
+    case 10: /* ATOMIC: orbit rings */
+        ua_ring(48, 48, 40, 14, UA_ACC2, 2);
+        ua_ring(48, 48, 14, 40, UA_ACC, 2);
+        ua_ring(48, 48, 34, 34, UA_LIGHT, 1);
+        ua_ellipse(88, 48, 3, 3, UA_ACC2, 1); ua_ellipse(48, 8, 3, 3, UA_ACC2, 1);
+        ua_ellipse(14, 70, 3, 3, UA_ACC2, 1); ua_ellipse(78, 78, 3, 3, UA_ACC2, 1);
+        break;
+    case 11: /* ETERNAL: halo rings */
+        ua_ring(48, 50, 42, 42, UA_DEEP, 2);
+        ua_ring(48, 50, 34, 34, UA_LIGHT, 2);
+        ua_ring(48, 50, 26, 26, UA_DEEP, 2);
+        break;
+    case 12: /* ANCIENT: ruined columns + pediment */
+        for (i = 0; i < 2; i++) {
+            int cx0 = i ? 82 : 4;
+            ua_rect(cx0, 34, 10, 68, UA_DEEP);
+            ua_rect(cx0 - 2, 28, 14, 7, UA_BASE);
+            for (y = 44; y < 96; y += 12) ua_line(cx0, y, cx0 + 10, y, UA_INK, 1);
+        }
+        ua_tri(2, 28, 48, 8, 94, 28, UA_DEEP, 0);
+        break;
+    case 13: /* RADIANT: rays behind the subject */
+        for (i = 0; i < 16; i += 2) {
+            int px, py; ua_dir_pt(48, 50, 64, 64, i, &px, &py);
+            ua_line(48, 50, px, py, UA_DEEP, 6);
+        }
+        break;
+    case 14: /* SHIMMER: sparkle field */
+        for (i = 0; i < 26; i++) {
+            uint32_t h = ua_hash(i, 21, ua_seed);
+            ua_sparkle(6 + (int)(h % 84u), 6 + (int)((h >> 8) % 90u),
+                       2 + (int)((h >> 16) % 3u), (i % 3) ? UA_ACC2 : UA_WHITE);
+        }
+        break;
+    default: /* HUNGRY: giant maw silhouette + eggs */
+        ua_ellipse_c(48, 46, 44, 34, RGB15(3,0,6));
+        for (i = 0; i < 9; i++) {
+            x = 12 + i * 9;
+            ua_tri(x, 18, x + 4, 30, x + 8, 18, UA_TEETH, 0);
+            ua_tri(x, 76, x + 4, 64, x + 8, 76, UA_TEETH, 0);
+        }
+        ua_ellipse(14, 94, 9, 11, UA_DEEP, 1);
+        ua_ellipse(48, 94, 9, 11, UA_DEEP, 1);
+        ua_ellipse(82, 94, 9, 11, UA_DEEP, 1);
+        break;
+    }
+    if (ua_origin != 3 && ua_origin != 6 && ua_origin != 13) {
+        int n = (ua_origin == 0 || ua_origin == 4 || ua_origin == 9) ? 46 : 26;
+        for (i = 0; i < n; i++) {
+            uint32_t h = ua_hash(i, 3, ua_seed);
+            int sx = (int)(h % 96u), sy = (int)((h >> 8) % 92u);
+            ua_put_c(sx, sy, (i % 4) ? RGB15(24,26,31) : title_whiten(ua_pal[UA_ACC], 9));
+            if (i % 11 == 0) ua_sparkle(sx, sy, 2, UA_WHITE);
+        }
+    }
+    /* Ground shadow + horizon */
+    ua_ellipse_c(48, 92, 34, 7, title_darken(ua_sky_bot, 7));
+    ua_line_c(4, 92, 92, 92, title_whiten(ua_sky_bot, 5), 1);
+    /* Rarity ornament behind the subject */
+    if (ua_rarity >= RARITY_RARE) ua_ring(48, 50, 40, 44, UA_LIGHT, 1);
+    if (ua_rarity >= RARITY_EPIC) {
+        for (i = 0; i < 8; i++) {
+            int px, py; ua_dir_pt(48, 50, 42, 46, i * 2 + 1, &px, &py);
+            ua_diamond(px, py, 3, 6, UA_ACC, 1);
+        }
+    }
+    if (ua_rarity >= RARITY_LEGENDARY) {
+        ua_ring(48, 50, 44, 48, UA_ACC2, 2);
+        ua_ring(48, 18, 16, 5, UA_GOLD, 2);
+    }
+    if (ua_prismatic) {
+        for (i = 0; i < 16; i++) {
+            int px, py; ua_dir_pt(48, 50, 43, 47, i, &px, &py);
+            ua_ellipse_c(px, py, 3, 3, title_crystal_pal[(ua_hue + i * 2) & 31]);
+        }
+    }
+    if (ua_rarity >= RARITY_UNCOMMON) {
+        int n = 4 + ua_rarity * 3;
+        for (i = 0; i < n; i++) {
+            uint32_t h = ua_hash(i, 31, ua_seed);
+            ua_sparkle(8 + (int)(h % 80u), 8 + (int)((h >> 8) % 84u), 2,
+                       (ua_rarity >= RARITY_EPIC) ? UA_WHITE : UA_ACC2);
+        }
+    }
+}
+
+/* ---- shared subject parts ---- */
+static void ua_eyes(int cx, int cy, int dx, int style) { /* 0 slit 1 glow 2 hollow 3 cute */
+    int s;
+    for (s = -1; s <= 1; s += 2) {
+        int x = cx + s * dx;
+        if (style == 0) { ua_ellipse(x, cy, 5, 6, UA_GOLD, 1); ua_rect(x, cy - 5, 1, 10, UA_INK); }
+        else if (style == 1) { ua_ellipse(x, cy, 4, 4, UA_ACC2, 1); ua_put(x, cy, UA_WHITE); }
+        else if (style == 2) { ua_ellipse(x, cy, 4, 6, UA_MOUTH, 0); }
+        else { ua_ellipse(x, cy, 4, 5, UA_INK, 0); ua_put_c(x - 1, cy - 2, RGB15(31,31,31)); }
+    }
+}
+static void ua_mouth(int cx, int cy, int w, int h, int fangs, int tongue) {
+    int i;
+    ua_ellipse(cx, cy, w / 2, h / 2, UA_MOUTH, 1);
+    if (tongue) ua_ellipse(cx, cy + h / 4, w / 4, h / 4, UA_TONGUE, 0);
+    for (i = 0; i < fangs; i++) {
+        int x = (fangs > 1) ? cx - w / 2 + 3 + i * (w - 6) / (fangs - 1) : cx;
+        ua_tri(x - 3, cy - h / 2 + 2, x, cy - h / 2 + 9, x + 3, cy - h / 2 + 2, UA_TEETH, 0);
+        ua_tri(x - 3, cy + h / 2 - 2, x, cy + h / 2 - 8, x + 3, cy + h / 2 - 2, UA_TEETH, 0);
+    }
+}
+static void ua_wing_bat(int side, int big) {
+    int s = side;
+    ua_tri(48 + s * 10, 42, 48 + s * (34 + 8 * big), 16, 48 + s * 30, 48, UA_DEEP, 1);
+    ua_tri(48 + s * 10, 50, 48 + s * 30, 48, 48 + s * 36, 68, UA_DEEP, 1);
+    ua_tri(48 + s * 10, 56, 48 + s * 36, 68, 48 + s * 16, 74, UA_DEEP, 1);
+    ua_line(48 + s * 10, 42, 48 + s * (34 + 8 * big), 16, UA_LIGHT, 2);
+}
+static void ua_wing_feather(int side) {
+    int s = side, i;
+    static const int8_t f[5][4] = {
+        {18,40,15,6},{26,31,15,6},{34,24,13,5},{20,53,14,6},{30,47,13,5}
+    };
+    for (i = 0; i < 5; i++)
+        ua_ellipse(48 + s * f[i][0], f[i][1], f[i][2], f[i][3], (i % 2) ? UA_BASE : UA_LIGHT, 1);
+    ua_ellipse(48 + s * 14, 44, 11, 15, UA_BASE, 1);
+}
+static void ua_horn(int side, int cy, int big) {
+    int s = side;
+    ua_tri(48 + s * 10, cy, 48 + s * (20 + 6 * big), cy - 16 - 6 * big, 48 + s * 18, cy + 4, UA_TEETH, 1);
+    ua_tri(48 + s * 12, cy - 2, 48 + s * (19 + 6 * big), cy - 14 - 6 * big, 48 + s * 17, cy + 2, UA_LIGHT, 0);
+}
+static void ua_halo(int cy, int rx) {
+    ua_ring(48, cy, rx, 4, UA_GOLD, 2);
+    ua_ring(48, cy, rx - 4, 3, UA_ACC2, 1);
+}
+static void ua_robe(int top, int bot, int w, int shade) {
+    ua_tri(48 - w, bot, 48, top, 48 + w, bot, shade, 1);
+    ua_tri(48 - w / 2, bot, 48, top + 8, 48 + w / 2, bot, UA_LIGHT, 0);
+    ua_line(48, top + 10, 48, bot, UA_DEEP, 2);
+}
+static void ua_core(int x, int y, int r) {
+    ua_diamond(x, y, r, r + 3, UA_ACC, 1);
+    ua_diamond(x, y, r / 2, r / 2 + 1, UA_WHITE, 0);
+}
+static void ua_arms_claw(int y, int reach) {
+    int s, i;
+    for (s = -1; s <= 1; s += 2) {
+        ua_line(48 + s * 14, y, 48 + s * reach, y + 10, UA_BASE, 5);
+        for (i = 0; i < 3; i++)
+            ua_tri(48 + s * reach, y + 6 + i * 4, 48 + s * (reach + 8), y + 8 + i * 4,
+                   48 + s * reach, y + 10 + i * 4, UA_TEETH, 1);
+    }
+}
+static void ua_egg(int cx, int cy, int rx, int ry, int shade, int face) {
+    ua_ellipse(cx, cy, rx, ry, shade, 1);
+    ua_ellipse(cx - rx / 3, cy - ry / 3, rx / 3, ry / 3, UA_HI, 0);
+    if (face) {
+        ua_eyes(cx, cy - ry / 4, rx / 3, 0);
+        ua_mouth(cx, cy + ry / 3, rx, ry / 2, 3, 1);
+    }
+}
+
+/* ---- creature bodies: NOUN word (k_creature_type order) ---- */
+static void ua_creature(int t) {
+    int s, i;
+    switch (t) {
+    case 0: /* MIMIC: open chest, huge mouth */
+        ua_tri(20, 44, 48, 18, 76, 44, UA_DEEP, 1);
+        ua_rect(18, 44, 60, 40, UA_BASE);
+        ua_rect(18, 44, 60, 8, UA_LIGHT);
+        ua_rect(43, 44, 10, 40, UA_GOLD);
+        ua_mouth(48, 64, 46, 26, 5, 1);
+        ua_eyes(48, 34, 14, 0);
+        ua_arms_claw(70, 34);
+        ua_diamond(26, 52, 4, 5, UA_ACC, 1);
+        ua_diamond(70, 52, 4, 5, UA_ACC, 1);
+        break;
+    case 1: /* GOBLIN */
+        for (s = -1; s <= 1; s += 2) {
+            ua_tri(48 + s * 14, 34, 48 + s * 38, 22, 48 + s * 16, 46, UA_BASE, 1);
+            ua_tri(48 + s * 16, 36, 48 + s * 32, 27, 48 + s * 17, 43, UA_ACC, 0);
+        }
+        ua_ellipse(48, 42, 17, 16, UA_BASE, 1);
+        ua_robe(56, 90, 18, UA_DEEP);
+        ua_eyes(48, 40, 8, 1);
+        ua_mouth(48, 52, 24, 12, 3, 0);
+        ua_line(70, 66, 84, 44, UA_LIGHT, 3);
+        ua_tri(84, 44, 88, 34, 78, 42, UA_HI, 1);
+        ua_line(26, 66, 16, 80, UA_BASE, 5);
+        break;
+    case 2: /* IMP */
+        ua_wing_bat(-1, 0); ua_wing_bat(1, 0);
+        ua_horn(-1, 30, 0); ua_horn(1, 30, 0);
+        ua_ellipse(48, 40, 14, 13, UA_BASE, 1);
+        ua_ellipse(48, 64, 13, 18, UA_BASE, 1);
+        ua_ellipse(48, 66, 8, 12, UA_LIGHT, 0);
+        ua_eyes(48, 38, 7, 1);
+        ua_mouth(48, 48, 20, 10, 2, 0);
+        ua_line(48, 80, 66, 92, UA_DEEP, 3);
+        ua_tri(66, 92, 74, 86, 72, 96, UA_ACC, 1);
+        ua_arms_claw(58, 26);
+        break;
+    case 3: /* WITCH */
+        ua_line(16, 94, 80, 60, UA_GOLD, 3);
+        for (i = 0; i < 5; i++) ua_line(80, 60, 90, 52 + i * 4, UA_GOLD, 2);
+        ua_tri(48, 6, 30, 36, 66, 36, UA_DEEP, 1);
+        ua_ellipse(48, 38, 24, 6, UA_DEEP, 1);
+        ua_rect(38, 30, 20, 5, UA_ACC);
+        for (s = -1; s <= 1; s += 2)
+            ua_tri(48 + s * 12, 38, 48 + s * 22, 74, 48 + s * 6, 58, UA_ACC, 1);
+        ua_ellipse(48, 46, 12, 12, UA_LIGHT, 1);
+        ua_robe(56, 92, 24, UA_BASE);
+        ua_eyes(48, 45, 6, 3);
+        ua_mouth(48, 54, 12, 6, 1, 0);
+        ua_core(48, 70, 5);
+        break;
+    case 4: /* GOLEM */
+        ua_rect(12, 42, 20, 40, UA_DEEP);
+        ua_rect(64, 42, 20, 40, UA_DEEP);
+        ua_rect(28, 36, 40, 46, UA_BASE);
+        ua_rect(36, 18, 28, 20, UA_BASE);
+        ua_rect(28, 36, 40, 8, UA_LIGHT);
+        ua_eyes(48, 28, 8, 1);
+        ua_rect(42, 34, 12, 3, UA_INK);
+        ua_core(48, 58, 8);
+        ua_line(34, 48, 40, 56, UA_INK, 1);
+        ua_line(62, 70, 56, 78, UA_INK, 1);
+        ua_line(40, 76, 46, 82, UA_INK, 1);
+        ua_rect(32, 82, 13, 10, UA_DEEP);
+        ua_rect(52, 82, 13, 10, UA_DEEP);
+        break;
+    case 5: /* DEMON */
+        ua_wing_bat(-1, 1); ua_wing_bat(1, 1);
+        ua_horn(-1, 26, 1); ua_horn(1, 26, 1);
+        ua_ellipse(48, 38, 16, 15, UA_BASE, 1);
+        ua_ellipse(48, 66, 19, 24, UA_BASE, 1);
+        ua_ellipse(48, 68, 11, 16, UA_LIGHT, 0);
+        ua_eyes(48, 36, 8, 1);
+        ua_mouth(48, 48, 26, 14, 3, 0);
+        ua_arms_claw(60, 34);
+        ua_line(48, 88, 70, 96, UA_DEEP, 3);
+        ua_tri(70, 96, 80, 90, 78, 100, UA_ACC, 1);
+        break;
+    case 6: /* SPIRIT */
+        ua_ellipse(48, 44, 20, 24, UA_LIGHT, 1);
+        for (i = 0; i < 4; i++)
+            ua_tri(32 + i * 9, 60, 36 + i * 9, 88 - (i % 2) * 10, 41 + i * 9, 60, UA_BASE, 1);
+        ua_ellipse(41, 36, 8, 12, UA_HI, 0);
+        ua_eyes(48, 42, 9, 2);
+        ua_ellipse(48, 56, 5, 8, UA_MOUTH, 0);
+        for (s = -1; s <= 1; s += 2) {
+            ua_ellipse(48 + s * 28, 62, 6, 9, UA_LIGHT, 1);
+            ua_ellipse(48 + s * 34, 40, 4, 4, UA_ACC2, 1);
+        }
+        break;
+    case 7: /* CONSTRUCT */
+        ua_line(48, 18, 48, 8, UA_LIGHT, 2);
+        ua_ellipse(48, 7, 4, 4, UA_ACC, 1);
+        ua_rect(32, 18, 32, 24, UA_BASE);
+        ua_rect(26, 44, 44, 38, UA_BASE);
+        ua_rect(26, 44, 44, 8, UA_LIGHT);
+        for (s = -1; s <= 1; s += 2) {
+            ua_ellipse(48 + s * 30, 50, 10, 10, UA_DEEP, 1);
+            ua_ellipse(48 + s * 30, 50, 5, 5, UA_ACC, 0);
+            ua_line(48 + s * 30, 58, 48 + s * 36, 78, UA_DEEP, 6);
+            for (i = 0; i < 3; i++)
+                ua_tri(48 + s * 36, 76 + i * 4, 48 + s * 44, 78 + i * 4,
+                       48 + s * 36, 80 + i * 4, UA_LIGHT, 1);
+        }
+        ua_eyes(48, 29, 8, 1);
+        ua_rect(40, 37, 16, 3, UA_INK);
+        ua_core(48, 64, 8);
+        for (s = -1; s <= 1; s += 2) {
+            ua_ellipse(48 + s * 16, 50, 2, 2, UA_GOLD, 0);
+            ua_ellipse(48 + s * 16, 76, 2, 2, UA_GOLD, 0);
+        }
+        break;
+    case 8: /* WIZARD */
+        ua_tri(48, 4, 32, 38, 64, 38, UA_BASE, 1);
+        ua_ellipse(48, 40, 25, 6, UA_DEEP, 1);
+        for (i = 0; i < 3; i++) ua_sparkle(42 + i * 6, 16 + i * 7, 2, UA_ACC2);
+        ua_ellipse(48, 48, 11, 10, UA_LIGHT, 1);
+        ua_robe(58, 94, 26, UA_BASE);
+        ua_tri(36, 54, 48, 88, 60, 54, UA_HI, 1);
+        ua_eyes(48, 47, 6, 3);
+        ua_line(76, 92, 76, 34, UA_GOLD, 3);
+        ua_ellipse(76, 28, 8, 8, UA_ACC, 1);
+        ua_ellipse(73, 25, 3, 3, UA_WHITE, 0);
+        break;
+    case 9: /* WYVERN */
+        ua_wing_bat(-1, 1); ua_wing_bat(1, 1);
+        ua_ellipse(48, 66, 16, 22, UA_BASE, 1);
+        ua_ellipse(48, 70, 9, 15, UA_LIGHT, 0);
+        ua_line(48, 52, 48, 34, UA_BASE, 10);
+        ua_ellipse(48, 30, 13, 11, UA_BASE, 1);
+        ua_tri(38, 34, 48, 46, 58, 34, UA_LIGHT, 1);
+        ua_horn(-1, 24, 0); ua_horn(1, 24, 0);
+        ua_eyes(48, 28, 7, 0);
+        ua_mouth(48, 38, 20, 9, 2, 0);
+        for (s = -1; s <= 1; s += 2) {
+            ua_line(48 + s * 10, 84, 48 + s * 16, 94, UA_DEEP, 5);
+            for (i = 0; i < 3; i++)
+                ua_tri(48 + s * 16, 92 + i * 3, 48 + s * 24, 94 + i * 3,
+                       48 + s * 16, 96 + i * 3, UA_TEETH, 1);
+        }
+        ua_line(48, 86, 72, 94, UA_DEEP, 3);
+        ua_diamond(76, 94, 5, 7, UA_ACC, 1);
+        break;
+    case 10: /* WARLOCK */
+        ua_horn(-1, 30, 0); ua_horn(1, 30, 0);
+        ua_ellipse(48, 40, 20, 22, UA_DEEP, 1);
+        ua_ellipse(48, 42, 13, 15, UA_MOUTH, 0);
+        ua_eyes(48, 40, 6, 1);
+        ua_mouth(48, 52, 14, 7, 2, 0);
+        ua_robe(56, 94, 26, UA_DEEP);
+        ua_rect(64, 62, 18, 22, UA_ACC);
+        ua_rect(67, 65, 12, 16, UA_TEETH);
+        ua_line(73, 65, 73, 81, UA_INK, 1);
+        ua_ellipse(22, 62, 7, 7, UA_ACC2, 1);
+        ua_ellipse(20, 60, 2, 2, UA_WHITE, 0);
+        for (s = -1; s <= 1; s += 2) ua_line(48 + s * 18, 84, 48 + s * 30, 96, UA_ACC, 2);
+        break;
+    case 11: /* DRAKE */
+        ua_wing_bat(-1, 0); ua_wing_bat(1, 0);
+        ua_horn(-1, 26, 0); ua_horn(1, 26, 0);
+        ua_ellipse(48, 64, 20, 24, UA_BASE, 1);
+        ua_ellipse(48, 68, 11, 16, UA_LIGHT, 0);
+        ua_ellipse(48, 36, 15, 13, UA_BASE, 1);
+        ua_ellipse(48, 44, 10, 7, UA_LIGHT, 0);
+        ua_eyes(48, 34, 8, 0);
+        ua_mouth(48, 45, 22, 10, 3, 0);
+        for (s = -1; s <= 1; s += 2) {
+            ua_line(48 + s * 16, 58, 48 + s * 28, 74, UA_BASE, 6);
+            ua_line(48 + s * 12, 84, 48 + s * 18, 94, UA_DEEP, 6);
+        }
+        ua_line(48, 86, 24, 96, UA_DEEP, 3);
+        ua_tri(24, 96, 14, 90, 16, 100, UA_ACC, 1);
+        break;
+    case 12: /* ANGEL */
+        ua_wing_feather(-1); ua_wing_feather(1);
+        ua_halo(14, 14);
+        ua_ellipse(48, 34, 13, 14, UA_LIGHT, 1);
+        ua_robe(46, 94, 22, UA_LIGHT);
+        ua_eyes(48, 34, 6, 3);
+        ua_mouth(48, 42, 10, 5, 0, 0);
+        ua_line(48, 58, 48, 88, UA_GOLD, 3);
+        ua_tri(43, 58, 48, 44, 53, 58, UA_HI, 1);
+        ua_core(48, 66, 5);
+        break;
+    case 13: /* DRAGON */
+        ua_wing_bat(-1, 2); ua_wing_bat(1, 2);
+        ua_horn(-1, 24, 1); ua_horn(1, 24, 1);
+        ua_ellipse(48, 68, 20, 24, UA_BASE, 1);
+        for (i = 0; i < 4; i++) ua_ellipse(48, 58 + i * 9, 11 - i, 5, UA_LIGHT, 0);
+        ua_line(48, 52, 48, 34, UA_BASE, 12);
+        ua_ellipse(48, 30, 16, 13, UA_BASE, 1);
+        ua_ellipse(48, 39, 11, 7, UA_LIGHT, 0);
+        ua_eyes(48, 28, 8, 0);
+        ua_mouth(48, 40, 26, 12, 4, 0);
+        ua_arms_claw(62, 32);
+        ua_line(48, 88, 76, 96, UA_DEEP, 4);
+        ua_tri(76, 96, 88, 88, 86, 100, UA_ACC, 1);
+        for (i = 0; i < 3; i++) ua_tri(42 + i * 6, 48, 48 + i * 6, 40, 54 + i * 6, 48, UA_ACC, 1);
+        break;
+    case 14: /* PHANTOM */
+        ua_tri(24, 92, 48, 18, 72, 92, UA_DEEP, 1);
+        for (i = 0; i < 5; i++) ua_tri(28 + i * 10, 92, 33 + i * 10, 80, 38 + i * 10, 92, UA_INK, 0);
+        ua_ellipse(48, 38, 14, 17, UA_TEETH, 1);
+        ua_eyes(48, 36, 7, 2);
+        ua_ellipse(48, 50, 4, 7, UA_MOUTH, 0);
+        for (s = -1; s <= 1; s += 2) {
+            ua_ellipse(48 + s * 30, 62, 7, 9, UA_TEETH, 1);
+            for (i = 0; i < 3; i++) ua_line(48 + s * 30, 68, 48 + s * (26 + i * 4), 80, UA_TEETH, 2);
+        }
+        ua_ellipse(48, 72, 18, 8, UA_LIGHT, 0);
+        break;
+    case 15: /* ELEMENTAL */
+        for (s = -1; s <= 1; s += 2) {
+            ua_tri(48 + s * 16, 66, 48 + s * 40, 46, 48 + s * 22, 78, UA_ACC, 1);
+            ua_tri(48 + s * 12, 44, 48 + s * 30, 24, 48 + s * 18, 52, UA_ACC, 1);
+        }
+        ua_ellipse(48, 66, 24, 28, UA_DEEP, 1);
+        ua_ellipse(48, 60, 19, 24, UA_BASE, 0);
+        ua_ellipse(48, 54, 14, 19, UA_ACC, 0);
+        ua_ellipse(48, 48, 9, 13, UA_ACC2, 0);
+        ua_tri(36, 42, 48, 12, 60, 42, UA_ACC, 1);
+        ua_tri(42, 38, 48, 22, 54, 38, UA_ACC2, 0);
+        ua_eyes(48, 50, 7, 1);
+        ua_mouth(48, 62, 18, 10, 2, 0);
+        ua_core(48, 76, 6);
+        break;
+    case 16: /* ARCHDEMON */
+        ua_wing_bat(-1, 2); ua_wing_bat(1, 2);
+        ua_horn(-1, 22, 2); ua_horn(1, 22, 2);
+        ua_ellipse(48, 36, 17, 16, UA_BASE, 1);
+        ua_ellipse(48, 68, 21, 25, UA_DEEP, 1);
+        ua_ellipse(48, 70, 12, 17, UA_BASE, 0);
+        ua_eyes(48, 34, 9, 1);
+        ua_ellipse(48, 24, 4, 4, UA_ACC2, 1);
+        ua_mouth(48, 47, 30, 15, 5, 0);
+        ua_mouth(48, 72, 24, 14, 4, 1);
+        ua_arms_claw(60, 36);
+        for (i = 0; i < 5; i++) ua_tri(34 + i * 7, 16, 37 + i * 7, 6, 40 + i * 7, 16, UA_GOLD, 1);
+        break;
+    default: /* ARCHANGEL */
+        ua_wing_feather(-1); ua_wing_feather(1);
+        for (s = -1; s <= 1; s += 2) {
+            ua_ellipse(48 + s * 30, 66, 18, 6, UA_LIGHT, 1);
+            ua_ellipse(48 + s * 26, 78, 14, 5, UA_BASE, 1);
+        }
+        ua_halo(12, 16);
+        ua_halo(20, 11);
+        ua_ellipse(48, 36, 13, 14, UA_LIGHT, 1);
+        ua_robe(48, 96, 24, UA_LIGHT);
+        ua_rect(36, 50, 24, 18, UA_LIGHT);
+        ua_core(48, 59, 6);
+        ua_eyes(48, 36, 6, 1);
+        ua_mouth(48, 44, 10, 5, 0, 0);
+        ua_line(74, 94, 74, 40, UA_GOLD, 3);
+        ua_tri(69, 40, 74, 24, 79, 40, UA_HI, 1);
+        ua_line(66, 46, 82, 46, UA_GOLD, 3);
+        break;
+    }
+}
+
+/* ---- gear: shape 0 weapon / 1 armor / 2 relic, tier by occurrence ---- */
+static void ua_gear(int shape, int tier, int pris) {
+    int s, i;
+    ua_ellipse_c(48, 92, 30, 6, title_darken(ua_sky_bot, 6));
+    ua_rect(30, 86, 36, 6, UA_DEEP);
+    ua_rect(36, 80, 24, 6, UA_BASE);
+    if (pris) {
+        if (shape == 0) { /* HALBERD */
+            ua_line(48, 92, 48, 22, UA_GOLD, 4);
+            ua_tri(48, 6, 60, 30, 48, 44, UA_HI, 1);
+            ua_tri(48, 26, 72, 34, 50, 48, UA_LIGHT, 1);
+            ua_tri(48, 26, 24, 34, 46, 48, UA_LIGHT, 1);
+            ua_core(48, 52, 6);
+        } else if (shape == 1) { /* BASTION */
+            ua_rect(24, 20, 48, 62, UA_BASE);
+            ua_rect(24, 20, 48, 10, UA_LIGHT);
+            for (i = 0; i < 3; i++) ua_rect(24 + i * 16, 12, 12, 12, UA_BASE);
+            ua_tri(38, 82, 48, 58, 58, 82, UA_MOUTH, 0);
+            ua_core(48, 42, 8);
+        } else { /* RELIC: winged egg */
+            ua_wing_feather(-1); ua_wing_feather(1);
+            ua_halo(16, 16);
+            ua_egg(48, 52, 22, 28, UA_BASE, 1);
+        }
+        return;
+    }
+    if (shape == 0 && tier == 0) { /* BLADE */
+        ua_tri(48, 8, 56, 44, 48, 66, UA_HI, 1);
+        ua_tri(48, 8, 40, 44, 48, 66, UA_LIGHT, 0);
+        ua_line(48, 12, 48, 62, UA_ACC2, 2);
+        ua_rect(32, 66, 32, 6, UA_GOLD);
+        ua_rect(45, 72, 6, 14, UA_DEEP);
+        ua_ellipse(48, 90, 6, 6, UA_ACC, 1);
+    } else if (shape == 0 && tier == 1) { /* MAUL */
+        ua_line(48, 92, 48, 36, UA_GOLD, 5);
+        ua_rect(20, 12, 56, 30, UA_BASE);
+        ua_rect(20, 12, 56, 9, UA_LIGHT);
+        ua_rect(20, 33, 56, 9, UA_DEEP);
+        for (i = 0; i < 3; i++) ua_diamond(32 + i * 16, 27, 4, 6, UA_ACC, 1);
+        for (s = -1; s <= 1; s += 2) ua_tri(48 + s * 28, 18, 48 + s * 38, 27, 48 + s * 28, 36, UA_LIGHT, 1);
+        ua_ellipse(48, 90, 6, 6, UA_ACC, 1);
+    } else if (shape == 0) { /* SPEAR */
+        ua_line(48, 94, 48, 30, UA_GOLD, 4);
+        ua_tri(48, 4, 58, 32, 48, 44, UA_HI, 1);
+        ua_tri(48, 4, 38, 32, 48, 44, UA_LIGHT, 0);
+        for (s = -1; s <= 1; s += 2) ua_tri(48, 44, 48 + s * 18, 58, 48, 62, UA_ACC, 1);
+        ua_core(48, 52, 5);
+    } else if (shape == 1 && tier == 0) { /* AEGIS */
+        ua_ellipse(48, 50, 28, 34, UA_BASE, 1);
+        ua_ellipse(48, 50, 21, 27, UA_LIGHT, 0);
+        ua_ellipse(48, 50, 13, 18, UA_DEEP, 0);
+        ua_core(48, 50, 8);
+        for (i = 0; i < 8; i++) {
+            int px, py; ua_dir_pt(48, 50, 24, 30, i * 2, &px, &py);
+            ua_ellipse(px, py, 3, 3, UA_GOLD, 0);
+        }
+    } else if (shape == 1 && tier == 1) { /* MANTLE */
+        ua_tri(22, 88, 48, 18, 74, 88, UA_BASE, 1);
+        ua_tri(34, 88, 48, 30, 62, 88, UA_DEEP, 0);
+        ua_ellipse(48, 30, 15, 11, UA_LIGHT, 1);
+        ua_ellipse(48, 32, 9, 7, UA_MOUTH, 0);
+        ua_core(48, 48, 6);
+        for (s = -1; s <= 1; s += 2) ua_line(48 + s * 20, 84, 48 + s * 28, 94, UA_ACC, 3);
+    } else if (shape == 1) { /* PLATE */
+        for (s = -1; s <= 1; s += 2) ua_ellipse(48 + s * 26, 34, 12, 10, UA_DEEP, 1);
+        ua_rect(28, 26, 40, 48, UA_BASE);
+        ua_ellipse(48, 30, 20, 10, UA_LIGHT, 0);
+        ua_line(48, 34, 48, 72, UA_DEEP, 2);
+        ua_core(48, 52, 8);
+        ua_line(32, 42, 64, 42, UA_LIGHT, 2);
+        ua_line(32, 62, 64, 62, UA_LIGHT, 2);
+        ua_rect(28, 70, 40, 6, UA_GOLD);
+    } else if (tier == 0) { /* CROWN */
+        for (i = 0; i < 4; i++) {
+            int x = 28 + i * 12;
+            ua_tri(x - 7, 52, x, 26 - (i % 2) * 6, x + 7, 52, UA_GOLD, 1);
+        }
+        ua_rect(24, 52, 48, 20, UA_GOLD);
+        ua_rect(24, 52, 48, 6, UA_ACC2);
+        for (i = 0; i < 3; i++) ua_diamond(32 + i * 16, 62, 5, 7, UA_ACC, 1);
+    } else if (tier == 1) { /* SCEPTER */
+        ua_line(48, 94, 48, 36, UA_GOLD, 5);
+        ua_ellipse(48, 26, 14, 16, UA_ACC, 1);
+        ua_ellipse(43, 20, 5, 7, UA_WHITE, 0);
+        for (s = -1; s <= 1; s += 2) ua_tri(48, 40, 48 + s * 20, 54, 48, 60, UA_LIGHT, 1);
+        ua_ellipse(48, 90, 7, 7, UA_ACC, 1);
+    } else { /* ORB */
+        ua_ellipse(48, 48, 26, 26, UA_ACC, 1);
+        ua_ellipse(38, 38, 10, 12, UA_ACC2, 0);
+        ua_ellipse(34, 32, 4, 5, UA_WHITE, 0);
+        ua_ring(48, 48, 34, 12, UA_GOLD, 3);
+        ua_rect(36, 78, 24, 6, UA_GOLD);
+    }
+}
+
+/* ---- spell cores: sub 0 direct 1 firebolt 2 party heal 3 heal 4 draw 5 blackhole ---- */
+static void ua_spell_core(int sub, int pris, int cx, int cy) {
+    int i;
+    if (sub == 0) { /* LANCE */
+        ua_line(cx - 30, cy + 26, cx + 18, cy - 18, UA_ACC, 5);
+        ua_tri(cx + 34, cy - 34, cx + 8, cy - 26, cx + 26, cy - 8, UA_HI, 1);
+        for (i = 0; i < 3; i++)
+            ua_line(cx - 34, cy + 18 - i * 8, cx - 12, cy + 8 - i * 8, UA_ACC2, 2);
+    } else if (sub == 1) { /* FLAME */
+        ua_tri(cx - 20, cy + 10, cx - 26, cy - 22, cx - 6, cy - 2, UA_ACC, 1);
+        ua_tri(cx + 20, cy + 10, cx + 26, cy - 22, cx + 6, cy - 2, UA_ACC, 1);
+        ua_ellipse(cx, cy + 6, 24, 28, UA_DEEP, 1);
+        ua_ellipse(cx, cy + 6, 19, 23, UA_ACC, 0);
+        ua_ellipse(cx, cy + 6, 13, 17, UA_ACC2, 0);
+        ua_ellipse(cx, cy + 6, 7, 10, UA_WHITE, 0);
+        ua_tri(cx - 14, cy - 8, cx, cy - 38, cx + 14, cy - 8, UA_ACC, 1);
+        ua_tri(cx - 7, cy - 12, cx + 2, cy - 28, cx + 9, cy - 10, UA_ACC2, 0);
+    } else if (sub == 2) { /* BLOOM */
+        for (i = 0; i < 8; i++) {
+            int px, py; ua_dir_pt(cx, cy, 20, 20, i * 2, &px, &py);
+            ua_ellipse(px, py, 11, 8, (i % 2) ? UA_ACC : UA_LIGHT, 1);
+        }
+        ua_ellipse(cx, cy, 11, 11, UA_GOLD, 1);
+        ua_ellipse(cx, cy, 6, 6, UA_ACC2, 0);
+        ua_line(cx, cy + 12, cx, cy + 40, UA_BASE, 4);
+        ua_ellipse(cx - 12, cy + 30, 10, 5, UA_BASE, 1);
+        ua_ellipse(cx + 12, cy + 36, 10, 5, UA_BASE, 1);
+    } else if (sub == 3) { /* MEND: heart + plus */
+        ua_ellipse(cx - 13, cy - 8, 14, 13, UA_ACC, 1);
+        ua_ellipse(cx + 13, cy - 8, 14, 13, UA_ACC, 1);
+        ua_tri(cx - 25, cy - 2, cx, cy + 34, cx + 25, cy - 2, UA_ACC, 1);
+        ua_rect(cx - 3, cy - 16, 6, 24, UA_WHITE);
+        ua_rect(cx - 12, cy - 7, 24, 6, UA_WHITE);
+    } else if (sub == 4) { /* ORACLE: great eye */
+        ua_ellipse(cx, cy, 30, 19, UA_TEETH, 1);
+        ua_ellipse(cx, cy, 13, 13, UA_ACC, 0);
+        ua_ellipse(cx, cy, 6, 6, UA_INK, 0);
+        ua_put_c(cx - 3, cy - 4, RGB15(31,31,31));
+        for (i = 0; i < 5; i++) {
+            int px, py, qx, qy;
+            ua_dir_pt(cx, cy, 34, 24, 9 + i, &px, &py);
+            ua_dir_pt(cx, cy, 41, 30, 9 + i, &qx, &qy);
+            ua_line(px, py, qx, qy, UA_GOLD, 2);
+        }
+    } else { /* VOIDFALL: black hole, falling shards */
+        ua_ellipse(cx, cy, 20, 20, UA_MOUTH, 1);
+        ua_ring(cx, cy, 32, 12, UA_ACC, 4);
+        ua_ring(cx, cy, 26, 9, UA_ACC2, 2);
+        for (i = 0; i < 7; i++) {
+            uint32_t h = ua_hash(i, 9, ua_seed);
+            int x = 10 + (int)(h % 76u), y = 6 + (int)((h >> 8) % 26u);
+            ua_tri(x, y, x + 4, y + 10, x + 8, y, UA_LIGHT, 1);
+        }
+        ua_eyes(cx, cy - 2, 8, 1);
+    }
+    if (pris) {
+        ua_halo(cy - 38, 16);
+        for (i = 0; i < 6; i++) {
+            int px, py; ua_dir_pt(cx, cy, 36, 36, i * 2 + 1, &px, &py);
+            ua_sparkle(px, py, 3, UA_WHITE);
+        }
+    }
+}
+
+/* ---- secrets: same effect family, trapped dressing ---- */
+static void ua_secret(int sub, int pris) {
+    int i;
+    ua_ring(48, 50, 40, 40, UA_ACC, 2);
+    ua_ring(48, 50, 34, 34, UA_DEEP, 1);
+    for (i = 0; i < 12; i++) {
+        int px, py, qx, qy;
+        ua_dir_pt(48, 50, 40, 40, i * 4 / 3, &px, &py);
+        ua_dir_pt(px, py, 5, 5, i * 4 / 3 + 4, &qx, &qy);
+        ua_line(px, py, qx, qy, UA_ACC2, 2);
+    }
+    ua_rect(26, 90, 44, 6, UA_DEEP);
+    ua_diamond(48, 93, 6, 4, UA_ACC, 0);
+    if (sub == 0) { /* THORN: crossed vines */
+        ua_line(24, 90, 72, 30, UA_BASE, 4);
+        ua_line(72, 90, 24, 30, UA_BASE, 4);
+        for (i = 0; i < 5; i++) {
+            ua_tri(30 + i * 9, 78 - i * 11, 42 + i * 9, 70 - i * 11, 32 + i * 9, 66 - i * 11, UA_TEETH, 1);
+            ua_tri(66 - i * 9, 78 - i * 11, 54 - i * 9, 70 - i * 11, 64 - i * 9, 66 - i * 11, UA_TEETH, 1);
+        }
+        ua_ellipse(48, 30, 12, 14, UA_ACC, 1);
+        ua_mouth(48, 34, 16, 9, 2, 0);
+    } else if (sub == 1) { /* CINDER: buried mine */
+        ua_ellipse(48, 66, 24, 18, UA_DEEP, 1);
+        ua_ellipse(48, 60, 16, 12, UA_ACC, 0);
+        for (i = 0; i < 7; i++)
+            ua_tri(30 + i * 6, 54, 33 + i * 6, 38 - (i % 3) * 6, 36 + i * 6, 54, UA_ACC2, 1);
+        ua_eyes(48, 66, 8, 1);
+    } else if (sub == 2) { /* HAVEN: dome over an egg */
+        ua_ring(48, 62, 34, 34, UA_ACC2, 3);
+        ua_line(14, 62, 82, 62, UA_ACC2, 2);
+        ua_egg(48, 66, 15, 19, UA_LIGHT, 1);
+    } else if (sub == 3) { /* WARD: rune shield */
+        ua_tri(24, 28, 72, 28, 48, 88, UA_BASE, 1);
+        ua_tri(32, 34, 64, 34, 48, 78, UA_LIGHT, 0);
+        ua_core(48, 52, 8);
+    } else if (sub == 4) { /* OMEN: moon over eye */
+        ua_ellipse(48, 30, 15, 15, UA_TEETH, 1);
+        ua_ellipse_c(56, 25, 12, 12, ua_sky_mid);
+        ua_spell_core(4, 0, 48, 68);
+    } else { /* ABYSS: pit maw */
+        ua_ellipse(48, 72, 34, 18, UA_MOUTH, 1);
+        ua_ring(48, 72, 36, 19, UA_ACC, 3);
+        for (i = 0; i < 7; i++) {
+            int x = 20 + i * 9;
+            ua_tri(x, 60, x + 4, 72, x + 8, 60, UA_TEETH, 0);
+        }
+        ua_eyes(48, 74, 10, 1);
+    }
+    if (pris) {
+        for (i = 0; i < 8; i++) {
+            int px, py; ua_dir_pt(48, 50, 44, 44, i * 2, &px, &py);
+            ua_sparkle(px, py, 3, UA_WHITE);
+        }
+    }
+}
+
+/* ---- continuous: sub 0 burn 1 well 2 storm 3 renew 4 siphon ---- */
+static void ua_cont(int sub, int pris) {
+    int i, s;
+    if (sub == 0) { /* BURN ring */
+        ua_ring(48, 54, 32, 32, UA_ACC, 5);
+        ua_ring(48, 54, 24, 24, UA_ACC2, 3);
+        for (i = 0; i < 8; i++) {
+            int px, py, qx, qy;
+            ua_dir_pt(48, 54, 32, 32, i * 2, &px, &py);
+            ua_dir_pt(48, 54, 44, 44, i * 2, &qx, &qy);
+            ua_tri(px - 5, py, qx, qy, px + 5, py, UA_ACC, 1);
+        }
+        ua_core(48, 54, 7);
+    } else if (sub == 1) { /* WELL */
+        ua_rect(26, 66, 44, 24, UA_DEEP);
+        ua_ellipse(48, 66, 22, 8, UA_ACC2, 1);
+        ua_ellipse(48, 66, 14, 5, UA_WHITE, 0);
+        for (s = -1; s <= 1; s += 2) ua_rect(48 + s * 20 - 3, 34, 6, 34, UA_BASE);
+        ua_tri(20, 36, 48, 16, 76, 36, UA_BASE, 1);
+        ua_line(48, 36, 48, 58, UA_GOLD, 2);
+        ua_rect(42, 58, 12, 10, UA_GOLD);
+        for (i = 0; i < 5; i++) ua_sparkle(32 + i * 8, 50 - (i % 2) * 8, 2, UA_ACC2);
+    } else if (sub == 2) { /* STORM */
+        ua_ellipse(36, 34, 18, 12, UA_DEEP, 1);
+        ua_ellipse(58, 30, 20, 14, UA_BASE, 1);
+        ua_ellipse(48, 42, 24, 12, UA_LIGHT, 0);
+        ua_tri(52, 46, 36, 74, 48, 74, UA_GOLD, 1);
+        ua_tri(48, 74, 34, 96, 58, 66, UA_GOLD, 0);
+        ua_line(24, 52, 18, 72, UA_ACC2, 2);
+        ua_line(72, 52, 66, 72, UA_ACC2, 2);
+    } else if (sub == 3) { /* RENEW ring */
+        ua_ring(48, 54, 32, 32, UA_BASE, 5);
+        for (i = 0; i < 8; i++) {
+            int px, py; ua_dir_pt(48, 54, 32, 32, i * 2, &px, &py);
+            ua_ellipse(px, py, 8, 6, (i % 2) ? UA_ACC : UA_LIGHT, 1);
+        }
+        ua_spell_core(3, 0, 48, 54);
+    } else { /* SIPHON: heart drains into egg */
+        ua_egg(48, 74, 15, 18, UA_BASE, 1);
+        ua_ellipse(35, 24, 13, 12, UA_ACC, 1);
+        ua_ellipse(61, 24, 13, 12, UA_ACC, 1);
+        ua_tri(24, 28, 48, 52, 72, 28, UA_ACC, 1);
+        for (s = -1; s <= 1; s += 2) {
+            ua_line(48 + s * 12, 42, 48 + s * 24, 62, UA_ACC, 3);
+            ua_line(48 + s * 24, 62, 48 + s * 10, 72, UA_ACC, 3);
+        }
+        for (i = 0; i < 4; i++) ua_ellipse(48, 50 + i * 7, 3, 3, UA_ACC2, 0);
+    }
+    if (pris) ua_halo(14, 16);
+}
+
+/* ---- signature mimics idx 1..10 ---- */
+static void ua_signature(int idx) {
+    int i;
+    if (idx == 1) { /* FIRST MIMIC: the unbreakable egg */
+        ua_halo(14, 16);
+        ua_egg(48, 56, 26, 34, UA_HI, 1);
+    } else if (idx == 2) { /* EGGSHELL */
+        ua_ellipse(48, 74, 26, 20, UA_HI, 1);
+        ua_tri(24, 66, 36, 52, 44, 68, UA_INK, 0);
+        ua_tri(72, 66, 60, 52, 52, 68, UA_INK, 0);
+        ua_ellipse(48, 44, 18, 18, UA_BASE, 1);
+        ua_eyes(48, 40, 8, 0);
+        ua_mouth(48, 52, 26, 14, 4, 1);
+        ua_tri(30, 30, 40, 16, 46, 32, UA_HI, 1);
+        ua_tri(66, 30, 56, 16, 50, 32, UA_HI, 1);
+    } else if (idx == 3) { /* HUNGRY: mostly mouth */
+        ua_ellipse(48, 52, 40, 38, UA_BASE, 1);
+        ua_mouth(48, 58, 64, 42, 7, 1);
+        ua_eyes(48, 26, 16, 0);
+    } else if (idx == 4) { /* EGG OF BEGINNING */
+        ua_egg(18, 84, 10, 13, UA_LIGHT, 1);
+        ua_egg(78, 84, 10, 13, UA_LIGHT, 1);
+        ua_egg(48, 52, 28, 38, UA_HI, 1);
+        ua_line(34, 34, 44, 48, UA_ACC2, 2);
+        ua_line(44, 48, 38, 62, UA_ACC2, 2);
+        ua_line(62, 30, 54, 46, UA_ACC2, 2);
+    } else if (idx == 5) { /* CHEST */
+        ua_creature(0);
+    } else if (idx == 6) { /* PLANET */
+        ua_ellipse(48, 50, 32, 32, UA_BASE, 1);
+        ua_ellipse(34, 38, 12, 8, UA_LIGHT, 0);
+        ua_ellipse(62, 62, 14, 9, UA_LIGHT, 0);
+        ua_ellipse(64, 34, 8, 6, UA_ACC, 0);
+        ua_mouth(48, 56, 34, 18, 5, 1);
+        ua_eyes(48, 36, 12, 0);
+        ua_ring(48, 54, 44, 13, UA_GOLD, 3);
+        ua_egg(12, 22, 6, 8, UA_HI, 0);
+        ua_egg(84, 22, 6, 8, UA_HI, 0);
+    } else if (idx == 7) { /* NEST */
+        ua_ellipse(48, 78, 38, 16, UA_DEEP, 1);
+        for (i = 0; i < 7; i++) ua_line(16 + i * 10, 84, 24 + i * 10, 72, UA_GOLD, 2);
+        ua_egg(30, 58, 14, 18, UA_LIGHT, 1);
+        ua_egg(66, 58, 14, 18, UA_LIGHT, 1);
+        ua_egg(48, 46, 17, 22, UA_HI, 1);
+    } else if (idx == 8) { /* STARVED */
+        ua_ellipse(48, 36, 16, 15, UA_LIGHT, 1);
+        ua_ellipse(48, 68, 12, 24, UA_BASE, 1);
+        for (i = 0; i < 4; i++) ua_line(38, 58 + i * 8, 58, 58 + i * 8, UA_INK, 2);
+        ua_eyes(48, 34, 8, 3);
+        ua_mouth(48, 46, 22, 14, 3, 0);
+        ua_line(48, 54, 48, 62, UA_ACC2, 2);
+        ua_arms_claw(60, 30);
+    } else if (idx == 9) { /* GALAXY: spiral maw */
+        for (i = 0; i < 72; i++) {
+            int dir = i % 16, r = 4 + i / 2, px, py;
+            ua_dir_pt(48, 50, r, r * 3 / 4, dir, &px, &py);
+            ua_ellipse_c(px, py, 3, 3,
+                         (i % 3) ? title_crystal_pal[(ua_hue + i / 4) & 31] : RGB15(28,28,31));
+            ua_dir_pt(48, 50, r, r * 3 / 4, dir + 8, &px, &py);
+            ua_ellipse_c(px, py, 2, 2, title_crystal_pal[(ua_hue + 16 + i / 4) & 31]);
+        }
+        ua_mouth(48, 50, 30, 18, 5, 1);
+        ua_eyes(48, 34, 10, 0);
+    } else { /* VOID: toothed event horizon */
+        ua_ellipse(48, 50, 24, 24, UA_MOUTH, 1);
+        ua_ring(48, 50, 40, 14, UA_ACC, 5);
+        ua_ring(48, 50, 32, 10, UA_ACC2, 3);
+        for (i = 0; i < 12; i++) {
+            int px, py, qx, qy;
+            ua_dir_pt(48, 50, 24, 24, i * 4 / 3, &px, &py);
+            ua_dir_pt(48, 50, 15, 15, i * 4 / 3, &qx, &qy);
+            ua_tri(px - 4, py, qx, qy, px + 4, py, UA_TEETH, 0);
+        }
+        ua_eyes(48, 46, 9, 1);
+    }
+}
+
+/* Ability dressing: keywords visible in the art itself. */
+static void ua_ability(const struct Card *card) {
+    int i, rush, regen, shield;
+    if (!card || card->kind != CARD_CREATURE) return;
+    rush = card_rush_level(card);
+    regen = card_regen_level(card);
+    shield = card_shield_layers(card);
+    for (i = 0; i < shield; i++) ua_ring(48, 52, 40 + i * 2, 44 + i * 2, UA_GOLD, 1);
+    for (i = 0; i < rush; i++) {
+        int y = 34 + i * 14;
+        ua_line(4, y, 20, y, UA_ACC2, 2);
+        ua_line(8, y + 6, 22, y + 6, UA_ACC2, 2);
+    }
+    for (i = 0; i < regen; i++) {
+        int y = 28 + i * 16;
+        ua_rect(79, y - 5, 3, 11, UA_ACC2);
+        ua_rect(75, y - 1, 11, 3, UA_ACC2);
+    }
+    if (card->flags & FLAG_TAUNT) {
+        ua_tri(38, 6, 58, 6, 48, 18, UA_ACC, 1);
+        ua_ellipse(48, 10, 3, 3, UA_WHITE, 0);
+    }
+    if (card->flags & FLAG_COUNTER) {
+        ua_line(78, 82, 90, 94, UA_HI, 2);
+        ua_line(90, 82, 78, 94, UA_HI, 2);
+    }
+    if (card->flags & FLAG_FUSED) ua_halo(10, 12);
+}
+
+static int ua_effect_sub(const struct Card *card) {
+    if (card->spell_effect == SPELL_DIRECT) return 0;
+    if (card->spell_effect == SPELL_FIREBOLT) return 1;
+    if (card->spell_effect == SPELL_HEAL) return (card->atk > 0) ? 3 : 2;
+    if (card->spell_effect == SPELL_DRAW) return 4;
+    return 5;
+}
+
+/* Entry: resolve the card's name identity exactly as card_name() does,
+ * then paint backdrop (origin) + subject (noun) in gem colours. */
+static void draw_universal_card_art(const struct Card *card, int ax, int ay, int aw, int ah) {
+    int idx, cat, sub, occ, pair_occ, p, gem, origin, rarity, pris, seed;
+    int shape = 0, tier = 0, gear_pris;
+    ua_ax = ax; ua_ay = ay; ua_aw = aw; ua_ah = ah;
+    if (aw < 40 || ah < 40) { fill_rect(ax, ay, aw, ah, RGB15(2,4,8)); return; }
+    if (!card || !card->active) {
+        ua_setup(28, 5, RARITY_COMMON, 1, 0);
+        ua_backdrop();
+        ua_egg(48, 54, 20, 27, UA_LIGHT, 0);
+        return;
+    }
+    idx = (int)card->card_id - 1;
+    if (idx < 0) idx = 0;
+    if (idx >= CARD_CATALOG_SIZE) idx = CARD_CATALOG_SIZE - 1;
+    pris = card_is_foil(card) || idx >= PRISMATIC_FIRST_IDX;
+    gear_pris = pris;
+    {
+        struct Card cat_card;
+        int mismatch;
+        get_catalog_card(idx, &cat_card);
+        mismatch = (cat_card.kind != card->kind);
+        if (!mismatch && (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) {
+            if (cat_card.spell_effect != card->spell_effect) mismatch = 1;
+            else if (card->spell_effect == SPELL_HEAL &&
+                     (cat_card.atk > 0) != (card->atk > 0)) mismatch = 1;
+            else if (card->kind == CARD_SPELL &&
+                     card->spell_effect == SPELL_DRAW &&
+                     cat_card.atk != card->atk) mismatch = 1;
+            else if (card->kind == CARD_SPELL &&
+                     card->spell_effect == SPELL_CONT &&
+                     cat_card.flags != card->flags) mismatch = 1;
+        }
+        if (mismatch) {
+            /* Hand-built variant: same fallback identity as its name. */
+            seed = (int)card->card_id * 37 + (int)card->atk * 11 + (int)card->hp * 7 +
+                   (int)card->kind * 101 + (int)card->spell_effect * 13;
+            if (seed < 0) seed = -seed;
+            p = ((seed % 512) * 197) % 512;
+            gem = p & 31; origin = p >> 5;
+            rarity = pris ? RARITY_PRISMATIC :
+                     (card->cost <= 2) ? RARITY_COMMON :
+                     (card->cost == 3) ? RARITY_UNCOMMON :
+                     (card->cost <= 5) ? RARITY_RARE :
+                     (card->cost <= 7) ? RARITY_EPIC : RARITY_LEGENDARY;
+            if (card->kind == CARD_CREATURE) { cat = CATCAT_CREATURE; sub = seed % 18; }
+            else if (card->kind == CARD_GEAR) {
+                cat = CATCAT_GEAR; sub = 0;
+                shape = (card->atk > card->hp) ? 0 : ((card->hp > card->atk) ? 1 : 2);
+                tier = seed % 3;
+            } else if (card->kind == CARD_TRAP) { cat = CATCAT_SECRET; sub = ua_effect_sub(card); }
+            else if (card->spell_effect == SPELL_CONT) { cat = CATCAT_CONT; sub = card->flags % 5; }
+            else { cat = CATCAT_SPELL; sub = ua_effect_sub(card); }
+            gear_pris = card_is_foil(card);
+            ua_setup(gem, origin, rarity, seed, pris);
+            goto ua_paint;
+        }
+    }
+    if (idx >= 1 && idx <= 10) {
+        /* Signature mimics: fixed gem/origin per mimic, catalog rarity. */
+        static const int8_t sig_gem[11] = { 28,28,9,31,28,10,1,15,11,19,27 };
+        static const int8_t sig_org[11] = { 0,11,6,15,0,12,0,5,2,9,15 };
+        cat = 5; sub = idx; occ = idx;
+        rarity = pris ? RARITY_PRISMATIC : catalog_default_rarity(idx);
+        seed = 800 + idx * 37;
+        ua_setup(sig_gem[idx], sig_org[idx], rarity, seed, pris);
+        goto ua_paint;
+    }
+    catalog_info(idx, &cat, &sub, &occ);
+    pair_occ = catalog_name_pair_occ(idx, cat, sub, occ);
+    p = (pair_occ * 197) % 512;
+    gem = p & 31; origin = p >> 5;
+    rarity = pris ? RARITY_PRISMATIC : catalog_default_rarity(idx);
+    seed = idx * 131 + occ * 17 + cat * 101 + sub * 7;
+    if (cat == CATCAT_GEAR) {
+        int gatk, ghp, gcost;
+        catalog_gear_stats(idx, occ, idx >= PRISMATIC_FIRST_IDX, &gatk, &ghp, &gcost);
+        shape = (gatk > ghp) ? 0 : ((ghp > gatk) ? 1 : 2);
+        tier = occ / 512;
+        if (tier > 2) tier = 2;
+    }
+    if (cat == CATCAT_CREATURE && idx >= PRISMATIC_FIRST_IDX) {
+        static const int8_t pris_type[5] = { 13, 12, 5, 16, 17 };
+        sub = pris_type[sub % 5];
+    }
+    /* Foil of a normal gear keeps its named silhouette (BLADE stays a
+     * blade, just rainbow); only catalog prismatic gear is a HALBERD. */
+    gear_pris = (idx >= PRISMATIC_FIRST_IDX);
+    ua_setup(gem, origin, rarity, seed, pris);
+ua_paint:
+    /* Effect glow colour rides on top of the gem palette. */
+    if (cat == CATCAT_SPELL || cat == CATCAT_SECRET) {
+        static const uint16_t eff_col[6] = {
+            RGB15(31,14,8), RGB15(31,18,4), RGB15(10,31,14),
+            RGB15(10,31,14), RGB15(10,26,31), RGB15(26,8,31)
+        };
+        ua_pal[UA_ACC2] = eff_col[sub % 6];
+    } else if (cat == CATCAT_CONT) {
+        static const uint16_t cont_col[5] = {
+            RGB15(31,18,4), RGB15(10,26,31), RGB15(31,28,8),
+            RGB15(10,31,14), RGB15(28,10,26)
+        };
+        ua_pal[UA_ACC2] = cont_col[sub % 5];
+    }
+    ua_backdrop();
+    if (cat == CATCAT_CREATURE) ua_creature(sub);
+    else if (cat == CATCAT_GEAR) ua_gear(shape, tier, gear_pris);
+    else if (cat == CATCAT_SPELL) ua_spell_core(sub, pris, 48, 50);
+    else if (cat == CATCAT_SECRET) ua_secret(sub, pris);
+    else if (cat == CATCAT_CONT) ua_cont(sub, pris);
+    else ua_signature(sub);
+    ua_ability(card);
+}
+
 static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t glow_outer, uint16_t glow_inner) {
-    uint16_t art_bg = RGB15(2,4,8), panel_bg = RGB15(1,2,4);
+    uint16_t panel_bg = RGB15(1,2,4);
     uint16_t gold_txt = RGB15(31,26,6), soft_txt = RGB15(26,28,31);
     const char *nm = card_name(card);
     if (mode == VIEW_FULL_ART && art_side == ART_FRONT) {
@@ -18052,12 +19366,13 @@ static void update_inspection_slot_only(enum ViewMode mode, enum ArtSide art_sid
             /* Cozmic Heart: picture fills the whole art window. */
             draw_cozmic_heart_art_window(art_x + 8, art_y + 18, art_w - 16, art_h - 46);
         } else {
-            fill_rect(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
-                      (is_field_wipe || is_secret || is_heal || is_cont) ? panel_tint : art_bg);
+            /* Universal name-driven art: gem = palette, origin = backdrop,
+             * noun = subject, rarity = ornament (prismatic = rainbow). */
+            draw_universal_card_art(card, art_x + 8, art_y + 18, art_w - 16, art_h - 46);
         }
         draw_rect_outline(art_x + 8, art_y + 18, art_w - 16, art_h - 46,
                           is_field_wipe ? RGB15(13, 3, 20) : badge_col);
-        /* No icons in center of any cards — icons appear only on corners and stats bar. */
+        /* Art fills the window; type icons stay on corners / stats bar. */
         /* No type letters anywhere on the art: the type icon alone
          * sits in the very top-left corner, drawn below. */
         /* Bottom stats bar */
