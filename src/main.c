@@ -1379,17 +1379,22 @@ static int dialup_progress_pct(int frame, int total) {
     return p;
 }
 static struct LoadBarPalette roll_load_palette(uint32_t *seed) {
-    static const struct LoadBarPalette palettes[6] = {
-        { RGB15(0,0,1), RGB15(1,3,6), RGB15(12,26,31), RGB15(4,30,31), RGB15(2,24,31), RGB15(18,31,31), RGB15(31,16,31), 0x7FFF },
-        { RGB15(0,1,0), RGB15(1,5,3), RGB15(14,30,20), RGB15(8,31,12), RGB15(3,28,10), RGB15(20,31,22), RGB15(31,30,10), 0x7FFF },
-        { RGB15(1,0,2), RGB15(4,1,7), RGB15(22,16,31), RGB15(24,10,31), RGB15(16,5,30), RGB15(29,20,31), RGB15(8,31,31), 0x7FFF },
-        { RGB15(1,0,0), RGB15(6,2,1), RGB15(31,20,12), RGB15(31,18,4), RGB15(30,11,2), RGB15(31,26,14), RGB15(31,31,22), 0x7FFF },
-        { RGB15(1,0,1), RGB15(6,1,5), RGB15(31,14,26), RGB15(31,8,24), RGB15(28,4,19), RGB15(31,20,30), RGB15(12,31,26), 0x7FFF },
-        { RGB15(1,1,0), RGB15(6,4,1), RGB15(31,28,14), RGB15(31,26,6), RGB15(28,20,2), RGB15(31,31,18), RGB15(14,30,31), 0x7FFF }
+    /* Fixed gemstone-sand theme for loading AND unloading.
+     * Random purple/pink/gold tube themes removed so the bar always
+     * reads as hourglass gemstone sand (hg_sand_color) in a dark
+     * crystal tube — never a solid purple/gas fill. */
+    (void)seed;
+    static const struct LoadBarPalette gem = {
+        RGB15(0,0,1),   /* bg */
+        RGB15(1,3,6),   /* tube_dark */
+        RGB15(12,26,31), /* glass */
+        RGB15(4,30,31),  /* rim */
+        RGB15(2,24,31),  /* gas_core (unused for fill; sand paints instead) */
+        RGB15(18,31,31), /* gas_glow (status text) */
+        RGB15(10,28,31), /* plasma (unused) */
+        0x7FFF          /* spark */
     };
-    uint32_t r = lcg_next(seed) ^ ((uint32_t)REG_VCOUNT * 1103515245u);
-    int idx = (int)(((r >> 16) * 6u) >> 16);
-    return palettes[(idx < 0 || idx > 5) ? 0 : idx];
+    return gem;
 }
 static uint16_t prismatic_star_color(uint32_t idx, int brightness_tier) {
     static const uint16_t palette[7] = {
@@ -17272,7 +17277,9 @@ static void draw_shop_screen(int sel) {
         title_star_prev_valid = 0;
         bgs_off();
         clear_vram_fast(bg_col);
-        draw_crystal_rect_outline(10, 6, SCREEN_W - 20, SCREEN_H - 12, (int)(g_coin_anim_frame & 0x7FFFu));
+        /* Single outer crystal bezel only (draw_menu_crystal_finish below).
+         * A second inner frame at (10,6) was stacking and looked like a
+         * nested box / extra lag on first open. */
         draw_text_small_crystal(16, 13, "SHOP", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_prismatic_mana_wallet(SCREEN_W - 16 - prismatic_mana_wallet_width(), 12);
         draw_shop_booster_pack(SCREEN_W / 2, 70, 0);
@@ -18685,14 +18692,32 @@ static void apply_brightness(void) {
     }
 }
 
+static int g_options_shell_drawn = 0;
+
+/* Full-screen Options window (same pattern as widget / screensaver menus).
+ * No longer stacks a dialog over the main menu, which used to leave two or
+ * three crystal frames visible and made every open feel laggy. */
 static void draw_options_menu_overlay(int opt_sel) {
-    uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
-    int full = (opt_reset_step != opt_prev_step) || (opt_prev_sel < 0);
+    uint16_t box_bg = RGB15(1,2,4);
+    uint16_t screen_bg = RGB15(0,0,1);
+    int phase = (int)(g_coin_anim_frame & 0x7FFFu);
+    int step_changed = (opt_reset_step != opt_prev_step);
+    int need_shell = !g_options_shell_drawn || step_changed || (opt_prev_sel < 0 && opt_reset_step == 0);
     opt_prev_step = opt_reset_step;
+
     if (opt_reset_step == 1 || opt_reset_step == 2) {
+        if (need_shell || step_changed) {
+            title_star_prev_valid = 0;
+            bgs_off();
+            clear_vram_fast(screen_bg);
+            draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
+            draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 22, "OPTIONS", 1, phase, 0);
+            g_options_shell_drawn = 1;
+            draw_menu_crystal_finish();
+        }
         int bw = 168, bh = 74, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
         fill_rect(bx, by, bw, bh, box_bg);
-        draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
+        draw_crystal_rect_outline(bx, by, bw, bh, phase);
         const char *hdr = (opt_reset_step == 1) ? "RESET SAVE?" : "REALLY RESET?";
         const char *sub = (opt_reset_step == 1) ? "STEP 1 OF 2" : "FINAL CONFIRM 2/2";
         int hlen = str_len_simple(hdr), slen = str_len_simple(sub);
@@ -18700,46 +18725,58 @@ static void draw_options_menu_overlay(int opt_sel) {
         draw_text_small(bx + (bw - slen * 5) / 2, by + 25, sub, 1, RGB15(24, 24, 28));
         int no_x = bx + 28, yes_x = bx + bw - 68, btn_y = by + 44;
         fill_rect(no_x, btn_y, 40, 14, !opt_reset_yes ? RGB15(4, 18, 22) : box_bg);
-        if (!opt_reset_yes) draw_crystal_rect_outline(no_x, btn_y, 40, 14, (int)(g_coin_anim_frame & 0x7FFFu));
-        else draw_crystal_rect_outline_dim(no_x, btn_y, 40, 14, (int)(g_coin_anim_frame & 0x7FFFu));
+        if (!opt_reset_yes) draw_crystal_rect_outline(no_x, btn_y, 40, 14, phase);
+        else draw_crystal_rect_outline_dim(no_x, btn_y, 40, 14, phase);
         draw_text_small(no_x + 15, btn_y + 4, "NO", 1, !opt_reset_yes ? RGB15(31, 31, 24) : RGB15(18, 20, 24));
         fill_rect(yes_x, btn_y, 40, 14, opt_reset_yes ? RGB15(24, 6, 8) : box_bg);
-        if (opt_reset_yes) draw_crystal_rect_outline(yes_x, btn_y, 40, 14, (int)(g_coin_anim_frame & 0x7FFFu) + 32);
-        else draw_crystal_rect_outline_dim(yes_x, btn_y, 40, 14, (int)(g_coin_anim_frame & 0x7FFFu) + 32);
+        if (opt_reset_yes) draw_crystal_rect_outline(yes_x, btn_y, 40, 14, phase + 32);
+        else draw_crystal_rect_outline_dim(yes_x, btn_y, 40, 14, phase + 32);
         draw_text_small(yes_x + 13, btn_y + 4, "YES", 1, opt_reset_yes ? RGB15(31, 31, 24) : RGB15(22, 16, 16));
         return;
     }
     if (opt_reset_step == 3) {
+        if (need_shell || step_changed) {
+            title_star_prev_valid = 0;
+            bgs_off();
+            clear_vram_fast(screen_bg);
+            draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
+            draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 22, "OPTIONS", 1, phase, 0);
+            g_options_shell_drawn = 1;
+            draw_menu_crystal_finish();
+        }
         int bw = 168, bh = 58, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
         fill_rect(bx, by, bw, bh, box_bg);
-        (void)rim_outer;
-        draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
-        draw_text_small_crystal(bx + (bw - 10 * 5) / 2, by + 17, "SAVE RESET", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        draw_crystal_rect_outline(bx, by, bw, bh, phase);
+        draw_text_small_crystal(bx + (bw - 10 * 5) / 2, by + 17, "SAVE RESET", 1, phase, 0);
         draw_text_small(bx + (bw - 9 * 5) / 2, by + 35, "A OR B OK", 1, RGB15(20, 24, 28));
         return;
     }
+
     static const char *opts[5] = { "BRIGHTNESS", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
-    int bw = 152, bh = 118, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+    int bw = 152, bh = 118, bx = (SCREEN_W - bw) / 2, by = 30;
+    int full = need_shell;
+
     if (full) {
-        fill_rect(bx, by, bw, bh, box_bg);
-        (void)rim_inner;
-        draw_crystal_rect_outline(bx, by, bw, bh, 0);
-        draw_text_small_crystal(bx + (bw - 7 * 5) / 2, by + 9, "OPTIONS", 1, 0, 0);
+        title_star_prev_valid = 0;
+        bgs_off();
+        clear_vram_fast(screen_bg);
+        draw_crystal_rect_outline(20, 12, SCREEN_W - 40, SCREEN_H - 24, phase);
+        draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 18, "OPTIONS", 1, phase, 0);
+        g_options_shell_drawn = 1;
+        draw_menu_crystal_finish();
     }
+
     for (int i = 0; i < 5; i++) {
         if (!full && i != opt_sel && i != opt_prev_sel) continue;
         int ry = by + 21 + i * 18;
         int is_sel = (i == opt_sel);
         uint16_t bg = is_sel ? (i == 3 ? RGB15(14,3,5) : RGB15(3,7,14)) : box_bg;
         uint16_t fg = is_sel ? RGB15(31,31,31) : (i == 3 ? RGB15(31,16,16) : RGB15(22,26,30));
-        /* clear the whole slot, outline included, so old crystals never pile up */
         fill_rect(bx + 6, ry - 2, bw - 12, 18, box_bg);
         fill_rect(bx + 12, ry, bw - 24, 15, bg);
-        (void)rim_outer;
-        if (is_sel) draw_crystal_rect_outline(bx + 12, ry, bw - 24, 15, 0);
-        else draw_crystal_rect_outline_dim(bx + 12, ry, bw - 24, 15, 0);
+        if (is_sel) draw_crystal_rect_outline(bx + 12, ry, bw - 24, 15, phase + (i << 4));
+        else draw_crystal_rect_outline_dim(bx + 12, ry, bw - 24, 15, phase + (i << 4));
         if (i == 0) {
-            /* Brightness 1-10 slider (mapped to hardware 31..100) */
             int lvl = brightness_to_level(g_brightness);
             int bar_x = bx + 44, bar_y = ry + 5, bar_w = 56, bar_h = 5;
             int fill_w = (lvl * bar_w) / 10;
@@ -18760,19 +18797,18 @@ static void draw_options_menu_overlay(int opt_sel) {
         }
     }
     opt_prev_sel = opt_sel;
-
-    if (full || !g_menu_bezel_on_screen) draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
 /* Repaint menu + Options so no edge of a larger dialog is left behind
  * and the wallet shows its current value. */
 static void redraw_options_screen(int opt_sel, int menu_sel, const int *menu_fill, const int *menu_draining) {
+    /* Options is its own full window now — never rebuild the main menu
+     * underneath (that was the multi-frame + lag source). */
+    (void)menu_sel; (void)menu_fill; (void)menu_draining;
     int step = opt_reset_step;
-    draw_main_menu_shell();
-    for (int i = 0; i < MENU_BTN_COUNT; i++)
-        draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
-    opt_reset_step = 0;
+    g_options_shell_drawn = 0;
     opt_prev_sel = -1;
+    opt_reset_step = 0;
     draw_options_menu_overlay(opt_sel);
     if (step) {
         opt_reset_step = step;
@@ -27253,6 +27289,7 @@ reset_duel:
                     vsync(); draw_shop_screen(shop_sel);
                 } else if (menu_sel == 4) {
                     duel_phase = PHASE_OPTIONS; opt_sel = 0; opt_prev_sel = -1; opt_prev_step = -1; opt_credits_shown = 0;
+                    g_options_shell_drawn = 0;
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else {
                     sub_menu_kind = (enum SubMenuKind)menu_sel;
