@@ -2488,7 +2488,7 @@ static uint8_t rc_title_facet_code_cached(int px, int py, int is_top_edge, int i
 static uint16_t rock_candy_facet_color(int px, int py, int phase, int edge_dist, int is_outer_glow) {
     if (!rc_candy_lut_ready) rc_ensure_lut();
     /* Slow spectral travel keeps the crystal material rich, not frantic. */
-    int shift = (phase >> 4) & 31;
+    int shift = 0; (void)phase; /* keep menu crystal shades stable while scrolling */
     if (is_outer_glow) {
         uint8_t c = rc_title_facet_code_cached(px, py, 0, 0);
         int hue = ((c & 31) + shift) & 31;
@@ -2819,9 +2819,7 @@ static void draw_crystal_rect_outline_ex_clip(int x, int y, int w, int h, int ph
      * each one breathes gently over the same facet, avoiding sparkle flicker. */
     int num_glints = dim ? 0 : ((w >= 100) ? 4 : 2);
     for (int g = 0; g < num_glints; g++) {
-        int pulse_phase = ((phase >> 3) + g * 13 + ((x + y) & 15)) & 63;
-        int pulse = (pulse_phase <= 31) ? pulse_phase : 63 - pulse_phase;
-        int lv = 2 + (pulse >> 3); /* restrained 2..5 highlight */
+        int lv = 3; /* steady highlight; avoids flicker on scroll */
         int gx, gy;
         if (g == 0)      { gx = x + (w / 4);      gy = y + 1; }
         else if (g == 1) { gx = x + (w * 3 / 4);  gy = y + h - 2; }
@@ -6992,7 +6990,17 @@ static void draw_mini_full_card_frame(int x, int y, int w, int h, int selected, 
                 fill_rect(x + 2, y + 2, 7, 7, RGB15(2, 3, 6));
             draw_flag_icon(icon_x, icon_y, card->flags, 1);
         }
-        (void)is_field_card; (void)is_coin;
+        if (!is_field_card && !is_coin && !is_trap_row_slot && w >= 22 && h >= 14) {
+            int cost_w = (card->cost >= 10) ? 8 : 4;
+            int cost_x = x + w - (is_prismatic ? 2 : 1) - cost_w;
+            int cost_y = y + (is_prismatic ? 2 : 1);
+            if (is_prismatic)
+                fill_rect(cost_x - 1, cost_y, cost_w + 2, 6, RGB15(2, 3, 6));
+            if (card->cost >= 10)
+                draw_two_digits_3x5(cost_x, cost_y, (int)card->cost, RGB15(16, 28, 31));
+            else
+                draw_digit_board(cost_x, cost_y, (int)card->cost, RGB15(16, 28, 31));
+        }
         if (is_prismatic && !is_trap_row_slot && w >= 22 && h >= 16 &&
             (card->kind == CARD_SPELL || card->kind == CARD_TRAP) &&
             card->spell_effect != SPELL_BLACKHOLE) {
@@ -7958,14 +7966,11 @@ static void draw_enemy_mana_hud(int ai_mana, int ai_max_mana, uint16_t bg_color)
         mx == g_enemy_mana_last_mx && bg_color == g_enemy_mana_last_bg) return;
     g_enemy_mana_last_cur = cur; g_enemy_mana_last_mx = mx;
     g_enemy_mana_last_bg = bg_color; g_enemy_mana_cache_valid = 1;
-    /* Half-size mana counter (scale-1 glyphs, compact footprint) */
-    fill_rect(2, 0, 38, 9, bg_color);
-    draw_rect_outline(1, 0, 40, 10, RGB15(5, 18, 31));
-    draw_rect_outline(2, 1, 38, 8, RGB15(10, 27, 31));
-    VRAM[0 * SCREEN_W + 3] = RGB15(20, 29, 31);
-    draw_two_digits(2, 1, cur, 1, RGB15(10, 26, 31));
-    draw_text_5x7(14, 1, "/", 1, RGB15(12, 18, 22));
-    draw_two_digits(20, 1, mx, 1, RGB15(10, 20, 26));
+    /* Clean boxless mana counter with clear spacing */
+    fill_rect(1, 0, 42, 10, bg_color);
+    draw_two_digits(2, 1, cur, 1, RGB15(12, 28, 31));
+    draw_text_5x7(16, 1, "/", 1, RGB15(14, 20, 24));
+    draw_two_digits(23, 1, mx, 1, RGB15(10, 22, 28));
 }
 
 static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
@@ -7978,14 +7983,11 @@ static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
         mx == g_plr_mana_last_mx && bg_color == g_plr_mana_last_bg) return;
     g_plr_mana_last_cur = cur; g_plr_mana_last_mx = mx;
     g_plr_mana_last_bg = bg_color; g_plr_mana_cache_valid = 1;
-    /* Half-size mana counter (scale-1 glyphs, compact footprint) */
-    fill_rect(2, 150, 38, 9, bg_color);
-    draw_rect_outline(1, 149, 40, 10, RGB15(5, 18, 31));
-    draw_rect_outline(2, 150, 38, 8, RGB15(10, 27, 31));
-    VRAM[158 * SCREEN_W + 3] = RGB15(20, 29, 31);
-    draw_two_digits(2, 151, cur, 1, RGB15(10, 26, 31));
-    draw_text_5x7(14, 151, "/", 1, RGB15(12, 18, 22));
-    draw_two_digits(20, 151, mx, 1, RGB15(10, 20, 26));
+    /* Clean boxless mana counter with clear spacing */
+    fill_rect(1, 149, 42, 10, bg_color);
+    draw_two_digits(2, 151, cur, 1, RGB15(12, 28, 31));
+    draw_text_5x7(16, 151, "/", 1, RGB15(14, 20, 24));
+    draw_two_digits(23, 151, mx, 1, RGB15(10, 22, 28));
 }
 
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
@@ -8089,12 +8091,7 @@ static void draw_hovered_card_name_hud(const struct Card *card, uint16_t bg_colo
         draw_text_fit(tx, by + 2, nm, bw - 18, name_col);
         if (card->flags && !(card->kind == CARD_SPELL && card->spell_effect == SPELL_CONT)) draw_flag_icon(bx + bw - 10, by + 2, card->flags, 1);
 
-        /* Mana cost badge left of the name bar, next to the mana counter */
-        fill_rect(cx, by, cw, bh, RGB15(1, 3, 7));
-        draw_rect_outline(cx, by, cw, bh, dim_rgb15(RGB15(10, 26, 31), 1));
-        if (card_is_foil(card)) draw_prismatic_frame(cx, by, cw, bh, 1);
-        if (cost >= 10) draw_two_digits_3x5(cx + 5, by + 3, (int)cost, RGB15(18, 26, 31));
-        else draw_digit_board(cx + 6, by + 2, (int)cost, RGB15(18, 26, 31));
+
     }
 }
 /* Quiet cosmic-crystal arena trim. It lives only in the gutters between
@@ -18660,6 +18657,23 @@ static void draw_credits_screen(void) {
     draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
+static int g_brightness = 100; /* 1..100 */
+static void apply_brightness(void) {
+    if (g_brightness < 1) g_brightness = 1;
+    if (g_brightness > 100) g_brightness = 100;
+    if (g_brightness >= 100) {
+        REG_BLDCNT = 0;
+        REG_BLDY = 0;
+    } else {
+        int evy = ((100 - g_brightness) * 16 + 49) / 100;
+        if (evy > 15) evy = 15;
+        if (evy < 0) evy = 0;
+        /* Darken all layers (BG2 + OBJ + backdrop) via hardware BLDY */
+        REG_BLDCNT = 0x00FFu;
+        REG_BLDY = (uint16_t)evy;
+    }
+}
+
 static void draw_options_menu_overlay(int opt_sel) {
     uint16_t box_bg = RGB15(1,2,4), rim_outer = RGB15(4,30,31), rim_inner = RGB15(4,30,31);
     int full = (opt_reset_step != opt_prev_step) || (opt_prev_sel < 0);
@@ -18693,27 +18707,45 @@ static void draw_options_menu_overlay(int opt_sel) {
         draw_text_small(bx + (bw - 9 * 5) / 2, by + 35, "A OR B OK", 1, RGB15(20, 24, 28));
         return;
     }
-    static const char *opts[4] = { "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
-    int bw = 136, bh = 100, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
+    static const char *opts[5] = { "BRIGHTNESS", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
+    int bw = 152, bh = 118, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
     if (full) {
         fill_rect(bx, by, bw, bh, box_bg);
         (void)rim_inner;
-        draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
-        draw_text_small_crystal(bx + (bw - 7 * 5) / 2, by + 9, "OPTIONS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        draw_crystal_rect_outline(bx, by, bw, bh, 0);
+        draw_text_small_crystal(bx + (bw - 7 * 5) / 2, by + 9, "OPTIONS", 1, 0, 0);
     }
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         int ry = by + 21 + i * 18;
         int is_sel = (i == opt_sel);
-        uint16_t bg = is_sel ? (i == 2 ? RGB15(14,3,5) : RGB15(3,7,14)) : box_bg;
-        uint16_t fg = is_sel ? RGB15(31,31,31) : (i == 2 ? RGB15(31,16,16) : RGB15(22,26,30));
+        uint16_t bg = is_sel ? (i == 3 ? RGB15(14,3,5) : RGB15(3,7,14)) : box_bg;
+        uint16_t fg = is_sel ? RGB15(31,31,31) : (i == 3 ? RGB15(31,16,16) : RGB15(22,26,30));
         /* clear the whole slot, outline included, so old crystals never pile up */
         fill_rect(bx + 6, ry - 2, bw - 12, 18, box_bg);
         fill_rect(bx + 12, ry, bw - 24, 15, bg);
         (void)rim_outer;
-        const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
-        if (is_sel) draw_crystal_rect_outline(bx + 12, ry, bw - 24, 15, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
-        else draw_crystal_rect_outline_dim(bx + 12, ry, bw - 24, 15, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
-        draw_text_small(bx + (bw - len * 5) / 2, ry + 5, lbl, 1, fg);
+        if (is_sel) draw_crystal_rect_outline(bx + 12, ry, bw - 24, 15, 0);
+        else draw_crystal_rect_outline_dim(bx + 12, ry, bw - 24, 15, 0);
+        if (i == 0) {
+            /* Brightness 1-100 slider */
+            int bar_x = bx + 44, bar_y = ry + 5, bar_w = 56, bar_h = 5;
+            int fill_w = (g_brightness * bar_w) / 100;
+            if (fill_w < 1 && g_brightness > 0) fill_w = 1;
+            if (fill_w > bar_w) fill_w = bar_w;
+            draw_text_small(bx + 16, ry + 5, "BRT", 1, fg);
+            fill_rect(bar_x, bar_y, bar_w, bar_h, RGB15(2, 4, 8));
+            fill_rect(bar_x, bar_y, fill_w, bar_h, is_sel ? RGB15(10, 30, 31) : RGB15(6, 18, 22));
+            char num_buf[8];
+            int v = g_brightness, pos = 0;
+            if (v >= 100) { num_buf[pos++] = '1'; num_buf[pos++] = '0'; num_buf[pos++] = '0'; }
+            else if (v >= 10) { num_buf[pos++] = (char)('0' + (v / 10)); num_buf[pos++] = (char)('0' + (v % 10)); }
+            else { num_buf[pos++] = (char)('0' + v); }
+            num_buf[pos] = '\0';
+            draw_text_small(bx + 106, ry + 5, num_buf, 1, fg);
+        } else {
+            const char *lbl = opts[i]; int len = 0; while (lbl[len] != '\0') len++;
+            draw_text_small(bx + (bw - len * 5) / 2, ry + 5, lbl, 1, fg);
+        }
     }
     opt_prev_sel = opt_sel;
 
@@ -27703,20 +27735,32 @@ reset_duel:
                 } else vsync();
                 prev_keys = keys; continue;
             }
-            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 3 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
-            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 3) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 4 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            else if (opt_sel == 0 && (pressed & (KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R))) {
+                int delta = 0;
+                if (pressed & KEY_LEFT) delta -= 5;
+                if (pressed & KEY_RIGHT) delta += 5;
+                if (pressed & KEY_L) delta -= 1;
+                if (pressed & KEY_R) delta += 1;
+                g_brightness += delta;
+                if (g_brightness < 1) g_brightness = 1;
+                if (g_brightness > 100) g_brightness = 100;
+                apply_brightness();
+                vsync(); draw_options_menu_overlay(opt_sel);
+            }
             else if (pressed & (KEY_B | KEY_A | KEY_START)) {
-                if (opt_sel == 3 || (pressed & KEY_B)) {
+                if (opt_sel == 4 || (pressed & KEY_B)) {
                     opt_reset_step = 0; opt_reset_yes = 0; opt_credits_shown = 0;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                     vsync(); draw_main_menu_shell();
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; bgs_draw_current();
-                } else if (opt_sel == 2) {
+                } else if (opt_sel == 3) {
                     opt_reset_step = 1; opt_reset_yes = 0; /* default to NO */
                     vsync(); draw_options_menu_overlay(opt_sel);
-                } else if (opt_sel == 1) {
+                } else if (opt_sel == 2) {
                     opt_credits_shown = 1;
                     vsync(); draw_credits_screen();
                 } else {
