@@ -13017,8 +13017,27 @@ static const char *const gcr_pause_items[10] = {
     "SELL / XP EXCHANGE", "FAMILY CABIN", "SAVE + EXIT",
     "RETIRE / HEIRLOOM", "RESUME"
 };
+static int gcr_pause_drawn_sel = -1;
+static int gcr_pause_drawn_sub = -1;
 static void gcr_pause_draw2(int full) {
     char buf[72];
+    /* The top-level pause list is a stable screen: cursor movement must
+       repaint only the two affected rows, never the backdrop/header. */
+    if (!full && gcr_pause_sub == 0 && gcr_pause_drawn_sub == 0) {
+        int old = gcr_pause_drawn_sel;
+        if (old >= 0 && old < 10 && old != gcr_pause_sel) {
+            int y = 32 + old * 12;
+            gcr_art_button(30, y, 180, 11, 0, 1);
+            gcr_text_c(120, y + 2, gcr_pause_items[old], RGB15(20, 24, 28));
+        }
+        if (gcr_pause_sel >= 0 && gcr_pause_sel < 10) {
+            int y = 32 + gcr_pause_sel * 12;
+            gcr_art_button(30, y, 180, 11, 1, 1);
+            gcr_text_c(120, y + 2, gcr_pause_items[gcr_pause_sel], RGB15(31, 30, 24));
+        }
+        gcr_pause_drawn_sel = gcr_pause_sel;
+        return;
+    }
     if (full) {
         gcr_clear_screen();
         gcr_art_backdrop();
@@ -13226,8 +13245,14 @@ static void gcr_pause_draw2(int full) {
         gcr_text_c_fit(120, 140, "EVERYTHING BECOMES XP. XP IS KING.", 228, RGB15(18, 22, 30));
     }
     if (gcr_toast_t > 0) gcr_toast_panel(30);
+    gcr_pause_drawn_sub = gcr_pause_sub;
+    gcr_pause_drawn_sel = (gcr_pause_sub == 0) ? gcr_pause_sel : -1;
 }
-static void gcr_pause_draw(void) { gcr_pause_draw2(1); }
+static void gcr_pause_draw(void) {
+    gcr_pause_drawn_sub = -1;
+    gcr_pause_drawn_sel = -1;
+    gcr_pause_draw2(1);
+}
 static void gcr_pause_paint(void) { gcr_pause_draw2(0); }
 /* ---- run end ---- */
 static void gcr_summary_draw(int died, int souls, int loot_xp) {
