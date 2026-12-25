@@ -16098,8 +16098,6 @@ static void draw_loading_bar_init(int reversing, const struct LoadBarPalette *pa
     draw_text_small(reversing ? 76 : 86, 52, reversing ? "UNLOADING" : "LOADING", 2, pal->gas_glow);
     draw_crystal_rect_outline_dim(LOAD_BAR_X, LOAD_BAR_Y, LOAD_BAR_W, LOAD_BAR_H, (int)(g_coin_anim_frame & 0x7FFFu));
     fill_rect(LOAD_BAR_X + 2, LOAD_BAR_Y + 2, LOAD_BAR_W - 4, LOAD_BAR_H - 4, pal->tube_dark);
-    fill_rect(LOAD_BAR_X - 3, LOAD_BAR_Y + 2, 3, LOAD_BAR_H - 4, pal->glass);
-    fill_rect(LOAD_BAR_X + LOAD_BAR_W, LOAD_BAR_Y + 2, 3, LOAD_BAR_H - 4, pal->glass);
 }
 static uint16_t hg_sand_color(int x, int y, int shade); /* hourglass gemstone sand, defined below */
 static void paint_load_bar_segment(int x, int w, int kind, const struct LoadBarPalette *pal) {
