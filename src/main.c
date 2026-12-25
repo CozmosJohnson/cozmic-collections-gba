@@ -1717,6 +1717,224 @@ static void dvd_tick(void) {
     dvd_blit();
 }
 
+/* === FRACTALS SCREENSAVER ===
+ * Animated hybrid Mandelbrot / Burning Ship / Julia explorer.  The set is
+ * evaluated on a 120x80 logical grid and doubled to the GBA framebuffer,
+ * keeping the math rich without turning a screensaver frame into a long
+ * full-resolution floating-point calculation.  Q12 fixed point avoids
+ * floating point and palette cycling supplies continuous prismatic color. */
+static int fractal_active = 0;
+static unsigned int fractal_frame = 0;
+static int fractal_palette_phase = 0;
+static int fractal_zoom = 0;
+static uint16_t fractal_hue(int h) {
+    h %= 192; if (h < 0) h += 192;
+    int sector = h >> 5, f = (h & 31);
+    int up = 5 + (f * 26) / 31, dn = 31 - (f * 26) / 31;
+    int r=0,g=0,b=0;
+    switch (sector) {
+        case 0: r=31; g=up; b=5; break;
+        case 1: r=dn; g=31; b=5; break;
+        case 2: r=5; g=31; b=up; break;
+        case 3: r=5; g=dn; b=31; break;
+        case 4: r=up; g=5; b=31; break;
+        default:r=31; g=5; b=dn; break;
+    }
+    return RGB15(r,g,b);
+}
+static int fractal_tri(int t, int period) {
+    int q = t % period; if (q < 0) q += period;
+    int half = period >> 1;
+    return q < half ? (q * 2 * 4096) / period - 2048
+                    : 2048 - ((q-half) * 2 * 4096) / period;
+}
+static void fractal_init(void) {
+    fractal_active = 1; fractal_frame = 0; fractal_palette_phase = 0;
+    fractal_zoom = 0;
+    bgs_off(); title_screensaver_mode = 0; title_star_prev_valid = 0;
+    clear_vram_fast(RGB15(0,0,2));
+}
+static void fractal_stop(void) { fractal_active = 0; }
+static void fractal_tick(void) {
+    if (!fractal_active) return;
+    bgs_off();
+    unsigned int frame = fractal_frame++;
+    int mode = (int)((frame / 720u) % 3u); /* Mandelbrot, Burning Ship, Julia */
+    int zoom_cycle = (int)((frame / 1800u) % 4u);
+    int span = 7168 - (int)((frame % 1800u) * 1800u / 1800u);
+    if (zoom_cycle & 1) span = 7168 - (int)((1800u - (frame % 1800u)) * 1800u / 1800u);
+    if (span < 4300) span = 4300;
+    int cx0 = -512, cy0 = 0;
+    int jc_r = -700 + fractal_tri((int)(frame / 2u), 240) / 2;
+    int jc_i = fractal_tri((int)(frame / 3u), 310) / 2;
+    int xstep = (span * 2) / 120;
+    int yspan = (span * 80) / 120;
+    int ystep = (yspan * 2) / 80;
+    for (int py=0; py<80; py++) {
+        int row = (py * 2) * SCREEN_W;
+        int ci = cy0 - yspan + py * ystep;
+        for (int px=0; px<120; px++) {
+            int cr = cx0 - span + px * xstep;
+            int zr = 0, zi = 0, c_r = cr, c_i = ci;
+            if (mode == 2) { zr = cr; zi = ci; c_r = jc_r; c_i = jc_i; }
+            int iter=0, mag=0;
+            for (; iter<34; iter++) {
+                int ar = zr < 0 ? -zr : zr;
+                int ai = zi < 0 ? -zi : zi;
+                if (mode == 1) { zr=ar; zi=ai; }
+                int zr2 = (zr*zr) >> 12;
+                int zi2 = (zi*zi) >> 12;
+                mag = zr2 + zi2;
+                if (mag > 16384) break;
+                int nzi = ((2 * zr * zi) >> 12) + c_i;
+                zr = zr2 - zi2 + c_r;
+                zi = nzi;
+            }
+            uint16_t col;
+            if (iter >= 34) col = RGB15(1,1,7);
+            else {
+                int band = iter * 7 + (mag >> 9) + (int)(frame >> 1);
+                col = fractal_hue(band);
+                if ((iter & 3) == 0) col = RGB15(31,31,31);
+                else if ((iter & 3) == 1) col = RGB15(10,18,31);
+            }
+            int x=px*2, y=py*2;
+            volatile uint16_t *d = VRAM + row + x;
+            d[0]=col; d[1]=col; d[SCREEN_W]=col; d[SCREEN_W+1]=col;
+        }
+    }
+    /* Fine crystalline border and unobtrusive title strip. */
+    int pulse = (int)(frame >> 2) & 31;
+    uint16_t edge = fractal_hue(pulse * 6);
+    for (int x=0; x<SCREEN_W; x++) { VRAM[x]=edge; VRAM[(SCREEN_H-1)*SCREEN_W+x]=edge; }
+    for (int y=0; y<SCREEN_H; y++) { VRAM[y*SCREEN_W]=edge; VRAM[y*SCREEN_W+SCREEN_W-1]=edge; }
+    (void)fractal_palette_phase; (void)fractal_zoom;
+}
+
+/* === BROOK SCREENSAVER ===
+ * Quiet woodland stream: shaded banks, a short rock lip and a clear cascade.
+ * Water highlights drift downstream, foam pulses at the fall, leaves sway,
+ * and tiny fireflies wander above the water. No sky or cloud layer. */
+static int brook_active = 0;
+static unsigned int brook_frame = 0;
+static uint16_t brook_water_col(int n) {
+    static const uint16_t c[6] = {
+        RGB15(3,10,17), RGB15(4,15,22), RGB15(6,21,27),
+        RGB15(10,27,29), RGB15(17,30,30), RGB15(24,31,29)
+    };
+    return c[n % 6];
+}
+static void brook_rock(int x, int y, int w, int h, int shade) {
+    fill_rect(x+2,y+2,w,h,RGB15(2+shade,4+shade,5+shade));
+    fill_rect(x,y,w-2,h-2,RGB15(5+shade,7+shade,8+shade));
+    fill_rect(x+3,y+2,w/2,h/4,RGB15(9+shade,12+shade,11+shade));
+    fill_rect(x+5,y+h-4,w/3,2,RGB15(2+shade,5+shade,5+shade));
+    fill_rect(x+4,y+1,w/3,1,RGB15(13+shade,16+shade,13+shade));
+}
+static void brook_draw_scene(void) {
+    /* Deep, enclosed woodland backdrop. */
+    fill_rect(0,0,SCREEN_W,SCREEN_H,RGB15(1,4,5));
+    fill_rect(0,0,SCREEN_W,48,RGB15(2,8,8));
+    /* Distant trunks and layered fern-dark foliage frame the water. */
+    fill_rect(8,0,13,93,RGB15(5,10,7)); fill_rect(12,0,3,88,RGB15(8,14,8));
+    fill_rect(38,0,9,62,RGB15(4,9,6)); fill_rect(42,0,2,59,RGB15(8,14,8));
+    fill_rect(207,0,17,96,RGB15(4,9,6)); fill_rect(212,0,4,91,RGB15(8,14,8));
+    fill_rect(183,0,8,60,RGB15(4,9,6));
+    draw_filled_circle(15,12,25,RGB15(3,12,7));
+    draw_filled_circle(48,9,23,RGB15(4,14,7));
+    draw_filled_circle(214,10,29,RGB15(3,12,7));
+    draw_filled_circle(185,18,23,RGB15(4,13,7));
+    draw_filled_circle(83,0,26,RGB15(3,10,6));
+    draw_filled_circle(151,0,30,RGB15(3,11,6));
+    /* Soft shafts of filtered light, ending before the stream. */
+    fill_rect(64,4,3,35,RGB15(8,15,8)); fill_rect(68,8,2,28,RGB15(10,17,9));
+    fill_rect(159,2,2,38,RGB15(7,15,8)); fill_rect(163,8,2,30,RGB15(9,16,8));
+    /* Mossy banks and dark stream bed. */
+    fill_rect(0,43,52,117,RGB15(3,10,6));
+    fill_rect(188,43,52,117,RGB15(3,10,6));
+    fill_rect(47,49,146,111,RGB15(2,7,9));
+    fill_rect(53,72,134,88,RGB15(3,10,13));
+    /* Water lip and cascade: a shallow shelf crossing the upper stream. */
+    brook_rock(49,43,142,17,0);
+    fill_rect(54,57,132,4,RGB15(12,20,18));
+    fill_rect(57,60,126,22,RGB15(5,16,20));
+    /* Lower pool and irregular rocky margins. */
+    brook_rock(0,86,57,32,1); brook_rock(183,83,57,39,1);
+    brook_rock(10,127,48,33,0); brook_rock(180,126,50,34,0);
+    brook_rock(65,144,33,16,0); brook_rock(143,145,34,15,0);
+    /* Moss and grass clumps, deliberately chunky at native GBA scale. */
+    for (int i=0;i<18;i++) {
+        int x=(i*37+11)%240, y=43+(i*19)%111;
+        if (x<48 || x>191) {
+            fill_rect(x,y,2+(i&1),2,RGB15(7+(i%4),13+(i%5),5));
+            if ((i&2)==0) fill_rect(x+3,y-3,1,5,RGB15(8,17,6));
+        }
+    }
+    /* A few broad leaves close to the viewer. */
+    draw_filled_circle(27,70,9,RGB15(5,16,7));
+    draw_filled_circle(222,68,10,RGB15(5,15,7));
+    /* Quiet dark vignette at the bottom edge. */
+    fill_rect(0,157,240,3,RGB15(1,3,4));
+}
+static void brook_draw_water(void) {
+    unsigned int f=brook_frame;
+    /* Falling ribbons over the rock ledge. */
+    for (int x=57;x<184;x+=7) {
+        int yy=60+(int)((f*2u+(unsigned int)(x*3))%21u);
+        fill_rect(x,yy,2,5,brook_water_col((x/7+(int)(f/5))%6));
+        if ((x+(int)f)%4==0) fill_rect(x+2,yy+2,1,3,RGB15(20,29,29));
+    }
+    /* Flowing surface streaks in the lower pool. */
+    for (int i=0;i<24;i++) {
+        int x=(i*43+(int)(f*(1+(i&1))))%232;
+        int y=87+(i*17)%65;
+        if (y>154) y=154;
+        int len=3+(i%8);
+        fill_rect(x,y,len,1,brook_water_col((i+(int)(f/6))%6));
+        if ((i%3)==0) fill_rect((x+len+5)%238,y+2,2,1,RGB15(13,24,26));
+    }
+    /* Foam gathering where the water lands, gently pulsing rather than flashing. */
+    for (int i=0;i<12;i++) {
+        int x=61+(i*11+(int)(f/3))%119;
+        int y=81+(i*3)%8;
+        if (((f/8u)+(unsigned int)i)%4u) fill_rect(x,y,2,1,RGB15(17,27,27));
+    }
+}
+static void brook_draw_fireflies(void) {
+    unsigned int f=brook_frame;
+    for (int i=0;i<5;i++) {
+        int x=(int)((f*(1u+(unsigned int)(i&1))*((i&2)?1u:2u)+ (unsigned int)(i*47))%220u)+10;
+        int y=35+(int)((f/3u+(unsigned int)(i*23))%48u);
+        if (((f/18u)+(unsigned int)i)%5u==0u) {
+            draw_filled_circle(x,y,2,RGB15(12,19,7));
+            fill_rect(x,y,1,1,RGB15(31,28,13));
+        }
+    }
+}
+static void brook_init(void) {
+    brook_active=1; brook_frame=0;
+    bgs_off(); title_screensaver_mode=0; title_star_prev_valid=0;
+    brook_draw_scene(); brook_draw_water(); brook_draw_fireflies();
+}
+static void brook_stop(void) { brook_active=0; }
+static void brook_tick(void) {
+    if (!brook_active) return;
+    brook_frame++;
+    /* Repaint only the animated stream and glow details; banks remain still. */
+    fill_rect(53,57,134,103,RGB15(2,7,9));
+    fill_rect(57,60,126,22,RGB15(5,16,20));
+    brook_draw_water();
+    /* Smooth stepping stones remain fixed while the current moves around them. */
+    brook_rock(65,144,33,16,0); brook_rock(143,145,34,15,0);
+    brook_draw_fireflies();
+    /* Wind stirs small grass tips on alternating banks. */
+    if ((brook_frame&7u)==0u) {
+        int x=5+(int)((brook_frame*7u)%34u);
+        fill_rect(x,80+(int)(brook_frame%29u),2,2,RGB15(8,17,6));
+        fill_rect(198+(int)((brook_frame*5u)%30u),92+(int)(brook_frame%25u),2,2,RGB15(8,16,6));
+    }
+}
+
 static int d20_skip_shell_redraw = 0;
 /* Keep the D20 body/facets stable during the roll. Only the number region is
  * refreshed each frame, avoiding repeated full-die writes that can shimmer. */
@@ -8782,6 +9000,14 @@ static int gcr_text_w(const char *s) { int n = 0; while (s[n]) n++; return n * 6
 static void gcr_text_c(int cx, int y, const char *s, uint16_t col) {
     draw_text_5x7(cx - gcr_text_w(s) / 2, y, s, 1, col);
 }
+/* Center the 4x6 font at its normal five-pixel character spacing. Unlike
+ * draw_text_fit(), this never squeezes letters together to force a long
+ * stat string into a single line. */
+static void gcr_text_c_small(int cx, int y, const char *s, uint16_t col) {
+    int len = 0;
+    while (s[len]) len++;
+    if (len > 0) draw_text_small(cx - (len * 5) / 2, y, s, 1, col);
+}
 static void gcr_text_c_fit(int cx, int y, const char *s, int max_w, uint16_t col) {
     int w = gcr_text_w(s); if (w > max_w) w = max_w;
     draw_text_fit(cx - w / 2, y, s, max_w, col);
@@ -9333,12 +9559,18 @@ static void gcr_gem_shape(int cx, int cy, int w, int h, uint16_t col) {
     gcr_art_diamond(cx, cy, w + 2, h + 2, gcr_shade(col, 1, 3));
     gcr_art_diamond(cx, cy, w, h, col);
 }
-static void gcr_clear_screen(void) {
+/* Prepare a Gem Crypt full-scene redraw without flashing the visible
+ * framebuffer to black. These screens repaint an opaque backdrop over
+ * every pixel, so clearing first only creates a visible blank frame. */
+static void gcr_scene_begin(void) {
     title_star_prev_valid = 0;
     bgs_off();
+    g_menu_bezel_on_screen = 0;
+}
+static void gcr_clear_screen(void) {
+    gcr_scene_begin();
     screen_hide();
     clear_vram_fast(RGB15(0, 1, 4));
-    g_menu_bezel_on_screen = 0;
 }
 
 /* ---- talents: branch ranks are nibbles in the save blob.
@@ -10820,13 +11052,13 @@ static void gcr_intro_details_draw(void) {
         gcr_cat(buf, (int)sizeof(buf), gcr_class_name[cls]);
         gcr_cat(buf, (int)sizeof(buf), " - ");
         gcr_cat(buf, (int)sizeof(buf), gcr_class_theme[cls]);
-        gcr_cat(buf, (int)sizeof(buf), "  TALENTS ");
+        gcr_cat(buf, (int)sizeof(buf), "  RANK ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 0));
         gcr_cat(buf, (int)sizeof(buf), "/");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 1));
         gcr_cat(buf, (int)sizeof(buf), "/");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 2));
-        draw_text_fit(10, 102, buf, 198, gcr_palette[cls % 12]);
+        draw_text_fit(10, 102, buf, 214, gcr_palette[cls % 12]);
         gcr_art_diamond(222, 120, 13, 20, gcr_palette[cls % 12]);
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "HP ");
@@ -10839,25 +11071,37 @@ static void gcr_intro_details_draw(void) {
         gcr_cat_int(buf, (int)sizeof(buf), gcr_mag());
         gcr_cat(buf, (int)sizeof(buf), " DEF ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_def());
-        draw_text_fit(10, 112, buf, 198, RGB15(24, 28, 24));
+        gcr_text_c_fit(120, 111, buf, 214, RGB15(28, 30, 28));
         {
             char wname[40];
             gcr_gear_name(0, &gcr_gear[0], wname, (int)sizeof(wname));
             buf[0] = '\0';
             gcr_cat(buf, (int)sizeof(buf), "WEAPON: ");
             gcr_cat(buf, (int)sizeof(buf), wname);
-            draw_text_fit(10, 122, buf, 198, RGB15(22, 26, 28));
+            draw_text_fit(10, 122, buf, 214, RGB15(25, 29, 31));
         }
-        buf[0] = '\0';
-        gcr_cat(buf, (int)sizeof(buf), "SPELLS: ");
-        for (int sp = 0; sp < 2; sp++) {
-            char sn[32];
-            gcr_spell_name(cls, sp, sn, (int)sizeof(sn));
-            if (sp) gcr_cat(buf, (int)sizeof(buf), ", ");
-            gcr_cat(buf, (int)sizeof(buf), sn);
+        {
+            char first_spell[32], second_spell[32];
+            const char *second_suffix;
+            int theme_len = 0;
+            gcr_spell_name(cls, 0, first_spell, (int)sizeof(first_spell));
+            gcr_spell_name(cls, 1, second_spell, (int)sizeof(second_spell));
+            while (gcr_class_theme[cls][theme_len]) theme_len++;
+            second_suffix = second_spell;
+            /* The theme is already shown by the first spell; do not repeat
+             * it on the second name. This keeps the 4x6 text at full spacing. */
+            if (theme_len > 0 &&
+                second_spell[theme_len] == ' ' &&
+                second_spell[theme_len + 1] != '\0')
+                second_suffix = second_spell + theme_len + 1;
+            buf[0] = '\0';
+            gcr_cat(buf, (int)sizeof(buf), "SPELLS: ");
+            gcr_cat(buf, (int)sizeof(buf), first_spell);
+            gcr_cat(buf, (int)sizeof(buf), " / ");
+            gcr_cat(buf, (int)sizeof(buf), second_suffix);
+            gcr_cat(buf, (int)sizeof(buf), " +4");
+            gcr_text_c_small(120, 132, buf, RGB15(26, 29, 31));
         }
-        gcr_cat(buf, (int)sizeof(buf), " +4");
-        draw_text_fit(10, 132, buf, 198, RGB15(20, 24, 30));
     } else {
         gcr_text_c(120, 102, "A SEALED CLASS SLEEPS HERE", RGB15(20, 22, 30));
         gcr_art_diamond(222, 120, 13, 20, RGB15(14, 12, 22));
@@ -10887,6 +11131,9 @@ static void gcr_intro_footer_draw(int page) {
  * changed buttons and the class detail panel; changing pages repaints just
  * the class-list window, never the top-level crypt scene. */
 static void gcr_intro_update(int old_sel) {
+    /* The selector repaints the selected row and full detail panel in place.
+     * Start at VBlank so the new class description is presented cleanly. */
+    vsync();
     int page = gcr_class_sel / 8;
     int old_page = old_sel / 8;
     if (old_page != page) {
@@ -10903,7 +11150,7 @@ static void gcr_intro_update(int old_sel) {
 
 static void gcr_intro_draw2(int full) {
     if (full) {
-        gcr_clear_screen();
+        gcr_scene_begin();
         gcr_art_backdrop();
         gcr_panel(4, 4, 232, 30);
         gcr_art_torch(14, 6);
@@ -13042,30 +13289,32 @@ static void gcr_pause_draw2(int full) {
         return;
     }
     if (full) {
-        gcr_clear_screen();
+        gcr_scene_begin();
         gcr_art_backdrop();
     } else {
         gcr_art_backdrop_clip(29, SCREEN_H);
     }
-    gcr_panel(4, 4, 232, 24);
+    gcr_panel(4, 2, 232, 28);
     gcr_art_diamond(16, 16, 9, 13, gcr_palette[gcr_class % 12]);
     gcr_art_icon(8, 224, 16, RGB15(31, 26, 10));
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), gcr_class_name[gcr_class]);
-    gcr_cat(buf, (int)sizeof(buf), " LV");
+    gcr_cat(buf, (int)sizeof(buf), "  LV ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_level);
     if (gcr_prestige) { gcr_cat(buf, (int)sizeof(buf), "+"); gcr_cat_int(buf, (int)sizeof(buf), gcr_prestige); }
     gcr_cat(buf, (int)sizeof(buf), "  XP BANK ");
     gcr_cat_int(buf, (int)sizeof(buf), (int)g_records.crypt_xp_bank);
-    gcr_text_c_fit(120, 8, buf, 192, RGB15(31, 28, 20));
+    gcr_text_c_fit(120, 4, buf, 224, RGB15(31, 30, 25));
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "ATK "); gcr_cat_int(buf, (int)sizeof(buf), gcr_atk());
-    gcr_cat(buf, (int)sizeof(buf), " MAG "); gcr_cat_int(buf, (int)sizeof(buf), gcr_mag());
-    gcr_cat(buf, (int)sizeof(buf), " DEF "); gcr_cat_int(buf, (int)sizeof(buf), gcr_def());
-    gcr_cat(buf, (int)sizeof(buf), " SPD "); gcr_cat_int(buf, (int)sizeof(buf), gcr_spd());
-    gcr_cat(buf, (int)sizeof(buf), " CRIT "); gcr_cat_int(buf, (int)sizeof(buf), gcr_crit_chance());
-    gcr_cat(buf, (int)sizeof(buf), "% TALENT PTS "); gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_points());
-    gcr_text_c_fit(120, 18, buf, 192, RGB15(20, 26, 28));
+    gcr_cat(buf, (int)sizeof(buf), "   MAG "); gcr_cat_int(buf, (int)sizeof(buf), gcr_mag());
+    gcr_cat(buf, (int)sizeof(buf), "   DEF "); gcr_cat_int(buf, (int)sizeof(buf), gcr_def());
+    gcr_text_c_fit(120, 12, buf, 224, RGB15(28, 31, 29));
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "SPD "); gcr_cat_int(buf, (int)sizeof(buf), gcr_spd());
+    gcr_cat(buf, (int)sizeof(buf), "   CRIT "); gcr_cat_int(buf, (int)sizeof(buf), gcr_crit_chance());
+    gcr_cat(buf, (int)sizeof(buf), "%   TALENT PTS "); gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_points());
+    gcr_text_c_fit(120, 20, buf, 224, RGB15(28, 31, 29));
     if (gcr_pause_sub == 0) {
         for (int i = 0; i < 10; i++) {
             int y = 32 + i * 12;
@@ -13260,7 +13509,7 @@ static void gcr_pause_paint(void) { gcr_pause_draw2(0); }
 /* ---- run end ---- */
 static void gcr_summary_draw(int died, int souls, int loot_xp) {
     char buf[72];
-    gcr_clear_screen();
+    gcr_scene_begin();
     gcr_art_backdrop();
     gcr_art_torch(12, 34);
     gcr_art_torch(228, 34);
@@ -13623,7 +13872,7 @@ static void gcr_tourney_finish(void) {
 }
 static void gcr_arrival_draw(void) {
     char buf[80];
-    gcr_clear_screen();
+    gcr_scene_begin();
     gcr_art_wood(0, 0, SCREEN_W, SCREEN_H);
     gcr_panel(16, 12, 208, 128);
     gcr_art_torch(10, 16);
@@ -13647,7 +13896,7 @@ static void gcr_heirloom_pick_draw2(int full) {
     char buf[80];
     static const char *const slots[4] = { "WEAPON", "ARMOR", "CHARM", "RELIC" };
     if (full) {
-        gcr_clear_screen();
+        gcr_scene_begin();
         gcr_art_backdrop();
         gcr_panel(8, 8, 224, 144);
         gcr_text_c(120, 16, gcr_pending_died ? "THE FAMILY RECOVERS ONE THING"
@@ -32773,7 +33022,7 @@ static void draw_calc_lcd(void) {
 static int widget_menu_sel = 0;
 static int widget_menu_page = 0; /* 0 = root, 1 = screensavers, 2 = widgets */
 static int widget_menu_count(void) {
-    if (widget_menu_page == 1) return 14;
+    if (widget_menu_page == 1) return 16;
     if (widget_menu_page == 2) return 10;
     return 2;
 }
@@ -36657,7 +36906,7 @@ static void groot_tick(void) {
 
 static void draw_widget_menu(int sel) {
     static const char *const root_labels[2] = { "SCREENSAVERS", "WIDGETS" };
-    static const char *const ss_labels[14] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE", "FULLMOON", "3D PIPES", "INFINITY CASTLE", "CORAL REEF", "FALL TIME", "I AM GROOT" };
+    static const char *const ss_labels[16] = { "DVD LOGO", "FIREPLACE", "STARGATE", "SNOW", "MANA RAIN", "FAIRY DUST", "BEST CARDS", "MATRIX CODE", "FULLMOON", "3D PIPES", "INFINITY CASTLE", "CORAL REEF", "FALL TIME", "I AM GROOT", "FRACTALS", "BROOK" };
     static const char *const w_labels[10] = { "CALCULATOR", "MAGIC 8 BALL", "BUTTON TESTER", "GAME CONSOLE", "HOURGLASS", "BOOKCASE", "METRONOME", "RECORDS", "CASINO", "MANA+" };
     const char *title = (widget_menu_page == 1) ? "SCREENSAVERS" : ((widget_menu_page == 2) ? "WIDGETS" : "WIDGET MENU");
     const char *const *labels = (widget_menu_page == 1) ? ss_labels : ((widget_menu_page == 2) ? w_labels : root_labels);
@@ -41108,6 +41357,8 @@ reset_duel:
                     coral_active = 0;
                     fall_active = 0;
                     groot_active = 0;
+                    fractal_stop();
+                    brook_stop();
                     dvd_stop_logo();
                     if (widget_menu_sel == 0) {
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
@@ -41152,6 +41403,14 @@ reset_duel:
                         duel_phase = PHASE_WIDGET_SLIDESHOW;
                         prev_keys = ~REG_KEYINPUT;
                         vsync(); groot_init();
+                    } else if (widget_menu_sel == 14) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        prev_keys = ~REG_KEYINPUT;
+                        vsync(); fractal_init();
+                    } else if (widget_menu_sel == 15) {
+                        duel_phase = PHASE_WIDGET_SLIDESHOW;
+                        prev_keys = ~REG_KEYINPUT;
+                        vsync(); brook_init();
                     }
                 }
             } else vsync();
@@ -41475,6 +41734,8 @@ reset_duel:
                 coral_active = 0;
                 fall_active = 0;
                 groot_active = 0;
+                fractal_stop();
+                brook_stop();
                 metro_running = 0;
                 metro_flash = 0;
                 dvd_stop_logo();
@@ -41523,6 +41784,8 @@ reset_duel:
                 else if (coral_active) coral_tick();
                 else if (fall_active) fall_tick();
                 else if (groot_active) groot_tick();
+                else if (fractal_active) fractal_tick();
+                else if (brook_active) brook_tick();
             }
             prev_keys = keys; continue;
         }
