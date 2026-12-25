@@ -16698,6 +16698,9 @@ static void draw_menu_crystal_finish(void) {
 static void draw_card_list_screen(void) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
     card_list_build_order();
+    /* Paint hidden, present whole: sort scratch aliases the backbuffer,
+     * so seeding must happen after the order is built. */
+    gcr_backbuffer_begin_from_screen();
     int shell_new = !card_list_shell_drawn;
     if (shell_new) {
         menu_shell_begin();
@@ -16785,6 +16788,7 @@ static void draw_card_list_screen(void) {
         draw_menu_crystal_finish_clip(3, 28, 9, 138);
         draw_menu_crystal_finish_clip(231, 28, 237, 138);
     }
+    gcr_present();
 }
 
 /* Text-only number, 0..9999 */
@@ -16844,6 +16848,9 @@ static void draw_deck_builder_screen(int slot) {
     if (slot >= DECK_SLOT_COUNT) slot = DECK_SLOT_COUNT - 1;
     uint16_t bg_col = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6), dim = RGB15(14,16,20);
     uint16_t pane_hi = RGB15(4,28,31), pane_lo = RGB15(8,10,14), hint = RGB15(18,22,28);
+    /* Paint hidden, present whole (callers sort before this, since the
+     * sort scratch aliases the backbuffer). */
+    gcr_backbuffer_begin_from_screen();
     if (!deck_builder_shell_drawn) {
         menu_shell_begin();
         fill_rect(119, 18, 1, 112, RGB15(8,10,14));
@@ -16939,6 +16946,7 @@ static void draw_deck_builder_screen(int slot) {
     db_cache_valid = 1;
 
     draw_menu_crystal_finish(); /* content stays inside, so no repairs */
+    gcr_present();
 }
 
 static void draw_sub_menu_stub(enum SubMenuKind kind) {
@@ -20503,6 +20511,8 @@ struct FbVolleyShot {
     int sx, sy, tx, ty, dx_n, dy_n;
     int arc, spread, launch;
     int bx, by, bw, bh, drawn;
+    int16_t tr_x[5], tr_y[5]; /* sparkle trail points, restored tiny */
+    int tr_n;
     int hue, shape;
     uint32_t seed;
 };
@@ -20517,7 +20527,10 @@ static void restore_fb_volley_shots(struct FbVolleyShot shots[FB_VOLLEY_SLOTS]) 
         if (shots[s].by + shots[s].bh - 1 > max_y)
             max_y = shots[s].by + shots[s].bh - 1;
     }
-    if (max_y < min_y) return;
+    if (max_y < min_y) {
+        for (int s = 0; s < FB_VOLLEY_SLOTS; s++) shots[s].tr_n = 0;
+        return;
+    }
     for (int y = min_y; y <= max_y; y++) {
         int x0[FB_VOLLEY_SLOTS], x1[FB_VOLLEY_SLOTS], n = 0;
         for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
@@ -20547,7 +20560,15 @@ static void restore_fb_volley_shots(struct FbVolleyShot shots[FB_VOLLEY_SLOTS]) 
         }
         restore_rect_fast(left, y, right - left + 1, 1);
     }
-    for (int s = 0; s < FB_VOLLEY_SLOTS; s++) shots[s].drawn = 0;
+    /* Trail sparkles live outside the chunk box now: restore each as
+     * its own tiny rect instead of inflating the union box to cover
+     * the whole trail (that inflated restore overran VBlank). */
+    for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
+        if (!shots[s].drawn) continue;
+        for (int t = 0; t < shots[s].tr_n; t++)
+            restore_rect_clamped(shots[s].tr_x[t] - 1, shots[s].tr_y[t] - 2, 5, 5);
+    }
+    for (int s = 0; s < FB_VOLLEY_SLOTS; s++) { shots[s].drawn = 0; shots[s].tr_n = 0; }
 }
 /* Restore a rect that is already clamped to the screen, row by row with
  * pointer arithmetic. The old per-pixel bounds-checked version, plus a
@@ -20724,7 +20745,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
     static const int8_t spin_y[8] = { -4, -3, 0, 3, 4, 3, 0, -3 };
 
     struct FbVolleyShot shots[FB_VOLLEY_SLOTS];
-    for (int s = 0; s < FB_VOLLEY_SLOTS; s++) { shots[s].drawn = 0; shots[s].launch = -999; }
+    for (int s = 0; s < FB_VOLLEY_SLOTS; s++) { shots[s].drawn = 0; shots[s].tr_n = 0; shots[s].launch = -999; }
 
     static uint32_t fb_seed_state = 0xF17EB411u;
     uint32_t seed = lcg_next(&fb_seed_state) ^ ((uint32_t)REG_VCOUNT * 2654435761u)
@@ -20793,6 +20814,7 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
             sh->arc = 6 + (int)((r >> 24) % 9u);
             sh->launch = f;
             sh->drawn = 0;
+            sh->tr_n = 0;
         }
         for (int s = 0; s < FB_VOLLEY_SLOTS; s++) {
             struct FbVolleyShot *sh = &shots[s];
@@ -20817,16 +20839,20 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
                           - ((sh->arc * curve) >> 8);
             }
             int cx = px_arr[0], cy = py_arr[0];
-            /* Cover the chunk, impact crack, every sparkle trail point and
-             * all five frames of shatter shards with one compact dirty box. */
+            /* Dirty box covers only the chunk, impact crack and shatter
+             * shards. Trail sparkles are recorded as points and restored
+             * as tiny rects: stretching this box back along the trail
+             * made the restore overrun VBlank as chunks accelerated. */
             int bx0 = cx - 11, bx1 = cx + 11;
             int by0 = cy - 11, by1 = cy + 12;
-            for (int t = 1; t <= (card_mode ? 3 : 5); t++) {
-                if (!p_ok[t]) continue;
-                if (px_arr[t] - 3 < bx0) bx0 = px_arr[t] - 3;
-                if (px_arr[t] + 3 > bx1) bx1 = px_arr[t] + 3;
-                if (py_arr[t] - 3 < by0) by0 = py_arr[t] - 3;
-                if (py_arr[t] + 3 > by1) by1 = py_arr[t] + 3;
+            sh->tr_n = 0;
+            if (age <= flight) {
+                for (int t = 1; t <= (card_mode ? 3 : 5); t++) {
+                    if (!p_ok[t]) continue;
+                    sh->tr_x[sh->tr_n] = px_arr[t];
+                    sh->tr_y[sh->tr_n] = py_arr[t];
+                    sh->tr_n++;
+                }
             }
             if (bx0 < 0) bx0 = 0;
             if (by0 < 0) by0 = 0;
@@ -20906,10 +20932,11 @@ static const uint16_t *animate_fireball_volley_multi(const int *from_xs, const i
         }
         /* Do not restore these pixels until the completed chunk frame has
          * crossed the display scan; this prevents disappearing projectiles.
-         * The hold vsync lands at the next VBlank, so the next frame
-         * restores and draws right there instead of waiting a second
-         * full frame (that double wait halved the projectile rate). */
-        if (REG_VCOUNT < 160) { vsync(); at_vblank = 1; }
+         * If drawing overran into active scanout, a chunk may sit above
+         * the scanline already: one vsync would erase it at the next
+         * VBlank before its rows were ever shown (the vanishing chunks,
+         * worst near the top heart). Hold one extra full frame then. */
+        if (REG_VCOUNT < 160) { vsync(); vsync(); at_vblank = 1; }
     }
     if (!at_vblank) vsync();
     restore_fb_volley_shots(shots);
@@ -27930,10 +27957,14 @@ static void draw_inspection_overlay_inplace(enum ViewMode mode, enum ArtSide art
         (prev_view_mode != 2 || prev_detail_side != DETAIL_DESC))
         desc_scroll_reset();
     bgs_off();
+    /* Next card while the back is showing: the back is identical for
+     * every card, so there is literally nothing to repaint. */
+    if (mode == VIEW_FULL_ART && prev_view_mode == 1 &&
+        prev_art_side == ART_BACK && art_side == ART_BACK) return;
+    /* Paint hidden over a copy of the current page, present whole:
+     * no more top-to-bottom loading when flipping cards/pages. */
+    gcr_backbuffer_begin_from_screen();
     if (mode == VIEW_FULL_ART) {
-        /* Next card while the back is showing: the back is identical for
-         * every card, so there is literally nothing to repaint. */
-        if (prev_view_mode == 1 && prev_art_side == ART_BACK && art_side == ART_BACK) return;
         if (prev_view_mode == 2) {
             /* Erase only the details panel sticking out past the card. */
             fill_rect(6, 4, 56, 152, RGB15(0, 0, 1));
@@ -27954,6 +27985,7 @@ static void draw_inspection_overlay_inplace(enum ViewMode mode, enum ArtSide art
         draw_inspection_card_body_ex(mode, art_side, detail_side, FOCUS_HAND, 0, card,
                                      RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16), 1, clear_interior);
     }
+    gcr_present();
 }
 static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, uint16_t glow_outer) {
     (void)mode; (void)bar_color; (void)glow_outer; /* tab bar removed */
@@ -27961,6 +27993,7 @@ static void draw_inspection_tabs_only(enum ViewMode mode, uint16_t bar_color, ui
 static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_side, enum DetailSide detail_side, int focus_row, int slot_index, const struct Card *card, uint16_t bg_color, uint16_t bar_color, uint16_t glow_outer, uint16_t glow_inner) {
     if (mode == VIEW_DETAILS && detail_side == DETAIL_DESC) desc_scroll_reset();
     bgs_off();
+    gcr_backbuffer_begin(); /* paint hidden, present whole below */
     clear_vram_fast(bg_color); draw_inspection_tabs_only(mode, bar_color, glow_outer);
     if (mode == VIEW_FULL_ART) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
@@ -27971,6 +28004,7 @@ static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_si
         draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
     }
     draw_inspection_card_body(mode, art_side, detail_side, focus_row, slot_index, card, bg_color, bar_color, glow_outer, glow_inner);
+    gcr_present();
 }
 static int step_active_row_wrap(int focus_row, int hand_count, int dir, int *hand_sel, int *mem_hand_sel, int *plr_trap_sel, int *mem_plr_trap_sel,
                                int *plr_cre_sel, int *mem_plr_cre_sel, int *opp_cre_sel, int *mem_opp_cre_sel, int *opp_trap_sel, int *mem_opp_trap_sel,
@@ -31767,7 +31801,9 @@ browse:
                 } else if (view == 2 && detail_side == DETAIL_DESC &&
                            (pressed & (KEY_UP | KEY_DOWN))) {
                     desc_scroll_by(&revealed[sel], (pressed & KEY_DOWN) ? 1 : -1);
+                    gcr_backbuffer_begin_from_screen();
                     draw_description_panel(&revealed[sel]);
+                    gcr_present();
                 } else if (pressed & (KEY_LEFT | KEY_RIGHT)) {
                     int dir = (pressed & KEY_RIGHT) ? 1 : -1;
                     sel = (sel + dir + PACK_SIZE) % PACK_SIZE;
@@ -41277,7 +41313,9 @@ reset_duel:
                             struct Card cc;
                             get_catalog_card(card_list_order[card_list_cursor], &cc);
                             desc_scroll_by(&cc, (pressed & KEY_DOWN) ? 1 : -1);
-                            vsync(); draw_description_panel(&cc);
+                            gcr_backbuffer_begin_from_screen();
+                            draw_description_panel(&cc);
+                            gcr_present();
                         } else {
                         int prev_mode = card_list_view_mode;
                         enum ArtSide prev_art = card_list_art_side;
@@ -41419,7 +41457,9 @@ reset_duel:
                             struct Card ic;
                             get_catalog_card(cat, &ic);
                             desc_scroll_by(&ic, (pressed & KEY_DOWN) ? 1 : -1);
-                            vsync(); draw_description_panel(&ic);
+                            gcr_backbuffer_begin_from_screen();
+                            draw_description_panel(&ic);
+                            gcr_present();
                         } else {
                         int prev_mode = deck_insp_mode;
                         enum ArtSide prev_art = deck_insp_art;
@@ -43726,9 +43766,9 @@ reset_duel:
         vsync();
         if (view_mode != VIEW_BOARD) {
             if (need_full_overlay) draw_inspection_overlay_full(view_mode, art_side, detail_side, focus_row, active_slot, active_card, bg_color, bar_color, glow_outer, glow_inner);
-            else if (need_tab_and_body) { draw_inspection_tabs_only(view_mode, bar_color, glow_outer); draw_inspection_card_body(view_mode, art_side, detail_side, focus_row, active_slot, active_card, bg_color, bar_color, glow_outer, glow_inner); }
-            else if (need_body_flip) draw_inspection_card_body(view_mode, art_side, detail_side, focus_row, active_slot, active_card, bg_color, bar_color, glow_outer, glow_inner);
-            else if (need_slot_only) update_inspection_slot_only(view_mode, art_side, detail_side, focus_row, active_slot, active_card, glow_outer, glow_inner);
+            else if (need_tab_and_body) { gcr_backbuffer_begin_from_screen(); draw_inspection_tabs_only(view_mode, bar_color, glow_outer); draw_inspection_card_body(view_mode, art_side, detail_side, focus_row, active_slot, active_card, bg_color, bar_color, glow_outer, glow_inner); gcr_present(); }
+            else if (need_body_flip) { gcr_backbuffer_begin_from_screen(); draw_inspection_card_body(view_mode, art_side, detail_side, focus_row, active_slot, active_card, bg_color, bar_color, glow_outer, glow_inner); gcr_present(); }
+            else if (need_slot_only) { gcr_backbuffer_begin_from_screen(); update_inspection_slot_only(view_mode, art_side, detail_side, focus_row, active_slot, active_card, glow_outer, glow_inner); gcr_present(); }
             else if (view_mode == VIEW_FULL_ART && art_side == ART_FRONT &&
                      active_card && active_card->active && active_card->card_id == 1)
                 update_inspection_slot_only(view_mode, art_side, detail_side, focus_row, active_slot, active_card, glow_outer, glow_inner);
