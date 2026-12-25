@@ -6798,14 +6798,19 @@ static void big_title(const char *t) {
     int n = 0; while (t[n]) n++;
     draw_text_5x7((SCREEN_W - (n * 6 - 1)) / 2, 19, t, 1, RGB15(31, 28, 20));
 }
-static void big_button(int row, const char *lbl, int is_sel, int danger) {
-    int w = BIG_BTN_W, h = BIG_BTN_H, x = (SCREEN_W - w) / 2, y = BIG_BTN_Y0 + row * BIG_BTN_STEP;
+/* Top y that vertically centers a stack of count big buttons. */
+#define BIG_BTN_Y0_CENTERED(count) ((SCREEN_H - (((count) - 1) * BIG_BTN_STEP + BIG_BTN_H)) / 2)
+static void big_button_y(int row, const char *lbl, int is_sel, int danger, int y0) {
+    int w = BIG_BTN_W, h = BIG_BTN_H, x = (SCREEN_W - w) / 2, y = y0 + row * BIG_BTN_STEP;
     int n = 0; while (lbl[n]) n++;
     int sc = 1; /* GEM CRYPT size everywhere: readable, never giant */
     fill_rect(x, y, w, h, is_sel ? (danger ? RGB15(14,3,5) : RGB15(3,7,14)) : RGB15(0,0,0));
     draw_rect_outline(x, y, w, h, is_sel ? RGB15(31,31,31) : RGB15(8,10,15));
     draw_text_5x7(x + (w - (n * 6 * sc - sc)) / 2, y + (h - 7 * sc) / 2, lbl, sc,
                   is_sel ? RGB15(31,31,31) : (danger ? RGB15(31,10,10) : RGB15(25,28,31)));
+}
+static void big_button(int row, const char *lbl, int is_sel, int danger) {
+    big_button_y(row, lbl, is_sel, danger, BIG_BTN_Y0);
 }
 /* Callers only invoke this on a full shell draw or when the scroll
  * window actually moved; repainting the arrows on every cursor move
@@ -6823,7 +6828,7 @@ static void big_arrows(int scroll, int count) {
 static int main_menu_scroll = 0;
 static void draw_main_menu_shell(void) {
     menu_shell_begin(); /* soft: no black flash when bezel already up */
-    big_title("MAIN MENU");
+    /* No title: the buttons sit centered on their own. */
 }
 
 static int menu_fill_width_px(int fill_val) {
@@ -6861,14 +6866,14 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     int sc = big_scroll_for(main_menu_scroll, selected_idx, MENU_BTN_COUNT);
     if (sc != main_menu_scroll) {
         main_menu_scroll = sc;
-        for (int k = sc; k < sc + BIG_VIS; k++) big_button(k - sc, labels[k], k == selected_idx, 0);
+        for (int k = sc; k < sc + BIG_VIS; k++) big_button_y(k - sc, labels[k], k == selected_idx, 0, BIG_BTN_Y0_CENTERED(MENU_BTN_COUNT));
     } else if (i >= sc && i < sc + BIG_VIS) {
-        big_button(i - sc, labels[i], i == selected_idx, 0);
+        big_button_y(i - sc, labels[i], i == selected_idx, 0, BIG_BTN_Y0_CENTERED(MENU_BTN_COUNT));
     }
     big_arrows(sc, MENU_BTN_COUNT);
 }
 
-/* === PLAY menu: same gem frame, title and big buttons as the main
+/* === PLAY menu: same gem frame and big buttons as the main
  * menu. DUEL (difficulty prompt), CASINO, GEM CRYPT (sealed for
  * later). Cursor moves repaint only the two affected buttons. === */
 static int play_menu_sel = 0;
@@ -6878,12 +6883,12 @@ static void draw_play_menu(int full) {
     static const char *const labels[3] = { "DUEL", "CASINO", "GEM CRYPT" };
     if (full) {
         menu_shell_begin(); /* soft: main->play keeps bezel, no black flash */
-        big_title("PLAY");
+        /* No title: the buttons sit centered on their own. */
         play_menu_drawn_sel = -1;
     }
     for (int i = 0; i < 3; i++)
         if (full || i == play_menu_sel || i == play_menu_drawn_sel)
-            big_button(i, labels[i], i == play_menu_sel, 0);
+            big_button_y(i, labels[i], i == play_menu_sel, 0, BIG_BTN_Y0_CENTERED(3));
     play_menu_drawn_sel = play_menu_sel;
 }
 
