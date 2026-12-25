@@ -9003,6 +9003,9 @@ static int gcr_trophy_visited = 0; /* first visit jumps to biggest fish */
 static int gcr_fish_event = 0, gcr_tourney_score = 0, gcr_tourney_active = 0;
 static int gcr_crypt_entered = 0;
 static int gcr_fish_pos = 0, gcr_fish_dir = 1;
+static int gcr_fish_pos8 = 0, gcr_fish_speed8 = 32; /* meter in 1/8px;
+ * speed rerolls 26..32 (3.25..4px/frame) at every bounce, so the
+ * centre cannot be hit by memorised rhythm alone */
 static int gcr_recent_fish[5];      /* species, -1 empty */
 static int gcr_fish_hold = 0;       /* catch screen waits for A */
 static char gcr_catch_title[64];
@@ -9010,13 +9013,16 @@ static char gcr_catch_detail[80];
 static char gcr_catch_extra[80];
 static char gcr_catch_extra2[80];
 static char gcr_catch_extra3[80];
-/* Catch popup: stage 0 shows the fish itself, stage 1 its stats.
- * Deep-species text gets its own lines instead of overwriting the
- * real catch name/weight, so the picture always matches the name. */
+static char gcr_catch_extra4[80];
+static char gcr_catch_extra5[80];
+/* Catch popup, one fish per cast: stage 0 shows the fish itself,
+ * stage 1 its stats (scrollable list), stage 2 the egg clutch on
+ * its own page when eggs rolled. extra = egg count, extra2 = egg
+ * name, extra3 = species/XP, extra4 = tackle/gold bonus,
+ * extra5 = collectible. Nothing overwrites anything else. */
 static int gcr_catch_fish_idx = -1; /* species index, -1 = not a fish */
 static int gcr_catch_stage = 1, gcr_catch_lock = 0;
-static char gcr_deep_title[64];
-static char gcr_deep_detail[80];
+static int gcr_catch_scroll = 0, gcr_catch_quality = -1;
 static uint32_t gcr_recent_wt[5];   /* milligrams */
 static int gcr_recent_len[5];       /* hundredths of an inch */
 static int gp_undying_used = 0;
@@ -13169,13 +13175,30 @@ static void gcr_catch_hold_set(const char *title, const char *detail, int fish_i
     gcr_catch_extra[0] = '\0';
     gcr_catch_extra2[0] = '\0';
     gcr_catch_extra3[0] = '\0';
-    gcr_deep_title[0] = '\0';
-    gcr_deep_detail[0] = '\0';
+    gcr_catch_extra4[0] = '\0';
+    gcr_catch_extra5[0] = '\0';
     gcr_catch_fish_idx = fish_idx;
     gcr_catch_stage = 0;
+    gcr_catch_scroll = 0;
+    gcr_catch_quality = -1;
     gcr_catch_lock = 12; /* a mashed cast press cannot skip the fish */
     gcr_toast_t = 0;
     gcr_fish_hold = 1;
+}
+/* Stage-1 stat lines: detail, cast quality, species/XP, bonuses.
+ * Four fit the panel; anything past that scrolls with UP/DN. */
+static int gcr_catch_line_count(void) {
+    int n = 0;
+    if (gcr_catch_detail[0]) n++;
+    if (gcr_catch_fish_idx >= 0 && gcr_catch_quality >= 0) n++;
+    if (gcr_catch_extra3[0]) n++;
+    if (gcr_catch_extra4[0]) n++;
+    if (gcr_catch_extra5[0]) n++;
+    return n;
+}
+static int gcr_catch_max_scroll(void) {
+    int n = gcr_catch_line_count();
+    return n > 4 ? n - 4 : 0;
 }
 static int gcr_area;
 /* ---- weather / seasons / day-night (playtime driven) ----
@@ -13985,13 +14008,17 @@ static void gcr_fish_draw(void) {
         gcr_text_c(34, 38, gcr_day_name[gcr_day_phase & 3], RGB15(31, 31, 31));
     }
     if (gcr_fish_hold) {
-        /* Catch popup, meter frozen. Stage 0: the fish itself, drawn
-         * with its own tier/type/variant art. A/B flips to stage 1:
-         * weight, length, and the bonus lines. A/B again fishes. */
+        /* Catch popup, meter frozen. One fish per cast. Stage 0:
+         * the fish itself, drawn with its own tier/type/variant
+         * art. A/B flips to stage 1: scrollable stats. A/B again
+         * shows the egg clutch (stage 2) if eggs rolled, then
+         * back to fishing. */
         gcr_panel(8, 36, 224, 90);
         gcr_art_egg(24, 52, 8, RGB15(24, 10, 31));
         gcr_art_diamond(216, 52, 11, 16, RGB15(8, 28, 28));
-        gcr_text_c_wrap2(120, 40, gcr_catch_title, 180, RGB15(31, 30, 24));
+        gcr_text_c_wrap2(120, 40,
+                         gcr_catch_stage == 2 ? "EGG CLUTCH" : gcr_catch_title,
+                         180, RGB15(31, 30, 24));
         if (gcr_catch_stage == 0) {
             if (gcr_catch_fish_idx >= 0) {
                 int tier, type, variant;
@@ -14005,112 +14032,95 @@ static void gcr_fish_draw(void) {
             gcr_text_c(120, 116, gcr_catch_fish_idx >= 0
                                  ? "A/B: WEIGH IT" : "A/B: DETAILS",
                        RGB15(31, 26, 8));
-        } else {
-            if (gcr_catch_detail[0])
-                gcr_text_c_wrap2(120, 56, gcr_catch_detail, 212, RGB15(28, 24, 16));
-            int ly = 73;
-            if (gcr_catch_extra[0]) {
-                gcr_text_c_fit(120, ly, gcr_catch_extra, 212, RGB15(31, 24, 28));
-                ly += 9;
+        } else if (gcr_catch_stage == 1) {
+            /* Scrollable stat list: 4 lines visible, UP/DN moves
+             * through the rest instead of stacking off the panel. */
+            const char *lines[5];
+            uint16_t cols[5];
+            int n = 0, scroll = gcr_catch_scroll;
+            if (gcr_catch_detail[0]) {
+                lines[n] = gcr_catch_detail; cols[n++] = RGB15(28, 24, 16);
             }
-            if (gcr_catch_extra2[0]) {
-                gcr_text_c_fit(120, ly, gcr_catch_extra2, 212, RGB15(24, 28, 24));
-                ly += 9;
+            if (gcr_catch_fish_idx >= 0 && gcr_catch_quality >= 0) {
+                lines[n] = gcr_catch_quality == 3 ? "PERFECT CAST!"
+                         : gcr_catch_quality == 2 ? "GREAT CAST"
+                         : gcr_catch_quality == 1 ? "GOOD CAST"
+                                                  : "OFF CENTER";
+                cols[n++] = gcr_catch_quality == 3 ? RGB15(31, 24, 6)
+                          : RGB15(20, 28, 31);
             }
             if (gcr_catch_extra3[0]) {
-                gcr_text_c_fit(120, ly, gcr_catch_extra3, 212, RGB15(20, 28, 31));
-                ly += 9;
+                lines[n] = gcr_catch_extra3; cols[n++] = RGB15(20, 28, 31);
             }
-            if (gcr_deep_title[0]) {
-                gcr_text_c_fit(120, ly, gcr_deep_title, 212, RGB15(28, 16, 31));
-                ly += 9;
+            if (gcr_catch_extra4[0]) {
+                lines[n] = gcr_catch_extra4; cols[n++] = RGB15(31, 24, 28);
             }
-            if (gcr_deep_detail[0])
-                gcr_text_c_fit(120, ly, gcr_deep_detail, 212, RGB15(18, 22, 28));
+            if (gcr_catch_extra5[0]) {
+                lines[n] = gcr_catch_extra5; cols[n++] = RGB15(24, 28, 24);
+            }
+            if (scroll > gcr_catch_max_scroll()) scroll = gcr_catch_max_scroll();
+            if (scroll < 0) scroll = 0;
+            for (int i = 0; i < 4 && scroll + i < n; i++)
+                gcr_text_c_fit(120, 62 + i * 11, lines[scroll + i], 204,
+                               cols[scroll + i]);
+            if (scroll > 0) { /* up arrow */
+                fill_rect(221, 56, 1, 1, RGB15(31, 26, 8));
+                fill_rect(220, 57, 3, 1, RGB15(31, 26, 8));
+                fill_rect(219, 58, 5, 1, RGB15(31, 26, 8));
+            }
+            if (scroll < gcr_catch_max_scroll()) { /* down arrow */
+                fill_rect(219, 104, 5, 1, RGB15(31, 26, 8));
+                fill_rect(220, 105, 3, 1, RGB15(31, 26, 8));
+                fill_rect(221, 106, 1, 1, RGB15(31, 26, 8));
+            }
+            gcr_text_c(120, 116,
+                       n > 4 ? (gcr_catch_extra[0]
+                                    ? "UP/DN SCROLL  A/B: EGGS"
+                                    : "UP/DN SCROLL  A/B: BACK")
+                             : (gcr_catch_extra[0] ? "A/B: EGGS"
+                                                   : "A/B: BACK TO FISHING"),
+                       RGB15(31, 26, 8));
+        } else {
+            /* Eggs are their own catch page, pulled out of the
+             * fish stats: clutch art, count, kind, collection. */
+            char ebuf[64];
+            gcr_art_egg(82, 72, 10, RGB15(8, 28, 28));
+            gcr_art_egg(158, 72, 10, RGB15(31, 26, 8));
+            gcr_art_egg(120, 68, 15, RGB15(24, 10, 31));
+            if (gcr_catch_extra[0])
+                gcr_text_c_fit(120, 88, gcr_catch_extra, 212, RGB15(31, 24, 28));
+            if (gcr_catch_extra2[0])
+                gcr_text_c_fit(120, 97, gcr_catch_extra2, 212, RGB15(24, 28, 24));
+            ebuf[0] = '\0';
+            gcr_cat(ebuf, (int)sizeof(ebuf), "KINDS ");
+            gcr_cat_int(ebuf, (int)sizeof(ebuf), gcr_egg_kinds());
+            gcr_cat(ebuf, (int)sizeof(ebuf), "/100000  PILE ");
+            gcr_cat_int(ebuf, (int)sizeof(ebuf), gcr_egg_count());
+            gcr_text_c_fit(120, 106, ebuf, 212, RGB15(20, 28, 31));
             gcr_text_c(120, 116, "A/B: BACK TO FISHING", RGB15(31, 26, 8));
         }
     } else if (gcr_toast_t > 0) gcr_toast_panel(106);
     gcr_panel(14, 128, 212, 24);
     fill_rect(20, 136, 200, 8, RGB15(6, 10, 18));
-    fill_rect(90, 136, 60, 8, RGB15(8, 20, 28));
-    fill_rect(108, 136, 24, 8, RGB15(10, 28, 12));
-    fill_rect(116, 136, 8, 8, RGB15(31, 24, 6));
+    fill_rect(100, 136, 40, 8, RGB15(8, 20, 28));  /* good: pos 80..119 */
+    fill_rect(112, 136, 16, 8, RGB15(10, 28, 12)); /* great: pos 92..107 */
+    fill_rect(118, 136, 4, 8, RGB15(31, 24, 6));   /* perfect: pos 98..101 */
     fill_rect(20 + gcr_fish_pos - 1, 134, 3, 12, RGB15(31, 31, 31));
     /* No hold text here: the catch panel already says A: CONTINUE. */
     if (!gcr_fish_hold) gcr_text_c(120, 146, "A CAST  B LEAVE  < > TRAVEL", RGB15(24, 26, 28));
     gcr_present();
 }
-/* 100,000 deep species: 20 titles x 50 traits x 50 creatures, separate lists for day and night */
-static void gcr_size_text(char *b, int cap, int m, int e, int len) { /* m = 100..999, value = m/100 x 10^e */
-    static const char *const wu[5] = {" UG", " MG", " G", " KG", " TONS"}, *const lu[4] = {" UM", " MM", " M", " KM"};
-    int u = e / 3, top = len ? 3 : 4, r, p = 1;
-    if (u > top) u = top;
-    r = e - u * 3;
-    if (r < 2) {
-        int d = r ? 10 : 100;
-        gcr_cat_int(b, cap, m / d); gcr_cat(b, cap, ".");
-        if (!r && m % d < 10) gcr_cat(b, cap, "0");
-        gcr_cat_int(b, cap, m % d);
-    } else {
-        for (int i = 2; i < r; i++) p *= 10;
-        gcr_cat_int(b, cap, m * p);
-    }
-    gcr_cat(b, cap, len ? lu[u] : wu[u]);
-}
-static void gcr_deep_catch(void) {
-    static const char *const title[2][20] = {
-     {"SUNNY","GOLDEN","DEWY","BREEZY","HONEY","MEADOW","CORAL","AMBER","DAWN","NOON",
-      "MAPLE","BUTTER","PEACH","SKY","CLOVER","SUNSET","TOASTY","PICNIC","RAINY","SUMMER"},
-     {"MOON","STAR","SHADOW","DUSK","GLOW","VOID","NEBULA","OWL","DREAM","FROST",
-      "COMET","ASTRAL","GHOST","INKY","NEON","ECLIPSE","SLEEPY","AURORA","SPOOKY","LUNAR"}};
-    static const char *const trait[50] = {
-      "BUBBLE","PICKLE","WAFFLE","NOODLE","SOCK","TOAST","BANJO","MUSTACHE","PUDDING","DISCO",
-      "GOOFY","SNEEZY","WOBBLY","CHUNKY","SASSY","GRUMPY","DERPY","FANCY","SOGGY","ZOOMY",
-      "BISCUIT","NACHO","TACO","MUFFIN","JELLY","PEANUT","TURBO","MEGA","ITSY","CHONK",
-      "WIZARD","PIRATE","NINJA","COWBOY","ROBOT","GRANDPA","YODEL","KAZOO","BONKERS","SQUISHY",
-      "FUZZY","SPARKLY","CRYSTAL","IRON","THUNDER","LAVA","ICE","MOSSY","ROYAL","ANCIENT"};
-    static const char *const beast[50] = { /* 0-29 common, 30-39 rare, 40-45 legend, 46-48 myth, 49 prismatic */
-      "NANITE","SPECK","MINNOW","GUPPY","TETRA","SHRIMP","SARDINE","GOBY","PERCH","BLUEGILL",
-      "TROUT","BASS","CARP","CATFISH","PIKE","EEL","SALMON","COD","SNAPPER","PUFFER",
-      "FLOUNDER","WALLEYE","KOI","PIRANHA","SQUID","CRAB","SEAHORSE","ANGLER","BETTA","CHUB",
-      "STURGEON","TUNA","MARLIN","SWORDFISH","MANTA","GAR","BARRACUDA","OCTOPUS","NARWHAL","ARAPAIMA",
-      "SHARK","ORCA","MEGALODON","KRAKEN","SERPENT","LEVIATHAN",
-      "WORLD WHALE","STAR DRAGON","COSMIC WHALE","PRISM FISH"};
-    static uint32_t big, small = 0xFFFFFFFFu;
-    int night = gcr_dark();
-    int r = gcr_rand(1000);
-    int b = r < 600 ? gcr_rand(30) : r < 850 ? 30 + gcr_rand(10) : r < 950 ? 40 + gcr_rand(6)
-          : r < 990 ? 46 + gcr_rand(3) : 49;
-    int a = gcr_rand(20), t = gcr_rand(50);
-    int e = b < 2 ? gcr_rand(2) : b < 10 ? 6 + gcr_rand(3) : b < 30 ? 8 + gcr_rand(3)
-          : b < 40 ? 10 + gcr_rand(3) : b < 46 ? 11 + gcr_rand(4) : b < 49 ? 14 + gcr_rand(4) : gcr_rand(18);
-    int m = 100 + gcr_rand(900), le, lm = 100 + gcr_rand(900);
-    if (e == 17 && m > 400) m = 400; /* heaviest: 400,000 tons */
-    le = e * 2 / 5 + 2;
-    uint32_t score = (uint32_t)(e * 1000 + m);
-    gcr_deep_title[0] = '\0';
-    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), title[night][a]);
-    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), " ");
-    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), trait[t]);
-    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), " ");
-    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), beast[b]);
-    gcr_deep_detail[0] = '\0';
-    gcr_size_text(gcr_deep_detail, (int)sizeof(gcr_deep_detail), m, e, 0);
-    gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), "  ");
-    gcr_size_text(gcr_deep_detail, (int)sizeof(gcr_deep_detail), lm, le, 1);
-    gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), "  ");
-    gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail),
-            b < 30 ? "COMMON" : b < 40 ? "RARE" : b < 46 ? "LEGENDARY" : b < 49 ? "MYTHICAL" : "PRISMATIC");
-    gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), night ? " NIGHT #" : " DAY #");
-    gcr_cat_int(gcr_deep_detail, (int)sizeof(gcr_deep_detail), a * 2500 + t * 50 + b + 1);
-    if (score > big) { big = score; gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), " BIGGEST!"); }
-    if (score < small) { small = score; gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), " TINIEST!"); }
-}
+/* The old 50% "deep species" roll is gone: it stacked a second,
+ * unsaved, uncollected fish (PEACH YODEL SHARK, 177 TONS) under
+ * the real catch, so every other cast looked like two fish.
+ * One cast now yields exactly one fish; eggs get their own page. */
 static void gcr_fish_catch(void) {
     int pos = gcr_fish_pos;
-    int quality = (pos >= 96 && pos < 104) ? 3
-                : (pos >= 88 && pos < 112) ? 2
-                : (pos >= 70 && pos < 130) ? 1 : 0;
+    /* Perfect is 4px wide at 3.25..4px/frame: about one frame.
+     * It used to be 8px at a constant 3px/frame. */
+    int quality = (pos >= 98 && pos < 102) ? 3
+                : (pos >= 92 && pos < 108) ? 2
+                : (pos >= 80 && pos < 120) ? 1 : 0;
     int bait_bonus = 0;
     if (gcr_bait > 0 && gcr_ing[gcr_bait - 1] > 0) {
         gcr_ing[gcr_bait - 1]--;
@@ -14247,7 +14257,8 @@ static void gcr_fish_catch(void) {
       { char comp[32]; gcr_fish_composition(idx, comp, (int)sizeof(comp));
         gcr_cat(det, (int)sizeof(det), comp); }
       if (is_record) gcr_cat(det, (int)sizeof(det), " RECORD!");
-      gcr_catch_hold_set(buf, det, idx); }
+      gcr_catch_hold_set(buf, det, idx);
+      gcr_catch_quality = quality; }
     if (gcr_tourney_active) {
         int pts = (int)(wt / 45359u);
         if (pts > 3000) pts = 3000;
@@ -14266,9 +14277,8 @@ static void gcr_fish_catch(void) {
             gcr_catch_extra[0] = '\0';
             gcr_cat(gcr_catch_extra, (int)sizeof(gcr_catch_extra), "+");
             gcr_cat_int(gcr_catch_extra, (int)sizeof(gcr_catch_extra), batch);
-            gcr_cat(gcr_catch_extra, (int)sizeof(gcr_catch_extra), " EGGS  KINDS ");
-            gcr_cat_int(gcr_catch_extra, (int)sizeof(gcr_catch_extra), gcr_egg_kinds());
-            gcr_cat(gcr_catch_extra, (int)sizeof(gcr_catch_extra), "/100000");
+            gcr_cat(gcr_catch_extra, (int)sizeof(gcr_catch_extra),
+                    batch == 1 ? " EGG FOUND" : " EGGS FOUND");
             gcr_catch_extra2[0] = '\0';
             { char en[48];
               gcr_egg_name(gcr_last_egg_kind, en, (int)sizeof(en));
@@ -14282,8 +14292,8 @@ static void gcr_fish_catch(void) {
         gcr_toast_t = 0;
         if (!gcr_roll_tackle(8)) gcr_roll_collect(8);
         if (gcr_toast_t > 0) {
-            gcr_catch_extra3[0] = '\0';
-            gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), gcr_toast);
+            gcr_catch_extra4[0] = '\0';
+            gcr_cat(gcr_catch_extra4, (int)sizeof(gcr_catch_extra4), gcr_toast);
             gcr_toast_t = 0;
         }
     }
@@ -14291,20 +14301,18 @@ static void gcr_fish_catch(void) {
         int xp = 2 + tier * 3 + (int)(wt / 4535920u) + gcr_collect_count(3);
         if (xp > 600) xp = 600;
         gcr_gain_xp(xp);
-        if (!gcr_catch_extra3[0]) {
-            gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3),
-                    is_new_species ? "NEW SPECIES " : "SPECIES ");
-            gcr_cat_int(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3),
-                        gcr_fish_seen_count());
-            gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), "/19968  +");
-            gcr_cat_int(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), xp);
-            gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), "XP");
-        }
+        gcr_catch_extra3[0] = '\0';
+        gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3),
+                is_new_species ? "NEW SPECIES " : "SPECIES ");
+        gcr_cat_int(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3),
+                    gcr_fish_seen_count());
+        gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), "/19968  +");
+        gcr_cat_int(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), xp);
+        gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), "XP");
     }
-    if (gcr_rand(100) < 50) gcr_deep_catch(); /* normal fish path only */
     if (gcr_roll_collect(24)) {
-        gcr_catch_extra2[0] = '\0';
-        gcr_cat(gcr_catch_extra2, (int)sizeof(gcr_catch_extra2), gcr_toast);
+        gcr_catch_extra5[0] = '\0';
+        gcr_cat(gcr_catch_extra5, (int)sizeof(gcr_catch_extra5), gcr_toast);
     }
 }
 /* ---- cooking ---- */
@@ -14859,7 +14867,7 @@ static void gcr_step_trigger(void) {
             gcr_tourney_active = 0;
             gcr_fish_casts = 3;
             gcr_fish_hold = 0;
-            gcr_fish_pos = 0; gcr_fish_dir = 1;
+            gcr_fish_pos = 0; gcr_fish_pos8 = 0; gcr_fish_dir = 1; gcr_fish_speed8 = 32;
             gcr_state = GS_FISH;
             gcr_fish_draw();
             return;
@@ -15672,7 +15680,13 @@ static void gcr_cabin_draw(void) {
             gcr_fish_decode(gcr_biggest_fish(), &bt, &bty, &bv);
             gcr_art_trophy_fish(120, 31, 72, 14, bt, bty, bv, 43, 17);
         } else {
-            gcr_art_fish(120, 30, 72, RGB15(14, 18, 22), RGB15(8, 22, 24), 2);
+            /* No trophy yet: a truly empty plaque. Two bare
+             * mounting hooks and the blank brass plate below,
+             * no placeholder fish pretending to be a catch. */
+            fill_rect(95, 22, 3, 10, RGB15(20, 15, 7));
+            fill_rect(95, 30, 8, 3, RGB15(24, 18, 8));
+            fill_rect(142, 22, 3, 10, RGB15(20, 15, 7));
+            fill_rect(137, 30, 8, 3, RGB15(24, 18, 8));
         }
         fill_rect(118, 0, 4, 6, RGB15(12, 8, 4));
         draw_filled_circle(120, 10, 7, RGB15(20, 14, 6));
@@ -16114,13 +16128,34 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     }
     if (gcr_state == GS_FISH) {
         if (gcr_fish_hold) {
-            /* Popup stage 0 (the fish) -> A/B -> stage 1 (weight and
-             * length) -> A/B -> back to fishing. Brief lock so the
-             * cast press itself cannot skip a stage. */
+            /* Popup stage 0 (the fish) -> A/B -> stage 1 (scrollable
+             * stats, UP/DN) -> A/B -> stage 2 (egg clutch, if any)
+             * -> A/B -> back to fishing. Brief lock so the cast
+             * press itself cannot skip a stage. */
             if (gcr_catch_lock > 0) gcr_catch_lock--;
-            else if (pressed & (KEY_A | KEY_B)) {
+            else if (gcr_catch_stage == 1
+                     && ((pressed & (KEY_UP | KEY_DOWN))
+                         || ((keys & (KEY_UP | KEY_DOWN))
+                             && (gcr_frame % 10) == 0))) {
+                /* D-pad scrolls the stat list; tap or hold. */
+                int old = gcr_catch_scroll;
+                if (keys & KEY_DOWN) gcr_catch_scroll++;
+                else if (keys & KEY_UP) gcr_catch_scroll--;
+                if (gcr_catch_scroll > gcr_catch_max_scroll())
+                    gcr_catch_scroll = gcr_catch_max_scroll();
+                if (gcr_catch_scroll < 0) gcr_catch_scroll = 0;
+                if (gcr_catch_scroll != old) gcr_fish_draw();
+                return 0;
+            } else if (pressed & (KEY_A | KEY_B)) {
                 if (gcr_catch_stage == 0) {
                     gcr_catch_stage = 1;
+                    gcr_catch_scroll = 0;
+                    gcr_catch_lock = 8;
+                    gcr_fish_draw();
+                    return 0;
+                }
+                if (gcr_catch_stage == 1 && gcr_catch_extra[0]) {
+                    gcr_catch_stage = 2; /* eggs, their own page */
                     gcr_catch_lock = 8;
                     gcr_fish_draw();
                     return 0;
@@ -16145,14 +16180,20 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             return 0;
         }
         g_vofs = 0; /* meter strip on real VRAM only */
-        gcr_fish_pos += gcr_fish_dir * 3;
-        if (gcr_fish_pos >= 199) { gcr_fish_pos = 199; gcr_fish_dir = -1; }
-        if (gcr_fish_pos <= 0) { gcr_fish_pos = 0; gcr_fish_dir = 1; }
+        gcr_fish_pos8 += gcr_fish_dir * gcr_fish_speed8;
+        if (gcr_fish_pos8 >= 199 * 8) {
+            gcr_fish_pos8 = 199 * 8; gcr_fish_dir = -1;
+            gcr_fish_speed8 = 26 + gcr_rand(7); /* 3.25..4px/frame */
+        } else if (gcr_fish_pos8 <= 0) {
+            gcr_fish_pos8 = 0; gcr_fish_dir = 1;
+            gcr_fish_speed8 = 26 + gcr_rand(7);
+        }
+        gcr_fish_pos = gcr_fish_pos8 >> 3;
         fill_rect(20, 134, 200, 12, RGB15(1, 2, 7));
         fill_rect(20, 136, 200, 8, RGB15(6, 10, 18));
-        fill_rect(90, 136, 60, 8, RGB15(8, 20, 28));
-        fill_rect(108, 136, 24, 8, RGB15(10, 28, 12));
-        fill_rect(116, 136, 8, 8, RGB15(31, 24, 6));
+        fill_rect(100, 136, 40, 8, RGB15(8, 20, 28));
+        fill_rect(112, 136, 16, 8, RGB15(10, 28, 12));
+        fill_rect(118, 136, 4, 8, RGB15(31, 24, 6));
         fill_rect(20 + gcr_fish_pos - 1, 134, 3, 12, RGB15(31, 31, 31));
         int go = (pressed & KEY_RIGHT) ? 1 : (pressed & KEY_LEFT) ? -1 : 0;
         if (go && gcr_area + go >= 0 && gcr_area + go <= gcr_dock_level()) {
@@ -16277,7 +16318,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     gcr_fish_hold = 0;
                     gcr_fish_casts = 5 + gcr_dock_level() * 2
                                    + (gcr_fish_event == 4 ? 3 : 0);
-                    gcr_fish_pos = 0; gcr_fish_dir = 1;
+                    gcr_fish_pos = 0; gcr_fish_pos8 = 0; gcr_fish_dir = 1; gcr_fish_speed8 = 32;
                     gcr_state = GS_FISH;
                     gcr_fish_draw();
                 } else if (sel == 10) { gcr_cabin_sub = 10; gcr_cabin_draw(); }
@@ -16367,7 +16408,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 gcr_fish_event = 5;
                 gcr_fish_hold = 0;
                 gcr_fish_casts = 10;
-                gcr_fish_pos = 0; gcr_fish_dir = 1;
+                gcr_fish_pos = 0; gcr_fish_pos8 = 0; gcr_fish_dir = 1; gcr_fish_speed8 = 32;
                 gcr_state = GS_FISH;
                 gcr_toast_set("TOURNAMENT: 10 CASTS!");
                 gcr_fish_draw();
