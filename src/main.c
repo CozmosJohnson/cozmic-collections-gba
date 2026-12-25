@@ -9474,6 +9474,42 @@ static void gcr_art_rrect(int x, int y, int w, int h, int r, uint16_t col) {
     draw_filled_circle(x + w - 1 - r, y + h - 1 - r, r, col);
 }
 
+/* Fast span painters: one clipped row of pair writes, no band
+ * recursion. The berry bush repaints every mover every frame and
+ * fill_rect's band checks per span were a real slice of that frame;
+ * these fall back to fill_rect only while a keep-out band is on. */
+static void gcr_span(int x, int y, int w, uint16_t col) {
+    if (w <= 0 || y < 0 || y >= SCREEN_H) return;
+    if (g_band_on[0] || g_band_on[1]) { fill_rect(x, y, w, 1, col); return; }
+    if (x < 0) { w += x; x = 0; }
+    if (x + w > SCREEN_W) w = SCREEN_W - x;
+    if (w <= 0) return;
+    volatile uint16_t *dst = &VRAM[y * SCREEN_W + x];
+    uint32_t pair = ((uint32_t)col << 16) | (uint32_t)col;
+    if ((x & 1) && w > 0) { *dst++ = col; w--; }
+    volatile uint32_t *d32 = (volatile uint32_t *)dst;
+    while (w >= 2) { *d32++ = pair; w -= 2; }
+    if (w > 0) *(volatile uint16_t *)d32 = col;
+}
+static void gcr_frect(int x, int y, int w, int h, uint16_t col) {
+    for (int r = 0; r < h; r++) gcr_span(x, y + r, w, col);
+}
+static void gcr_disc(int cx, int cy, int r, uint16_t col) {
+    if (r < 0) return;
+    for (int dy = -r; dy <= r; dy++) {
+        int half = gcr_art_isqrt(r * r - dy * dy);
+        gcr_span(cx - half, cy + dy, half * 2 + 1, col);
+    }
+}
+static void gcr_ellipse(int cx, int cy, int rx, int ry, uint16_t col) {
+    if (rx < 0 || ry < 0) return;
+    if (ry == 0) { gcr_span(cx - rx, cy, rx * 2 + 1, col); return; }
+    for (int dy = -ry; dy <= ry; dy++) {
+        int half = rx * gcr_art_isqrt(ry * ry - dy * dy) / ry;
+        gcr_span(cx - half, cy + dy, half * 2 + 1, col);
+    }
+}
+
 /* ---- dice vault: 20 real shapes (d2 coin .. d1000), 112 materials
  * x 16 variants. Size is a log score: score = log10(diameter in
  * nm) * 100, so 720 = 16mm, 200 = 100nm, 1554 = one moon across.
@@ -9968,70 +10004,61 @@ static int gcr_cheese_roll_award(int luck) {
                             gcr_cheese_roll_size(type),
                             gcr_cheese_roll_age(var));
 }
-/* Cheese art: shape cycles by type (wheel wedge block ball log
- * pyramid), colour is the material melted into cheese gold. */
+/* Cheese art: one wedge, every time. The old shape cycle (wheel /
+ * block / ball / log / pyramid in material colour, with a glow halo
+ * blob on top) read as anything except cheese at falling size, and
+ * the halo was the biggest, slowest icon in the berry bush. Now it
+ * is always a yellow wedge with an orange rind, a pale top face and
+ * holes; the material only tints the yellow, type mirrors it and
+ * shifts the holes, glowing sparkles instead of haloing. */
 static void gcr_cheese_draw(int cx, int cy, int r, int type, int mat,
                             int var, int own) {
-    uint16_t col = own ? gcr_mix(gcr_dice_mat_col[mat],
-                                 RGB15(31, 24, 8), 1, 2)
-                       : RGB15(9, 8, 10);
-    uint16_t dark = gcr_shade(col, 1, 2);
-    uint16_t hi = gcr_mix(col, RGB15(31, 31, 31), 1, 1);
-    if (own && var == 11) /* glowing */
-        draw_filled_circle(cx, cy, r + 3, gcr_mix(col, RGB15(4, 4, 8), 1, 2));
-    switch (type % 6) {
-    case 0: /* wheel */
-        draw_filled_circle(cx, cy, r, dark);
-        draw_filled_circle(cx, cy - 1, r - 1, col);
-        draw_filled_circle(cx - r / 3, cy - r / 3, r / 5 + 1, hi);
-        break;
-    case 1: { /* wedge */
-        int8_t p[6] = { (int8_t)-r, (int8_t)(r * 2 / 3),
-                        (int8_t)r, (int8_t)(r * 2 / 3),
-                        (int8_t)r, (int8_t)(-r * 2 / 3) };
-        gcr_art_poly(cx, cy, p, 3, dark);
-        int8_t q[6] = { (int8_t)(-r + 1), (int8_t)(r * 2 / 3 - 1),
-                        (int8_t)(r - 1), (int8_t)(r * 2 / 3 - 1),
-                        (int8_t)(r - 1), (int8_t)(-r * 2 / 3 + 1) };
-        gcr_art_poly(cx, cy, q, 3, col);
-        break;
+    int h = r * 2 / 3; if (h < 2) h = 2;
+    int t = r / 4; if (t < 1) t = 1;
+    int dir = (type & 1) ? -1 : 1;
+    uint16_t base = own ? gcr_mix(RGB15(31, 24, 8),
+                                  gcr_dice_mat_col[mat], 3, 1)
+                        : RGB15(11, 10, 13);
+    uint16_t light = own ? RGB15(31, 28, 13) : RGB15(15, 14, 17);
+    uint16_t rind = own ? RGB15(28, 15, 4) : RGB15(8, 7, 10);
+    uint16_t hole = own ? RGB15(23, 16, 4) : RGB15(6, 5, 8);
+    uint16_t ink = own ? RGB15(9, 5, 2) : RGB15(5, 5, 8);
+    for (int dy = -h - 1; dy <= h + 1; dy++) {
+        int yy = dy < -h ? -h : dy > h ? h : dy;
+        int left = -r + (h - yy) * r / h;
+        gcr_span(dir < 0 ? cx - r - 1 : cx + left - 1, cy + dy,
+                 r - left + 3, ink);
     }
-    case 2: /* block */
-        fill_rect(cx - r, cy - r * 2 / 3, r * 2, r * 4 / 3, dark);
-        fill_rect(cx - r + 1, cy - r * 2 / 3, r * 2 - 2, r * 4 / 3 - 2, col);
-        fill_rect(cx - r + 1, cy - r * 2 / 3, r * 2 - 2, 2, hi);
-        break;
-    case 3: /* ball */
-        draw_filled_circle(cx, cy, r, dark);
-        draw_filled_circle(cx, cy, r - 1, col);
-        draw_filled_circle(cx - r / 3, cy - r / 3, r / 4 + 1, hi);
-        fill_rect(cx - 1, cy - r - 2, 2, 3, dark); /* little stem */
-        break;
-    case 4: /* log */
-        fill_rect(cx - r, cy - r / 2, r * 2, r, dark);
-        fill_rect(cx - r + 1, cy - r / 2 + 1, r * 2 - 2, r - 2, col);
-        draw_filled_circle(cx + r - 2, cy, r / 2 - 1, hi);
-        draw_filled_circle(cx + r - 2, cy, r / 4, col);
-        break;
-    default: { /* pyramid */
-        int8_t p[6] = { 0, (int8_t)-r, (int8_t)r, (int8_t)r,
-                        (int8_t)-r, (int8_t)r };
-        gcr_art_poly(cx, cy, p, 3, dark);
-        int8_t q[6] = { 0, (int8_t)(-r + 2), (int8_t)(r - 2), (int8_t)(r - 1),
-                        (int8_t)(-r + 2), (int8_t)(r - 1) };
-        gcr_art_poly(cx, cy, q, 3, col);
-        break;
+    for (int dy = -h; dy <= h; dy++) {
+        int left = -r + (h - dy) * r / h;
+        gcr_span(dir < 0 ? cx - r : cx + left, cy + dy,
+                 r - left + 1, base);
     }
+    {   /* pale top face: the wedge's thickness, above the diagonal */
+        int8_t p[8] = { (int8_t)(dir * -r), (int8_t)h,
+                        (int8_t)(dir * -r), (int8_t)(h - t),
+                        (int8_t)(dir * r), (int8_t)(-h - t),
+                        (int8_t)(dir * r), (int8_t)-h };
+        gcr_art_poly(cx, cy, p, 4, light);
     }
-    if (own && r >= 5) { /* holes, seeded by type so each reads its own */
-        int hx = cx + ((type * 7) % 5 - 2) * r / 4;
-        int hy = cy + ((type * 11) % 5 - 2) * r / 5;
-        draw_filled_circle(hx, hy, r / 5 + 1, dark);
-        draw_filled_circle(cx - hx + cx, cy - hy + cy, r / 6 + 1, dark);
-        if (var == 12) { /* starflecked */
-            fill_rect(cx - r / 2, cy - 1, 2, 2, RGB15(31, 31, 31));
-            fill_rect(cx + r / 3, cy + r / 3, 2, 2, RGB15(31, 31, 31));
-        }
+    int band = r / 4; if (band < 2) band = 2;
+    gcr_frect(dir < 0 ? cx - r : cx + r - band + 1, cy - h - t,
+              band, h * 2 + t + 1, rind);
+    if (r >= 5) {
+        int sh = (type % 3) - 1;
+        int hr = r / 5; if (hr < 1) hr = 1;
+        gcr_disc(cx + dir * (r * 32 / 100 + sh), cy + h / 5, hr, hole);
+        hr = r / 6; if (hr < 1) hr = 1;
+        gcr_disc(cx - dir * (r / 5), cy + h / 2, hr, hole);
+        hr = r / 7; if (hr < 1) hr = 1;
+        gcr_disc(cx + dir * (r * 3 / 5), cy - h * 3 / 10, hr, hole);
+    }
+    if (own && var == 11) { /* glowing: sparkles, not a halo */
+        gcr_frect(cx + dir * (r / 2), cy - h - t, 1, 3, RGB15(31, 31, 28));
+        gcr_span(cx + dir * (r / 2) - 1, cy - h - t + 1, 3, RGB15(31, 31, 28));
+    } else if (own && var == 12) { /* starflecked */
+        gcr_frect(cx - dir * (r / 4), cy + h / 4, 2, 2, RGB15(31, 31, 31));
+        gcr_frect(cx + dir * (r / 3), cy - h / 4, 2, 2, RGB15(31, 31, 31));
     }
 }
 
@@ -13844,150 +13871,460 @@ static void gcr_start_battle(int forced_kind) {
     gb_msg2[0] = '\0';
     gcr_state = GS_BATTLE;
 }
+/* Enemy sprites: one readable silhouette per body, natural colours,
+ * the gem prefix only as eyes / core / trim. The old version drew
+ * most bodies as the same circle head on a rectangle with aura
+ * motes, then ran a per-pixel relight pass over the whole scene
+ * that inked and whitened edges into abstract shapes. These are
+ * drawn at a 27px unit size and scaled: elite a touch bigger, boss
+ * bigger still. Ink is only an outline drawn first, slightly fat. */
+static int gcr_es(int v, int s) { return v * s / 27; }
+static void gcr_e_disc(int cx, int cy, int s, int x, int y, int r,
+                       uint16_t c) {
+    int rr = gcr_es(r, s); if (rr < 1) rr = 1;
+    gcr_disc(cx + gcr_es(x, s), cy + gcr_es(y, s), rr, c);
+}
+static void gcr_e_ell(int cx, int cy, int s, int x, int y, int rx,
+                      int ry, uint16_t c) {
+    int a = gcr_es(rx, s), b = gcr_es(ry, s);
+    if (a < 1) a = 1;
+    if (b < 1) b = 1;
+    gcr_ellipse(cx + gcr_es(x, s), cy + gcr_es(y, s), a, b, c);
+}
+static void gcr_e_rect(int cx, int cy, int s, int x, int y, int w,
+                       int h, uint16_t c) {
+    int ww = gcr_es(w, s), hh = gcr_es(h, s);
+    if (ww < 1) ww = 1;
+    if (hh < 1) hh = 1;
+    gcr_frect(cx + gcr_es(x, s), cy + gcr_es(y, s), ww, hh, c);
+}
+static void gcr_e_poly(int cx, int cy, int s, const int8_t *pts, int n,
+                       uint16_t c) {
+    int8_t p[16];
+    if (n > 8) n = 8;
+    for (int i = 0; i < n * 2; i++) p[i] = (int8_t)gcr_es(pts[i], s);
+    gcr_art_poly(cx, cy, p, n, c);
+}
+static void gcr_e_stroke(int cx, int cy, int s, int x0, int y0, int x1,
+                         int y1, int r, uint16_t c) {
+    int rr = gcr_es(r, s); if (rr < 1) rr = 1;
+    gcr_art_stroke(cx + gcr_es(x0, s), cy + gcr_es(y0, s),
+                   cx + gcr_es(x1, s), cy + gcr_es(y1, s), rr, c);
+}
+static void gcr_e_line(int cx, int cy, int s, int x0, int y0, int x1,
+                       int y1, uint16_t c) {
+    draw_line_15(cx + gcr_es(x0, s), cy + gcr_es(y0, s),
+                 cx + gcr_es(x1, s), cy + gcr_es(y1, s), c);
+}
+static void gcr_e_eyes(int cx, int cy, int s, int y, int dx, int r,
+                       uint16_t c) {
+    gcr_e_disc(cx, cy, s, -dx, y, r, RGB15(31, 31, 28));
+    gcr_e_disc(cx, cy, s, dx, y, r, RGB15(31, 31, 28));
+    gcr_e_disc(cx, cy, s, -dx, y, r - 1 > 0 ? r - 1 : 1, c);
+    gcr_e_disc(cx, cy, s, dx, y, r - 1 > 0 ? r - 1 : 1, c);
+}
+#define ED(x, y, r, c) gcr_e_disc(cx, cy, s, x, y, r, c)
+#define EE(x, y, rx, ry, c) gcr_e_ell(cx, cy, s, x, y, rx, ry, c)
+#define ER(x, y, w, h, c) gcr_e_rect(cx, cy, s, x, y, w, h, c)
+#define EP(c, ...) gcr_e_poly(cx, cy, s, (const int8_t[]){__VA_ARGS__}, \
+                              (int)(sizeof((const int8_t[]){__VA_ARGS__}) / 2), c)
+#define ES(x0, y0, x1, y1, r, c) gcr_e_stroke(cx, cy, s, x0, y0, x1, y1, r, c)
+#define EL(x0, y0, x1, y1, c) gcr_e_line(cx, cy, s, x0, y0, x1, y1, c)
 static void gcr_draw_enemy_sprite(int cx, int cy) {
+    static const uint16_t acc_col[6] = {
+        RGB15(29, 6, 9), RGB15(7, 13, 30), RGB15(6, 25, 11),
+        RGB15(20, 8, 29), RGB15(30, 20, 5), RGB15(22, 28, 31)
+    };
     int body = ge_kind % 19;
-    uint16_t col = gcr_palette[(ge_kind / 19) * 2 % 12];
-    if (body == 9) col = RGB15(24, 14, 8);
-    if (body == 15) col = RGB15(30, 30, 31);
-    uint16_t dark = gcr_shade(col, 1, 2);
-    int r = ge_boss ? 30 : ge_elite ? 26 : 22;
-    for (int i = 0; i < 40; i++) { /* aura motes */
-        int ax = cx - r - 8 + (i * 29) % (r * 2 + 16), ay = cy - r - 6 + (i * 17) % (r * 2 + 8);
-        fill_rect(ax, ay, 1 + (i % 7 == 0), 1 + (i % 7 == 0), (i & 1) ? col : dark);
-    }
-    for (int i = 0; i < 6; i++)
-        fill_rect(cx - r - 6 + i * 3, cy + r - 2 + i / 2, (r + 6 - i * 3) * 2, 1, RGB15(1, 1, 4));
-    if (body == 0 || body == 7 || body == 18) {
-        draw_filled_circle(cx, cy, r, col);
-        draw_filled_circle(cx - r / 3, cy - r / 3, r / 3, gcr_shade(col, 3, 2));
-    } else if (body == 1 || body == 11) {
-        draw_filled_circle(cx, cy, r * 2 / 3, col);
-        for (int i = 0; i < 4; i++) {
-            draw_line_15(cx - 8, cy - 4 + i * 4, cx - r - 12, cy - 14 + i * 7, dark);
-            draw_line_15(cx + 8, cy - 4 + i * 4, cx + r + 12, cy - 14 + i * 7, dark);
+    uint16_t a = acc_col[(ge_kind / 19) % 6];
+    uint16_t ink = RGB15(2, 2, 5), bone = RGB15(31, 31, 28);
+    int s = ge_boss ? 31 : ge_elite ? 28 : 25;
+    EE(0, 27, 24, 4, RGB15(2, 2, 6)); /* ground shadow */
+    switch (body) {
+    case 0: /* SLIME */
+        EE(0, 10, 25, 17, ink); EE(0, 9, 24, 16, RGB15(10, 24, 12));
+        EE(0, 16, 24, 10, RGB15(7, 18, 9)); EE(-8, 0, 9, 5, RGB15(18, 30, 16));
+        ED(10, 14, 4, RGB15(14, 27, 14)); ED(-13, 15, 3, RGB15(14, 27, 14));
+        gcr_e_eyes(cx, cy, s, 6, 8, 3, ink); ER(-4, 14, 9, 2, ink);
+        EP(a, 0, -14, 4, -8, 0, -2, -4, -8);
+        break;
+    case 1: /* SPIDER */
+        for (int sd = -1; sd <= 1; sd += 2)
+            for (int i = 0; i < 4; i++) {
+                int y0 = -2 + i * 6;
+                ES(sd * 12, y0, sd * 26, y0 - 10 + i * 3, 2, ink);
+                ES(sd * 26, y0 - 10 + i * 3, sd * 34, y0 + 8 + i * 2, 2, ink);
+            }
+        EE(0, 8, 17, 14, ink); EE(0, 7, 16, 13, RGB15(9, 7, 9));
+        EE(-5, 2, 7, 5, RGB15(16, 12, 15));
+        ED(0, -8, 10, ink); ED(0, -8, 9, RGB15(13, 10, 12));
+        ED(-4, -10, 2, a); ED(4, -10, 2, a);
+        ED(-7, -6, 1, a); ED(7, -6, 1, a);
+        EP(bone, -6, -2, -2, -2, -4, 4); EP(bone, 6, -2, 2, -2, 4, 4);
+        EP(a, 0, 2, 5, 9, 0, 16, -5, 9);
+        break;
+    case 2: /* BAT */
+        for (int sd = -1; sd <= 1; sd += 2) {
+            EP(ink, sd * 6, -6, sd * 34, -18, sd * 30, -2, sd * 24, -8,
+               sd * 20, 4, sd * 13, -2, sd * 8, 8);
+            EP(RGB15(15, 11, 22), sd * 7, -5, sd * 31, -15, sd * 28, -3,
+               sd * 23, -7, sd * 19, 2, sd * 13, -1, sd * 8, 6);
         }
-    } else if (body == 13 || body == 17) {
+        EE(0, 4, 12, 15, ink); EE(0, 4, 11, 14, RGB15(19, 15, 27));
+        EE(0, 10, 7, 8, RGB15(26, 21, 33));
+        for (int sd = -1; sd <= 1; sd += 2) {
+            EP(ink, sd * 4, -10, sd * 11, -24, sd * 12, -8);
+            EP(RGB15(24, 16, 26), sd * 6, -10, sd * 10, -20, sd * 10, -9);
+        }
+        gcr_e_eyes(cx, cy, s, -4, 5, 2, a); ER(-3, 2, 7, 2, ink);
+        EP(bone, -4, 3, -1, 3, -3, 8); EP(bone, 4, 3, 1, 3, 3, 8);
+        break;
+    case 3: /* WOLF, side on */
+        ES(20, 2, 32, -8, 4, RGB15(13, 12, 14));
+        ES(20, 2, 31, -7, 3, RGB15(20, 19, 21));
+        for (int i = 0; i < 2; i++) {
+            int x = i ? 12 : -14;
+            ER(x, 12, 6, 15, ink); ER(x + 1, 12, 4, 14, RGB15(16, 15, 17));
+            ER(x, 25, 8, 3, ink);
+        }
+        EE(2, 4, 24, 13, ink); EE(2, 3, 23, 12, RGB15(21, 20, 22));
+        EE(4, 8, 18, 7, RGB15(27, 26, 27));
+        ED(-20, -6, 11, ink); ED(-20, -6, 10, RGB15(22, 21, 23));
+        EP(ink, -28, -2, -38, 3, -28, 7);
+        EP(RGB15(25, 24, 25), -27, -1, -35, 3, -27, 6);
+        ED(-35, 3, 3, ink);
+        for (int i = 0; i < 2; i++) {
+            int dx = i ? -14 : -25;
+            EP(ink, dx, -13, dx + 3, -24, dx + 7, -12);
+            EP(RGB15(28, 20, 20), dx + 2, -13, dx + 3, -20, dx + 5, -12);
+        }
+        ED(-23, -8, 2, a); ER(-30, 7, 8, 2, ink);
+        EP(bone, -27, 8, -24, 8, -26, 13);
+        break;
+    case 4: /* GOLEM */
+        for (int sd = -1; sd <= 1; sd += 2) {
+            ES(sd * 16, -4, sd * 27, 10, 6, ink);
+            ES(sd * 16, -4, sd * 26, 9, 5, RGB15(15, 16, 19));
+            ED(sd * 28, 14, 7, ink); ED(sd * 28, 14, 6, RGB15(18, 19, 22));
+            ER(sd * 13 - 5, 14, 10, 13, ink);
+            ER(sd * 13 - 4, 14, 8, 12, RGB15(14, 15, 18));
+        }
+        EP(ink, -17, -12, 17, -12, 13, 16, -13, 16);
+        EP(RGB15(19, 20, 24), -15, -11, 15, -11, 11, 15, -11, 15);
+        EP(RGB15(24, 25, 28), -15, -11, 0, -11, -4, 15, -11, 15);
+        ER(-9, -26, 18, 15, ink); ER(-8, -25, 16, 13, RGB15(17, 18, 21));
+        ER(-8, -25, 16, 4, RGB15(23, 24, 27));
+        ED(-13, -24, 3, RGB15(10, 18, 10)); /* moss */
+        ER(-6, -18, 4, 3, a); ER(2, -18, 4, 3, a); ER(-4, -13, 9, 2, ink);
+        EP(a, 0, -6, 6, 2, 0, 10, -6, 2);
+        EL(-12, 4, -6, 10, ink); EL(10, -2, 6, 6, ink);
+        break;
+    case 5: /* WITCH */
+        ES(18, -2, 26, -24, 2, RGB15(16, 10, 5));
+        ED(27, -27, 5, a); ED(25, -29, 2, bone);
+        EP(ink, -16, 26, -8, -8, 8, -8, 16, 26, 8, 22, 0, 26, -8, 22);
+        EP(RGB15(13, 8, 22), -14, 25, -7, -7, 7, -7, 14, 25, 7, 21,
+           0, 25, -7, 21);
+        EP(RGB15(18, 11, 28), 0, -7, 7, -7, 14, 25, 7, 21, 0, 25);
+        ED(0, -13, 9, ink); ED(0, -13, 8, RGB15(29, 22, 17));
+        for (int sd = -1; sd <= 1; sd += 2)
+            EP(RGB15(24, 18, 10), sd * 7, -16, sd * 11, 2, sd * 7, 4);
+        EE(0, -19, 17, 4, ink); EE(0, -20, 16, 3, RGB15(10, 6, 18));
+        EP(ink, -9, -20, 4, -34, 10, -20);
+        EP(RGB15(16, 10, 26), -7, -20, 3, -31, 8, -20);
+        ER(-8, -22, 17, 3, a);
+        gcr_e_eyes(cx, cy, s, -13, 4, 2, ink); ER(-3, -7, 7, 2, RGB15(20, 8, 12));
+        break;
+    case 6: /* KNIGHT */
+        ES(17, -2, 27, 14, 5, RGB15(17, 18, 22));
+        ES(-17, -2, -25, 10, 5, RGB15(17, 18, 22));
+        EP(RGB15(26, 28, 31), 24, 8, 30, 26, 26, 27, 21, 12);
+        ER(20, 6, 10, 3, RGB15(24, 18, 8));
+        for (int sd = -1; sd <= 1; sd += 2) {
+            ER(sd * 8 - 4, 15, 8, 12, RGB15(15, 16, 20));
+            ED(sd * 16, -8, 8, ink); ED(sd * 16, -8, 7, RGB15(23, 25, 29));
+        }
+        EP(ink, -14, -10, 14, -10, 11, 16, -11, 16);
+        EP(RGB15(21, 23, 27), -12, -9, 12, -9, 9, 15, -9, 15);
+        EP(RGB15(27, 29, 31), -12, -9, 0, -9, -2, 15, -9, 15);
+        ER(-1, -9, 3, 24, RGB15(24, 18, 8));
+        EP(a, 0, -4, 5, 3, 0, 10, -5, 3);
+        EE(0, -18, 11, 10, ink); EE(0, -18, 10, 9, RGB15(24, 26, 30));
+        ER(-10, -18, 20, 9, RGB15(18, 20, 24));
+        ER(-7, -16, 14, 3, ink); ED(-4, -15, 1, a); ED(4, -15, 1, a);
         for (int i = 0; i < 5; i++)
-            draw_filled_circle(cx - r + i * r / 2, cy + ((i & 1) ? -6 : 4),
-                               r / 2 - i, i & 1 ? dark : col);
-        draw_filled_circle(cx + r, cy - 10, 10, col);
-    } else if (body == 9) {
-        fill_rect(cx - r, cy - r / 2, r * 2, r, RGB15(20, 12, 5));
-        fill_rect(cx - r, cy - r, r * 2, r / 2, RGB15(28, 18, 7));
-        fill_rect(cx - r + 4, cy - r / 2 + 2, r * 2 - 8, 8, RGB15(12, 2, 6));
-        for (int i = 0; i < 6; i++)
-            fill_rect(cx - r + 6 + i * 7, cy - r / 2 + 2, 4, 6, RGB15(31, 31, 28));
-        draw_filled_circle(cx - 8, cy - r / 2 - 6, 3, RGB15(31, 26, 8));
-        draw_filled_circle(cx + 8, cy - r / 2 - 6, 3, RGB15(31, 26, 8));
-        return;
-    } else {
-        draw_filled_circle(cx, cy - r / 2, r / 2, col);
-        fill_rect(cx - r / 2, cy - r / 4, r, r, dark);
-        fill_rect(cx - r / 2, cy - r / 4, r, 5, col);
-        draw_line_15(cx - r / 2, cy, cx - r, cy + r / 2, col);
-        draw_line_15(cx + r / 2, cy, cx + r, cy + r / 2, col);
-        if (body == 15) draw_line_15(cx + 4, cy - r, cx + 10, cy - r - 10, RGB15(31, 26, 8));
-        if (body == 8) gcr_gem_shape(cx, cy + 2, 10, 14, gcr_theme_col());
-    }
-    int eye_y = (body == 0 || body == 1 || body == 7 || body == 11
-              || body == 13 || body == 17 || body == 18) ? cy - 6 : cy - r / 2;
-    draw_filled_circle(cx - 7, eye_y, 3, RGB15(31, 31, 31));
-    draw_filled_circle(cx + 7, eye_y, 3, RGB15(31, 31, 31));
-    draw_filled_circle(cx - 7, eye_y, 1, RGB15(4, 4, 8));
-    draw_filled_circle(cx + 7, eye_y, 1, RGB15(4, 4, 8));
-    fill_rect(cx - 8, eye_y + 10, 16, 4, RGB15(10, 2, 6));
-    for (int i = 0; i < 4; i++)
-        fill_rect(cx - 7 + i * 4, eye_y + 10, 2, 3, RGB15(31, 31, 28));
-    if (ge_boss) gcr_gem_shape(cx, cy - r - 8, 8, 12, RGB15(31, 24, 31));
-}
-static void gcr_thick(int x0, int y0, int x1, int y1, int t, uint16_t c) {
-    for (int i = 0; i < t; i++) draw_line_15(x0 + i, y0, x1 + i, y1, c);
-}
-static void gcr_fist(int x, int y, uint16_t sleeve) {
-    for (int r = y; r < 104; r++) fill_rect(x - 6 + (r - y) / 3, r, 17, 1, r < y + 3 ? RGB15(31, 25, 8) : sleeve);
-    draw_filled_circle(x, y, 7, RGB15(31, 23, 17));
-    for (int i = 0; i < 4; i++) fill_rect(x - 7, y - 5 + i * 3, 9, 2, RGB15(27, 19, 13));
-}
-/* draws the weapon you have equipped, in its metal or gem, plus a class off-hand */
-static void gcr_hands_draw(void) {
-    static const uint16_t metal[9] = {RGB15(14, 15, 17), RGB15(22, 24, 27), RGB15(28, 29, 31), RGB15(31, 24, 5),
-        RGB15(30, 4, 8), RGB15(5, 11, 30), RGB15(3, 26, 11), RGB15(21, 7, 29), RGB15(31, 16, 27)};
-    int k = gcr_gear[0].kind % 126, fam = k % GCR_WFAM, m = k / GCR_WFAM;
-    uint16_t c = metal[m], hi = RGB15(31, 31, 31), wood = RGB15(18, 11, 5), cls = gcr_palette[gcr_class % 12];
-    uint16_t guard = gcr_gear[0].kind >= 126 ? RGB15(31, 25, 8) : RGB15(11, 11, 13);
-    if (fam == 0 || fam == 1 || fam == 2 || fam == 3) { /* longsword, dagger, katana, rapier */
-        int tx = fam == 1 ? 180 : 168, ty = fam == 1 ? 60 : 40, w = fam == 0 ? 6 : fam == 3 ? 2 : 4;
-        gcr_thick(188, 82, tx, ty, w, c);
-        if (fam == 2) gcr_thick(178, 62, tx - 5, ty, 3, c); /* curve */
-        draw_line_15(188, 82, tx, ty, hi);
-        gcr_thick(178, 84, 199, 74, fam == 3 ? 6 : 3, guard);
-    } else if (fam == 8) { /* bow */
-        gcr_thick(170, 46, 188, 62, 3, c); gcr_thick(188, 62, 190, 90, 3, c); gcr_thick(190, 90, 184, 102, 3, c);
-        draw_line_15(170, 46, 184, 102, hi);
-    } else if (fam == 9) { /* blunderbuss */
-        gcr_thick(190, 90, 164, 62, 9, c); draw_filled_circle(166, 62, 7, c); draw_filled_circle(166, 62, 4, RGB15(1, 1, 2));
-        gcr_thick(194, 102, 188, 86, 10, wood);
-    } else {
-        gcr_thick(200, 103, 172, 46, 3, fam == 13 ? guard : wood);
-        if (fam == 4) { draw_filled_circle(172, 46, 9, c); for (int i = -1; i <= 1; i++) gcr_art_diamond(172 + i * 10, 46 - (i ? 0 : 10), 5, 7, c); }
-        else if (fam == 5) { fill_rect(158, 38, 28, 15, c); fill_rect(158, 38, 28, 3, hi); }
-        else if (fam == 6) gcr_art_diamond(170, 43, 11, 22, c);
-        else if (fam == 7) { gcr_thick(162, 52, 184, 44, 2, c); for (int i = 0; i < 3; i++) gcr_thick(162 + i * 10, 52 - i * 4, 158 + i * 10, 38 - i * 2, 2, c); }
-        else if (fam == 10 || fam == 11) { int r = fam == 11 ? 9 : 4; draw_filled_circle(172, 46, r, c); fill_rect(170, 43, 2, 3, hi); gcr_art_diamond(172, 46 - r - 4, 5, 7, hi); }
-        else if (fam == 12) { for (int i = 0; i < 26; i++) fill_rect(146 + i, 46 - i / 3 + ((i - 20) * (i - 20)) / 60, 2, 3 + i / 5, c); }
-        else for (int i = 0; i < 30; i++) draw_filled_circle(172 - i, 46 + ((i < 15 ? i : 30 - i) * 2) - i / 3, i < 24 ? 2 : 1, c);
-    }
-    gcr_fist(188, 87, gcr_shade(cls, 2, 3));
-    if (gcr_arch() == 0) { /* shield arm */
-        gcr_art_shield(48, 88, 30, 34, cls);
-        gcr_art_diamond(48, 86, 8, 12, c);
-    } else if (gcr_arch() == 3) { /* off-hand blade */
-        gcr_thick(48, 86, 62, 62, 3, c); gcr_fist(46, 90, gcr_shade(cls, 2, 3));
-    } else { /* casting hand with a class-coloured spark */
-        gcr_fist(48, 90, gcr_shade(cls, 2, 3));
-        draw_filled_circle(52, 73, 7, gcr_shade(cls, 1, 2)); draw_filled_circle(52, 73, 4, cls);
-        fill_rect(50, 71, 2, 2, hi);
-        for (int i = 0; i < 8; i++) fill_rect(40 + (i * 11) % 25, 62 + (i * 7) % 22, 1, 1, cls);
-    }
-}
-/* first-person crypt chamber: x 4..235, y 34..103 */
-static void gcr_battle_room(uint16_t accent) {
-    for (int x = 4; x < 236; x++) {
-        int o = x < 70 ? 70 - x : x > 170 ? x - 170 : 0; /* side walls open toward you */
-        int top = 48 - o * 14 / 66, bot = 84 + o * 20 / 66, lit = 9 - o / 12;
-        int seam = o && (o % 17) < 1;
-        fill_rect(x, 34, 1, top - 34, RGB15(1, 1, 4));
-        fill_rect(x, top, 1, bot - top, seam ? RGB15(2, 2, 5) : RGB15(lit - 2, lit - 2, lit + 3));
-        for (int k = 1; k < 4; k++) fill_rect(x, top + (bot - top) * k / 4, 1, 1, RGB15(2, 2, 6));
-        if (bot < 104) fill_rect(x, bot, 1, 104 - bot, RGB15(5, 4, 8));
-    }
-    for (int i = -5; i <= 5; i++) draw_line_15(120 + i * 10, 84, 120 + i * 23, 103, RGB15(9, 8, 14));
-    for (int y = 86; y < 104; y += 3 + (y - 84) / 4) fill_rect(50, y, 140, 1, RGB15(9, 8, 14));
-    fill_rect(70, 48, 100, 2, gcr_shade(accent, 1, 2));
-    draw_rect_outline(4, 34, 232, 70, RGB15(24, 17, 7));
-}
-/* any monster gets an ink edge, rim light and top-down shading */
-static void gcr_enemy_lit(int cx, int cy) {
-    for (int i = 34 * SCREEN_W; i < 104 * SCREEN_W; i++) float_bg_snapshot[i] = VRAM[i];
-    gcr_draw_enemy_sprite(cx, cy);
-    for (int y = 35; y < 103; y++)
-        for (int x = 40; x < 200; x++) {
-            int i = y * SCREEN_W + x;
-            uint16_t p = VRAM[i];
-            if (p == float_bg_snapshot[i]) continue;
-            if (VRAM[i + 1] == float_bg_snapshot[i + 1] || VRAM[i + SCREEN_W] == float_bg_snapshot[i + SCREEN_W])
-                VRAM[i] = RGB15(1, 1, 3);
-            else if (VRAM[i - 1] == float_bg_snapshot[i - 1] || VRAM[i - SCREEN_W] == float_bg_snapshot[i - SCREEN_W])
-                VRAM[i] = (uint16_t)(((p >> 1) & 0x3DEF) + 0x3DEF);
-            else if (y > cy + 8) VRAM[i] = (uint16_t)(p - ((p >> 2) & 0x1CE7));
-            else if (y < cy - 10) VRAM[i] = (uint16_t)(p + (((0x7FFF - p) >> 2) & 0x1CE7));
+            ES(0, -27, -8 + i * 4, -33 + (i < 2 ? 2 - i : i - 2) * 2, 1, a);
+        break;
+    case 7: /* JELLY */
+        for (int i = 0; i < 5; i++) {
+            int x = -16 + i * 8, bend = (i & 1) ? 6 : -6;
+            ES(x, 10, x + bend, 20, 2, RGB15(16, 24, 28));
+            ES(x + bend, 20, x, 27, 2, RGB15(16, 24, 28));
         }
+        EE(0, -2, 22, 19, ink); EE(0, -3, 21, 18, RGB15(17, 26, 30));
+        EE(0, 4, 21, 11, RGB15(12, 20, 25)); EE(-8, -11, 9, 6, RGB15(24, 31, 31));
+        ED(8, 6, 4, a); ED(-9, 7, 3, RGB15(24, 20, 28));
+        gcr_e_eyes(cx, cy, s, -4, 8, 3, ink); EE(0, 4, 4, 3, ink);
+        break;
+    case 8: /* WRAITH */
+        EP(ink, -15, 26, -13, -6, -7, -20, 7, -20, 13, -6, 15, 26,
+           8, 20, 0, 26);
+        EP(RGB15(11, 11, 17), -13, 25, -11, -6, -6, -18, 6, -18, 11, -6,
+           13, 25, 7, 19, 0, 25);
+        EP(RGB15(16, 16, 23), 0, -18, 6, -18, 11, -6, 13, 25, 7, 19, 0, 25);
+        EE(0, -13, 10, 11, ink); EE(0, -13, 8, 9, RGB15(3, 3, 7));
+        ED(-4, -14, 2, a); ED(4, -14, 2, a); EE(0, -6, 3, 4, RGB15(1, 1, 3));
+        for (int sd = -1; sd <= 1; sd += 2) {
+            ES(sd * 11, 0, sd * 22, 12, 4, RGB15(13, 13, 20));
+            ED(sd * 23, 13, 4, RGB15(20, 20, 26));
+        }
+        break;
+    case 9: /* MIMIC: gold slit eyes, huge mouth, purple tongue */
+        EP(ink, -24, -4, -20, -24, 20, -24, 24, -4);
+        EP(RGB15(20, 12, 6), -22, -5, -18, -22, 18, -22, 22, -5);
+        ER(-18, -22, 36, 4, RGB15(26, 17, 8));
+        ER(-3, -22, 6, 17, RGB15(24, 18, 8));
+        ED(-10, -14, 4, RGB15(31, 26, 8)); ED(10, -14, 4, RGB15(31, 26, 8));
+        ER(-10, -17, 1, 6, ink); ER(10, -17, 1, 6, ink);
+        ER(-24, -4, 48, 10, RGB15(12, 2, 6));
+        EE(0, 7, 10, 5, RGB15(20, 8, 26)); EE(0, 8, 7, 3, RGB15(26, 12, 31));
+        for (int i = 0; i < 6; i++) {
+            int x = -21 + i * 8;
+            EP(bone, x, -4, x + 5, -4, x + 2, 3);
+            EP(RGB15(31, 30, 26), x + 2, 6, x + 7, 6, x + 4, 0);
+        }
+        ER(-24, 6, 48, 20, ink); ER(-22, 7, 44, 18, RGB15(17, 10, 5));
+        ER(-22, 7, 44, 3, RGB15(24, 15, 7));
+        ER(-22, 7, 6, 18, RGB15(24, 18, 8)); ER(16, 7, 6, 18, RGB15(24, 18, 8));
+        EP(a, 0, 12, 5, 18, 0, 24, -5, 18);
+        break;
+    case 10: /* HYDRA */
+        EE(0, 16, 24, 12, ink); EE(0, 15, 23, 11, RGB15(10, 20, 13));
+        EE(0, 19, 15, 7, RGB15(22, 24, 15));
+        for (int i = 0; i < 3; i++) {
+            int hx = (i - 1) * 22, hy = i == 1 ? -24 : -16;
+            ES(hx / 2, 12, hx, hy + 6, 5, ink);
+            ES(hx / 2, 12, hx, hy + 6, 4, RGB15(12, 23, 15));
+            EE(hx, hy, 9, 7, ink); EE(hx, hy, 8, 6, RGB15(15, 27, 17));
+            EP(RGB15(15, 27, 17), hx - 6, hy + 2, hx - 13, hy + 6,
+               hx - 5, hy + 7);
+            ED(hx - 3, hy - 2, 2, a); ER(hx - 12, hy + 5, 9, 2, ink);
+            EP(RGB15(28, 26, 18), hx + 2, hy - 6, hx + 6, hy - 12,
+               hx + 8, hy - 5);
+        }
+        break;
+    case 11: /* CRAB */
+        for (int sd = -1; sd <= 1; sd += 2) {
+            for (int i = 0; i < 3; i++)
+                ES(sd * 16, 8 + i * 5, sd * 30, 14 + i * 6, 2, RGB15(20, 8, 6));
+            ES(sd * 14, 0, sd * 26, -12, 4, RGB15(24, 10, 7));
+            ED(sd * 29, -16, 10, ink); ED(sd * 29, -16, 9, RGB15(27, 12, 8));
+            EP(RGB15(27, 12, 8), sd * 29, -16, sd * 38, -24, sd * 36, -12);
+            EP(ink, sd * 29, -14, sd * 37, -8, sd * 31, -6);
+        }
+        EE(0, 6, 23, 15, ink); EE(0, 5, 22, 14, RGB15(26, 11, 8));
+        EE(0, 0, 16, 8, RGB15(30, 16, 10));
+        for (int sd = -1; sd <= 1; sd += 2) {
+            ES(sd * 6, -6, sd * 8, -16, 2, ink);
+            ED(sd * 8, -18, 4, RGB15(31, 29, 24)); ED(sd * 8, -18, 2, ink);
+        }
+        ER(-7, 12, 15, 3, ink);
+        for (int i = 0; i < 5; i++) ED(-14 + i * 7, -2, 2, a);
+        break;
+    case 12: /* SERPENT */
+        EE(0, 20, 24, 9, ink); EE(0, 19, 23, 8, RGB15(9, 20, 14));
+        EE(0, 13, 18, 8, RGB15(12, 25, 17)); EE(0, 14, 12, 5, RGB15(24, 26, 16));
+        EP(ink, -15, -20, 0, -29, 15, -20, 11, 2, -11, 2);
+        EP(RGB15(13, 24, 16), -13, -19, 0, -26, 13, -19, 9, 1, -9, 1);
+        ES(0, 12, 0, -8, 6, RGB15(12, 25, 17));
+        EE(0, -16, 10, 8, ink); EE(0, -16, 9, 7, RGB15(16, 29, 19));
+        EE(0, -11, 7, 4, RGB15(24, 26, 16));
+        gcr_e_eyes(cx, cy, s, -18, 5, 2, a);
+        EL(0, -9, 0, -3, RGB15(28, 8, 12));
+        EL(0, -3, -4, 1, RGB15(28, 8, 12));
+        EL(0, -3, 4, 1, RGB15(28, 8, 12));
+        break;
+    case 13: /* WORM */
+        {
+            static const int8_t px[6] = { -26, -14, -2, 8, 14, 8 };
+            static const int8_t py[6] = { 20, 12, 16, 6, -6, -18 };
+            for (int i = 0; i < 6; i++) {
+                int r = 11 - i / 2;
+                ED(px[i], py[i], r, ink);
+                ED(px[i], py[i], r - 1,
+                   (i & 1) ? RGB15(24, 16, 18) : RGB15(28, 20, 20));
+            }
+        }
+        ED(8, -18, 9, RGB15(28, 20, 20)); ED(8, -18, 6, ink);
+        ED(8, -18, 4, RGB15(14, 3, 6));
+        for (int i = 0; i < 8; i++) {
+            static const int8_t tx[8] = { 6, 4, 0, -4, -6, -4, 0, 4 };
+            static const int8_t ty[8] = { 0, 4, 6, 4, 0, -4, -6, -4 };
+            ED(8 + tx[i], -18 + ty[i], 1, bone);
+        }
+        ED(-2, -24, 2, a); ED(18, -24, 2, a);
+        break;
+    case 14: /* SPECTER */
+        EP(ink, -16, 24, -16, -8, -8, -20, 8, -20, 16, -8, 16, 24,
+           10, 17, 4, 24);
+        EP(RGB15(22, 26, 30), -14, 23, -14, -8, -7, -18, 7, -18, 14, -8,
+           14, 23, 9, 16, 3, 23);
+        EP(RGB15(17, 21, 27), 0, -18, 7, -18, 14, -8, 14, 23, 9, 16,
+           3, 23, 0, 18);
+        EE(-6, -8, 3, 5, ink); EE(6, -8, 3, 5, ink); EE(0, 2, 4, 6, ink);
+        EP(a, 0, 10, 4, 15, 0, 20, -4, 15);
+        for (int sd = -1; sd <= 1; sd += 2)
+            ES(sd * 14, 2, sd * 23, 10, 4, RGB15(20, 24, 29));
+        break;
+    case 15: /* UNICORN, side on */
+        ES(22, 0, 32, 16, 4, a); ES(22, 0, 30, 14, 3, RGB15(28, 20, 26));
+        for (int i = 0; i < 2; i++) {
+            int x = i ? 13 : -14;
+            ER(x, 11, 6, 16, ink); ER(x + 1, 11, 4, 15, RGB15(28, 28, 30));
+            ER(x, 25, 8, 3, RGB15(20, 16, 8));
+        }
+        EE(2, 3, 24, 13, ink); EE(2, 2, 23, 12, RGB15(29, 29, 31));
+        EE(4, 7, 17, 6, RGB15(24, 24, 28));
+        ES(-16, -2, -24, -16, 7, RGB15(29, 29, 31));
+        EE(-27, -17, 10, 7, ink); EE(-27, -17, 9, 6, RGB15(29, 29, 31));
+        EP(RGB15(27, 25, 27), -34, -14, -40, -9, -33, -8);
+        ED(-38, -10, 2, ink);
+        EP(RGB15(31, 26, 10), -24, -23, -18, -33, -15, -22);
+        for (int i = 0; i < 4; i++)
+            ES(-18 + i * 2, -22 + i * 5, -12 + i * 2, -13 + i * 5, 2, a);
+        ED(-29, -19, 2, ink);
+        EP(RGB15(29, 29, 31), -20, -24, -16, -30, -13, -23);
+        break;
+    case 16: /* MINOTAUR */
+        for (int sd = -1; sd <= 1; sd += 2) {
+            ES(sd * 13, -18, sd * 25, -25, 3, RGB15(26, 23, 17));
+            ES(sd * 25, -25, sd * 29, -17, 3, RGB15(26, 23, 17));
+            EE(sd * 15, -13, 6, 4, RGB15(16, 10, 7));
+            ES(sd * 15, 0, sd * 26, 14, 6, RGB15(17, 11, 8));
+            ED(sd * 27, 16, 5, RGB15(20, 13, 9));
+            ER(sd * 8 - 4, 15, 8, 12, RGB15(14, 9, 7));
+            ER(sd * 8 - 5, 25, 10, 3, ink);
+        }
+        EP(ink, -15, -6, 15, -6, 11, 16, -11, 16);
+        EP(RGB15(20, 13, 9), -13, -5, 13, -5, 9, 15, -9, 15);
+        EE(-6, 2, 6, 7, RGB15(24, 16, 11)); EE(6, 2, 6, 7, RGB15(24, 16, 11));
+        ER(-9, 11, 18, 4, RGB15(16, 10, 5));
+        EE(0, -15, 12, 11, ink); EE(0, -15, 11, 10, RGB15(21, 14, 10));
+        EE(0, -8, 8, 6, RGB15(26, 19, 14));
+        ED(-4, -9, 2, ink); ED(4, -9, 2, ink);
+        ED(0, -2, 4, RGB15(31, 24, 8)); ED(0, -2, 2, RGB15(21, 14, 10));
+        gcr_e_eyes(cx, cy, s, -18, 6, 2, a);
+        break;
+    case 17: /* EEL */
+        {
+            static const int8_t px[6] = { -28, -16, -4, 6, 12, 6 };
+            static const int8_t py[6] = { 18, 8, 14, 2, -10, -20 };
+            for (int i = 0; i < 5; i++)
+                ES(px[i], py[i], px[i + 1], py[i + 1], 6, ink);
+            for (int i = 0; i < 5; i++)
+                ES(px[i], py[i], px[i + 1], py[i + 1], 5, RGB15(8, 22, 24));
+            for (int i = 1; i < 5; i++)
+                EP(RGB15(14, 28, 26), px[i], py[i] - 6, px[i] + 4,
+                   py[i] - 13, px[i] + 8, py[i] - 5);
+            ED(-16, 8, 2, a); ED(-4, 14, 2, a); ED(6, 2, 2, a);
+        }
+        EE(4, -21, 10, 7, ink); EE(4, -21, 9, 6, RGB15(11, 26, 28));
+        EP(RGB15(11, 26, 28), -4, -18, -13, -14, -3, -12);
+        ED(0, -23, 2, a); ER(-11, -15, 9, 2, ink);
+        break;
+    default: /* ORB */
+        ED(0, -2, 24, ink); ED(0, -2, 23, RGB15(16, 15, 22));
+        ED(-7, -10, 13, RGB15(23, 22, 30)); ED(8, 7, 12, RGB15(11, 10, 16));
+        ED(0, -2, 13, RGB15(28, 27, 25)); ED(0, -2, 8, a);
+        ED(0, -2, 4, ink); ED(-3, -5, 2, bone);
+        EL(-18, -14, -10, -6, ink); EL(14, 12, 19, 18, ink);
+        break;
+    }
+    if (ge_boss) /* one crown gem, nothing else */
+        EP(a, 0, -34, 4, -28, 0, -22, -4, -28);
+}
+#undef ED
+#undef EE
+#undef ER
+#undef EP
+#undef ES
+#undef EL
+/* Battle chamber: x 4..235, y 34..103. One stone room, drawn plain:
+ * back wall with a dark arch the monster stands in, side walls,
+ * flagstone floor, two torches. No door, crystal clusters, talent
+ * doodads, sparkles or first-person hands competing with the enemy;
+ * the accent colour survives as one keystone gem. */
+static void gcr_battle_room(uint16_t accent) {
+    /* back wall */
+    gcr_frect(58, 40, 124, 47, RGB15(7, 8, 12));
+    for (int y = 40; y < 87; y += 8) {
+        gcr_span(58, y, 124, RGB15(4, 4, 8));
+        int off = ((y / 8) & 1) ? 16 : 0;
+        for (int x = 58 + off; x < 182; x += 32)
+            gcr_frect(x, y, 1, 8, RGB15(4, 4, 8));
+    }
+    /* side walls, darker toward the viewer */
+    for (int x = 4; x < 58; x++) {
+        int t = x - 4, top = 34 + t * 6 / 54, bot = 103 - t * 17 / 54;
+        int lit = 4 + t * 4 / 54;
+        gcr_frect(x, top, 1, bot - top, RGB15(lit, lit + 1, lit + 5));
+    }
+    for (int x = 182; x < 236; x++) {
+        int t = 235 - x, top = 34 + t * 6 / 54, bot = 103 - t * 17 / 54;
+        int lit = 4 + t * 4 / 54;
+        gcr_frect(x, top, 1, bot - top, RGB15(lit, lit + 1, lit + 5));
+    }
+    /* ceiling */
+    gcr_frect(58, 34, 124, 6, RGB15(3, 3, 7));
+    for (int x = 4; x < 58; x++)
+        gcr_frect(x, 34, 1, (x - 4) * 6 / 54 + 1, RGB15(3, 3, 7));
+    for (int x = 182; x < 236; x++)
+        gcr_frect(x, 34, 1, (235 - x) * 6 / 54 + 1, RGB15(3, 3, 7));
+    /* side-wall brick seams, converging */
+    for (int k = 0; k < 4; k++) {
+        int yb = 48 + k * 10, yf = 52 + k * 15;
+        draw_line_15(4, yf, 58, yb, RGB15(3, 3, 7));
+        draw_line_15(235, yf, 182, yb, RGB15(3, 3, 7));
+    }
+    /* flagstone floor */
+    for (int y = 87; y < 104; y++) {
+        int x0 = 58 - (y - 87) * 54 / 17, x1 = 182 + (y - 87) * 54 / 17;
+        gcr_span(x0, y, x1 - x0, RGB15(6, 5, 8));
+    }
+    for (int i = -4; i <= 4; i++)
+        draw_line_15(120 + i * 14, 87, 120 + i * 26, 103, RGB15(3, 3, 6));
+    gcr_span(45, 90, 150, RGB15(3, 3, 6));
+    gcr_span(30, 95, 180, RGB15(3, 3, 6));
+    gcr_span(12, 101, 216, RGB15(3, 3, 6));
+    gcr_ellipse(120, 96, 38, 6, RGB15(8, 7, 6)); /* torchlight pool */
+    /* arch recess behind the monster */
+    for (int y = 38; y < 87; y++) {
+        int half = 34;
+        if (y < 72) {
+            int dy = 72 - y;
+            half = gcr_art_isqrt(34 * 34 - dy * dy);
+        }
+        gcr_span(120 - half - 2, y, half * 2 + 5, RGB15(13, 12, 16));
+        gcr_span(120 - half, y, half * 2 + 1, RGB15(3, 3, 7));
+    }
+    gcr_art_diamond(120, 42, 7, 9, gcr_shade(accent, 2, 3));
+    /* torches */
+    for (int i = 0; i < 2; i++) {
+        int tx = i ? 206 : 34;
+        gcr_disc(tx, 56, 12, RGB15(8, 6, 5));
+        gcr_disc(tx, 56, 7, RGB15(11, 7, 4));
+        gcr_frect(tx - 1, 60, 3, 10, RGB15(14, 9, 4));
+        gcr_frect(tx - 4, 59, 9, 3, RGB15(20, 14, 7));
+        gcr_disc(tx, 55, 5, RGB15(29, 13, 3));
+        gcr_disc(tx, 54, 3, RGB15(31, 24, 8));
+        gcr_frect(tx, 50, 1, 4, RGB15(31, 30, 22));
+    }
+    draw_rect_outline(4, 34, 232, 70, RGB15(16, 12, 7));
 }
 static void gcr_battle_draw2(int full) {
     char buf[72];
     if (full) {
     gcr_clear_screen();
-    gcr_art_backdrop();
     gcr_panel(4, 4, 232, 28);
     gcr_enemy_name(buf, (int)sizeof(buf));
     draw_text_fit(10, 8, buf, 148, RGB15(31, 28, 22));
@@ -13997,44 +14334,15 @@ static void gcr_battle_draw2(int full) {
     gcr_cat_int(buf, (int)sizeof(buf), ge_max_hp);
     draw_text_5x7(230 - gcr_text_w(buf), 8, buf, 1, RGB15(28, 24, 20));
     gcr_bar(10, 18, 220, 7, ge_hp, ge_max_hp, RGB15(28, 12, 16));
-    uint16_t accent = gcr_theme_col();
-    gcr_battle_room(accent);
-    gcr_art_door(120, 44, 40, 40, (1 << (gcr_floor % 6)) | (ge_boss ? 63 : 0));
-    gcr_art_torch(52, 50);
-    gcr_art_torch(188, 50);
-    gcr_art_cluster(18, 102, gcr_floor);
-    gcr_art_cluster(218, 102, gcr_floor + 1);
-    (void)accent;
-    if (gcr_node_unlocked(0, 3)) {
-        draw_filled_circle(72, 70, 14, gcr_shade(gcr_palette[gcr_class % 12], 1, 3));
-        draw_filled_circle(168, 70, 14, gcr_shade(gcr_palette[gcr_class % 12], 1, 3));
-    }
-    gcr_enemy_lit(120, 70);
-    gcr_hands_draw();
-    if (gcr_node_unlocked(1, 3)) {
-        for (int a = 0; a < 16; a++) {
-            int x = 34 + (a % 8) * 4 - (a >= 8 ? 14 : 0);
-            int y = 62 + (a < 8 ? a * 3 : (15 - a) * 3);
-            draw_filled_circle(x, y, 1, RGB15(31, 28, 16));
-        }
-    }
-    if (gcr_node_unlocked(0, 0)) {
-        draw_line_15(226, 102, 188, 62, gcr_shade(gcr_palette[gcr_class % 12], 1, 2));
-        draw_line_15(222, 104, 184, 64, gcr_shade(gcr_palette[gcr_class % 12], 1, 3));
-    }
+    gcr_battle_room(gcr_theme_col());
+    gcr_draw_enemy_sprite(120, ge_boss ? 71 : 68);
     if (gb_dmg_num > 0) {
         buf[0] = '\0';
         gcr_cat_int(buf, (int)sizeof(buf), gb_dmg_num);
         if (gb_crit) gcr_cat(buf, (int)sizeof(buf), " CRIT!");
-        gcr_text_c(120, 38, buf, gb_crit ? RGB15(31, 26, 8) : RGB15(31, 30, 24));
-    }
-    if (gcr_pet_active() >= 0)
-        gcr_draw_pet_sprite(34, 88, gcr_pet_active(), 1);
-    {
-        char wn[40];
-        gcr_gear_name(0, &gcr_gear[0], wn, (int)sizeof(wn));
-        gcr_art_sword(222, 100, 200, 68, gcr_palette[gcr_class % 12]);
-        draw_text_fit(138, 94, wn, 94, RGB15(16, 20, 26));
+        gcr_text_c(121, 39, buf, RGB15(2, 2, 5));
+        gcr_text_c(120, 38, buf, gb_crit ? RGB15(31, 26, 8)
+                                         : RGB15(31, 30, 24));
     }
     }
     gcr_panel(4, 106, 232, 50);
@@ -18290,7 +18598,7 @@ static int gcr_berry_review_idx = 0, gcr_berry_review_lock = 0;
 static void gcr_berry_burst(int x, int y, uint16_t col, int n) {
     for (int i = 0; i < GCR_BERRY_PARTS && n > 0; i++) {
         if (gcr_berry_part[i].life > 0) continue;
-        gcr_berry_part[i].life = 28 + gcr_rand(28);
+        gcr_berry_part[i].life = 20 + gcr_rand(18);
         gcr_berry_part[i].x = x * 256;
         gcr_berry_part[i].y = y * 256;
         gcr_berry_part[i].vx = gcr_rand(321) - 160;
@@ -18577,13 +18885,6 @@ static void gcr_berry_award(int kind, int sub) {
         gcr_berry_tot_dice++;
         la = mat; lb = var; lc = score; lflags = flags;
         pts = 60 + mat / 2;
-        gcr_cat(buf, (int)sizeof(buf), "+");
-        gcr_dice_name(shape, mat, var, nm, (int)sizeof(nm));
-        gcr_cat(buf, (int)sizeof(buf), nm);
-        gcr_cat(buf, (int)sizeof(buf), " ");
-        gcr_dice_fmt_size(buf, (int)sizeof(buf), score);
-        if (flags & 1) gcr_cat(buf, (int)sizeof(buf), " NEW");
-        else if (flags) gcr_cat(buf, (int)sizeof(buf), " RECORD!");
         break;
     }
     case BK_CHEESE: {
@@ -18596,15 +18897,6 @@ static void gcr_berry_award(int kind, int sub) {
         gcr_berry_tot_cheese++;
         la = mat; lb = var; lc = size; ld = age; lflags = flags;
         pts = 60 + mat / 2;
-        gcr_cat(buf, (int)sizeof(buf), "+");
-        gcr_cheese_name(type, mat, var, nm, (int)sizeof(nm));
-        gcr_cat(buf, (int)sizeof(buf), nm);
-        gcr_cat(buf, (int)sizeof(buf), " ");
-        gcr_dice_fmt_size(buf, (int)sizeof(buf), size);
-        gcr_cat(buf, (int)sizeof(buf), " AGED ");
-        gcr_cheese_fmt_age(buf, (int)sizeof(buf), age);
-        if (flags & 1) gcr_cat(buf, (int)sizeof(buf), " NEW");
-        else if (flags) gcr_cat(buf, (int)sizeof(buf), " RECORD!");
         break;
     }
     case BK_SALVAGE: {
@@ -18675,100 +18967,150 @@ static void gcr_berry_award(int kind, int sub) {
     }
     gcr_berry_score += pts + (gcr_berry_combo > 20 ? 20 : gcr_berry_combo);
 }
+/* Falling icons, drawn with spans/discs only. The old versions
+ * called the full collection painters (faceted dice: eleven polygon
+ * fills with edge lines; glowing cheese: a 23px halo disc) plus a
+ * motion streak, for every item, every frame, and erased all of it
+ * again next frame. That was the lag and the flicker when the bush
+ * got busy, worst exactly on cheese and dice. These read the same
+ * at falling size for a fraction of the spans; the basket review
+ * still shows the real dice/cheese art big. */
+static void gcr_berry_diamond(int x, int y, int w, int h, uint16_t col) {
+    int hh = h / 2;
+    uint16_t cl = gcr_shade(col, 2, 3), cr = gcr_shade(col, 5, 4);
+    for (int dy = -hh; dy <= hh; dy++) {
+        int t = hh - (dy < 0 ? -dy : dy);
+        int half = (w / 2) * t / (hh > 0 ? hh : 1);
+        gcr_span(x - half, y + dy, half, cl);
+        gcr_span(x, y + dy, half + 1, cr);
+    }
+    if (w >= 7 && h >= 7) {
+        gcr_span(x - w / 4, y - h / 4, 2, RGB15(31, 31, 31));
+        gcr_span(x - w / 4, y - h / 4 + 1, 2, RGB15(31, 31, 31));
+    }
+}
 static void gcr_berry_draw_item(int x, int y, int kind, int sub) {
     uint16_t col = gcr_berry_kind_col(kind, sub);
+    uint16_t ink = RGB15(4, 3, 7);
     switch (kind) {
     case BK_BERRY: case BK_PRISM:
-        draw_filled_circle(x - 3, y + 1, 4, col);
-        draw_filled_circle(x + 3, y + 1, 4, gcr_shade(col, 3, 4));
-        draw_filled_circle(x, y - 3, 4, gcr_shade(col, 5, 4));
-        fill_rect(x - 1, y - 9, 2, 4, RGB15(8, 16, 7));
-        fill_rect(x + 1, y - 9, 5, 2, RGB15(10, 22, 9));
-        fill_rect(x - 2, y - 5, 2, 2, RGB15(31, 31, 31));
+        gcr_disc(x - 4, y + 2, 5, gcr_shade(col, 2, 3));
+        gcr_disc(x + 4, y + 2, 5, col);
+        gcr_disc(x, y - 3, 5, gcr_shade(col, 5, 4));
+        gcr_frect(x, y - 10, 2, 4, RGB15(14, 22, 8));
+        gcr_frect(x + 2, y - 10, 4, 2, RGB15(10, 26, 12));
+        gcr_span(x - 2, y - 5, 2, RGB15(31, 31, 31));
         break;
     case BK_ING:
-        draw_filled_circle(x, y + 1, 5, col);
-        fill_rect(x - 4, y - 6, 9, 3, gcr_shade(col, 3, 4));
-        fill_rect(x - 1, y - 9, 2, 4, RGB15(8, 16, 7));
-        fill_rect(x - 3, y - 2, 2, 2, RGB15(31, 31, 31));
+        gcr_disc(x, y, 7, gcr_shade(col, 2, 3));
+        gcr_disc(x, y - 1, 6, col);
+        gcr_frect(x - 1, y - 10, 2, 4, RGB15(14, 22, 8));
+        gcr_span(x - 3, y - 4, 2, RGB15(31, 31, 31));
+        gcr_span(x - 3, y - 3, 2, RGB15(31, 31, 31));
         break;
     case BK_GOLD:
-        draw_filled_circle(x, y, 6, RGB15(24, 17, 3));
-        draw_filled_circle(x, y, 5, col);
-        draw_filled_circle(x, y, 2, RGB15(31, 29, 14));
+        gcr_disc(x, y, 6, RGB15(20, 14, 3));
+        gcr_disc(x, y, 5, col);
+        gcr_disc(x - 2, y - 2, 2, RGB15(31, 30, 18));
         break;
     case BK_CRYSTAL: case BK_GEM: case BK_COLLECT:
-        gcr_art_diamond(x, y, kind == BK_COLLECT ? 13 : 10,
-                        kind == BK_COLLECT ? 17 : 14, col);
-        fill_rect(x - 1, y - 4, 2, 2, RGB15(31, 31, 31));
+        gcr_berry_diamond(x, y, 11, 15, col);
         break;
     case BK_POTION: case BK_ELIXIR:
-        fill_rect(x - 2, y - 8, 4, 4, RGB15(20, 15, 9));
-        fill_rect(x - 5, y - 4, 10, 11, RGB15(14, 18, 22));
-        fill_rect(x - 4, y - 1, 8, 7, col);
-        fill_rect(x - 3, y - 3, 2, 8, RGB15(28, 30, 31));
+        gcr_frect(x - 2, y - 9, 5, 3, RGB15(24, 18, 10));
+        gcr_frect(x - 2, y - 6, 5, 4, gcr_shade(col, 1, 2));
+        gcr_disc(x, y + 2, 6, gcr_shade(col, 2, 3));
+        gcr_disc(x, y + 2, 5, col);
+        gcr_span(x - 3, y, 2, RGB15(31, 31, 31));
+        gcr_span(x - 3, y + 1, 2, RGB15(31, 31, 31));
         break;
     case BK_ITEM:
-        fill_rect(x - 6, y - 4, 12, 10, col);
-        fill_rect(x - 6, y - 7, 12, 3, gcr_shade(col, 3, 4));
-        gcr_art_diamond(x, y + 1, 5, 7, gcr_palette[(sub * 3) % 12]);
+        gcr_frect(x - 7, y - 4, 15, 10, gcr_shade(col, 2, 3));
+        gcr_frect(x - 7, y - 4, 15, 3, col);
+        gcr_frect(x - 1, y - 4, 3, 10, RGB15(31, 24, 8));
+        gcr_berry_diamond(x, y + 1, 5, 7, RGB15(31, 28, 10));
         break;
     case BK_EGG:
-        gcr_art_egg(x, y, 7, gcr_palette[(gcr_frame / 12 + sub) % 12]);
+        gcr_ellipse(x, y, 6, 7, ink);
+        gcr_ellipse(x, y, 5, 7, gcr_palette[sub % 12]);
+        gcr_ellipse(x - 2, y - 3, 2, 3, RGB15(31, 31, 28));
+        gcr_disc(x + 2, y + 3, 2, gcr_palette[(sub + 5) % 12]);
         break;
     case BK_XP: case BK_OD:
-        gcr_art_diamond(x, y, 7, 15, col);
-        gcr_art_diamond(x, y, 15, 7, gcr_shade(col, 3, 4));
-        draw_filled_circle(x, y, 2, RGB15(31, 31, 31));
+        gcr_berry_diamond(x, y, 7, 17, col);
+        gcr_berry_diamond(x, y, 17, 7, col);
+        gcr_disc(x, y, 2, RGB15(31, 31, 28));
         break;
     case BK_MEAL:
-        draw_filled_circle(x, y + 1, 7, col);
-        fill_rect(x - 8, y + 2, 16, 4, gcr_shade(col, 2, 3));
-        fill_rect(x - 9, y + 6, 18, 2, RGB15(16, 14, 12));
-        draw_filled_circle(x, y - 7, 2, RGB15(31, 24, 8));
+        gcr_disc(x, y + 2, 7, RGB15(20, 20, 24));
+        gcr_disc(x, y + 1, 6, RGB15(28, 27, 25));
+        gcr_disc(x, y, 4, col);
+        gcr_disc(x - 2, y - 1, 2, RGB15(31, 31, 28));
+        gcr_frect(x - 1, y - 9, 2, 3, RGB15(24, 18, 10));
         break;
     case BK_FAIRY:
-        draw_filled_circle(x - 6, y - 3, 4, RGB15(24, 28, 31));
-        draw_filled_circle(x + 6, y - 3, 4, RGB15(24, 28, 31));
-        draw_filled_circle(x, y, 5, col);
-        draw_filled_circle(x, y - 1, 2, RGB15(31, 31, 31));
+        gcr_disc(x - 6, y - 3, 4, RGB15(24, 28, 31));
+        gcr_disc(x + 6, y - 3, 4, RGB15(24, 28, 31));
+        gcr_disc(x, y, 5, col);
+        gcr_disc(x - 2, y - 2, 2, RGB15(31, 31, 31));
+        gcr_frect(x - 1, y + 5, 3, 4, gcr_shade(col, 2, 3));
         break;
     case BK_TACKLE:
-        draw_line_15(x, y - 9, x, y - 3, RGB15(28, 28, 28));
-        draw_filled_circle(x, y + 2, 5, col);
-        fill_rect(x - 1, y + 6, 2, 4, RGB15(24, 24, 26));
-        fill_rect(x + 1, y + 8, 3, 2, RGB15(24, 24, 26));
+        for (int r = 0; r < 6; r++)
+            gcr_span(x, y - 10 + r, 1, RGB15(28, 28, 28));
+        gcr_disc(x, y - 2, 4, col);
+        gcr_disc(x, y - 2, 2, RGB15(31, 28, 10));
+        gcr_frect(x + 3, y + 2, 2, 5, RGB15(26, 27, 29));
+        gcr_span(x, y + 7, 5, RGB15(26, 27, 29));
         break;
-    case BK_DICE:
-        gcr_dice_draw(x, y, 7, sub % GCR_DICE_SHAPES,
-                      (sub * 7 + 27) % 64, 10, 1);
+    case BK_THORN: {
+        static const int8_t dx[8] = { 8, 6, 0, -6, -8, -6, 0, 6 };
+        static const int8_t dy[8] = { 0, 6, 8, 6, 0, -6, -8, -6 };
+        for (int i = 0; i < 8; i++) {
+            gcr_span(x + dx[i] / 2 - 1, y + dy[i] / 2, 2, ink);
+            gcr_span(x + dx[i] - 1, y + dy[i], 2, ink);
+        }
+        gcr_disc(x, y, 5, col);
+        gcr_disc(x - 2, y - 2, 2, RGB15(14, 22, 10));
         break;
+    }
+    case BK_SALVAGE:
+        gcr_disc(x, y, 6, gcr_shade(col, 2, 3));
+        gcr_disc(x, y, 5, col);
+        gcr_frect(x - 8, y - 2, 3, 5, col);
+        gcr_frect(x + 6, y - 2, 3, 5, col);
+        gcr_frect(x - 2, y - 8, 5, 3, col);
+        gcr_frect(x - 2, y + 6, 5, 3, col);
+        gcr_disc(x, y, 2, RGB15(8, 9, 12));
+        break;
+    case BK_DICE: {
+        /* flat faceted die: triangle / diamond / hexagon by shape */
+        int shape = sub % 3;
+        uint16_t lite = gcr_shade(col, 5, 4);
+        for (int dy = -8; dy <= 8; dy++) {
+            int ad = dy < 0 ? -dy : dy, half;
+            if (shape == 0) half = (dy + 8) * 7 / 16;
+            else if (shape == 1) half = 7 - ad * 7 / 8;
+            else half = ad <= 3 ? 7 : 10 - ad;
+            gcr_span(x - half - 1, y + dy, half * 2 + 3, ink);
+            gcr_span(x - half, y + dy, half, lite);
+            gcr_span(x, y + dy, half + 1, col);
+        }
+        gcr_disc(x, y, 2, RGB15(31, 31, 28));
+        gcr_disc(x, y, 1, ink);
+        gcr_span(x - 3, y - 5, 1, RGB15(31, 31, 31));
+        gcr_span(x - 3, y - 4, 1, RGB15(31, 31, 31));
+        break;
+    }
     case BK_CHEESE:
         gcr_cheese_draw(x, y, 8, sub % GCR_CHEESE_TYPES,
-                        (sub * 13 + 40) % 64, 11, 1);
+                        (sub * 13 + 40) % 64, 0, 1);
         break;
-    case BK_THORN:
-        draw_filled_circle(x, y, 5, col);
-        for (int a = 0; a < 8; a++) {
-            static const int8_t dx[8] = { 8, 6, 0, -6, -8, -6, 0, 6 };
-            static const int8_t dy[8] = { 0, 6, 8, 6, 0, -6, -8, -6 };
-            draw_line_15(x, y, x + dx[a], y + dy[a], RGB15(10, 14, 8));
-        }
-        fill_rect(x - 2, y - 2, 2, 2, RGB15(24, 10, 12));
-        break;
-    default: /* salvage gear */
-        draw_filled_circle(x, y, 6, col);
-        fill_rect(x - 8, y - 2, 3, 4, col);
-        fill_rect(x + 5, y - 2, 3, 4, col);
-        fill_rect(x - 2, y - 8, 4, 3, col);
-        fill_rect(x - 2, y + 5, 4, 3, col);
-        draw_filled_circle(x, y, 2, RGB15(6, 6, 8));
+    default:
+        gcr_berry_diamond(x, y, 11, 15, col);
         break;
     }
 }
-/* Paint the still backdrop once, hidden in the backbuffer. Entry,
- * finish, and popup-close go through here, so the cache is rebuilt
- * whenever anything else may have borrowed the backbuffer. */
 static void gcr_berry_bg_build(void) {
     int night = gcr_night();
     gcr_backbuffer_begin();
@@ -18882,56 +19224,17 @@ static void gcr_berry_restore(int x, int y, int w, int h) {
  * with a pixel of margin, so restoring it leaves no trail. */
 static void gcr_berry_drop_rect(int i, int *rx, int *ry, int *rw, int *rh) {
     int x = gcr_berry_drop[i].x / 256, y = gcr_berry_drop[i].y / 256;
-    int hw, top, bot;
-    switch (gcr_berry_drop[i].kind) {
-    case BK_BERRY: case BK_PRISM: hw = 7; top = 9; bot = 5; break;
-    case BK_ING: hw = 5; top = 9; bot = 6; break;
-    case BK_GOLD: hw = 6; top = 6; bot = 6; break;
-    case BK_CRYSTAL: case BK_GEM: hw = 5; top = 7; bot = 7; break;
-    case BK_COLLECT: hw = 6; top = 8; bot = 8; break;
-    case BK_POTION: case BK_ELIXIR: hw = 5; top = 8; bot = 6; break;
-    case BK_ITEM: hw = 6; top = 7; bot = 5; break;
-    case BK_EGG: case BK_XP: case BK_OD: hw = 7; top = 7; bot = 7; break;
-    case BK_MEAL: hw = 9; top = 9; bot = 7; break;
-    case BK_FAIRY: hw = 10; top = 7; bot = 5; break;
-    case BK_TACKLE: hw = 5; top = 9; bot = 9; break;
-    case BK_DICE: hw = 10; top = 10; bot = 10; break; /* glow halo */
-    case BK_CHEESE: hw = 11; top = 11; bot = 11; break; /* glow halo */
-    case BK_THORN: hw = 8; top = 8; bot = 8; break;
-    default: hw = 8; top = 8; bot = 8; break; /* salvage gear */
-    }
-    int streak = gcr_berry_drop[i].vy / 128;
-    if (streak > 2 && 8 + streak * 2 > top) top = 8 + streak * 2;
-    *rx = x - hw - 1;
-    *ry = y - top - 1;
-    *rw = hw * 2 + 3;
-    *rh = top + bot + 3;
-}
-/* Restore one mover rect. The keep-out bands stay off now that
- * there is no panel or footer, so this is a straight restore. */
-static void gcr_berry_restore_avoid(int x, int y, int w, int h, int band) {
-    if (w <= 0 || h <= 0) return;
-    if (band == 0
-        && (!g_band_on[0] || x + w <= g_band_x0[0] || x >= g_band_x1[0]
-            || y + h <= g_band_y0[0] || y >= g_band_y1[0])
-        && (!g_band_on[1] || x + w <= g_band_x0[1] || x >= g_band_x1[1]
-            || y + h <= g_band_y0[1] || y >= g_band_y1[1])) {
-        gcr_berry_restore(x, y, w, h);
-        return;
-    }
-    if (band >= 2) { gcr_berry_restore(x, y, w, h); return; }
-    if (!g_band_on[band]) { gcr_berry_restore_avoid(x, y, w, h, band + 1); return; }
-    int bx0 = g_band_x0[band], by0 = g_band_y0[band];
-    int bx1 = g_band_x1[band], by1 = g_band_y1[band];
-    if (x + w <= bx0 || x >= bx1 || y + h <= by0 || y >= by1) {
-        gcr_berry_restore_avoid(x, y, w, h, band + 1);
-        return;
-    }
-    gcr_berry_restore_avoid(x, y, w, by0 - y, band + 1);
-    gcr_berry_restore_avoid(x, by1, w, y + h - by1, band + 1);
-    int my0 = y > by0 ? y : by0, my1 = y + h < by1 ? y + h : by1;
-    gcr_berry_restore_avoid(x, my0, bx0 - x, my1 - my0, band + 1);
-    gcr_berry_restore_avoid(bx1, my0, x + w - bx1, my1 - my0, band + 1);
+    int kind = gcr_berry_drop[i].kind;
+    int hw = 9, top = 10, bot = 9;
+    if (kind == BK_GOLD) { hw = 7; top = 7; bot = 7; }
+    else if (kind == BK_CRYSTAL || kind == BK_GEM || kind == BK_COLLECT) {
+        hw = 6; top = 8; bot = 8;
+    } else if (kind == BK_DICE) { hw = 8; top = 8; bot = 8; }
+    else if (kind == BK_CHEESE) { hw = 9; top = 7; bot = 6; }
+    else if (kind == BK_EGG) { hw = 7; top = 7; bot = 7; }
+    else if (kind == BK_MEAL) { hw = 8; top = 9; bot = 9; }
+    else if (kind == BK_FAIRY) { hw = 10; top = 7; bot = 9; }
+    *rx = x - hw; *ry = y - top; *rw = hw * 2 + 1; *rh = top + bot + 1;
 }
 static int gcr_berry_rect_hit(int x, int y, int w, int h,
                               int bx, int by, int bw, int bh) {
@@ -19386,20 +19689,25 @@ static void gcr_berry_review_paint(void) {
 }
 static void gcr_berry_draw_basket(int bx, int tilt, int pile) {
     for (int i = 0; i < pile; i++)
-        draw_filled_circle(bx - 14 + (i % 5) * 7, 133 - (i / 5) * 5, 4,
-                           i % 3 == 0 ? gcr_palette[i % 12]
-                                      : RGB15(25, 9, 29));
+        gcr_disc(bx - 14 + (i % 5) * 7, 133 - (i / 5) * 5, 4,
+                 i % 3 == 0 ? gcr_palette[i % 12] : RGB15(25, 9, 29));
     for (int r = 0; r < 13; r++) {
         int w = 40 - r;
-        fill_rect(bx - w / 2 + tilt * r / 13, 136 + r, w, 1,
-                  (r % 3 == 0) ? RGB15(20, 13, 6) : RGB15(25, 17, 8));
+        int x0 = bx - w / 2 + tilt * r / 13;
+        gcr_span(x0, 136 + r, w,
+                 (r % 3 == 0) ? RGB15(20, 13, 6) : RGB15(25, 17, 8));
+        for (int i = -3; i <= 3; i++) {
+            int sx = bx + i * 6 + (tilt - i * 2) * r / 11;
+            if (sx >= x0 && sx < x0 + w)
+                gcr_span(sx, 136 + r, 1, RGB15(15, 9, 4));
+        }
     }
-    for (int i = -3; i <= 3; i++)
-        draw_line_15(bx + i * 6, 137, bx + i * 4 + tilt, 148,
-                     RGB15(15, 9, 4));
-    fill_rect(bx - 21, 134, 42, 4, RGB15(30, 20, 9));
-    fill_rect(bx - 21, 134, 42, 1, RGB15(31, 26, 13));
-    draw_rect_outline(bx - 21, 134, 42, 4, RGB15(12, 7, 3));
+    gcr_frect(bx - 21, 134, 42, 4, RGB15(30, 20, 9));
+    gcr_span(bx - 21, 134, 42, RGB15(31, 26, 13));
+    gcr_span(bx - 21, 134, 42, RGB15(12, 7, 3));
+    gcr_span(bx - 21, 137, 42, RGB15(12, 7, 3));
+    gcr_frect(bx - 21, 134, 1, 4, RGB15(12, 7, 3));
+    gcr_frect(bx + 20, 134, 1, 4, RGB15(12, 7, 3));
 }
 /* One frame. full = entry / finish / popup-close: DMA the whole
  * backdrop in and paint everything. Otherwise erase last frame's
@@ -19459,63 +19767,101 @@ static void gcr_berry_paint_frame(int full) {
         }
     }
     /* Grandpa's basket, pile growing as you catch. Repainted only
-     * when it moved/tilted/grew, or a mover touches it: erasing a
-     * mover that sat on it punches a hole in it, and drawing one
-     * over it paints on it, so either way it repaints last, over
-     * the falling loot, which is also the catch look. */
+     * when it moved/tilted/grew, or last frame's mover erase punched
+     * a hole in it. A mover merely drawn over it this frame does not
+     * force a repaint: it sits in front of the rim for one frame,
+     * then its erase triggers the repaint. The old rule repainted on
+     * any touch, erased the basket late, redrew every mover clipped
+     * by that erase, then drew the basket over them: on busy frames
+     * the basket and half the loot painted twice, the paint ran past
+     * VBlank, and the scanline caught items erased but not yet
+     * redrawn. That was the flicker, worst with big icons falling. */
     int bx = gcr_berry_bx / 256;
     int tilt = gcr_clamp(gcr_berry_bvx / 220, -3, 3);
     int pile = gcr_berry_caught > 9 ? 9 : gcr_berry_caught;
     int basket_redraw = full || bx - 22 != gcr_berry_prev_basket[0]
                      || tilt != gcr_berry_prev_tilt
                      || pile != gcr_berry_prev_pile;
-    if (!basket_redraw) {
+    if (!basket_redraw && !full) {
         int pbx = gcr_berry_prev_basket[0], pby = gcr_berry_prev_basket[1];
         int pbw = gcr_berry_prev_basket[2], pbh = gcr_berry_prev_basket[3];
         for (int i = 0; i < GCR_BERRY_PARTS && !basket_redraw; i++)
-            if ((gcr_berry_prev_part[i][0] > -100
-                 && gcr_berry_rect_hit(gcr_berry_prev_part[i][0],
-                        gcr_berry_prev_part[i][1], 2, 2, pbx, pby, pbw, pbh))
-                || (new_part[i][0] > -100
-                    && gcr_berry_rect_hit(new_part[i][0], new_part[i][1],
-                                          2, 2, pbx, pby, pbw, pbh)))
+            if (gcr_berry_prev_part[i][0] > -100
+                && gcr_berry_rect_hit(gcr_berry_prev_part[i][0],
+                       gcr_berry_prev_part[i][1], 2, 2, pbx, pby, pbw, pbh))
                 basket_redraw = 1;
         for (int i = 0; i < GCR_BERRY_MAX && !basket_redraw; i++)
-            if ((gcr_berry_prev_drop[i][2] > 0
-                 && gcr_berry_rect_hit(gcr_berry_prev_drop[i][0],
-                        gcr_berry_prev_drop[i][1], gcr_berry_prev_drop[i][2],
-                        gcr_berry_prev_drop[i][3], pbx, pby, pbw, pbh))
-                || (new_drop[i][2] > 0
-                    && gcr_berry_rect_hit(new_drop[i][0], new_drop[i][1],
-                        new_drop[i][2], new_drop[i][3], pbx, pby, pbw, pbh)))
+            if (gcr_berry_prev_drop[i][2] > 0
+                && gcr_berry_rect_hit(gcr_berry_prev_drop[i][0],
+                       gcr_berry_prev_drop[i][1], gcr_berry_prev_drop[i][2],
+                       gcr_berry_prev_drop[i][3], pbx, pby, pbw, pbh))
                 basket_redraw = 1;
     }
+    /* Season petals move every 8/11 frames, not every frame. Only
+     * repaint the ones that moved, or that a mover erase is about to
+     * punch through; the rest stay on screen untouched. */
+    int season_draw[10];
+    for (int i = 0; i < 10; i++) {
+        season_draw[i] = full
+            || new_season[i][0] != gcr_berry_prev_season[i][0]
+            || new_season[i][1] != gcr_berry_prev_season[i][1];
+        if (season_draw[i] || full) continue;
+        for (int j = 0; j < GCR_BERRY_MAX && !season_draw[i]; j++)
+            if (gcr_berry_prev_drop[j][2] > 0
+                && gcr_berry_rect_hit(gcr_berry_prev_drop[j][0],
+                       gcr_berry_prev_drop[j][1], gcr_berry_prev_drop[j][2],
+                       gcr_berry_prev_drop[j][3],
+                       new_season[i][0], new_season[i][1], 3, 2))
+                season_draw[i] = 1;
+        for (int j = 0; j < GCR_BERRY_PARTS && !season_draw[i]; j++)
+            if (gcr_berry_prev_part[j][0] > -100
+                && gcr_berry_rect_hit(gcr_berry_prev_part[j][0],
+                       gcr_berry_prev_part[j][1], 2, 2,
+                       new_season[i][0], new_season[i][1], 3, 2))
+                season_draw[i] = 1;
+    }
     if (!full) {
-        /* Erase first, everything, straight from the backdrop, so
-         * no fragment of last frame can survive inside another
-         * mover's bounding box. */
+        /* Erase first, everything including the basket when it is
+         * repainting, straight from the backdrop, so no fragment of
+         * last frame can survive inside another mover's box and
+         * nothing needs drawing twice. */
         for (int i = 0; i < 10; i++)
-            if (gcr_berry_prev_season[i][0] >= 0)
-                gcr_berry_restore_avoid(gcr_berry_prev_season[i][0],
-                                        gcr_berry_prev_season[i][1],
-                                        3, 2, 0);
+            if (season_draw[i] && gcr_berry_prev_season[i][0] >= 0)
+                gcr_berry_restore(gcr_berry_prev_season[i][0],
+                                  gcr_berry_prev_season[i][1], 3, 2);
         for (int i = 0; i < GCR_BERRY_PARTS; i++)
             if (gcr_berry_prev_part[i][0] > -100)
-                gcr_berry_restore_avoid(gcr_berry_prev_part[i][0],
-                                        gcr_berry_prev_part[i][1], 2, 2, 0);
+                gcr_berry_restore(gcr_berry_prev_part[i][0],
+                                  gcr_berry_prev_part[i][1], 2, 2);
         for (int i = 0; i < GCR_BERRY_MAX; i++)
             if (gcr_berry_prev_drop[i][2] > 0)
-                gcr_berry_restore_avoid(gcr_berry_prev_drop[i][0],
-                                        gcr_berry_prev_drop[i][1],
-                                        gcr_berry_prev_drop[i][2],
-                                        gcr_berry_prev_drop[i][3], 0);
+                gcr_berry_restore(gcr_berry_prev_drop[i][0],
+                                  gcr_berry_prev_drop[i][1],
+                                  gcr_berry_prev_drop[i][2],
+                                  gcr_berry_prev_drop[i][3]);
+        if (basket_redraw)
+            gcr_berry_restore(gcr_berry_prev_basket[0],
+                              gcr_berry_prev_basket[1],
+                              gcr_berry_prev_basket[2],
+                              gcr_berry_prev_basket[3]);
     }
-    gcr_season_fall(30, 24, 210, 60, 10);
-    /* Falling loot, top item first. Everything was erased up front,
-     * so an item only reappears when its redraw lands; drawing in
-     * slot order let a top item wait behind every lower one while
-     * the scanline passed its rows, and it blinked out that frame.
-     * Top-first, each redraw races only its own deadline. */
+    {
+        static const uint16_t sc[4] = {
+            RGB15(31, 20, 25), RGB15(30, 31, 10),
+            RGB15(31, 14, 2), RGB15(31, 31, 31)
+        };
+        uint16_t scol = sc[gcr_season & 3];
+        int pw = (gcr_season == 2) ? 3 : 2;
+        if (gcr_day_phase == 3) scol = (uint16_t)((scol >> 1) & 0x3DEF);
+        for (int i = 0; i < 10; i++)
+            if (season_draw[i]) {
+                gcr_span(new_season[i][0], new_season[i][1], pw, scol);
+                gcr_span(new_season[i][0], new_season[i][1] + 1, pw, scol);
+            }
+    }
+    /* Falling loot, top item first, so each redraw races only its
+     * own scanline deadline. No motion streaks: they doubled the
+     * erase height of every fast item for a 1px line. */
     {
         int order[GCR_BERRY_MAX], no = 0;
         for (int i = 0; i < GCR_BERRY_MAX; i++)
@@ -19528,62 +19874,14 @@ static void gcr_berry_paint_frame(int full) {
             order[j + 1] = v;
         }
         for (int oi = 0; oi < no; oi++) {
-        int i = order[oi];
-        int x = gcr_berry_drop[i].x / 256, y = gcr_berry_drop[i].y / 256;
-        int streak = gcr_berry_drop[i].vy / 128;
-        if (streak > 2)
-            fill_rect(x, y - 8 - streak * 2, 1, streak * 2 + 1,
-                      gcr_shade(gcr_berry_kind_col(gcr_berry_drop[i].kind,
-                                                   gcr_berry_drop[i].sub), 1, 2));
-        gcr_berry_draw_item(x, y, gcr_berry_drop[i].kind,
-                            gcr_berry_drop[i].sub);
+            int i = order[oi];
+            gcr_berry_draw_item(gcr_berry_drop[i].x / 256,
+                                gcr_berry_drop[i].y / 256,
+                                gcr_berry_drop[i].kind,
+                                gcr_berry_drop[i].sub);
         }
     }
-    /* splats and sparkles, over the loot */
-    for (int i = 0; i < GCR_BERRY_PARTS; i++)
-        if (new_part[i][0] > -100)
-            fill_rect(new_part[i][0], new_part[i][1], 2, 2,
-                      gcr_berry_part[i].col);
     if (basket_redraw) {
-        int obx = gcr_berry_prev_basket[0], oby = gcr_berry_prev_basket[1];
-        int obw = gcr_berry_prev_basket[2], obh = gcr_berry_prev_basket[3];
-        /* Erase only now, immediately before redraw: erasing with the
-         * movers left the basket missing for nearly the whole paint,
-         * so the scanline could catch it gone. */
-        if (!full)
-            gcr_berry_restore_avoid(obx, oby, obw, obh, 0);
-        if (!full) {
-            /* That late erase also clipped movers already drawn inside
-             * the old basket rect. Put those back first, then draw
-             * the basket once over them. Drawing it before and after
-             * (the old order) painted the whole basket twice on
-             * exactly the busy frames, and the scanline caught the
-             * gap between erase and second draw: basket flicker. */
-            for (int i = 0; i < GCR_BERRY_PARTS; i++)
-                if (new_part[i][0] > -100
-                    && gcr_berry_rect_hit(new_part[i][0], new_part[i][1],
-                                          2, 2, obx, oby, obw, obh)) {
-                    fill_rect(new_part[i][0], new_part[i][1], 2, 2,
-                              gcr_berry_part[i].col);
-                }
-            for (int i = 0; i < GCR_BERRY_MAX; i++) {
-                if (!gcr_berry_drop[i].active || new_drop[i][2] <= 0
-                    || !gcr_berry_rect_hit(new_drop[i][0], new_drop[i][1],
-                                           new_drop[i][2], new_drop[i][3],
-                                           obx, oby, obw, obh))
-                    continue;
-                int x = gcr_berry_drop[i].x / 256;
-                int y = gcr_berry_drop[i].y / 256;
-                int streak = gcr_berry_drop[i].vy / 128;
-                if (streak > 2)
-                    fill_rect(x, y - 8 - streak * 2, 1, streak * 2 + 1,
-                              gcr_shade(gcr_berry_kind_col(
-                                  gcr_berry_drop[i].kind,
-                                  gcr_berry_drop[i].sub), 1, 2));
-                gcr_berry_draw_item(x, y, gcr_berry_drop[i].kind,
-                                    gcr_berry_drop[i].sub);
-            }
-        }
         gcr_berry_draw_basket(bx, tilt, pile);
         gcr_berry_prev_basket[0] = (int16_t)(bx - 22);
         gcr_berry_prev_basket[1] = 123;
@@ -19592,6 +19890,14 @@ static void gcr_berry_paint_frame(int full) {
         gcr_berry_prev_tilt = tilt;
         gcr_berry_prev_pile = pile;
     }
+    /* splats and sparkles last, over loot and basket alike */
+    for (int i = 0; i < GCR_BERRY_PARTS; i++)
+        if (new_part[i][0] > -100) {
+            gcr_span(new_part[i][0], new_part[i][1], 2,
+                     gcr_berry_part[i].col);
+            gcr_span(new_part[i][0], new_part[i][1] + 1, 2,
+                     gcr_berry_part[i].col);
+        }
     for (int i = 0; i < 10; i++) {
         gcr_berry_prev_season[i][0] = new_season[i][0];
         gcr_berry_prev_season[i][1] = new_season[i][1];
@@ -19735,11 +20041,10 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
     if ((pressed & KEY_A) && gcr_berry_shake_cd <= 0) {
         gcr_berry_shake_cd = 300;
         gcr_berry_tot_shakes++;
-        screen_shake(14, 2);
         gcr_berry_spawn_one(BK_BERRY);
         gcr_berry_spawn_one(-1);
         gcr_berry_spawn_one(-1);
-        gcr_berry_burst(70 + gcr_rand(120), 44, gcr_leaf_col(), 14);
+        gcr_berry_burst(70 + gcr_rand(120), 44, gcr_leaf_col(), 9);
     }
     if (--gcr_berry_spawn <= 0) {
         gcr_berry_spawn_one(-1);
@@ -19784,8 +20089,7 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
                 gcr_berry_score = gcr_berry_score > 50
                                 ? gcr_berry_score - 50 : 0;
                 gcr_berry_t -= 120;
-                screen_shake(8, 2);
-                gcr_berry_burst(gcr_berry_bx / 256, 132, RGB15(12, 18, 8), 8);
+                gcr_berry_burst(gcr_berry_bx / 256, 132, RGB15(12, 18, 8), 6);
             } else {
                 gcr_berry_combo++;
                 if (gcr_berry_combo > gcr_berry_best_combo)
@@ -19794,7 +20098,7 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
                 gcr_berry_award(kind, sub);
                 if (gcr_berry_combo % 8 == 0) gcr_berry_t += 60;
                 gcr_berry_burst(gcr_berry_drop[i].x / 256, 132,
-                                gcr_berry_kind_col(kind, sub), 6);
+                                gcr_berry_kind_col(kind, sub), 5);
                 if (kind == BK_COLLECT || kind == BK_TACKLE || kind == BK_EGG)
                     gcr_snapshot_run();
             }
@@ -19804,7 +20108,7 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
             int kind = gcr_berry_drop[i].kind, sub = gcr_berry_drop[i].sub;
             gcr_berry_drop[i].active = 0;
             gcr_berry_burst(gcr_berry_drop[i].x / 256, 146,
-                            gcr_berry_kind_col(kind, sub), 7);
+                            gcr_berry_kind_col(kind, sub), 5);
             if (kind != BK_THORN) {
                 gcr_berry_missed++;
                 gcr_berry_combo = 0;
