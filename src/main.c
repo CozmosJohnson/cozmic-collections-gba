@@ -10436,6 +10436,23 @@ static void gcr_clear_screen(void) {
     screen_hide();
     clear_vram_fast(RGB15(0, 1, 4));
 }
+/* Hidden-frame painting for cabin-area menus. Painting a whole menu
+ * straight into VRAM takes longer than one VBlank, so the LCD showed
+ * it loading top to bottom. These point every draw call at the EWRAM
+ * backbuffer instead; gcr_present() then DMA-copies the finished
+ * frame in at VBlank, so the old screen stays up until the new one
+ * is complete. Full scenes that repaint every pixel use
+ * gcr_backbuffer_begin(); partial repaints that keep part of the
+ * current screen must seed the backbuffer from it first. */
+static void gcr_backbuffer_begin(void) {
+    g_vofs = (uint32_t)float_bg_snapshot - 0x06000000u;
+}
+static void gcr_backbuffer_begin_from_screen(void) {
+    uint32_t *dst = (uint32_t *)(void *)float_bg_snapshot;
+    g_vofs = 0;
+    for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) dst[i] = VRAM32[i];
+    gcr_backbuffer_begin();
+}
 
 /* ---- talents: branch ranks are nibbles in the save blob.
  * Rank 15 caps a branch, never the tree: further points feed Ascension,
@@ -12913,6 +12930,7 @@ static uint32_t gcr_days_in_season;     /* complete dawn->night cycles in this s
 static int gcr_popup_kind;              /* 0 none 1 season 2 day */
 static int gcr_popup_lock;              /* frames before A/B can close */
 static int gcr_popup_msg_i;             /* which line in the active table */
+static int gcr_popup_drawn;             /* popup already presented once */
 static int gcr_season_msg_rot;          /* rotation so lines rarely repeat */
 static int gcr_day_msg_rot[4];
 static const char *const gcr_season_name[4] = {"SPRING", "SUMMER", "AUTUMN", "WINTER"};
@@ -13493,6 +13511,7 @@ static int gcr_dark(void) { return gcr_night() || gcr_area == 3; }
 static void gcr_popup_show_season(void) {
     int s = gcr_season & 3;
     gcr_popup_kind = 1;
+    gcr_popup_drawn = 0;
     gcr_popup_lock = 30; /* half second before dismiss */
     gcr_popup_msg_i = gcr_season_msg_rot % GCR_MSG_COUNT;
     gcr_season_msg_rot = (gcr_season_msg_rot + 1) % GCR_MSG_COUNT;
@@ -13501,6 +13520,7 @@ static void gcr_popup_show_season(void) {
 static void gcr_popup_show_day(void) {
     int p = gcr_day_phase & 3;
     gcr_popup_kind = 2;
+    gcr_popup_drawn = 0;
     gcr_popup_lock = 30;
     gcr_popup_msg_i = gcr_day_msg_rot[p] % GCR_MSG_COUNT;
     gcr_day_msg_rot[p] = (gcr_day_msg_rot[p] + 1) % GCR_MSG_COUNT;
@@ -13508,7 +13528,6 @@ static void gcr_popup_show_day(void) {
 static void gcr_popup_draw(void) {
     const char *title;
     const char *body;
-    g_vofs = 0; /* always on real screen */
     if (gcr_popup_kind == 1) {
         title = "SEASON CHANGE";
         body = gcr_season_msgs[gcr_season & 3][gcr_popup_msg_i % GCR_MSG_COUNT];
@@ -13516,6 +13535,12 @@ static void gcr_popup_draw(void) {
         title = gcr_day_name[gcr_day_phase & 3];
         body = gcr_day_msgs[gcr_day_phase & 3][gcr_popup_msg_i % GCR_MSG_COUNT];
     } else return;
+    /* Dim and panel are painted hidden over a copy of the current
+     * screen, then presented at once. This used to redraw straight
+     * into VRAM every tick, so the veil visibly swept top to bottom
+     * and kept darkening the same pixels frame after frame. */
+    bgs_off();
+    gcr_backbuffer_begin_from_screen();
     /* dim veil */
     for (int y = 20; y < 140; y++)
         for (int x = 16; x < 224; x++)
@@ -13527,6 +13552,7 @@ static void gcr_popup_draw(void) {
     gcr_text_c(120, 48, title, RGB15(31, 26, 10));
     gcr_text_c_wrap2(120, 64, body, 176, RGB15(28, 28, 26));
     gcr_text_c(120, 100, "A / B  CONTINUE", RGB15(20, 24, 28));
+    gcr_present();
 }
 /* returns 1 if popup ate the input (caller should skip other handling) */
 static int gcr_popup_handle(uint16_t pressed) {
@@ -13534,6 +13560,7 @@ static int gcr_popup_handle(uint16_t pressed) {
     if (gcr_popup_lock > 0) { gcr_popup_lock--; return 1; }
     if (pressed & (KEY_A | KEY_B | KEY_START)) {
         gcr_popup_kind = 0;
+        gcr_popup_drawn = 0;
         /* force a clean redraw of whatever screen we are on */
         if (gcr_state == GS_CABIN) gcr_cabin_draw();
         else if (gcr_state == GS_FISH) gcr_fish_draw();
@@ -13677,8 +13704,13 @@ static void gcr_dock_scene(int cam) {
     }
 }
 static void gcr_fish_draw(void) {
-    gcr_clear_screen();
-    g_vofs = (uint32_t)float_bg_snapshot - 0x06000000u;
+    /* Clear into the hidden backbuffer, not the visible screen:
+     * clearing VRAM first flashed the whole dock dark, top to
+     * bottom, on entry and on every catch. */
+    gcr_scene_begin();
+    screen_hide();
+    gcr_backbuffer_begin();
+    clear_vram_fast(RGB15(0, 1, 4));
     if (gcr_area > gcr_dock_level()) gcr_area = 0;
     gcr_dock_scene(gcr_area * 240);
     gcr_panel(4, 2, 232, 34);
@@ -13714,7 +13746,8 @@ static void gcr_fish_draw(void) {
     fill_rect(108, 136, 24, 8, RGB15(10, 28, 12));
     fill_rect(116, 136, 8, 8, RGB15(31, 24, 6));
     fill_rect(20 + gcr_fish_pos - 1, 134, 3, 12, RGB15(31, 31, 31));
-    gcr_text_c(120, 146, gcr_fish_hold ? "READ IT. A WHEN READY." : "A CAST  B LEAVE  < > TRAVEL", RGB15(24, 26, 28));
+    /* No hold text here: the catch panel already says A: CONTINUE. */
+    if (!gcr_fish_hold) gcr_text_c(120, 146, "A CAST  B LEAVE  < > TRAVEL", RGB15(24, 26, 28));
     gcr_present();
 }
 /* 100,000 deep species: 20 titles x 50 traits x 50 creatures, separate lists for day and night */
@@ -14172,12 +14205,17 @@ static const char *const gcr_pause_items[10] = {
 };
 static int gcr_pause_drawn_sel = -1;
 static int gcr_pause_drawn_sub = -1;
+static int gcr_pause_toast_drawn = 0;
 static void gcr_pause_draw2(int full) {
     char buf[72];
-    /* The top-level pause list is a stable screen: cursor movement must
-       repaint only the two affected rows, never the backdrop/header. */
-    if (!full && gcr_pause_sub == 0 && gcr_pause_drawn_sub == 0) {
+    /* The top-level pause list is a stable screen: cursor movement
+       repaints only the two affected rows. It still goes through the
+       backbuffer, and a toast on screen forces the fuller repaint
+       below so its strip is erased instead of left behind. */
+    if (!full && gcr_pause_sub == 0 && gcr_pause_drawn_sub == 0
+        && !gcr_pause_toast_drawn) {
         int old = gcr_pause_drawn_sel;
+        gcr_backbuffer_begin_from_screen();
         if (old >= 0 && old < 10 && old != gcr_pause_sel) {
             int y = 32 + old * 12;
             gcr_art_button(30, y, 180, 11, 0, 1);
@@ -14189,10 +14227,12 @@ static void gcr_pause_draw2(int full) {
             gcr_text_c(120, y + 2, gcr_pause_items[gcr_pause_sel], RGB15(31, 30, 24));
         }
         gcr_pause_drawn_sel = gcr_pause_sel;
+        gcr_present();
         return;
     }
+    if (full) gcr_scene_begin();
+    gcr_backbuffer_begin_from_screen();
     if (full) {
-        gcr_scene_begin();
         gcr_art_backdrop();
     } else {
         gcr_art_backdrop_clip(29, SCREEN_H);
@@ -14400,8 +14440,10 @@ static void gcr_pause_draw2(int full) {
         gcr_text_c_fit(120, 140, "EVERYTHING BECOMES XP. XP IS KING.", 228, RGB15(18, 22, 30));
     }
     if (gcr_toast_t > 0) gcr_toast_panel(30);
+    gcr_pause_toast_drawn = gcr_toast_t > 0;
     gcr_pause_drawn_sub = gcr_pause_sub;
     gcr_pause_drawn_sel = (gcr_pause_sub == 0) ? gcr_pause_sel : -1;
+    gcr_present();
 }
 static void gcr_pause_draw(void) {
     gcr_pause_drawn_sub = -1;
@@ -14413,6 +14455,7 @@ static void gcr_pause_paint(void) { gcr_pause_draw2(0); }
 static void gcr_summary_draw(int died, int souls, int loot_xp) {
     char buf[72];
     gcr_scene_begin();
+    gcr_backbuffer_begin();
     gcr_art_backdrop();
     gcr_art_torch(12, 34);
     gcr_art_torch(228, 34);
@@ -14460,6 +14503,7 @@ static void gcr_summary_draw(int died, int souls, int loot_xp) {
         gcr_text_c_fit(120, 112, gb, 180, RGB15(24, 28, 24));
     }
     gcr_text_c(120, 126, "A: NEXT GRANDKID   B: LEAVE", RGB15(20, 26, 28));
+    gcr_present();
 }
 static int gcr_pending_died = 0;
 static void gcr_finish_summary(void) {
@@ -14756,6 +14800,7 @@ static void gcr_tourney_finish(void) {
 static void gcr_arrival_draw(void) {
     char buf[80];
     gcr_scene_begin();
+    gcr_backbuffer_begin();
     gcr_art_wood(0, 0, SCREEN_W, SCREEN_H);
     gcr_panel(16, 12, 208, 128);
     gcr_art_torch(10, 16);
@@ -14774,12 +14819,14 @@ static void gcr_arrival_draw(void) {
     gcr_text_c_fit(120, 102, "WORN SHOES, AND SOME CHEESE.", 196, RGB15(20, 26, 30));
     gcr_text_c_fit(120, 118, "THE BASEMENT DOOR LEADS TO THE CRYPT.", 196, RGB15(28, 20, 28));
     gcr_text_c(120, 146, "A: ENTER THE FAMILY CABIN", RGB15(31, 26, 8));
+    gcr_present();
 }
 static void gcr_heirloom_pick_draw2(int full) {
     char buf[80];
     static const char *const slots[4] = { "WEAPON", "ARMOR", "CHARM", "RELIC" };
+    if (full) gcr_scene_begin();
+    gcr_backbuffer_begin_from_screen();
     if (full) {
-        gcr_scene_begin();
         gcr_art_backdrop();
         gcr_panel(8, 8, 224, 144);
         gcr_text_c(120, 16, gcr_pending_died ? "THE FAMILY RECOVERS ONE THING"
@@ -14813,6 +14860,7 @@ static void gcr_heirloom_pick_draw2(int full) {
         draw_text_5x7(214 - gcr_text_w(buf), y + 5, buf, 1, RGB15(28, 24, 16));
     }
     gcr_text_c(120, 140, "UP/DN CHOOSE   A: PASS IT ON", RGB15(24, 28, 24));
+    gcr_present();
 }
 static void gcr_heirloom_pick_draw(void) { gcr_heirloom_pick_draw2(1); }
 static void gcr_heirloom_paint(void) { gcr_heirloom_pick_draw2(0); }
@@ -14830,17 +14878,20 @@ static const char *const gcr_cabin_rooms[14] = {
 };
 static void gcr_cabin_room_button(int i) {
     int x = 8 + (i % 2) * 114;
-    /* The title/status line occupies y=58..64. Start the menu below it;
-     * the seventh row then ends at y=148 without needing a footer. */
-    int y = 66 + (i / 2) * 12;
+    /* The title/status line occupies y=58..64. Start the menu well
+     * below it and use the bottom of the screen: the seventh row
+     * ends at y=157, leaving a 2px margin instead of an empty strip. */
+    int y = 75 + (i / 2) * 12;
     int sel = i == gcr_cabin_sel;
     gcr_art_wood_button(x, y, 110, 11, sel);
     gcr_text_c_fit(x + 55, y + 2, gcr_cabin_rooms[i], 92,
                    sel ? RGB15(31, 30, 24) : RGB15(26, 24, 20));
 }
 static void gcr_cabin_main_move(int old_sel) {
+    gcr_backbuffer_begin_from_screen();
     if (old_sel != gcr_cabin_sel) gcr_cabin_room_button(old_sel);
     gcr_cabin_room_button(gcr_cabin_sel);
+    gcr_present();
 }
 static void gcr_cabin_lure_paint(void) {
     char buf[72];
@@ -14946,6 +14997,10 @@ static void gcr_cabin_rod_paint(void) {
 static void gcr_cabin_collect_paint(void) {
     char buf[72];
     int set = gcr_cabin_sel % GCR_COLLECT_SETS;
+    gcr_backbuffer_begin_from_screen();
+    /* Restore the wood strip a toast may have covered, aligned to the
+     * full-screen planks (27 is a multiple of the 9px plank height). */
+    gcr_art_wood(0, 27, SCREEN_W, 27);
     gcr_panel(4, 4, 232, 24);
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), gcr_collect_set[set]);
@@ -14983,6 +15038,7 @@ static void gcr_cabin_collect_paint(void) {
     gcr_cat(buf, (int)sizeof(buf), "  UP/DN SET L/R PIECE");
     gcr_text_c_fit(120, 142, buf, 228, RGB15(28, 24, 16));
     if (gcr_toast_t > 0) gcr_toast_panel(30);
+    gcr_present();
 }
 static void gcr_cabin_upgrade_panel(int i) {
     static const char *const up[3] = { "PRIVATE DOCK", "HUGE KITCHEN", "TROPHY WALL" };
@@ -15018,6 +15074,8 @@ static void gcr_cabin_upgrade_panel(int i) {
 }
 static void gcr_cabin_upgrade_paint(int old_i) {
     char buf[72];
+    gcr_backbuffer_begin_from_screen();
+    gcr_art_wood(0, 27, SCREEN_W, 27); /* erase any toast strip */
     gcr_panel(4, 4, 232, 24);
     gcr_text_c(120, 8, "CABIN UPGRADES", RGB15(31, 26, 8));
     buf[0] = '\0';
@@ -15027,9 +15085,11 @@ static void gcr_cabin_upgrade_paint(int old_i) {
     (void)old_i;
     for (int i = 0; i < 3; i++) gcr_cabin_upgrade_panel(i);
     if (gcr_toast_t > 0) gcr_toast_panel(30);
+    gcr_present();
 }
 static void gcr_cabin_museum_paint(void) {
     char buf[72];
+    gcr_backbuffer_begin_from_screen();
     gcr_art_wood(4, 30, 232, 128);
     if (gcr_museum_count() == 0) {
         gcr_text_c_fit(120, 70, "NO TABLES YET.", 220, RGB15(28, 24, 20));
@@ -15074,6 +15134,7 @@ static void gcr_cabin_museum_paint(void) {
         gcr_text_c(120, 146, "L/R: WALK THE TABLES   B: BACK", RGB15(24, 28, 24));
     }
     if (gcr_toast_t > 0) gcr_toast_panel(30);
+    gcr_present();
 }
 /* Trophy wall browser: every discovered species on its own plaque.
  * Old-pool species have an exact seen bitmap; a biggest catch from the
@@ -15161,15 +15222,17 @@ static void gcr_cabin_trophy_paint(void) {
 }
 static void gcr_cabin_draw(void) {
     char buf[72];
-    /* Align room-entry redraws to VBlank so the new scene does not begin
-     * halfway through an LCD scan. The existing backdrop is still painted
-     * directly, with no black clear frame. */
-    vsync();
-    /* Cabin screens paint their complete backdrop themselves. Avoid the
-     * clear-to-black frame from gcr_clear_screen() on every room change. */
+    /* Every cabin screen is painted hidden in the backbuffer and
+     * presented at VBlank. Painting these straight into VRAM took
+     * several frames, so each room visibly loaded top to bottom.
+     * Trophy / lure / rod already paint and present themselves. */
     title_star_prev_valid = 0;
     bgs_off();
     g_menu_bezel_on_screen = 0;
+    if (gcr_cabin_sub == 1) { gcr_cabin_trophy_paint(); return; }
+    if (gcr_cabin_sub == 2) { gcr_cabin_lure_paint(); return; }
+    if (gcr_cabin_sub == 3) { gcr_cabin_rod_paint(); return; }
+    gcr_backbuffer_begin();
     if (gcr_cabin_sub == 0) {
         /* ========== FAMILY CABIN — HOME SCREEN ========== */
         int night = gcr_night();
@@ -15333,14 +15396,9 @@ static void gcr_cabin_draw(void) {
         /* No bottom control strip: all fourteen rooms remain visible and
          * the cabin's generation / season line stays unobstructed. */
         if (gcr_toast_t > 0) gcr_toast_panel(30);
+        gcr_present();
         return;
     }
-    if (gcr_cabin_sub == 1) {
-        gcr_cabin_trophy_paint(); /* paints its own whole screen */
-        return;
-    }
-    if (gcr_cabin_sub == 2) { gcr_cabin_lure_paint(); return; }
-    if (gcr_cabin_sub == 3) { gcr_cabin_rod_paint(); return; }
     gcr_art_wood(0, 0, SCREEN_W, SCREEN_H);
     gcr_panel(4, 4, 232, 24);
     if (gcr_cabin_sub == 99) {
@@ -15628,6 +15686,7 @@ static void gcr_cabin_draw(void) {
         gcr_text_c(120, 138, "B: BACK", RGB15(24, 28, 24));
     }
     if (gcr_toast_t > 0) gcr_toast_panel(30);
+    gcr_present();
 }
 
 /* ---- tick ---- */
@@ -15638,6 +15697,7 @@ static void gcr_enter(void) {
     gcr_state = GS_INTRO;
     gcr_toast_t = 0;
     gcr_popup_kind = 0;
+    gcr_popup_drawn = 0;
     gcr_popup_lock = 0;
     /* keep play_frames / season across re-entry in the same boot so time
      * feels continuous while you are in the crypt this session */
@@ -15647,7 +15707,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     gcr_frame++;
     gcr_weather_tick(); /* playtime seasons + day phase; may queue a popup */
     if (gcr_popup_kind) {
-        gcr_popup_draw();
+        if (!gcr_popup_drawn) { gcr_popup_draw(); gcr_popup_drawn = 1; }
         gcr_popup_handle(pressed);
         return 0; /* gem crypt only path already; block all other input */
     }
@@ -15659,8 +15719,10 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                  * restore what was under it; no full-screen blink */
                 if (gcr_cabin_sub == 2) gcr_cabin_lure_paint();
                 else if (gcr_cabin_sub == 3) gcr_cabin_rod_paint();
-                else if (gcr_cabin_sub == 4) { gcr_art_wood(4, 30, 232, 20); gcr_cabin_collect_paint(); }
-                else if (gcr_cabin_sub == 5) { gcr_art_wood(4, 30, 232, 20); gcr_cabin_upgrade_paint(gcr_cabin_sel % 3); }
+                /* collect / upgrade paints restore the toast strip
+                 * themselves, inside the backbuffer */
+                else if (gcr_cabin_sub == 4) gcr_cabin_collect_paint();
+                else if (gcr_cabin_sub == 5) gcr_cabin_upgrade_paint(gcr_cabin_sel % 3);
                 else if (gcr_cabin_sub == 9) gcr_cabin_museum_paint();
                 else if (gcr_cabin_sub == 1) gcr_cabin_trophy_paint();
                 else gcr_cabin_draw();
