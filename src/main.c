@@ -17574,34 +17574,15 @@ static void gcr_berry_kind_name(int kind, int sub, char *buf, int cap) {
     case BK_COLLECT: gcr_cat(buf, cap, "COLLECTIBLE"); break;
     case BK_TACKLE: gcr_cat(buf, cap, "TACKLE"); break;
     case BK_THORN: gcr_cat(buf, cap, "THORN"); break;
-    case BK_CHEESE: {
-        int type = sub % GCR_CHEESE_TYPES;
-        int var = gcr_cheese_roll_var();
-        int mat = gcr_cheese_roll_mat(gcr_berry_combo / 2);
-        int size = gcr_cheese_roll_size(type);
-        int age = gcr_cheese_roll_age(var);
-        int flags = gcr_cheese_award(type, mat, var, size, age);
-        gcr_berry_tot_cheese++;
-        pts = 60 + mat / 2;
-        gcr_cat(buf, (int)sizeof(buf), "+");
-        gcr_cheese_name(type, mat, var, nm, (int)sizeof(nm));
-        gcr_cat(buf, (int)sizeof(buf), nm);
-        gcr_cat(buf, (int)sizeof(buf), " ");
-        gcr_dice_fmt_size(buf, (int)sizeof(buf), size);
-        gcr_cat(buf, (int)sizeof(buf), " AGED ");
-        gcr_cheese_fmt_age(buf, (int)sizeof(buf), age);
-        if (flags & 1) gcr_cat(buf, (int)sizeof(buf), " NEW!");
-        else if (flags) gcr_cat(buf, (int)sizeof(buf), " RECORD!");
+    case BK_CHEESE:
+        gcr_cat(buf, cap, gcr_cheese_type[sub % GCR_CHEESE_TYPES]);
+        gcr_cat(buf, cap, " CHEESE");
         break;
-    }
     case BK_SALVAGE: gcr_cat(buf, cap, "SALVAGE"); break;
     case BK_DICE:
         gcr_cat(buf, cap, "D");
         gcr_cat_int(buf, cap, gcr_dice_sides[sub % GCR_DICE_SHAPES]);
         gcr_cat(buf, cap, " DIE");
-        break;
-    case BK_CHEESE:
-        gcr_cat(buf, cap, gcr_cheese_type[sub % GCR_CHEESE_TYPES]);
         break;
     default: gcr_cat(buf, cap, "OD STAR"); break;
     }
@@ -17838,6 +17819,26 @@ static void gcr_berry_award(int kind, int sub) {
         gcr_cat(buf, (int)sizeof(buf), nm);
         gcr_cat(buf, (int)sizeof(buf), " ");
         gcr_dice_fmt_size(buf, (int)sizeof(buf), score);
+        if (flags & 1) gcr_cat(buf, (int)sizeof(buf), " NEW!");
+        else if (flags) gcr_cat(buf, (int)sizeof(buf), " RECORD!");
+        break;
+    }
+    case BK_CHEESE: {
+        int type = sub % GCR_CHEESE_TYPES;
+        int var = gcr_cheese_roll_var();
+        int mat = gcr_cheese_roll_mat(gcr_berry_combo / 2);
+        int size = gcr_cheese_roll_size(type);
+        int age = gcr_cheese_roll_age(var);
+        int flags = gcr_cheese_award(type, mat, var, size, age);
+        gcr_berry_tot_cheese++;
+        pts = 60 + mat / 2;
+        gcr_cat(buf, (int)sizeof(buf), "+");
+        gcr_cheese_name(type, mat, var, nm, (int)sizeof(nm));
+        gcr_cat(buf, (int)sizeof(buf), nm);
+        gcr_cat(buf, (int)sizeof(buf), " ");
+        gcr_dice_fmt_size(buf, (int)sizeof(buf), size);
+        gcr_cat(buf, (int)sizeof(buf), " AGED ");
+        gcr_cheese_fmt_age(buf, (int)sizeof(buf), age);
         if (flags & 1) gcr_cat(buf, (int)sizeof(buf), " NEW!");
         else if (flags) gcr_cat(buf, (int)sizeof(buf), " RECORD!");
         break;
