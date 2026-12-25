@@ -20710,38 +20710,6 @@ static void snapshot_vram_fast(void) {
     uint32_t *dst = (uint32_t *)float_bg_snapshot;
     for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) dst[i] = VRAM32[i];
 }
-/* Restore only a diagonal span around a beam instead of its whole
- * bounding box. A long diagonal beam's box can cover most of the
- * board, and repainting it every frame overran VBlank, which then
- * triggered the extra hold vsync and halved the beam rate. The pad
- * covers target spread, spin offset, lightning jitter and the
- * muzzle orb, and grows with the beam's slope. */
-static void restore_beam_span(int from_x, int from_y, int to_x, int to_y) {
-    int dx = to_x - from_x, dy = to_y - from_y;
-    if (dy == 0) {
-        restore_rect_clamped((from_x < to_x ? from_x : to_x) - 12, from_y - 12,
-                             abs_i(dx) + 25, 25);
-        return;
-    }
-    int min_y = (from_y < to_y) ? from_y : to_y;
-    int max_y = (from_y > to_y) ? from_y : to_y;
-    int pad = 11 + (abs_i(dx) * 5) / abs_i(dy);
-    int y0 = min_y - 8, y1 = max_y + 8;
-    if (y0 < 0) y0 = 0;
-    if (y1 >= SCREEN_H) y1 = SCREEN_H - 1;
-    int step_fp = (int)idiv_s32((int32_t)dx * 256, dy);
-    int yy = (y0 < min_y) ? min_y : y0;
-    int center_fp = (from_x << 8) + step_fp * (yy - from_y);
-    for (int y = y0; y <= y1; y++) {
-        int center = center_fp >> 8;
-        int x0 = center - pad, x1 = center + pad;
-        if (x0 < 0) x0 = 0;
-        if (x1 >= SCREEN_W) x1 = SCREEN_W - 1;
-        if (x1 >= x0) restore_rect_fast(x0, y, x1 - x0 + 1, 1);
-        if (y >= min_y && y < max_y) center_fp += step_fp;
-    }
-}
-
 /* Prismatic rock candy chunk: a tumbling faceted sugar crystal, 9x9 so
  * the facets and sugar sparkle read at GBA size. Four shapes cycle as it
  * tumbles; hue rolls through the title crystal palette so every chunk
@@ -21049,38 +21017,182 @@ static const uint16_t *animate_fireball_volley(int from_x, int from_y, int to_x,
     return animate_fireball_volley_multi(xs, ys, ps, 1, to_x, to_y, power, 0);
 }
 
-/* Prismatic monster attack, SMG style: the charge orb swells once at
- * the attacker, then exactly one beam fires per point of ATK (power:
- * 12 ATK = 12 beams, 35 ATK = 35 beams), each beam the spinning
- * coloured slash with crackling lightning spiralling along it.
- * Beams launch one at a time, never two on the same frame, and the
- * launch spacing tightens as ATK grows (same gap table as the
- * fireball volley and the slash attack), so a high-ATK unit rattles
- * its beams off faster instead of taking proportionally longer.
- * Every shot takes the next palette colour, its own small target
- * spread and its own lightning, plus a charge-orb muzzle flash on
- * its launch frame, so each trigger reads as a separate shot even
- * when the dim tail of one beam overlaps the next. Animation only:
- * damage is still applied once by the caller, exactly as before. */
+/* Cosmic prismatic lightning, SMG style: the charge orb crackles
+ * while it swells at the attacker, then exactly one bolt fires per
+ * point of ATK (power: 12 ATK = 12 bolts, 35 ATK = 35 bolts).
+ * Each bolt is a thick white-hot core inside a rainbow halo whose
+ * hue travels along its length, flanked by two dashed crackle arcs,
+ * with forked side arcs, star sparkles and an impact burst on the
+ * target, so the tip visibly lands instead of fading out short.
+ * The jagged path re-rolls every frame of a bolt's short life, so
+ * it crackles in place rather than sitting still. Bolts launch one
+ * at a time, never two on the same frame, and the launch spacing
+ * tightens as ATK grows (same gap table as the fireball volley and
+ * the slash attack), so a high-ATK unit rattles its bolts off
+ * faster instead of taking proportionally longer.
+ *
+ * Only the pixels a frame actually drew are restored (the shared
+ * atom_fx exact-pixel list), never a diagonal span around the bolt:
+ * repainting that span was the slow part, it pushed drawing past
+ * VBlank into scanout, and the bolt tip, drawn last near the top
+ * lifepoint heart, was erased at the next VBlank before its rows
+ * were ever scanned, so the lightning stopped and disappeared
+ * before it got there. The frame hold below is the other half of
+ * that fix. Animation only: damage is still applied once by the
+ * caller, exactly as before. */
+static uint32_t pris_beam_hash(int k, int age, int sg, int pal_seed) {
+    uint32_t h = (uint32_t)(k + 1) * 2654435761u
+               ^ (uint32_t)(age + 3) * 40503u
+               ^ (uint32_t)(sg + 7) * 0x9E3779B9u
+               ^ (uint32_t)(pal_seed + 11) * 97u;
+    h ^= h >> 13;
+    h *= 0x85EBCA6Bu;
+    return h ^ (h >> 16);
+}
+static void draw_cosmic_prismatic_bolt(int from_x, int from_y, int tx, int ty,
+                                       int k, int age, int pal_seed, int *cnt) {
+    int dx = tx - from_x, dy = ty - from_y;
+    int adx = abs_i(dx), ady = abs_i(dy);
+    int len = (adx > ady) ? adx + ady / 3 : ady + adx / 3;
+    if (len < 1) len = 1;
+    /* Perpendicular unit vector, scaled by 16. The forward unit
+     * vector is (perp_y, -perp_x), so no second pair of divides. */
+    int perp_x = (int)idiv_s32((int32_t)-dy * 16, len);
+    int perp_y = (int)idiv_s32((int32_t)dx * 16, len);
+    int hue0 = pal_seed * 4 + k * 5 + age * 2;
+
+    /* Jagged centre path: 8 segments, jitter tapered to zero at
+     * both ends so the bolt always starts on the orb and always
+     * ends exactly on the target. */
+    int px[9], py[9];
+    for (int sg = 0; sg <= 8; sg++) {
+        int jit = 0;
+        if (sg > 0 && sg < 8) {
+            int taper = (sg < 8 - sg) ? sg : 8 - sg;
+            if (taper > 3) taper = 3;
+            jit = ((int)(pris_beam_hash(k, age, sg, pal_seed) & 15u) - 7);
+            jit = (jit * taper) / 5;
+            if (age >= 2) jit /= 2;
+        }
+        px[sg] = from_x + (dx * sg) / 8 + (perp_x * jit) / 16;
+        py[sg] = from_y + (dy * sg) / 8 + (perp_y * jit) / 16;
+    }
+    px[0] = from_x; py[0] = from_y;
+    px[8] = tx;     py[8] = ty;
+
+    /* Dashed crackle arcs flanking the bolt. Alternate segments
+     * drop out and the parity flips with age, so the arcs flicker
+     * around the core. They converge on the target. */
+    if (age < 2) {
+        for (int side = -1; side <= 1; side += 2) {
+            int qx0 = from_x, qy0 = from_y;
+            for (int sg = 1; sg <= 8; sg++) {
+                int off = side * (3 + ((sg + age + k) & 1));
+                int qx = px[sg] + (perp_x * off) / 16;
+                int qy = py[sg] + (perp_y * off) / 16;
+                if (sg == 8) { qx = tx; qy = ty; }
+                if (((sg + age + (side > 0)) & 1) == 0) {
+                    uint16_t ac = title_crystal_pal[(hue0 + (side > 0 ? 10 : 21) + sg * 2) & 31];
+                    if (age == 1) ac = dim_rgb15(ac, 1);
+                    atom_fx_line(qx0, qy0, qx, qy, ac, cnt);
+                }
+                qx0 = qx; qy0 = qy;
+            }
+        }
+    }
+
+    /* Main bolt: rainbow halo either side of a white-hot core,
+     * hue travelling segment by segment toward the target. */
+    int pox = (adx >= ady) ? 0 : 1;
+    int poy = (adx >= ady) ? 1 : 0;
+    for (int sg = 1; sg <= 8; sg++) {
+        uint16_t hue_col = title_crystal_pal[(hue0 + sg * 3) & 31];
+        uint16_t halo = (age >= 2) ? dim_rgb15(hue_col, 1) : hue_col;
+        uint16_t core = (age == 0) ? RGB15(31, 31, 31)
+                      : ((age == 1) ? title_whiten(hue_col, 6)
+                      : ((age == 2) ? hue_col : dim_rgb15(hue_col, 1)));
+        if (age < 3) {
+            atom_fx_line(px[sg - 1] + pox, py[sg - 1] + poy,
+                         px[sg] + pox, py[sg] + poy, halo, cnt);
+            atom_fx_line(px[sg - 1] - pox, py[sg - 1] - poy,
+                         px[sg] - pox, py[sg] - poy, halo, cnt);
+        }
+        atom_fx_line(px[sg - 1], py[sg - 1], px[sg], py[sg], core, cnt);
+    }
+
+    /* Forked side arcs: kinked, white-tipped, and each one drops
+     * out on some frames so the forks crackle instead of posing. */
+    if (age < 2) {
+        for (int fi = 0; fi < 3; fi++) {
+            int sg = 2 + fi * 2;
+            uint32_t h = pris_beam_hash(k, age, sg + 20, pal_seed);
+            if ((h & 3u) == 0) continue;
+            int side = ((h >> 2) & 1u) ? 1 : -1;
+            int flen = 5 + (int)((h >> 3) % 4u);
+            int mx = px[sg] + (perp_x * side * (flen / 2)) / 16 - (perp_y * 2) / 16;
+            int my = py[sg] + (perp_y * side * (flen / 2)) / 16 + (perp_x * 2) / 16;
+            int ex = px[sg] + (perp_x * side * flen) / 16 + (perp_y * 3) / 16;
+            int ey = py[sg] + (perp_y * side * flen) / 16 - (perp_x * 3) / 16;
+            uint16_t fc = title_crystal_pal[(hue0 + sg * 3 + 16) & 31];
+            atom_fx_line(px[sg], py[sg], mx, my, fc, cnt);
+            atom_fx_line(mx, my, ex, ey, title_whiten(fc, 5), cnt);
+            atom_fx_put(ex, ey, RGB15(31, 31, 31), cnt);
+        }
+    }
+
+    /* Cosmic star sparkles thrown off the bolt. */
+    if (age < 3) {
+        static const int8_t sp_sg[5] = { 1, 3, 4, 6, 7 };
+        int nsp = (age < 2) ? 5 : 3;
+        for (int i = 0; i < nsp; i++) {
+            int sg = sp_sg[i];
+            uint32_t h = pris_beam_hash(k, age, sg + 40, pal_seed);
+            int side = ((h >> 1) & 1u) ? 1 : -1;
+            int off = side * (5 + (int)((h >> 3) % 3u));
+            int cx = px[sg] + (perp_x * off) / 16;
+            int cy = py[sg] + (perp_y * off) / 16;
+            uint16_t sc = title_crystal_pal[(hue0 + i * 6 + 8) & 31];
+            atom_fx_put(cx - 1, cy, sc, cnt);
+            atom_fx_put(cx + 1, cy, sc, cnt);
+            atom_fx_put(cx, cy - 1, sc, cnt);
+            atom_fx_put(cx, cy + 1, sc, cnt);
+            atom_fx_put(cx, cy, RGB15(31, 31, 31), cnt);
+        }
+    }
+
+    /* Impact burst on the target on every frame of the bolt's
+     * life, opening then shrinking: the landing reads clearly on
+     * the lifepoint heart and on a monster alike. Kept narrow
+     * enough to stay off the lifepoint number. */
+    {
+        int rx = (age == 0) ? 6 : ((age == 1) ? 7 : ((age == 2) ? 5 : 4));
+        int ry = (age == 0) ? 4 : ((age == 1) ? 5 : 3);
+        for (int a = 0; a < 8; a++) {
+            int ang = a * 4 + age * 2 + k;
+            int ex = tx + (atom_cos32[ang & 31] * rx) / 16;
+            int ey = ty + (atom_sin32[ang & 31] * ry) / 16;
+            uint16_t ic = title_crystal_pal[(hue0 + a * 4) & 31];
+            if (age >= 2) ic = dim_rgb15(ic, 1);
+            atom_fx_line(tx, ty, ex, ey, ic, cnt);
+            atom_fx_put(ex, ey, RGB15(31, 31, 31), cnt);
+        }
+        atom_fx_put(tx - 1, ty, RGB15(31, 31, 31), cnt);
+        atom_fx_put(tx + 1, ty, RGB15(31, 31, 31), cnt);
+        atom_fx_put(tx, ty, RGB15(31, 31, 31), cnt);
+    }
+}
 static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, int power, int pal_seed) {
     if (power <= 0) return;
     int saved_bgs = bgs_on;
     bgs_on = 0;
+    /* Snapshot still taken once: the direct-HP caller restores its
+     * impact finale and HUD cleanup from it after the bolts. */
     snapshot_vram_fast();
-    /* Dirty rect around the whole beam, clamped to the screen below,
-     * which is what makes restore_rect_fast safe to use here. */
-    int rx = (from_x < to_x ? from_x : to_x) - 12;
-    int ry = (from_y < to_y ? from_y : to_y) - 12;
-    int rw = (from_x > to_x ? from_x - to_x : to_x - from_x) + 25;
-    int rh = (from_y > to_y ? from_y - to_y : to_y - from_y) + 25;
-    if (rx < 0) { rw += rx; rx = 0; }
-    if (ry < 0) { rh += ry; ry = 0; }
-    if (rx + rw > SCREEN_W) rw = SCREEN_W - rx;
-    if (ry + rh > SCREEN_H) rh = SCREEN_H - ry;
+    int prev_cnt = 0;
 
-    /* Frames between beam launches, as a fraction so the spacing can
+    /* Frames between bolt launches, as a fraction so the spacing can
      * tighten smoothly. The 1-frame floor at the top end is what
-     * guarantees no two beams ever launch on the same frame. */
+     * guarantees no two bolts ever launch on the same frame. */
     int gap_num, gap_den;
     if (power <= 2)       { gap_num = 6; gap_den = 1; }
     else if (power <= 3)  { gap_num = 5; gap_den = 1; }
@@ -21091,7 +21203,7 @@ static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, i
     else if (power <= 28) { gap_num = 2; gap_den = 1; }
     else if (power <= 45) { gap_num = 3; gap_den = 2; }
     else                  { gap_num = 1; gap_den = 1; }
-    /* Short pulse per beam: at low ATK a beam dies before the next
+    /* Short pulse per bolt: at low ATK a bolt dies before the next
      * one launches; at high ATK only its dim tail overlaps the next. */
     int life = (power <= 3) ? 4 : 3;
     int launch_span = (power > 1) ? ((power - 1) * gap_num) / gap_den : 0;
@@ -21101,22 +21213,46 @@ static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, i
     for (int f = 0; f < 14; f++) {
         if (!at_vblank) vsync();
         at_vblank = 0;
-        /* Charge phase only touches the orb: restore its box, not
-         * the whole beam bounding rect. */
+        /* Charge phase: restore last frame's crackle pixels, then
+         * the orb box from the snapshot. */
+        atom_fx_restore(&prev_cnt);
         restore_rect_clamped(from_x - 10, from_y - 10, 21, 21);
         draw_prismatic_charge_orb(from_x, from_y, (f * 3) / 2);
-        if (REG_VCOUNT < 160) { vsync(); at_vblank = 1; }
+        /* Cosmic crackle arcs spitting off the charging orb. */
+        int arcs = (f & 1) ? 3 : 2;
+        for (int a = 0; a < arcs; a++) {
+            int ang = (f * 3 + a * 11 + pal_seed * 5) & 31;
+            int rad = 5 + f / 3;
+            int mx = from_x + (atom_cos32[ang] * rad) / 16;
+            int my = from_y + (atom_sin32[ang] * rad) / 16;
+            int ang2 = (ang + ((a & 1) ? 4 : -4)) & 31;
+            int ex = from_x + (atom_cos32[ang2] * (rad + 3)) / 16;
+            int ey = from_y + (atom_sin32[ang2] * (rad + 3)) / 16;
+            uint16_t cc = title_crystal_pal[(pal_seed * 4 + f * 2 + a * 10) & 31];
+            atom_fx_line(from_x, from_y, mx, my, cc, &prev_cnt);
+            atom_fx_line(mx, my, ex, ey, title_whiten(cc, 6), &prev_cnt);
+            atom_fx_put(ex, ey, RGB15(31, 31, 31), &prev_cnt);
+        }
+        /* If drawing overran VBlank into scanout, hold the frame
+         * for a full extra scanout before erasing it, the same
+         * guard the fireball volley uses. One vsync is not enough:
+         * it lands at the next VBlank and the rows already scanned
+         * past, the enemy heart rows first of all, would never
+         * show the frame at all. */
+        if (REG_VCOUNT < 160) { vsync(); vsync(); at_vblank = 1; }
     }
     for (int f = 0; f < total; f++) {
         if (!at_vblank) vsync();
         at_vblank = 0;
-        restore_beam_span(from_x, from_y, to_x, to_y);
+        atom_fx_restore(&prev_cnt);
+        /* Muzzle orb box only; the bolts restore themselves. */
+        restore_rect_clamped(from_x - 8, from_y - 8, 17, 17);
         int launched = -1;
-        /* Oldest beam first, so the newest shot lands on top. Beam k
+        /* Oldest bolt first, so the newest shot lands on top. Bolt k
          * launches on frame (k * gap_num) / gap_den and lives for
-         * `life` frames, so the volley is exactly `power` beams.
+         * `life` frames, so the volley is exactly `power` bolts.
          * Only a few k can be alive at once; bound the scan to them
-         * instead of dividing for every beam on every frame. */
+         * instead of dividing for every bolt on every frame. */
         int k_lo = (f >= life) ? ((f - life + 1) * gap_den) / gap_num : 0;
         int k_hi = (f * gap_den) / gap_num + 2;
         if (k_lo > 2) k_lo -= 2;
@@ -21125,34 +21261,25 @@ static void animate_prismatic_beam(int from_x, int from_y, int to_x, int to_y, i
             int age = f - (k * gap_num) / gap_den;
             if (age < 0 || age >= life) continue;
             if (age == 0) launched = k;
-            int spin_ox = ((k + age) % 4) - 1;
-            int spin_oy = ((k + age + 1) % 4) - 1;
-            int tx = to_x + ((k * 4) % 9) - 4;
-            int ty = to_y + ((k * 3) % 7) - 3;
-            draw_color_slash(from_x + spin_ox, from_y + spin_oy,
-                             tx - spin_ox, ty - spin_oy,
-                             (pal_seed + k) & 7, 0, age >= life - 1);
-            int segs = 5;
-            int px0 = from_x, py0 = from_y;
-            for (int sg = 1; sg <= segs; sg++) {
-                int nx = from_x + ((tx - from_x) * sg) / segs + (sg < segs ? (((age * 7 + k * 11 + sg * 13 + pal_seed * 3) & 7) - 3) : 0);
-                int ny = from_y + ((ty - from_y) * sg) / segs + (sg < segs ? (((age * 5 + k * 7 + sg * 11 + pal_seed) & 7) - 3) : 0);
-                draw_line_15(px0, py0, nx, ny, RGB15(31, 31, 24));
-                px0 = nx; py0 = ny;
-            }
+            /* Tight spread, so every bolt lands on the heart itself
+             * (or the monster's centre), not beside it. */
+            int tx = to_x + ((k * 3) % 5) - 2;
+            int ty = to_y + ((k * 2) % 3) - 1;
+            draw_cosmic_prismatic_bolt(from_x, from_y, tx, ty,
+                                       k, age, pal_seed, &prev_cnt);
         }
-        /* Muzzle flash on the exact frame a beam triggers. The frame
+        /* Muzzle flash on the exact frame a bolt triggers. The frame
          * argument only rotates the orb here: 15..20 keeps it at the
          * charged radius instead of growing with the shot count. */
         if (launched >= 0) {
             screen_shake(3, 2);
             draw_prismatic_charge_orb(from_x, from_y, 15 + (launched % 6));
         }
-        if (REG_VCOUNT < 160) { vsync(); at_vblank = 1; }
+        if (REG_VCOUNT < 160) { vsync(); vsync(); at_vblank = 1; }
     }
     if (!at_vblank) vsync();
-    restore_beam_span(from_x, from_y, to_x, to_y);
-    (void)rx; (void)ry; (void)rw; (void)rh;
+    atom_fx_restore(&prev_cnt);
+    restore_rect_clamped(from_x - 8, from_y - 8, 17, 17);
     bgs_on = saved_bgs;
 }
 
@@ -21163,6 +21290,8 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
                                            int normal_monster) {
     /* Match HUD heart positions exactly — never draw a second heart style */
     int hx = 208, hy = is_ai_hp_target ? 3 : 150;
+    int heart_x = 203;
+    int heart_y = is_ai_hp_target ? 5 : 153;
     /* Direct attack: prismatic monsters fire the continuous-damage
      * beam; every other attacker volleys faceted rock-candy chunks. Volley size =
      * ATK / spell power exactly, even on overkill (power is passed
@@ -21171,7 +21300,7 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
     int n_fire = 0, fire_power = 0, n_beam = 0;
     for (int i = 0; i < n_src && i < ZONE_COUNT; i++) {
         if (src_prismatic && src_prismatic[i]) {
-            animate_prismatic_beam(from_xs[i], from_ys[i], hx + 4, hy + 3, src_powers[i], i * 2);
+            animate_prismatic_beam(from_xs[i], from_ys[i], heart_x, heart_y, src_powers[i], i * 2);
             n_beam++;
         } else {
             fxs[n_fire] = from_xs[i]; fys[n_fire] = from_ys[i]; fps[n_fire] = src_powers[i];
@@ -21179,8 +21308,6 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
             n_fire++;
         }
     }
-    int heart_x = 203;
-    int heart_y = is_ai_hp_target ? 5 : 153;
     int candy = (n_fire > 0);
     const uint16_t *fpal = (n_fire > 0)
         ? animate_fireball_volley_multi(fxs, fys, fps, n_fire,
@@ -21241,13 +21368,15 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
                 }
             }
         }
+        if (REG_VCOUNT < 160) vsync();
         vsync();
         restore_rect_clamped(180, heart_y - 18, 58, 36);
     }
-    /* Refined fireball explosion directly on the lifepoint counter */
+    /* Cosmic crackle burst on the lifepoint heart itself, where
+     * the prismatic bolts landed, clear of the number. */
     else if (fpal) {
         const uint16_t *exp_cols = fpal; /* burst matches the fireball */
-        int ix = hx + 4, iy = hy + 3; /* centered on HP counter */
+        int ix = heart_x, iy = heart_y; /* centred on the heart */
         for (int s = 0; s < 7; s++) {
             vsync();
             restore_rect_clamped(hx - 22, hy - 14, 52, 34);
@@ -21277,7 +21406,41 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
                 if (sx >= 0 && sx < SCREEN_W && sy >= 0 && sy < SCREEN_H)
                     VRAM[sy * SCREEN_W + sx] = exp_cols[(p + s) & 3];
             }
+            /* Crackling prismatic spokes around the heart. */
+            for (int k = 0; k < 8; k++) {
+                int ang = k * 4 + s * 2;
+                int rx = 6 + s; if (rx > 9) rx = 9;
+                int ry = 4 + s / 2; if (ry > 6) ry = 6;
+                int ex = ix + (atom_cos32[ang & 31] * rx) / 16;
+                int ey = iy + (atom_sin32[ang & 31] * ry) / 16;
+                uint16_t sc = title_crystal_pal[(k * 4 + s * 3) & 31];
+                if (s >= 5) sc = dim_rgb15(sc, 1);
+                draw_line_15(ix, iy, ex, ey, sc);
+                if (ex >= 0 && ex < SCREEN_W && ey >= 0 && ey < SCREEN_H)
+                    VRAM[ey * SCREEN_W + ex] = RGB15(31, 31, 31);
+            }
+            /* Star sparkles opening around the heart. */
+            if (s >= 2) {
+                static const int8_t sp_x[6] = { -12, -10, -4, -4, 8, 8 };
+                static const int8_t sp_y[6] = { -4, 5, -6, 6, -5, 5 };
+                for (int k = 0; k < 6; k++) {
+                    int cx = ix + (sp_x[k] * (4 + s)) / 10;
+                    int cy = iy + (sp_y[k] * (4 + s)) / 10;
+                    uint16_t sc = title_crystal_pal[(k * 5 + s * 2 + 8) & 31];
+                    if (cx > 0 && cx < SCREEN_W - 1 && cy > 0 && cy < SCREEN_H - 1) {
+                        VRAM[cy * SCREEN_W + cx - 1] = sc;
+                        VRAM[cy * SCREEN_W + cx + 1] = sc;
+                        VRAM[(cy - 1) * SCREEN_W + cx] = sc;
+                        VRAM[(cy + 1) * SCREEN_W + cx] = sc;
+                        VRAM[cy * SCREEN_W + cx] = RGB15(31, 31, 31);
+                    }
+                }
+            }
         }
+        /* Hold the last burst frame for a full scanout before
+         * erasing it, even if drawing it overran VBlank. */
+        if (REG_VCOUNT < 160) vsync();
+        vsync();
         restore_rect_clamped(hx - 22, hy - 14, 52, 34);
     }
 
