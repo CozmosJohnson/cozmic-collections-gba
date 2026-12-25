@@ -9255,11 +9255,18 @@ static void gcr_cat_int(char *buf, int cap, int v) {
  * The dice vault takes the 248 bytes before that and the cheese
  * cellar 280 before that: the save bank has ~29 spare bytes
  * total, so the museum cap drops 322 -> 291 -> 256 entries
- * (existing museums past that keep their first 256). */
+ * (existing museums past that keep their first 256). The next
+ * 134 bytes before the cheese cellar hold the crystal skillet
+ * records (72), the full pantry/run snapshot extension (56),
+ * and the cabin clock (6), dropping the museum cap to 240;
+ * existing museums past that keep their first 240. */
 #define GCR_B2_FISH2_BITS (GCR_BLOB2_SIZE - 104)
 #define GCR_B2_DICE (GCR_B2_FISH2_BITS - 248)
 #define GCR_B2_CHEESE (GCR_B2_DICE - 280)
-#define GCR_MUSEUM_MAX ((GCR_B2_CHEESE - GCR_B2_MUSEUM) / 8)
+#define GCR_B2_SKILLET (GCR_B2_CHEESE - 72)
+#define GCR_B2_PANTRY (GCR_B2_SKILLET - 56)
+#define GCR_B2_CLOCK (GCR_B2_PANTRY - 6)
+#define GCR_MUSEUM_MAX ((GCR_B2_CLOCK - GCR_B2_MUSEUM) / 8)
 static int gcr_b2_bit(int byte_off, int idx) {
     return (g_crypt_blob2[byte_off + (idx >> 3)] >> (idx & 7)) & 1;
 }
@@ -12400,7 +12407,6 @@ static void gcr_collect_name(int set, int idx, char *buf, int cap) {
     gcr_cat(buf, cap, " ");
     gcr_cat(buf, cap, item[set]);
 }
-static uint16_t gcr_skillets; /* one bit per crystal skillet */
 static int gcr_case_open, gcr_case_kind;
 static const char *const gcr_skillet_name[12] = {"RUBY","SAPPHIRE","EMERALD","AMETHYST","TOPAZ","OPAL",
     "PEARL","ONYX","JADE","MOONSTONE","SUNSTONE","PRISM"};
@@ -12410,8 +12416,41 @@ static const char *const gcr_sk_heat[8] = {"ONE PHOTON HEATS IT", "NEEDS A STATI
 static const char *const gcr_sk_wide[8] = {" NM", " UM", " MM", " CM", " CM", " M", " KM", " AU"};
 static const char *const gcr_sk_mass[10] = {" YOCTOGRAMS", " ATTOGRAMS", " PICOGRAMS", " MILLIGRAMS", " GRAMS",
     " KILOGRAMS", " KILOTONS", " EARTH MASSES", " SUN MASSES", " GALAXY MASSES"};
-static uint16_t gcr_sk_best[12][3]; /* smallest, most average, largest: class*1000+number; 0 = none */
-static uint8_t gcr_sk_dense[12][3];
+/* Skillet records live in the cabin archive, not RAM: a two-byte
+ * magic, then smallest / most average / largest for each of the
+ * 12 kinds bit-packed at 15 bits each (13-bit score, class*1000+
+ * number, 0 = none, plus 2-bit density). 36 * 15 bits = 68 bytes. */
+static void gcr_skillet_init(void) {
+    uint8_t *p = &g_crypt_blob2[GCR_B2_SKILLET];
+    if (p[0] == 'S' && p[1] == 'K') return;
+    for (int i = 0; i < 72; i++) p[i] = 0;
+    p[0] = 'S'; p[1] = 'K';
+}
+static int gcr_sk_packed(int kind, int slot) {
+    int bit = (kind * 3 + slot) * 15, v = 0;
+    for (int i = 0; i < 15; i++) {
+        int b = bit + i;
+        if ((g_crypt_blob2[GCR_B2_SKILLET + 2 + (b >> 3)] >> (b & 7)) & 1)
+            v |= 1 << i;
+    }
+    return v;
+}
+static int gcr_sk_score(int kind, int slot) {
+    return gcr_sk_packed(kind, slot) & 8191;
+}
+static int gcr_sk_dense(int kind, int slot) {
+    return gcr_sk_packed(kind, slot) >> 13;
+}
+static void gcr_sk_set(int kind, int slot, int score, int dense) {
+    int bit = (kind * 3 + slot) * 15;
+    int v = (score & 8191) | ((dense & 3) << 13);
+    for (int i = 0; i < 15; i++) {
+        int b = bit + i;
+        uint8_t *p = &g_crypt_blob2[GCR_B2_SKILLET + 2 + (b >> 3)];
+        if ((v >> i) & 1) *p |= (uint8_t)(1u << (b & 7));
+        else *p &= (uint8_t)~(1u << (b & 7));
+    }
+}
 static void gcr_sk_text(char *b, int cap, int score, int dense) { /* dense 0 light, 1 normal, 2 mega */
     int t = score / 1000, n = score % 1000;
     b[0] = '\0';
@@ -12424,15 +12463,17 @@ static void gcr_skillet_catch(void) {
     int t = r < 2 ? 0 : r < 7 ? 1 : r < 15 ? 2 : r < 35 ? 3 : r < 75 ? 4 : r < 90 ? 5 : r < 97 ? 6 : 7;
     int d = gcr_rand(20), dense = d == 0 ? 0 : d == 1 ? 2 : 1;
     int score = t * 1000 + 1 + gcr_rand(999);
-    int have = gcr_sk_best[k][0] != 0, rec = 0;
-    int old = gcr_sk_best[k][1] - 4003, now = score - 4003; /* 4003 = a 3 kg stove skillet */
+    gcr_skillet_init();
+    int best[3];
+    for (int i = 0; i < 3; i++) best[i] = gcr_sk_score(k, i);
+    int have = best[0] != 0, rec = 0;
+    int old = best[1] - 4003, now = score - 4003; /* 4003 = a 3 kg stove skillet */
     if (old < 0) old = -old;
     if (now < 0) now = -now;
     for (int i = 0; i < 3; i++) {
-        int better = !have || (i == 0 ? score < gcr_sk_best[k][0] : i == 1 ? now < old : score > gcr_sk_best[k][2]);
-        if (better) { gcr_sk_best[k][i] = (uint16_t)score; gcr_sk_dense[k][i] = (uint8_t)dense; rec = 1; }
+        int better = !have || (i == 0 ? score < best[0] : i == 1 ? now < old : score > best[2]);
+        if (better) { gcr_sk_set(k, i, score, dense); rec = 1; }
     }
-    gcr_skillets |= (uint16_t)(1 << k);
     m[0] = '\0';
     gcr_cat(m, (int)sizeof(m), dense == 0 ? "ULTRALIGHT " : dense == 2 ? "MEGA DENSE " : "");
     gcr_cat(m, (int)sizeof(m), gcr_skillet_name[k]);
@@ -12605,6 +12646,7 @@ static int gcr_roll_tackle(int chance) {
 
 /* ---- family cabin archive init / heirlooms ---- */
 static void gcr_blob2_init(void) {
+    gcr_skillet_init(); /* stamp/migrate even on already-archived saves */
     if (g_crypt_blob2[GCR_B2_HEADER + 12] == 0xE6) return;
     /* migrate old cabin/tackle/egg/fish records into the archive */
     for (int i = 0; i < 104; i++)
@@ -13380,6 +13422,7 @@ static void gcr_intro_paint(int old_sel) { gcr_intro_update(old_sel); }
 /* ---- run start / suspend / summary ---- */
 static void gcr_clear_suspend(void) {
     for (int i = 0; i < 5; i++) g_records.crypt_suspend[i] = 0;
+    g_crypt_blob2[GCR_B2_PANTRY] = 0;
 }
 static void gcr_snapshot_run(void);
 static void gcr_return_to_cabin(void);
@@ -13533,6 +13576,39 @@ static void gcr_suspend_run(void) {
         g_crypt_blob2[off + 5] = (uint8_t)gcr_clamp(gcr_gear[s].bonus, 0, 255);
     }
     g_crypt_blob2[GCR_B2_HEADER + 56] = 1;
+    {
+        uint8_t *p = &g_crypt_blob2[GCR_B2_PANTRY];
+        for (int i = 0; i < 56; i++) p[i] = 0;
+        p[0] = 'P'; p[1] = '2'; p[2] = 1;
+        for (int i = 0; i < 24; i++) {
+            int v = i < GCR_INGREDIENTS ? gcr_ing[i]
+                                        : gcr_gems[i - GCR_INGREDIENTS];
+            if (v > 99) v = 99;
+            for (int b = 0; b < 7; b++) {
+                int bit = i * 7 + b;
+                if ((v >> b) & 1)
+                    p[3 + (bit >> 3)] |= (uint8_t)(1u << (bit & 7));
+            }
+        }
+        gcr_b2_u16_set(GCR_B2_PANTRY + 24, gcr_cap(gcr_gold, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 26, gcr_cap(gcr_crystals, 65535));
+        p[28] = (uint8_t)gcr_cap(gcr_salvage, 255);
+        p[29] = (uint8_t)gcr_cap(gcr_potions, 255);
+        p[30] = (uint8_t)gcr_cap(gcr_elixirs, 255);
+        p[31] = (uint8_t)gcr_cap(gcr_pet_od, 255);
+        gcr_b2_u16_set(GCR_B2_PANTRY + 32, gcr_cap(gcr_od, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 34, gcr_cap(gcr_hp, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 36, gcr_cap(gcr_mp, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 38, gcr_cap(gcr_xp_into, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 40, gcr_cap(gcr_fish_total(), 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 42, gcr_cap(gcr_meal_total(), 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 44, gcr_cap(gcr_floor, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 46, gcr_cap(gcr_level, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 48, gcr_cap(gcr_prestige, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 50, gcr_cap(gcr_asc_spent_run, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 52, gcr_cap(gcr_run_kills, 65535));
+        gcr_b2_u16_set(GCR_B2_PANTRY + 54, gcr_cap(gcr_run_xp, 65535));
+    }
     gcr_toast_set("RUN SAVED");
 }
 /* to_cabin: rebuild at the cabin (class-lock return) instead of the
@@ -13578,6 +13654,57 @@ static void gcr_resume_run2(int to_cabin, int keep_snapshot) {
     gcr_pet_od = 0;
     gp_shield = 0; gp_poison = 0; gp_burn = 0; gp_crit_next = 0;
     gcr_run_kills = 0; gcr_run_xp = 0; gcr_asc_spent_run = 0;
+    {
+        const uint8_t *p = &g_crypt_blob2[GCR_B2_PANTRY];
+        if (p[0] == 'P' && p[1] == '2' && p[2] == 1) {
+            for (int i = 0; i < 24; i++) {
+                int v = 0;
+                for (int b = 0; b < 7; b++) {
+                    int bit = i * 7 + b;
+                    if ((p[3 + (bit >> 3)] >> (bit & 7)) & 1) v |= 1 << b;
+                }
+                if (v > 99) v = 99;
+                if (i < GCR_INGREDIENTS) gcr_ing[i] = (uint8_t)v;
+                else gcr_gems[i - GCR_INGREDIENTS] = (uint8_t)v;
+            }
+            gcr_gold = gcr_b2_u16(GCR_B2_PANTRY + 24);
+            gcr_crystals = gcr_b2_u16(GCR_B2_PANTRY + 26);
+            gcr_salvage = p[28];
+            gcr_potions = p[29];
+            gcr_elixirs = p[30];
+            gcr_pet_od = p[31];
+            gcr_od = gcr_b2_u16(GCR_B2_PANTRY + 32);
+            gcr_hp = gcr_b2_u16(GCR_B2_PANTRY + 34);
+            gcr_mp = gcr_b2_u16(GCR_B2_PANTRY + 36);
+            gcr_xp_into = gcr_b2_u16(GCR_B2_PANTRY + 38);
+            fish_total = gcr_b2_u16(GCR_B2_PANTRY + 40);
+            meal_total = gcr_b2_u16(GCR_B2_PANTRY + 42);
+            gcr_floor = gcr_b2_u16(GCR_B2_PANTRY + 44);
+            if (gcr_floor < 1) gcr_floor = 1;
+            gcr_level = gcr_b2_u16(GCR_B2_PANTRY + 46);
+            if (gcr_level < 1) gcr_level = 1;
+            if (gcr_level > GCR_LEVEL_CAP) gcr_level = GCR_LEVEL_CAP;
+            gcr_prestige = gcr_b2_u16(GCR_B2_PANTRY + 48);
+            gcr_asc_spent_run = gcr_b2_u16(GCR_B2_PANTRY + 50);
+            gcr_run_kills = gcr_b2_u16(GCR_B2_PANTRY + 52);
+            gcr_run_xp = gcr_b2_u16(GCR_B2_PANTRY + 54);
+            /* Totals only, as before, but no longer capped at 7/3:
+             * spread them over placeholder slots at 99 apiece. */
+            for (int i = 0; i < GCR_FISH; i++) gcr_fish_inv[i] = 0;
+            for (int i = 0; i < GCR_RECIPES; i++) gcr_meal[i] = 0;
+            for (int i = 0; i < GCR_FISH && fish_total > 0; i++) {
+                int chunk = fish_total > 99 ? 99 : fish_total;
+                gcr_fish_inv[(8 + i) % GCR_FISH] = (uint8_t)chunk;
+                fish_total -= chunk;
+            }
+            for (int i = 0; i < GCR_RECIPES && meal_total > 0; i++) {
+                int chunk = meal_total > 99 ? 99 : meal_total;
+                gcr_meal[i] = (uint8_t)chunk;
+                meal_total -= chunk;
+            }
+        }
+    }
+    gcr_evo = gcr_level >= 60 ? 2 : gcr_level >= 20 ? 1 : 0;
     if (!keep_snapshot) gcr_bait = 0;
     if (g_crypt_blob2[GCR_B2_HEADER + 56]) {
         for (int s = 0; s < 4; s++) {
@@ -13590,8 +13717,10 @@ static void gcr_resume_run2(int to_cabin, int keep_snapshot) {
         }
         if (!keep_snapshot) g_crypt_blob2[GCR_B2_HEADER + 56] = 0;
     }
-    if (!keep_snapshot)
+    if (!keep_snapshot) {
         for (int i = 0; i < 5; i++) g_records.crypt_suspend[i] = 0;
+        g_crypt_blob2[GCR_B2_PANTRY] = 0;
+    }
     gcr_crypt_entered = 1;
     gcr_gen_floor();
     gcr_clamp_vitals();
@@ -14501,6 +14630,37 @@ static const uint32_t gcr_phase_len[4] = {
 };
 /* A full day cycle is ~43 min. Keep a season for a few of those. */
 #define GCR_DAYS_PER_SEASON  3u
+static int gcr_clock_loaded = 0;
+static void gcr_clock_save(void) {
+    uint8_t *p = &g_crypt_blob2[GCR_B2_CLOCK];
+    int sec = (int)(gcr_phase_elapsed / GCR_FPS);
+    if (sec > 1200) sec = 1200;
+    uint8_t packed = (uint8_t)((gcr_season & 3) | ((gcr_day_phase & 3) << 2)
+                     | ((int)(gcr_days_in_season & 3) << 4));
+    uint8_t casts = (uint8_t)(gcr_season_casts < 0 ? 0
+                    : gcr_season_casts > 99 ? 99 : gcr_season_casts);
+    if (p[0] == 'C' && p[1] == 'K' && p[2] == packed
+        && p[3] == (uint8_t)sec && p[4] == (uint8_t)(sec >> 8)
+        && p[5] == casts) return;
+    p[0] = 'C'; p[1] = 'K'; p[2] = packed;
+    p[3] = (uint8_t)sec; p[4] = (uint8_t)(sec >> 8); p[5] = casts;
+}
+static void gcr_clock_load(void) {
+    if (gcr_clock_loaded) return;
+    gcr_clock_loaded = 1;
+    const uint8_t *p = &g_crypt_blob2[GCR_B2_CLOCK];
+    int sec = p[3] | (p[4] << 8);
+    if (p[0] == 'C' && p[1] == 'K' && sec <= 1200 && p[5] < 100
+        && ((p[2] >> 4) & 3) < (int)GCR_DAYS_PER_SEASON) {
+        gcr_season = p[2] & 3;
+        gcr_day_phase = (p[2] >> 2) & 3;
+        gcr_days_in_season = (uint32_t)((p[2] >> 4) & 3);
+        gcr_phase_elapsed = (uint32_t)sec * GCR_FPS;
+        if (gcr_phase_elapsed >= gcr_phase_len[gcr_day_phase])
+            gcr_phase_elapsed = gcr_phase_len[gcr_day_phase] - 1;
+        gcr_season_casts = p[5];
+    } else gcr_clock_save(); /* first run: stamp the starting clock */
+}
 
 /* 64 lines per season / day-phase — rotate so repeats are rare */
 #define GCR_MSG_COUNT 64
@@ -15150,6 +15310,7 @@ static void gcr_weather_tick(void) {
             }
         }
     }
+    gcr_clock_save();
 }
 static void gcr_present(void) {
     g_vofs = 0;
@@ -15911,7 +16072,7 @@ static void gcr_skillet_wall(void) {
     gcr_panel(184, 32, 52, 106);
     for (int k = 0; k < 12; k++) {
         int x = 198 + (k & 1) * 24, y = 41 + (k / 2) * 17;
-        int own = gcr_skillets & (1 << k);
+        int own = gcr_sk_score(k, 0) != 0;
         gcr_draw_skillet_icon(x, y, c[k], own);
     }
 }
@@ -15934,7 +16095,7 @@ static void gcr_case_panels(void) {
         RGB15(19,23,31), RGB15(31,15,3), RGB15(31,12,27)};
     uint16_t gem = gemc[k];
     for (int i = 0; i < 3; i++) {
-        int y = 22 + i * 46, v = gcr_sk_best[k][i], rad = 6 + i * 5;
+        int y = 22 + i * 46, v = gcr_sk_score(k, i), rad = 6 + i * 5;
         gcr_panel(4, y, 232, 44);
         int cx = 34, cy = y + 24;
         if (!v) {
@@ -15946,7 +16107,7 @@ static void gcr_case_panels(void) {
         }
         gcr_text_c(138, y + 6, label[i], RGB15(31, 26, 10));
         if (!v) { gcr_text_c(138, y + 22, "NOT FOUND YET", RGB15(18, 18, 18)); continue; }
-        gcr_sk_text(b, (int)sizeof(b), v, gcr_sk_dense[k][i]);
+        gcr_sk_text(b, (int)sizeof(b), v, gcr_sk_dense(k, i));
         gcr_text_c_fit(138, y + 18, b, 184, RGB15(31, 31, 31));
         gcr_text_c_fit(138, y + 30, gcr_sk_heat[v / 1000], 184, RGB15(18, 28, 31));
     }
@@ -20151,6 +20312,7 @@ static void gcr_enter(void) {
     if (!gcr_run_live)
         memset(gcr_fish_inv, 0, GCR_FISH); /* clear catch counts for a new crypt entry */
     gcr_blob2_init();
+    gcr_clock_load();
     gcr_retro_seed_xp();
     if (gcr_active_class() >= 0) {
         /* Same grandkid as before: restore them silently so class
