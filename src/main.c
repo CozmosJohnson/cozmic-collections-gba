@@ -165,7 +165,7 @@ enum DuelPhase {
     PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15, PHASE_CASINO_WAR = 31, PHASE_CASINO_SCOUNDREL = 33, PHASE_SHOP = 16, PHASE_SHOP_PACK = 17,
     PHASE_WIDGET_MENU = 18, PHASE_WIDGET_CALC = 19, PHASE_WIDGET_STOPWATCH = 20, PHASE_WIDGET_TIMER = 21, PHASE_WIDGET_NOTEPAD = 22, PHASE_WIDGET_SLIDESHOW = 23, PHASE_WIDGET_MAGIC8 = 24, PHASE_WIDGET_BTNTEST = 25,
     PHASE_WIDGET_GAMECONSOLE = 26, PHASE_WIDGET_GC_PLACEHOLDER = 27, PHASE_WIDGET_HOURGLASS = 28, PHASE_WIDGET_BOOKCASE = 29, PHASE_WIDGET_METRONOME = 30, PHASE_WIDGET_RECORDS = 32,
-    PHASE_PLAY_MENU = 34, PHASE_GEM_CRYPT = 35
+    PHASE_PLAY_MENU = 34, PHASE_GEM_CRYPT = 35, PHASE_DIFFICULTY_MENU = 36
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -19627,10 +19627,8 @@ static __attribute__((unused)) uint16_t arena_wall_pixel(int u, int y, int side)
     return col;
 }
 static void draw_arena_wall_rows(int y0, int y1, int side) {
-    if (y0 < ARENA_WALL_Y0) y0 = ARENA_WALL_Y0;
-    if (y1 > ARENA_WALL_Y1) y1 = ARENA_WALL_Y1;
-    for (int y = y0; y < y1; y++)
-        VRAM[y * SCREEN_W + (side ? SCREEN_W - 3 : 2)] = RGB15(5, 9, 14);
+    /* Duel side rails removed: keep the board clean right to both edges. */
+    (void)y0; (void)y1; (void)side;
 }
 static void arena_energy_tick(void) { }
 static void erase_card_delta_strips(int index, int hand_count, int old_lift, int new_lift,
@@ -19780,10 +19778,6 @@ static uint16_t g_plr_mana_last_bg = 0;
 static int g_hovered_hud_cache_valid = 0;
 
 /* === Galaxy-gem HUD pieces. All colours are fixed: nothing blinks. === */
-static void hud_plate(int x, int y, int w, int h, uint16_t rim) {
-    fill_rect(x, y, w, h, RGB15(3, 1, 7));
-    draw_rect_outline(x, y, w, h, rim);
-}
 /* Cut-gem digits: pale top facet, rich middle, deep base, dark shadow. */
 static void hud_gem_text(int x, int y, const char *str, const uint16_t *tone) {
     for (int i = 0; str[i]; i++, x += 6) {
@@ -19816,25 +19810,25 @@ static void hud_sprite(int x, int y, const char *const *spr, int rows, const uin
             VRAM[(y + r) * SCREEN_W + x + c] = col;
         }
 }
-static void hud_mana(int y, int cur, int mx) {
+static void hud_mana(int y, int cur, int mx, uint16_t bg_color) {
     static const uint16_t tone[3] = { RGB15(24,31,31), RGB15(6,24,31), RGB15(13,10,31) };
     static const char *const gem[9] = {
         "..a..", ".wab.", "awabb", "aabbc", "abbcc", "bbbcc", ".bcc.", ".bc..", "..c.."
     };
     char b[10]; int p = hud_put_num(b, 0, cur);
     b[p++] = '/'; hud_put_num(b, p, mx);
-    hud_plate(2, y, 38, 11, RGB15(9, 12, 27));
+    fill_rect(2, y, 38, 11, bg_color); /* no counter box or outline */
     hud_sprite(3, y + 1, gem, 9, tone);
     hud_gem_text(9, y + 2, b, tone);
 }
-static void hud_life(int y, int hp) {
+static void hud_life(int y, int hp, uint16_t bg_color) {
     static const uint16_t tone[3] = { RGB15(31,27,30), RGB15(31,11,23), RGB15(20,6,27) };
     static const char *const heart[9] = {
         ".ooo...ooo.", "owaao.oaabo", "owaaaoaabbo", "oaaaaaabbbo", "oaaabbbbcco",
         ".oabbbbcco.", "..obbbcco..", "...obcco...", "....oco...."
     };
     char b[6]; hud_put_num(b, 0, hp);
-    hud_plate(196, y, 42, 11, RGB15(23, 7, 24));
+    fill_rect(196, y, 42, 11, bg_color); /* no counter box or outline */
     hud_sprite(198, y + 1, heart, 9, tone);
     hud_gem_text(213, y + 2, b, tone);
     VRAM[(y + 2) * SCREEN_W + 234] = RGB15(31,31,31); /* one still star */
@@ -19851,7 +19845,7 @@ static void draw_enemy_mana_hud(int ai_mana, int ai_max_mana, uint16_t bg_color)
         mx == g_enemy_mana_last_mx && bg_color == g_enemy_mana_last_bg) return;
     g_enemy_mana_last_cur = cur; g_enemy_mana_last_mx = mx;
     g_enemy_mana_last_bg = bg_color; g_enemy_mana_cache_valid = 1;
-    hud_mana(0, cur, mx);
+    hud_mana(0, cur, mx, bg_color);
 }
 
 static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
@@ -19864,7 +19858,7 @@ static void draw_mana_hud(int plr_mana, int plr_max_mana, uint16_t bg_color) {
         mx == g_plr_mana_last_mx && bg_color == g_plr_mana_last_bg) return;
     g_plr_mana_last_cur = cur; g_plr_mana_last_mx = mx;
     g_plr_mana_last_bg = bg_color; g_plr_mana_cache_valid = 1;
-    hud_mana(148, cur, mx);
+    hud_mana(148, cur, mx, bg_color);
 }
 
 static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelPhase phase, uint16_t bg_color) {
@@ -19885,7 +19879,7 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     draw_enemy_mana_hud(g_ai_mana + g_ai_temp_mana, g_ai_max_mana, bg_color);
 
     /* TOP-RIGHT: enemy HP — one heart only */
-    hud_life(0, a_hp);
+    hud_life(0, a_hp, bg_color);
     if (a_hit_ticks) for (int k = 0; k < 4; k++) {
         int sx = 197 + ((k * 5 + (int)(g_coin_anim_frame & 3u)) % 11);
         int sy = 1 + ((k * 3 + (int)(g_coin_anim_frame & 1u)) % 9);
@@ -19896,7 +19890,7 @@ static void draw_hp_hud(int plr_hp, int ai_hp, int plr_gy, int ai_gy, enum DuelP
     draw_mana_hud(hud_plr_mana, hud_plr_max_mana, bg_color);
 
     /* BOTTOM-RIGHT: player HP — one heart only */
-    hud_life(148, p_hp);
+    hud_life(148, p_hp, bg_color);
     if (p_hit_ticks) for (int k = 0; k < 4; k++) {
         int sx = 197 + ((k * 5 + (int)(g_coin_anim_frame & 3u)) % 11);
         int sy = 148 + ((k * 3 + (int)(g_coin_anim_frame & 1u)) % 9);
@@ -19979,7 +19973,7 @@ static void draw_crystal_arena_backdrop(uint16_t bg_color, int hand_count,
     g_arena_seam_phase = phase;
     draw_arena_wall_rows(ARENA_WALL_Y0, ARENA_WALL_Y1, 0);
     draw_arena_wall_rows(ARENA_WALL_Y0, ARENA_WALL_Y1, 1);
-    /* Only the full-height side running lights frame the duel board. */
+    /* The duel board now has no side rails or vertical running lights. */
 }
 
 static void draw_board_inplace_after_ai(int focus_row, int hand_count, int hand_sel, const int lift[MAX_HAND], const struct Card hand[MAX_HAND],
@@ -21888,80 +21882,29 @@ static void draw_gear_target_row(int pick, const struct Card creatures[ZONE_COUN
     }
 }
 
-/* ---- Difficulty prompt: shown when DUEL is pressed on the PLAY menu ----
- * EASY uses the weak ai_ez_starter deck, NIGHTMARE its buffed foil
- * deck; MEDIUM/HARD use the normal fixed AI starter deck. */
-#define DIFF_PROMPT_W 116
-#define DIFF_PROMPT_H 80
-#define DIFF_PROMPT_X ((SCREEN_W - DIFF_PROMPT_W) / 2)
-#define DIFF_PROMPT_Y ((SCREEN_H - DIFF_PROMPT_H) / 2)
-#define DIFF_VISIBLE 3
+/* ---- Dedicated full-screen difficulty menu ----
+ * Uses the same shared crystal bezel and 100x16 buttons as the main/PLAY
+ * menus. Selection is a real menu phase, not a popup over another screen. */
+static int difficulty_menu_sel = DIFF_EASY;
+static int difficulty_menu_drawn_sel = -1;
 
-static void draw_difficulty_prompt(int sel, int full) {
-    static int drawn_sel = -1, drawn_scroll = -1;
-    static const char *labels[4] = { "EASY", "MEDIUM", "HARD", "NIGHTMARE" };
-    static const uint16_t cols[4] = {
-        RGB15(8,31,18), RGB15(31,26,6), RGB15(31,13,3), RGB15(31,7,24)
-    };
-    static const uint16_t dim_cols[4] = {
-        RGB15(16,27,19), RGB15(27,24,12), RGB15(31,20,12), RGB15(31,19,27)
-    };
-    static const uint16_t row_bgs[4] = {
-        RGB15(2,10,6), RGB15(12,9,1), RGB15(12,5,1), RGB15(12,2,9)
-    };
-    uint16_t box_bg = RGB15(1,2,4), rim = RGB15(4,30,31);
-    int bx = DIFF_PROMPT_X, by = DIFF_PROMPT_Y, bw = DIFF_PROMPT_W, bh = DIFF_PROMPT_H;
-    int scroll = (sel >= DIFF_VISIBLE) ? (sel - DIFF_VISIBLE + 1) : 0;
-    /* Cursor moves repaint only the two affected rows; the box, crystal
-     * outline and title are drawn once. Repainting all of it per move
-     * was a visible flicker over the menu. */
+static void draw_difficulty_menu(int full) {
+    static const char *const labels[4] = { "EASY", "MEDIUM", "HARD", "NIGHTMARE" };
     if (full) {
-        fill_rect(bx, by, bw, bh, box_bg);
-        (void)rim;
-        draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
-        draw_text_small_crystal(bx + (bw - 10 * 5) / 2, by + 6, "DIFFICULTY", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
-        drawn_sel = -1; drawn_scroll = -1;
+        menu_shell_begin();
+        difficulty_menu_drawn_sel = -1;
     }
-
-    /* Three-row viewport: all four difficulties remain reachable, while the
-       selected row stays visible and the small arrows show hidden entries. */
-    for (int row = 0; row < DIFF_VISIBLE; row++) {
-        int i = scroll + row;
-        if (i >= 4) break;
-        if (!full && scroll == drawn_scroll && i != sel && i != drawn_sel) continue;
-        int oy = by + 18 + row * 16;
-        int is_sel = (i == sel);
-        uint16_t fg = is_sel ? cols[i] : dim_cols[i];
-        fill_rect(bx + 8, oy, bw - 16, 14, is_sel ? row_bgs[i] : box_bg);
-        if (is_sel) draw_crystal_rect_outline(bx + 8, oy, bw - 16, 14, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
-        else draw_crystal_rect_outline_dim(bx + 8, oy, bw - 16, 14, (int)(g_coin_anim_frame & 0x7FFFu) + (i << 5));
-        if (is_sel) {
-            for (int r = 0; r < 7; r++) {
-                int wdt = (r < 4) ? (r + 1) : (7 - r);
-                fill_rect(bx + 12, oy + 3 + r, wdt, 1, fg);
-            }
-        }
-        const char *lbl = labels[i]; int len = 0; while (lbl[len] != '\0') len++;
-        draw_text_small(bx + (bw - len * 5) / 2, oy + 4, lbl, 1, fg);
+    for (int i = 0; i < 4; i++) {
+        if (full || i == difficulty_menu_sel || i == difficulty_menu_drawn_sel)
+            big_button_y(i, labels[i], i == difficulty_menu_sel, 0,
+                         BIG_BTN_Y0_CENTERED(4));
     }
-    if (full || scroll != drawn_scroll) {
-        int bi = scroll + DIFF_VISIBLE - 1;
-        fill_rect(bx + bw - 13, by + 20, 5, 7, (scroll == sel) ? row_bgs[scroll] : box_bg);
-        fill_rect(bx + bw - 13, by + 54, 5, 7, (bi == sel && bi < 4) ? row_bgs[bi] : box_bg);
-        if (scroll > 0)
-            draw_text_small(bx + bw - 13, by + 20, "^", 1, RGB15(4,30,31));
-        if (scroll + DIFF_VISIBLE < 4)
-            draw_text_small(bx + bw - 13, by + 54, "v", 1, RGB15(4,30,31));
-    }
-    if (full)
-        draw_text_small(bx + (bw - 12 * 5) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
-    drawn_sel = sel; drawn_scroll = scroll;
+    difficulty_menu_drawn_sel = difficulty_menu_sel;
 }
 
 /* All four difficulty entries are selectable. EASY gets the weak
  * ai_ez_starter deck, NIGHTMARE its buffed foil deck; MEDIUM/HARD
- * share the normal fixed AI starter deck.
- * The menu is snapshotted and restored exactly. */
+ * share the normal fixed AI starter deck. */
 #define BACK_PROMPT_W 204
 #define BACK_PROMPT_H 76
 #define BACK_PROMPT_X ((SCREEN_W - BACK_PROMPT_W) / 2)
@@ -22028,39 +21971,6 @@ static int menu_back_confirm_prompt(void) {
             restore_rect_clamped(BACK_PROMPT_X - 3, BACK_PROMPT_Y - 3,
                                        BACK_PROMPT_W + 6, BACK_PROMPT_H + 6);
             return yes_sel;
-        }
-    }
-}
-
-static int difficulty_prompt_choose(void) {
-    int sel = DIFF_EASY;
-    for (int ry = DIFF_PROMPT_Y - 3; ry < DIFF_PROMPT_Y + DIFF_PROMPT_H + 3; ry++) {
-        int row = ry * SCREEN_W;
-        for (int rx = DIFF_PROMPT_X - 3; rx < DIFF_PROMPT_X + DIFF_PROMPT_W + 3; rx++)
-            float_bg_snapshot[row + rx] = VRAM[row + rx];
-    }
-    vsync();
-    draw_difficulty_prompt(sel, 1);
-    uint16_t modal_prev = ~REG_KEYINPUT;
-    while (1) {
-        vsync();
-        uint16_t mkeys = ~REG_KEYINPUT;
-        uint16_t mpressed = mkeys & ~modal_prev;
-        modal_prev = mkeys;
-        if (mpressed & (KEY_DOWN | KEY_RIGHT)) {
-            sel = (sel + 1 > DIFF_NIGHTMARE) ? DIFF_EASY : sel + 1;
-            draw_difficulty_prompt(sel, 0);
-        } else if (mpressed & (KEY_UP | KEY_LEFT)) {
-            sel = (sel - 1 < DIFF_EASY) ? DIFF_NIGHTMARE : sel - 1;
-            draw_difficulty_prompt(sel, 0);
-        } else if (mpressed & KEY_B) {
-            restore_rect_clamped(DIFF_PROMPT_X - 3, DIFF_PROMPT_Y - 3,
-                                       DIFF_PROMPT_W + 6, DIFF_PROMPT_H + 6);
-            return -1;
-        } else if (mpressed & (KEY_A | KEY_START)) {
-            restore_rect_clamped(DIFF_PROMPT_X - 3, DIFF_PROMPT_Y - 3,
-                                       DIFF_PROMPT_W + 6, DIFF_PROMPT_H + 6);
-            return sel;
         }
     }
 }
@@ -24628,6 +24538,11 @@ static void full_art_outer_colors(const struct Card *card, uint16_t glow_outer, 
     } else if (card->kind == CARD_SPELL) {
         *outer = RGB15(2, 10, 22); *inner = RGB15(4, 16, 31);
     }
+}
+/* Card backs never reveal the front-side card type through their border. */
+static void full_art_back_outer_colors(uint16_t *outer, uint16_t *inner) {
+    *outer = RGB15(20, 14, 4);  /* shared antique-gold outer edge */
+    *inner = RGB15(31, 25, 10); /* shared bright-gold inner edge */
 }
 /* The Atom full-art picture, sized to fill the inspection art
  * window exactly (FA_W - 16 by FA_H - 46). Center-cropped to the
@@ -27971,11 +27886,14 @@ static void draw_inspection_overlay_inplace(enum ViewMode mode, enum ArtSide art
             fill_rect(178, 4, 56, 152, RGB15(0, 0, 1));
         }
         if (art_side == ART_BACK) {
-            /* Front slot painter draws its own outer frame; the back does not. */
+            /* Erase any front-only foil/type frame, then draw one uniform
+             * back frame regardless of whether the front was spell/heal/etc. */
+            uint16_t back_outer, back_inner;
+            full_art_back_outer_colors(&back_outer, &back_inner);
             draw_rect_outline(FA_X - 4, FA_Y - 4, FA_W + 8, FA_H + 8, RGB15(0,0,1));
             draw_rect_outline(FA_X - 3, FA_Y - 3, FA_W + 6, FA_H + 6, RGB15(0,0,1));
-            draw_rect_outline(FA_X - 2, FA_Y - 2, FA_W + 4, FA_H + 4, RGB15(4, 30, 31));
-            draw_rect_outline(FA_X - 1, FA_Y - 1, FA_W + 2, FA_H + 2, RGB15(2, 14, 16));
+            draw_rect_outline(FA_X - 2, FA_Y - 2, FA_W + 4, FA_H + 4, back_outer);
+            draw_rect_outline(FA_X - 1, FA_Y - 1, FA_W + 2, FA_H + 2, back_inner);
         }
         draw_inspection_card_body_ex(mode, art_side, detail_side, FOCUS_HAND, 0, card,
                                      RGB15(0,0,1), RGB15(4,30,31), RGB15(4,30,31), RGB15(2,14,16), 1, 0);
@@ -27997,9 +27915,11 @@ static void draw_inspection_overlay_full(enum ViewMode mode, enum ArtSide art_si
     clear_vram_fast(bg_color); draw_inspection_tabs_only(mode, bar_color, glow_outer);
     if (mode == VIEW_FULL_ART) {
         int art_w = FA_W, art_h = FA_H, art_x = FA_X, art_y = FA_Y;
-        uint16_t outer_col = glow_outer, inner_col = glow_inner;
+        uint16_t outer_col, inner_col;
         if (art_side == ART_FRONT)
             full_art_outer_colors(card, glow_outer, glow_inner, &outer_col, &inner_col);
+        else
+            full_art_back_outer_colors(&outer_col, &inner_col);
         draw_rect_outline(art_x - 2, art_y - 2, art_w + 4, art_h + 4, outer_col);
         draw_rect_outline(art_x - 1, art_y - 1, art_w + 2, art_h + 2, inner_col);
     }
@@ -40013,9 +39933,13 @@ static void best_card_render_source(const struct Card *c, int show_back) {
                   : (c->kind == CARD_SPELL) ? RGB15(1, 4, 12) : RGB15(6, 3, 1);
     uint16_t art_fill = is_field_wipe ? RGB15(4, 0, 9) : RGB15(2, 3, 6);
     uint16_t name_fill = RGB15(1, 2, 4);
-    /* Same full-art type colors: secret lighter purple, heal green,
-     * continuous blue, damage spells red. */
-    if (!is_field_wipe && c->kind == CARD_TRAP) {
+    /* Fronts retain their type colors. Backs use one neutral frame so
+     * the outline never identifies the hidden card's type. */
+    if (show_back) {
+        fill = RGB15(6, 4, 1);
+        neon = RGB15(20, 14, 4);
+        inner_col = RGB15(31, 25, 10);
+    } else if (!is_field_wipe && c->kind == CARD_TRAP) {
         fill = RGB15(8, 2, 14); neon = RGB15(20, 8, 31); inner_col = RGB15(13, 5, 22);
     } else if (!is_field_wipe && c->kind == CARD_SPELL && c->spell_effect == SPELL_HEAL) {
         fill = RGB15(1, 9, 3); neon = RGB15(6, 31, 12); inner_col = RGB15(3, 20, 7);
@@ -40036,7 +39960,7 @@ static void best_card_render_source(const struct Card *c, int show_back) {
     fill_rect(x, y, w, h, fill);
     draw_rect_outline(x, y, w, h, neon);
     draw_rect_outline(x + 2, y + 2, w - 4, h - 4, inner_col);
-    if (card_is_foil(c)) draw_prismatic_frame(x, y, w, h, 3);
+    if (!show_back && card_is_foil(c)) draw_prismatic_frame(x, y, w, h, 3);
     if (show_back) {
         draw_prismatic_card_back(x, y, w, h);
     } else {
@@ -41214,19 +41138,12 @@ reset_duel:
                 prev_menu_sel = menu_sel; bgs_draw_current();
             } else if (pressed & (KEY_A | KEY_START)) {
                 if (play_menu_sel == 0) {
-                    int diff = difficulty_prompt_choose();
-                    if (diff < 0) {
-                        /* B backed out: swallow the held keys so the same
-                         * B press does not leave the PLAY menu next frame.
-                         * The prompt restored the PLAY menu underneath. */
-                        prev_keys = ~REG_KEYINPUT; continue;
-                    }
-                    g_duel_difficulty = diff;
-                    /* Re-enter the complete duel initializer. Reusing the
-                       previous stack state caused old dice/results/board to
-                       survive after returning to the menu. */
-                    skip_title = 1;
-                    goto reset_duel;
+                    difficulty_menu_sel = g_duel_difficulty;
+                    if (difficulty_menu_sel < DIFF_EASY || difficulty_menu_sel > DIFF_NIGHTMARE)
+                        difficulty_menu_sel = DIFF_EASY;
+                    difficulty_menu_drawn_sel = -1;
+                    duel_phase = PHASE_DIFFICULTY_MENU;
+                    vsync(); draw_difficulty_menu(1);
                 } else if (play_menu_sel == 1) {
                     casino_return_to_play = 1;
                     duel_phase = PHASE_CASINO;
@@ -41238,6 +41155,29 @@ reset_duel:
                     vsync(); gcr_enter();
                 }
             } else vsync();
+            prev_keys = keys; continue;
+        }
+        if (duel_phase == PHASE_DIFFICULTY_MENU) {
+            if (pressed & (KEY_DOWN | KEY_RIGHT)) {
+                difficulty_menu_sel = (difficulty_menu_sel + 1 > DIFF_NIGHTMARE)
+                                    ? DIFF_EASY : difficulty_menu_sel + 1;
+                vsync(); draw_difficulty_menu(0);
+            } else if (pressed & (KEY_UP | KEY_LEFT)) {
+                difficulty_menu_sel = (difficulty_menu_sel - 1 < DIFF_EASY)
+                                    ? DIFF_NIGHTMARE : difficulty_menu_sel - 1;
+                vsync(); draw_difficulty_menu(0);
+            } else if (pressed & KEY_B) {
+                duel_phase = PHASE_PLAY_MENU;
+                play_menu_drawn_sel = -1;
+                vsync(); draw_play_menu(1);
+            } else if (pressed & (KEY_A | KEY_START)) {
+                g_duel_difficulty = difficulty_menu_sel;
+                /* Start a fully fresh duel with the chosen difficulty. */
+                skip_title = 1;
+                goto reset_duel;
+            } else {
+                vsync();
+            }
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_GEM_CRYPT) {
@@ -43032,13 +42972,12 @@ reset_duel:
         if (duel_phase == PHASE_PLR_TURN && view_mode == VIEW_BOARD &&
             armed_cre_idx < 0 && !pending_target) {
             int no_ready_attack = !player_has_ready_attack(plr_cre);
-            int no_mana = (available_mana(plr_mana, plr_temp_mana) <= 0);
             int no_legal_hand_action =
                 !player_has_playable_hand_action(hand, hand_count, plr_cre, plr_trap,
                                                   opp_cre, plr_mana, plr_temp_mana);
-            /* Zero mana and no ready attacker passes immediately. With mana
-             * remaining, wait only while an affordable legal hand action exists. */
-            if (no_ready_attack && (no_mana || no_legal_hand_action))
+            /* A zero-mana turn is not automatically over: free cards (including
+             * The Coin / other cost-0 effects) are still legal hand actions. */
+            if (no_ready_attack && no_legal_hand_action)
                 b_end_turn = 1;
         }
         if (!b_end_turn && view_mode == VIEW_BOARD && armed_cre_idx < 0 && ((pressed & KEY_B) || select_tap_now)) {
