@@ -8382,11 +8382,11 @@ struct SessionRecords {
     uint32_t crypt_tackle, crypt_collect, crypt_collect2;
     uint32_t crypt_suspend[5];
 };
-static uint8_t g_crypt_blob[72];
+static __attribute__((aligned(4))) uint8_t g_crypt_blob[72];
 #define GCR_BLOB2_SIZE 3328
-static uint8_t g_crypt_blob2[GCR_BLOB2_SIZE];
-static uint8_t save_seen_blob[72];
-static uint8_t save_seen_blob2[GCR_BLOB2_SIZE];
+static __attribute__((aligned(4))) uint8_t g_crypt_blob2[GCR_BLOB2_SIZE];
+static __attribute__((aligned(4))) uint8_t save_seen_blob[72];
+static __attribute__((aligned(4))) uint8_t save_seen_blob2[GCR_BLOB2_SIZE];
 static struct SessionRecords g_records;
 static int g_records_cur_turns = 0;
 static uint32_t g_records_cur_turn_face = 0;
@@ -8673,6 +8673,7 @@ static uint32_t save_seen_mana = 0;
 static int save_seen_active = 0;
 static uint8_t save_seen_counts[DECK_SLOT_COUNT];
 static struct SessionRecords save_seen_records;
+static int autosave_deferred = 0; /* Berry Bush active play: flush at finish */
 
 static void save_put8(uint8_t v) {
     *save_wptr++ = v;
@@ -8696,18 +8697,24 @@ static void save_remember(void) {
     for (int i = 0; i < 72; i++) save_seen_blob[i] = g_crypt_blob[i];
     for (int i = 0; i < GCR_BLOB2_SIZE; i++) save_seen_blob2[i] = g_crypt_blob2[i];
 }
+static int save_words_differ(const void *a, const void *b,
+                             unsigned int bytes) {
+    const uint32_t *x = (const uint32_t *)(const void *)a;
+    const uint32_t *y = (const uint32_t *)(const void *)b;
+    for (unsigned int i = 0; i < bytes / 4u; i++)
+        if (x[i] != y[i]) return 1;
+    return 0;
+}
 static int save_has_changes(void) {
-    const uint8_t *a = (const uint8_t *)&g_records;
-    const uint8_t *b = (const uint8_t *)&save_seen_records;
+    _Static_assert(sizeof(g_records) % 4u == 0u, "records not word sized");
     if (prismatic_mana != save_seen_mana || active_deck_slot != save_seen_active) return 1;
     for (int s = 0; s < DECK_SLOT_COUNT; s++)
         if (deck_counts[s] != save_seen_counts[s]) return 1;
-    for (unsigned int i = 0; i < sizeof(g_records); i++)
-        if (a[i] != b[i]) return 1;
-    for (int i = 0; i < 72; i++)
-        if (g_crypt_blob[i] != save_seen_blob[i]) return 1;
-    for (int i = 0; i < GCR_BLOB2_SIZE; i++)
-        if (g_crypt_blob2[i] != save_seen_blob2[i]) return 1;
+    if (save_words_differ(&g_records, &save_seen_records,
+                          (unsigned int)sizeof(g_records))) return 1;
+    if (save_words_differ(g_crypt_blob, save_seen_blob, 72u)) return 1;
+    if (save_words_differ(g_crypt_blob2, save_seen_blob2,
+                          (unsigned int)GCR_BLOB2_SIZE)) return 1;
     return 0;
 }
 static uint32_t save_bitbuf;
@@ -8761,6 +8768,7 @@ static void save_write(void) {
     save_remember();
 }
 static void autosave_tick(void) {
+    if (autosave_deferred) return;
     if (save_has_changes()) save_write();
 }
 static int save_bank_valid(int bank, uint32_t *seq_out, uint32_t *ver_out) {
@@ -19321,6 +19329,23 @@ static void gcr_berry_review_paint(void) {
     gcr_text_c(120, 141, buf, gold);
     gcr_present();
 }
+static void gcr_berry_draw_basket(int bx, int tilt, int pile) {
+    for (int i = 0; i < pile; i++)
+        draw_filled_circle(bx - 14 + (i % 5) * 7, 133 - (i / 5) * 5, 4,
+                           i % 3 == 0 ? gcr_palette[i % 12]
+                                      : RGB15(25, 9, 29));
+    for (int r = 0; r < 13; r++) {
+        int w = 40 - r;
+        fill_rect(bx - w / 2 + tilt * r / 13, 136 + r, w, 1,
+                  (r % 3 == 0) ? RGB15(20, 13, 6) : RGB15(25, 17, 8));
+    }
+    for (int i = -3; i <= 3; i++)
+        draw_line_15(bx + i * 6, 137, bx + i * 4 + tilt, 148,
+                     RGB15(15, 9, 4));
+    fill_rect(bx - 21, 134, 42, 4, RGB15(30, 20, 9));
+    fill_rect(bx - 21, 134, 42, 1, RGB15(31, 26, 13));
+    draw_rect_outline(bx - 21, 134, 42, 4, RGB15(12, 7, 3));
+}
 /* One frame. full = entry / finish / popup-close: DMA the whole
  * backdrop in and paint everything. Otherwise erase last frame's
  * mover rects from the backdrop, then draw this frame's movers.
@@ -19508,11 +19533,6 @@ static void gcr_berry_paint_frame(int full) {
                                         gcr_berry_prev_drop[i][1],
                                         gcr_berry_prev_drop[i][2],
                                         gcr_berry_prev_drop[i][3], 0);
-        if (basket_redraw)
-            gcr_berry_restore_avoid(gcr_berry_prev_basket[0],
-                                    gcr_berry_prev_basket[1],
-                                    gcr_berry_prev_basket[2],
-                                    gcr_berry_prev_basket[3], 0);
     }
     gcr_season_fall(30, 24, 210, 60, 10);
     /* splats and sparkles */
@@ -19533,21 +19553,46 @@ static void gcr_berry_paint_frame(int full) {
                             gcr_berry_drop[i].sub);
     }
     if (basket_redraw) {
-        for (int i = 0; i < pile; i++)
-            draw_filled_circle(bx - 14 + (i % 5) * 7, 133 - (i / 5) * 5, 4,
-                               i % 3 == 0 ? gcr_palette[i % 12]
-                                          : RGB15(25, 9, 29));
-        for (int r = 0; r < 13; r++) {
-            int w = 40 - r;
-            fill_rect(bx - w / 2 + tilt * r / 13, 136 + r, w, 1,
-                      (r % 3 == 0) ? RGB15(20, 13, 6) : RGB15(25, 17, 8));
+        int obx = gcr_berry_prev_basket[0], oby = gcr_berry_prev_basket[1];
+        int obw = gcr_berry_prev_basket[2], obh = gcr_berry_prev_basket[3];
+        /* Erase only now, immediately before redraw: erasing with the
+         * movers left the basket missing for nearly the whole paint,
+         * so the scanline could catch it gone. */
+        if (!full)
+            gcr_berry_restore_avoid(obx, oby, obw, obh, 0);
+        gcr_berry_draw_basket(bx, tilt, pile);
+        if (!full) {
+            /* That late erase also clipped movers already drawn inside
+             * the old basket rect. Put those back, then basket on top. */
+            int touched = 0;
+            for (int i = 0; i < GCR_BERRY_PARTS; i++)
+                if (new_part[i][0] > -100
+                    && gcr_berry_rect_hit(new_part[i][0], new_part[i][1],
+                                          2, 2, obx, oby, obw, obh)) {
+                    fill_rect(new_part[i][0], new_part[i][1], 2, 2,
+                              gcr_berry_part[i].col);
+                    touched = 1;
+                }
+            for (int i = 0; i < GCR_BERRY_MAX; i++) {
+                if (!gcr_berry_drop[i].active || new_drop[i][2] <= 0
+                    || !gcr_berry_rect_hit(new_drop[i][0], new_drop[i][1],
+                                           new_drop[i][2], new_drop[i][3],
+                                           obx, oby, obw, obh))
+                    continue;
+                int x = gcr_berry_drop[i].x / 256;
+                int y = gcr_berry_drop[i].y / 256;
+                int streak = gcr_berry_drop[i].vy / 128;
+                if (streak > 2)
+                    fill_rect(x, y - 8 - streak * 2, 1, streak * 2 + 1,
+                              gcr_shade(gcr_berry_kind_col(
+                                  gcr_berry_drop[i].kind,
+                                  gcr_berry_drop[i].sub), 1, 2));
+                gcr_berry_draw_item(x, y, gcr_berry_drop[i].kind,
+                                    gcr_berry_drop[i].sub);
+                touched = 1;
+            }
+            if (touched) gcr_berry_draw_basket(bx, tilt, pile);
         }
-        for (int i = -3; i <= 3; i++)
-            draw_line_15(bx + i * 6, 137, bx + i * 4 + tilt, 148,
-                         RGB15(15, 9, 4));
-        fill_rect(bx - 21, 134, 42, 4, RGB15(30, 20, 9));
-        fill_rect(bx - 21, 134, 42, 1, RGB15(31, 26, 13));
-        draw_rect_outline(bx - 21, 134, 42, 4, RGB15(12, 7, 3));
         gcr_berry_prev_basket[0] = (int16_t)(bx - 22);
         gcr_berry_prev_basket[1] = 123;
         gcr_berry_prev_basket[2] = 45;
@@ -19623,6 +19668,7 @@ static void gcr_berry_paint(void) {
 static void gcr_berry_start(void) {
     gcr_cabin_sub = 11;
     gcr_berry_phase = 0;
+    autosave_deferred = 1; /* clock/catches would force a full SRAM write mid-play */
     gcr_berry_t = 2700; /* 45 seconds at 60fps */
     gcr_berry_spawn = 16;
     gcr_berry_shake_cd = 0;
@@ -19653,6 +19699,7 @@ static void gcr_berry_finish(void) {
      * Nothing caught: straight to totals, as before. */
     gcr_berry_phase = gcr_berry_log_n > 0 ? 2 : 1;
     gcr_berry_t = 0;
+    autosave_deferred = 0; /* next autosave flushes the whole run */
     gcr_snapshot_run(); /* every caught thing is really yours */
     if (gcr_berry_phase == 2) {
         gcr_berry_review_idx = 0;
