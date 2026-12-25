@@ -1548,7 +1548,7 @@ static struct LoadBarPalette roll_load_palette(uint32_t *seed) {
     static const struct LoadBarPalette gem = {
         RGB15(0,0,1),   /* bg */
         RGB15(1,3,6),   /* tube_dark */
-        RGB15(12,26,31), /* glass */
+        RGB15(1,3,6),   /* glass (removed: was cyan top line, now tube_dark) */
         RGB15(4,30,31),  /* rim */
         RGB15(2,24,31),  /* gas_core (unused for fill; sand paints instead) */
         RGB15(18,31,31), /* gas_glow (status text) */
@@ -16974,7 +16974,7 @@ static void draw_loading_bar_init(int reversing, const struct LoadBarPalette *pa
 }
 static uint16_t hg_sand_color(int x, int y, int shade); /* hourglass gemstone sand, defined below */
 static void paint_load_bar_segment(int x, int w, int kind, const struct LoadBarPalette *pal) {
-    int inner_x = LOAD_BAR_X + 2, inner_y = LOAD_BAR_Y + 2, inner_w = LOAD_BAR_W - 4, inner_h = LOAD_BAR_H - 4;
+    int inner_y = LOAD_BAR_Y + 2, inner_h = LOAD_BAR_H - 4;
     if (w <= 0) return;
     fill_rect(x, inner_y, w, 1, pal->tube_dark);
     if (kind != 0) {
@@ -16992,11 +16992,10 @@ static void paint_load_bar_segment(int x, int w, int kind, const struct LoadBarP
                 dst[xx] = hg_sand_color(x + xx, (kind == 2) ? yy + 37 : yy, shade);
         }
     } else {
-        int gx = x, gw = w;
+        /* Empty part: plain dark tube only. The old cyan glass
+         * highlight line across the top (inner_y + 1) is removed
+         * for both loading and unloading. */
         fill_rect(x, inner_y + 1, w, 1, pal->tube_dark);
-        if (gx < inner_x + 2) { gw -= (inner_x + 2) - gx; gx = inner_x + 2; }
-        if (gx + gw > inner_x + inner_w - 2) gw = (inner_x + inner_w - 2) - gx;
-        if (gw > 0) fill_rect(gx, inner_y + 1, gw, 1, pal->glass);
         fill_rect(x, inner_y + 2, w, inner_h - 4, pal->tube_dark);
         fill_rect(x, inner_y + inner_h - 2, w, 1, pal->tube_dark);
     }
