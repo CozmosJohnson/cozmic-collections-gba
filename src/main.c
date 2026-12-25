@@ -8674,6 +8674,7 @@ static int save_seen_active = 0;
 static uint8_t save_seen_counts[DECK_SLOT_COUNT];
 static struct SessionRecords save_seen_records;
 static int autosave_deferred = 0; /* Berry Bush active play: flush at finish */
+static void gcr_clock_save(void); /* weather clock, defined below */
 
 static void save_put8(uint8_t v) {
     *save_wptr++ = v;
@@ -8757,6 +8758,14 @@ static void save_write(void) {
         save_put_bits(card_inventory[i] > 63 ? 63 : card_inventory[i], 6);
     save_flush_bits();
     for (int i = 0; i < 72; i++) save_put8(g_crypt_blob[i]);
+    /* Stamp the weather clock into the copy being written. The clock
+     * used to stamp itself every second, which dirtied blob2 and
+     * forced this whole ~16 KB SRAM write once a second, at the top
+     * of the frame, before the tick: the fishing needle (and every
+     * other timer) froze for 2-3 frames each second. Now the clock
+     * only rides along on saves something else triggered, plus one
+     * stamp at each day/season change (see gcr_weather_tick). */
+    gcr_clock_save();
     for (int i = 0; i < GCR_BLOB2_SIZE; i++) save_put8(g_crypt_blob2[i]);
     save_poke32(base + 4, SAVE_VERSION);
     save_poke32(base + 8, seq);
@@ -14640,6 +14649,8 @@ static const uint32_t gcr_phase_len[4] = {
 #define GCR_DAYS_PER_SEASON  3u
 static int gcr_clock_loaded = 0;
 static void gcr_clock_save(void) {
+    if (!gcr_clock_loaded) return; /* a duel save before first crypt
+                                      entry must not zero the clock */
     uint8_t *p = &g_crypt_blob2[GCR_B2_CLOCK];
     int sec = (int)(gcr_phase_elapsed / GCR_FPS);
     if (sec > 1200) sec = 1200;
@@ -15233,6 +15244,7 @@ static int gcr_dark(void) { return gcr_night() || gcr_area == 3; }
 
 static void gcr_popup_show_season(void) {
     int s = gcr_season & 3;
+    gcr_clock_save(); /* season skips persist even with no other save */
     gcr_popup_kind = 1;
     gcr_popup_drawn = 0;
     gcr_popup_lock = 30; /* half second before dismiss */
@@ -15316,9 +15328,12 @@ static void gcr_weather_tick(void) {
                     if (!gcr_popup_kind) gcr_popup_show_season();
                 }
             }
+            /* One stamp per day/season change: dirties blob2 once,
+             * so one autosave lands while the popup is up instead
+             * of one every second under the fishing needle. */
+            gcr_clock_save();
         }
     }
-    gcr_clock_save();
 }
 static void gcr_present(void) {
     g_vofs = 0;
@@ -19394,7 +19409,10 @@ static void gcr_berry_paint_frame(int full) {
         if (bar_w > SCREEN_W) bar_w = SCREEN_W;
         if (full || gcr_berry_score != gcr_berry_hud_cache[0]
                  || combo != gcr_berry_hud_cache[1]) {
-            fill_rect(0, 0, 112, 16, RGB15(4, 3, 6));
+            /* text rows only: refilling all 16 rows on every catch
+             * delayed the movers behind the scanline */
+            if (full) fill_rect(0, 0, 112, 16, RGB15(4, 3, 6));
+            else fill_rect(0, 3, 112, 9, RGB15(4, 3, 6));
             buf[0] = '\0';
             gcr_cat(buf, (int)sizeof(buf), "SCORE ");
             gcr_cat_int(buf, (int)sizeof(buf), gcr_berry_score);
@@ -19408,7 +19426,8 @@ static void gcr_berry_paint_frame(int full) {
                  || red != gcr_berry_hud_cache[6]
                  || gcr_berry_caught != gcr_berry_hud_cache[3]
                  || gcr_berry_missed != gcr_berry_hud_cache[4]) {
-            fill_rect(112, 0, SCREEN_W - 112, 16, RGB15(4, 3, 6));
+            if (full) fill_rect(112, 0, SCREEN_W - 112, 16, RGB15(4, 3, 6));
+            else fill_rect(112, 3, SCREEN_W - 112, 9, RGB15(4, 3, 6));
             buf[0] = '\0';
             gcr_cat_int(buf, (int)sizeof(buf), sec);
             gcr_cat(buf, (int)sizeof(buf), "s");
@@ -19444,8 +19463,18 @@ static void gcr_berry_paint_frame(int full) {
      * below are clipped around it, so it stays intact. */
     if (msg_on && (full || !gcr_berry_prev_msg
                    || gcr_berry_msg_gen != gcr_berry_msg_painted)) {
-        fill_rect(16, 20, 208, 24, RGB15(4, 3, 6));
-        draw_rect_outline(16, 20, 208, 24, RGB15(24, 17, 7));
+        if (!full && gcr_berry_prev_msg) {
+            /* Panel already up, only the words changed (every catch
+             * and miss): refill just the text rows inside the
+             * outline instead of the whole 208x24 panel. That fill
+             * was the biggest single cost on catch frames and pushed
+             * the item redraws behind the scanline: items blinked
+             * out for a frame. */
+            fill_rect(17, 22, 206, 19, RGB15(4, 3, 6));
+        } else {
+            fill_rect(16, 20, 208, 24, RGB15(4, 3, 6));
+            draw_rect_outline(16, 20, 208, 24, RGB15(24, 17, 7));
+        }
         gcr_text_c_wrap2(120, 23, gcr_berry_msg, 196, RGB15(31, 30, 22));
         gcr_berry_msg_painted = gcr_berry_msg_gen;
     }
@@ -19535,14 +19564,24 @@ static void gcr_berry_paint_frame(int full) {
                                         gcr_berry_prev_drop[i][3], 0);
     }
     gcr_season_fall(30, 24, 210, 60, 10);
-    /* splats and sparkles */
-    for (int i = 0; i < GCR_BERRY_PARTS; i++)
-        if (new_part[i][0] > -100)
-            fill_rect(new_part[i][0], new_part[i][1], 2, 2,
-                      gcr_berry_part[i].col);
-    /* falling loot, with a little motion streak so speed reads */
-    for (int i = 0; i < GCR_BERRY_MAX; i++) {
-        if (!gcr_berry_drop[i].active) continue;
+    /* Falling loot, top item first. Everything was erased up front,
+     * so an item only reappears when its redraw lands; drawing in
+     * slot order let a top item wait behind every lower one while
+     * the scanline passed its rows, and it blinked out that frame.
+     * Top-first, each redraw races only its own deadline. */
+    {
+        int order[GCR_BERRY_MAX], no = 0;
+        for (int i = 0; i < GCR_BERRY_MAX; i++)
+            if (gcr_berry_drop[i].active) order[no++] = i;
+        for (int i = 1; i < no; i++) {
+            int v = order[i], j = i - 1;
+            while (j >= 0 && new_drop[order[j]][1] > new_drop[v][1]) {
+                order[j + 1] = order[j]; j--;
+            }
+            order[j + 1] = v;
+        }
+        for (int oi = 0; oi < no; oi++) {
+        int i = order[oi];
         int x = gcr_berry_drop[i].x / 256, y = gcr_berry_drop[i].y / 256;
         int streak = gcr_berry_drop[i].vy / 128;
         if (streak > 2)
@@ -19551,7 +19590,13 @@ static void gcr_berry_paint_frame(int full) {
                                                    gcr_berry_drop[i].sub), 1, 2));
         gcr_berry_draw_item(x, y, gcr_berry_drop[i].kind,
                             gcr_berry_drop[i].sub);
+        }
     }
+    /* splats and sparkles, over the loot */
+    for (int i = 0; i < GCR_BERRY_PARTS; i++)
+        if (new_part[i][0] > -100)
+            fill_rect(new_part[i][0], new_part[i][1], 2, 2,
+                      gcr_berry_part[i].col);
     if (basket_redraw) {
         int obx = gcr_berry_prev_basket[0], oby = gcr_berry_prev_basket[1];
         int obw = gcr_berry_prev_basket[2], obh = gcr_berry_prev_basket[3];
@@ -19560,18 +19605,19 @@ static void gcr_berry_paint_frame(int full) {
          * so the scanline could catch it gone. */
         if (!full)
             gcr_berry_restore_avoid(obx, oby, obw, obh, 0);
-        gcr_berry_draw_basket(bx, tilt, pile);
         if (!full) {
             /* That late erase also clipped movers already drawn inside
-             * the old basket rect. Put those back, then basket on top. */
-            int touched = 0;
+             * the old basket rect. Put those back first, then draw
+             * the basket once over them. Drawing it before and after
+             * (the old order) painted the whole basket twice on
+             * exactly the busy frames, and the scanline caught the
+             * gap between erase and second draw: basket flicker. */
             for (int i = 0; i < GCR_BERRY_PARTS; i++)
                 if (new_part[i][0] > -100
                     && gcr_berry_rect_hit(new_part[i][0], new_part[i][1],
                                           2, 2, obx, oby, obw, obh)) {
                     fill_rect(new_part[i][0], new_part[i][1], 2, 2,
                               gcr_berry_part[i].col);
-                    touched = 1;
                 }
             for (int i = 0; i < GCR_BERRY_MAX; i++) {
                 if (!gcr_berry_drop[i].active || new_drop[i][2] <= 0
@@ -19589,10 +19635,9 @@ static void gcr_berry_paint_frame(int full) {
                                   gcr_berry_drop[i].sub), 1, 2));
                 gcr_berry_draw_item(x, y, gcr_berry_drop[i].kind,
                                     gcr_berry_drop[i].sub);
-                touched = 1;
             }
-            if (touched) gcr_berry_draw_basket(bx, tilt, pile);
         }
+        gcr_berry_draw_basket(bx, tilt, pile);
         gcr_berry_prev_basket[0] = (int16_t)(bx - 22);
         gcr_berry_prev_basket[1] = 123;
         gcr_berry_prev_basket[2] = 45;
