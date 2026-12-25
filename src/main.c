@@ -8981,14 +8981,25 @@ static int gcr_summary_bonus __attribute__((unused)) = 0, gcr_fairy_cd = 0, gcr_
 static char gcr_toast[80];
 static int gcr_toast_t = 0;
 static int gcr_od_sel_type = 0, gcr_od_sel_trigger = 0;
-static int gcr_pause_sel = 0, gcr_pause_sub = 0, gcr_item_sel = 0;
+static int gcr_pause_sel = 0, gcr_pause_sub = 0;
+/* Each pause submenu remembers its own cursor. Sharing one variable
+ * meant browsing pets moved the items cursor, and re-entering any
+ * submenu reset it to the top. */
+static int gcr_items_sel = 0, gcr_pet_sel = 0, gcr_sell_sel = 0;
+static int gcr_pause_from_cabin = 0; /* B in pause returns where you came from */
+static int gcr_run_live = 0; /* RAM holds the active run (not just a snapshot) */
 static int gcr_talent_branch = 0, gcr_talent_node = 0;
 static int gcr_asc_spent_run = 0;
 static int gcr_cook_sel = 0, gcr_fish_casts = 0, gcr_bait = 0;
 static int gcr_cabin_sel = 0, gcr_cabin_sub = 0, gcr_lure_sel = 0, gcr_rod_sel = 0;
 static int gcr_fish_from_cabin = 0, gcr_cook_from_cabin = 0;
 static int gcr_museum_sel = 0, gcr_heirloom_sel = 0, gcr_enchant_sel = 1;
+/* Collections and upgrades used to borrow the cabin/rod cursors, so
+ * entering them wiped the cabin menu position. They get their own. */
+static int gcr_collect_set_sel = 0, gcr_collect_piece_sel = 0;
+static int gcr_upgrade_sel = 0;
 static int gcr_trophy_pos = 0; /* index into discovered species */
+static int gcr_trophy_visited = 0; /* first visit jumps to biggest fish */
 static int gcr_fish_event = 0, gcr_tourney_score = 0, gcr_tourney_active = 0;
 static int gcr_crypt_entered = 0;
 static int gcr_fish_pos = 0, gcr_fish_dir = 1;
@@ -8999,6 +9010,13 @@ static char gcr_catch_detail[80];
 static char gcr_catch_extra[80];
 static char gcr_catch_extra2[80];
 static char gcr_catch_extra3[80];
+/* Catch popup: stage 0 shows the fish itself, stage 1 its stats.
+ * Deep-species text gets its own lines instead of overwriting the
+ * real catch name/weight, so the picture always matches the name. */
+static int gcr_catch_fish_idx = -1; /* species index, -1 = not a fish */
+static int gcr_catch_stage = 1, gcr_catch_lock = 0;
+static char gcr_deep_title[64];
+static char gcr_deep_detail[80];
 static uint32_t gcr_recent_wt[5];   /* milligrams */
 static int gcr_recent_len[5];       /* hundredths of an inch */
 static int gp_undying_used = 0;
@@ -11931,6 +11949,24 @@ static void gcr_class_unlock(int cls) {
     if (cls < 32) g_records.crypt_unlock_lo |= (1u << cls);
     else g_records.crypt_unlock_hi |= (1u << (cls - 32));
 }
+/* ---- active grandkid lock ----
+ * One grandkid lives at the cabin at a time. Starting a run stamps the
+ * class into a spare archive header byte (+57, class + 1; 0 = nobody).
+ * While stamped, class select cannot start or buy another class: A
+ * returns to the cabin. The stamp clears only when the run truly ends
+ * (retire/death summary). Leaving to the play menu, suspending, or
+ * powering off keeps the same grandkid. The suspend snapshot is kept
+ * fresh (see gcr_snapshot_run) so the cabin can be rebuilt after a
+ * power cycle without ever offering a new class. */
+static int gcr_active_class(void) {
+    int v = g_crypt_blob2[GCR_B2_HEADER + 57];
+    if (v < 1 || v > GCR_CLASSES) return -1;
+    return v - 1;
+}
+static void gcr_active_class_set(int cls) {
+    g_crypt_blob2[GCR_B2_HEADER + 57] =
+        (uint8_t)(cls >= 0 && cls < GCR_CLASSES ? cls + 1 : 0);
+}
 /* unlock condition for a locked class: metric type + threshold */
 static void gcr_unlock_cond(int cls, int *type, int *need) {
     *type = cls % 6;
@@ -12004,9 +12040,15 @@ static void gcr_intro_class_button_draw(int cls, int page) {
     int x = 6 + (i % 2) * 114;
     int y = 37 + (i / 2) * 15;
     int sel = cls == gcr_class_sel;
+    int active = gcr_active_class();
     gcr_art_button(x, y, 111, 14, sel, 0);
-    if (gcr_class_unlocked(cls)) {
-        gcr_art_diamond(x + 9, y + 7, 7, 10, gcr_palette[cls % 12]);
+    if (active >= 0 && cls != active && gcr_class_unlocked(cls)) {
+        /* another grandkid is living here: visible, but not selectable */
+        gcr_art_diamond(x + 9, y + 7, 7, 10, RGB15(12, 12, 18));
+        draw_text_fit(x + 17, y + 3, gcr_class_name[cls], 90, RGB15(13, 15, 21));
+    } else if (gcr_class_unlocked(cls)) {
+        gcr_art_diamond(x + 9, y + 7, 7, 10,
+                        active == cls ? RGB15(31, 26, 8) : gcr_palette[cls % 12]);
         draw_text_fit(x + 17, y + 3, gcr_class_name[cls], 90,
                       sel ? RGB15(31, 30, 24) : RGB15(18, 22, 28));
     } else {
@@ -12019,28 +12061,47 @@ static void gcr_intro_class_button_draw(int cls, int page) {
  * class is selected. Keep the preview data and its presentation together. */
 static void gcr_intro_details_draw(void) {
     char buf[72];
-    int cls = gcr_class_sel;
+    int active = gcr_active_class();
+    int cls = active >= 0 ? active : gcr_class_sel;
     gcr_panel(4, 98, 232, 44);
     if (gcr_class_unlocked(cls)) {
-        gcr_class = cls;
-        gcr_level = 1;
-        gcr_starting_gear(cls);
+        if (active < 0) {
+            /* preview only: nobody is living at the cabin yet */
+            gcr_class = cls;
+            gcr_level = 1;
+            gcr_starting_gear(cls);
+        }
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), gcr_class_name[cls]);
         gcr_cat(buf, (int)sizeof(buf), " - ");
         gcr_cat(buf, (int)sizeof(buf), gcr_class_theme[cls]);
-        gcr_cat(buf, (int)sizeof(buf), "  RANK ");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 0));
-        gcr_cat(buf, (int)sizeof(buf), "/");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 1));
-        gcr_cat(buf, (int)sizeof(buf), "/");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 2));
+        if (active >= 0) {
+            gcr_cat(buf, (int)sizeof(buf), "  LV ");
+            gcr_cat_int(buf, (int)sizeof(buf), gcr_level);
+            gcr_cat(buf, (int)sizeof(buf), " FLOOR ");
+            gcr_cat_int(buf, (int)sizeof(buf), gcr_floor);
+        } else {
+            gcr_cat(buf, (int)sizeof(buf), "  RANK ");
+            gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 0));
+            gcr_cat(buf, (int)sizeof(buf), "/");
+            gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 1));
+            gcr_cat(buf, (int)sizeof(buf), "/");
+            gcr_cat_int(buf, (int)sizeof(buf), gcr_talent_rank(cls, 2));
+        }
         draw_text_fit(10, 102, buf, 214, gcr_palette[cls % 12]);
         gcr_art_diamond(222, 120, 13, 20, gcr_palette[cls % 12]);
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "HP ");
+        if (active >= 0) {
+            gcr_cat_int(buf, (int)sizeof(buf), gcr_hp);
+            gcr_cat(buf, (int)sizeof(buf), "/");
+        }
         gcr_cat_int(buf, (int)sizeof(buf), gcr_max_hp());
         gcr_cat(buf, (int)sizeof(buf), " MP ");
+        if (active >= 0) {
+            gcr_cat_int(buf, (int)sizeof(buf), gcr_mp);
+            gcr_cat(buf, (int)sizeof(buf), "/");
+        }
         gcr_cat_int(buf, (int)sizeof(buf), gcr_max_mp());
         gcr_cat(buf, (int)sizeof(buf), " ATK ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_atk());
@@ -12092,50 +12153,31 @@ static void gcr_intro_details_draw(void) {
     }
 }
 
-/* Render the class-description panel away from the visible framebuffer
- * into a scratch region of float_bg_snapshot, then blit the panel. */
-static void gcr_intro_details_draw_atomic(void) {
-    uint32_t saved_vofs = g_vofs;
-    uint16_t *scratch = float_bg_snapshot;
-    /* Map logical y=98 to the start of the scratch panel. All drawing
-     * performed by gcr_intro_details_draw stays inside y=98..141. */
-    g_vofs = (uint32_t)((uintptr_t)scratch - (uintptr_t)0x06000000u
-             - (uintptr_t)(98 * SCREEN_W * 2));
-    gcr_intro_details_draw();
-    g_vofs = saved_vofs;
-
-    /* Copy only the panel interior; the four-pixel side margins are left
-     * untouched, exactly as they were on the visible framebuffer. */
-    for (int row = 0; row < 44; row++) {
-        const uint32_t *src = (const uint32_t *)(const void *)(scratch
-                                + row * SCREEN_W + 4);
-        volatile uint32_t *dst = (volatile uint32_t *)(void *)&VRAM[
-                                    (98 + row) * SCREEN_W + 4];
-        for (int col = 0; col < 116; col++) dst[col] = src[col];
-    }
-}
-
 static void gcr_intro_footer_draw(int page) {
     char buf[72];
     buf[0] = '\0';
     gcr_cat(buf, (int)sizeof(buf), "PAGE ");
     gcr_cat_int(buf, (int)sizeof(buf), page + 1);
-    if (g_records.crypt_suspend[0] & 1u)
+    if (gcr_active_class() >= 0)
+        gcr_cat(buf, (int)sizeof(buf), "/6  A: RETURN TO CABIN  B: BACK");
+    else if (g_records.crypt_suspend[0] & 1u)
         gcr_cat(buf, (int)sizeof(buf), "/6 START:CONT A:ENTER B:BACK");
     else
         gcr_cat(buf, (int)sizeof(buf), "/6  A: ENTER  L/R: PAGE  B: BACK");
     gcr_text_c_fit(120, 146, buf, 228, RGB15(18, 22, 28));
 }
 
-/* Full draw is for entering the selector. Movement only redraws the two
- * changed buttons and the class detail panel; changing pages repaints just
- * the class-list window, never the top-level crypt scene. */
+/* Class select paints into the hidden backbuffer and presents the
+ * finished frame at VBlank, like the cabin menus. Painting buttons and
+ * the detail panel straight into VRAM took longer than one VBlank, so
+ * the LCD showed the menu loading top to bottom on entry and on every
+ * cursor move. Partial updates seed the backbuffer from the screen so
+ * the header stays put; only the changed buttons, detail panel, and
+ * footer strip repaint. */
 static void gcr_intro_update(int old_sel) {
-    /* The selector repaints the selected row and full detail panel in place.
-     * Start at VBlank so the new class description is presented cleanly. */
-    vsync();
     int page = gcr_class_sel / 8;
     int old_page = old_sel / 8;
+    gcr_backbuffer_begin_from_screen();
     if (old_page != page) {
         gcr_art_backdrop_clip(35, 98);
         for (int i = 0; i < 8; i++) gcr_intro_class_button_draw(page * 8 + i, page);
@@ -12144,19 +12186,26 @@ static void gcr_intro_update(int old_sel) {
         if (old_sel != gcr_class_sel)
             gcr_intro_class_button_draw(gcr_class_sel, page);
     }
-    gcr_intro_details_draw_atomic();
+    gcr_intro_details_draw();
+    gcr_art_backdrop_clip(142, SCREEN_H);
     gcr_intro_footer_draw(page);
+    gcr_present();
 }
 
 static void gcr_intro_draw2(int full) {
     if (full) {
         gcr_scene_begin();
+        gcr_backbuffer_begin();
         gcr_art_backdrop();
         gcr_panel(4, 4, 232, 30);
         gcr_art_torch(14, 6);
         gcr_art_torch(226, 6);
         gcr_text_c(120, 6, "GEM CRYPT", RGB15(31, 28, 20));
-        gcr_text_c(120, 15, "GRANDPA'S CABIN. BASEMENT = CRYPT.", RGB15(20, 26, 30));
+        if (gcr_active_class() >= 0)
+            gcr_text_c_fit(120, 15, "ACTIVE RUN - CLASS LOCKED TIL RETIRE/DEATH",
+                           196, RGB15(31, 26, 8));
+        else
+            gcr_text_c(120, 15, "GRANDPA'S CABIN. BASEMENT = CRYPT.", RGB15(20, 26, 30));
         char buf[72];
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "GEN ");
@@ -12167,12 +12216,15 @@ static void gcr_intro_draw2(int full) {
         gcr_cat_int(buf, (int)sizeof(buf), gcr_legacy_souls());
         gcr_text_c_fit(120, 24, buf, 196, RGB15(28, 16, 31));
     } else {
+        gcr_backbuffer_begin_from_screen();
         gcr_art_backdrop_clip(35, 98);
     }
     int page = gcr_class_sel / 8;
     for (int i = 0; i < 8; i++) gcr_intro_class_button_draw(page * 8 + i, page);
-    gcr_intro_details_draw_atomic();
+    gcr_intro_details_draw();
+    if (!full) gcr_art_backdrop_clip(142, SCREEN_H);
     gcr_intro_footer_draw(page);
+    gcr_present();
 }
 static void gcr_intro_draw(void) { gcr_intro_draw2(1); }
 static void gcr_intro_paint(int old_sel) { gcr_intro_update(old_sel); }
@@ -12180,7 +12232,57 @@ static void gcr_intro_paint(int old_sel) { gcr_intro_update(old_sel); }
 static void gcr_clear_suspend(void) {
     for (int i = 0; i < 5; i++) g_records.crypt_suspend[i] = 0;
 }
+static void gcr_snapshot_run(void);
+static void gcr_return_to_cabin(void);
+/* Menu cursors packed into spare archive header bytes (+15, +28..31,
+ * +58..63; +57 is the active class). RAM keeps them during a session;
+ * this copy lets a power cycle rebuild the cabin with every menu where
+ * it was left instead of resetting cursors to the top. */
+static void gcr_menu_pack(void) {
+    uint8_t *h = &g_crypt_blob2[GCR_B2_HEADER];
+    h[15] = (uint8_t)((gcr_pause_sel & 15) | ((gcr_items_sel & 7) << 4));
+    gcr_b2_u16_set(GCR_B2_HEADER + 28, gcr_trophy_pos);
+    gcr_b2_u16_set(GCR_B2_HEADER + 30, gcr_museum_sel);
+    h[58] = (uint8_t)((gcr_cabin_sel & 15)
+                    | ((gcr_collect_set_sel & 3) << 4)
+                    | ((gcr_upgrade_sel & 3) << 6));
+    h[59] = (uint8_t)((gcr_collect_piece_sel & 15)
+                    | ((gcr_enchant_sel & 7) << 4)
+                    | (gcr_trophy_visited ? 128 : 0));
+    h[60] = (uint8_t)gcr_lure_sel;
+    h[61] = (uint8_t)gcr_rod_sel;
+    h[62] = (uint8_t)gcr_cook_sel;
+    h[63] = (uint8_t)((gcr_bait & 15)
+                    | (gcr_crypt_entered ? 16 : 0)
+                    | ((gcr_sell_sel & 3) << 5));
+}
+static void gcr_menu_unpack(void) {
+    const uint8_t *h = &g_crypt_blob2[GCR_B2_HEADER];
+    gcr_pause_sel = h[15] & 15;
+    if (gcr_pause_sel > 9) gcr_pause_sel = 9;
+    gcr_items_sel = (h[15] >> 4) & 7;
+    gcr_trophy_pos = gcr_b2_u16(GCR_B2_HEADER + 28);
+    gcr_museum_sel = gcr_b2_u16(GCR_B2_HEADER + 30);
+    gcr_cabin_sel = h[58] & 15;
+    if (gcr_cabin_sel > 13) gcr_cabin_sel = 13;
+    gcr_collect_set_sel = (h[58] >> 4) & 3;
+    gcr_upgrade_sel = (h[58] >> 6) & 3;
+    if (gcr_upgrade_sel > 2) gcr_upgrade_sel = 2;
+    gcr_collect_piece_sel = h[59] & 15;
+    if (gcr_collect_piece_sel > 11) gcr_collect_piece_sel = 11;
+    gcr_enchant_sel = (h[59] >> 4) & 7;
+    if (gcr_enchant_sel < 1 || gcr_enchant_sel > 7) gcr_enchant_sel = 1;
+    gcr_trophy_visited = (h[59] & 128) ? 1 : 0;
+    gcr_lure_sel = h[60] % GCR_LURES;
+    gcr_rod_sel = h[61] % GCR_RODS;
+    gcr_cook_sel = h[62] % GCR_RECIPES;
+    gcr_bait = h[63] & 15;
+    if (gcr_bait > GCR_INGREDIENTS) gcr_bait = 0;
+    gcr_crypt_entered = (h[63] & 16) ? 1 : 0;
+    gcr_sell_sel = (h[63] >> 5) & 3;
+}
 static void gcr_start_run(void) {
+    if (gcr_active_class() >= 0) { gcr_return_to_cabin(); return; }
     gcr_class = gcr_class_sel;
     gcr_level = 1; gcr_prestige = 0; gcr_xp_into = 0; gcr_evo = 0;
     gcr_floor = 1;
@@ -12217,7 +12319,10 @@ static void gcr_start_run(void) {
     gcr_gen_floor();
     gcr_cabin_sub = 0;
     gcr_cabin_sel = 1; /* heirloom chest first */
+    gcr_active_class_set(gcr_class); /* this grandkid lives here now */
+    gcr_run_live = 1;
     gcr_state = GS_ARRIVAL;
+    gcr_snapshot_run(); /* locked + resumable from the first moment */
     gcr_arrival_draw();
 }
 static int gcr_bitpos;
@@ -12280,7 +12385,10 @@ static void gcr_suspend_run(void) {
     g_crypt_blob2[GCR_B2_HEADER + 56] = 1;
     gcr_toast_set("RUN SAVED");
 }
-static void gcr_resume_run(void) {
+/* to_cabin: rebuild at the cabin (class-lock return) instead of the
+ * map. keep_snapshot: leave the suspend + gear snapshot in place so
+ * the lock survives another power cycle. */
+static void gcr_resume_run2(int to_cabin, int keep_snapshot) {
     gcr_bitpos = 0;
     if (!gcr_get_bits(1)) return;
     gcr_class = (int)gcr_get_bits(6);
@@ -12320,7 +12428,7 @@ static void gcr_resume_run(void) {
     gcr_pet_od = 0;
     gp_shield = 0; gp_poison = 0; gp_burn = 0; gp_crit_next = 0;
     gcr_run_kills = 0; gcr_run_xp = 0; gcr_asc_spent_run = 0;
-    gcr_bait = 0;
+    if (!keep_snapshot) gcr_bait = 0;
     if (g_crypt_blob2[GCR_B2_HEADER + 56]) {
         for (int s = 0; s < 4; s++) {
             int off = GCR_B2_HEADER + 32 + s * 6;
@@ -12330,16 +12438,64 @@ static void gcr_resume_run(void) {
             gcr_gear[s].def = g_crypt_blob2[off + 4];
             gcr_gear[s].bonus = g_crypt_blob2[off + 5];
         }
-        g_crypt_blob2[GCR_B2_HEADER + 56] = 0;
+        if (!keep_snapshot) g_crypt_blob2[GCR_B2_HEADER + 56] = 0;
     }
-    for (int i = 0; i < 5; i++) g_records.crypt_suspend[i] = 0;
+    if (!keep_snapshot)
+        for (int i = 0; i < 5; i++) g_records.crypt_suspend[i] = 0;
     gcr_crypt_entered = 1;
     gcr_gen_floor();
     gcr_clamp_vitals();
     if (gcr_hp < 1) gcr_hp = 1;
-    gcr_state = GS_MAP;
-    gcr_toast_set("RUN RESUMED");
-    gcr_draw_map_full();
+    gcr_run_live = 1;
+    if (to_cabin) {
+        gcr_menu_unpack(); /* cursors + crypt_entered as they were left */
+        gcr_cabin_sub = 0;
+        if (to_cabin == 1) { /* 2 = restore silently for class select */
+            gcr_state = GS_CABIN;
+            gcr_cabin_draw();
+        }
+    } else {
+        gcr_state = GS_MAP;
+        gcr_toast_set("RUN RESUMED");
+        gcr_draw_map_full();
+    }
+}
+static void gcr_resume_run(void) { gcr_resume_run2(0, 0); }
+/* Keep the suspend snapshot fresh while a grandkid is active, without
+ * the RUN SAVED toast. This is what lets class select stay locked and
+ * still rebuild the exact cabin after leaving or powering off. */
+static void gcr_snapshot_run(void) {
+    if (gcr_active_class() < 0) return;
+    /* suspend_run sets a RUN SAVED toast; keep whatever toast the
+     * player is actually looking at. */
+    char saved_toast[80];
+    int saved_t = gcr_toast_t, i = 0;
+    while (gcr_toast[i] && i < 79) { saved_toast[i] = gcr_toast[i]; i++; }
+    saved_toast[i] = '\0';
+    gcr_suspend_run();
+    gcr_menu_pack();
+    i = 0;
+    while (saved_toast[i]) { gcr_toast[i] = saved_toast[i]; i++; }
+    gcr_toast[i] = '\0';
+    gcr_toast_t = saved_t;
+}
+static void gcr_return_to_cabin(void) {
+    int active = gcr_active_class();
+    if (active < 0) return;
+    gcr_class_sel = active;
+    if (gcr_run_live) {
+        gcr_cabin_sub = 0;
+        gcr_snapshot_run();
+        gcr_state = GS_CABIN;
+        gcr_cabin_draw();
+    } else if (g_records.crypt_suspend[0] & 1u) {
+        gcr_resume_run2(1, 1);
+    } else {
+        /* Stamp with no snapshot should not happen (start stamps and
+         * snapshots together); clear it rather than lock forever. */
+        gcr_active_class_set(-1);
+        gcr_intro_draw();
+    }
 }
 
 
@@ -13002,7 +13158,10 @@ static void gcr_found_draw(void) {
     gcr_text_c(120, 120, "A: EQUIP    B: SALVAGE TO XP", RGB15(28, 26, 20));
 }
 /* ---- fishing ---- */
-static void gcr_catch_hold_set(const char *title, const char *detail) {
+/* fish_idx >= 0: popup stage 0 draws that exact species (tier/type/
+ * variant art), stage 1 shows weight/length. Junk/pet/rejuv pass -1
+ * and get the egg/diamond window instead. */
+static void gcr_catch_hold_set(const char *title, const char *detail, int fish_idx) {
     gcr_catch_title[0] = '\0';
     gcr_cat(gcr_catch_title, (int)sizeof(gcr_catch_title), title);
     gcr_catch_detail[0] = '\0';
@@ -13010,6 +13169,11 @@ static void gcr_catch_hold_set(const char *title, const char *detail) {
     gcr_catch_extra[0] = '\0';
     gcr_catch_extra2[0] = '\0';
     gcr_catch_extra3[0] = '\0';
+    gcr_deep_title[0] = '\0';
+    gcr_deep_detail[0] = '\0';
+    gcr_catch_fish_idx = fish_idx;
+    gcr_catch_stage = 0;
+    gcr_catch_lock = 12; /* a mashed cast press cannot skip the fish */
     gcr_toast_t = 0;
     gcr_fish_hold = 1;
 }
@@ -13821,20 +13985,50 @@ static void gcr_fish_draw(void) {
         gcr_text_c(34, 38, gcr_day_name[gcr_day_phase & 3], RGB15(31, 31, 31));
     }
     if (gcr_fish_hold) {
-        /* catch stays on screen, meter frozen, until A is pressed */
-        gcr_panel(8, 40, 224, 84);
-        gcr_art_egg(24, 58, 8, RGB15(24, 10, 31));
-        gcr_art_diamond(216, 58, 11, 16, RGB15(8, 28, 28));
-        gcr_text_c_wrap2(120, 44, gcr_catch_title, 180, RGB15(31, 30, 24));
-        if (gcr_catch_detail[0])
-            gcr_text_c_wrap2(120, 62, gcr_catch_detail, 212, RGB15(28, 24, 16));
-        if (gcr_catch_extra[0])
-            gcr_text_c_fit(120, 82, gcr_catch_extra, 212, RGB15(31, 24, 28));
-        if (gcr_catch_extra2[0])
-            gcr_text_c_fit(120, 93, gcr_catch_extra2, 212, RGB15(24, 28, 24));
-        if (gcr_catch_extra3[0])
-            gcr_text_c_fit(120, 104, gcr_catch_extra3, 212, RGB15(20, 28, 31));
-        gcr_text_c(120, 114, "A: CONTINUE", RGB15(31, 26, 8));
+        /* Catch popup, meter frozen. Stage 0: the fish itself, drawn
+         * with its own tier/type/variant art. A/B flips to stage 1:
+         * weight, length, and the bonus lines. A/B again fishes. */
+        gcr_panel(8, 36, 224, 90);
+        gcr_art_egg(24, 52, 8, RGB15(24, 10, 31));
+        gcr_art_diamond(216, 52, 11, 16, RGB15(8, 28, 28));
+        gcr_text_c_wrap2(120, 40, gcr_catch_title, 180, RGB15(31, 30, 24));
+        if (gcr_catch_stage == 0) {
+            if (gcr_catch_fish_idx >= 0) {
+                int tier, type, variant;
+                gcr_fish_decode(gcr_catch_fish_idx, &tier, &type, &variant);
+                gcr_art_trophy_fish(120, 85, 180, 40, tier, type, variant, 102, 24);
+            } else {
+                gcr_art_egg(120, 85, 20, RGB15(24, 10, 31));
+                gcr_art_diamond(84, 85, 15, 22, RGB15(8, 28, 28));
+                gcr_art_diamond(156, 85, 15, 22, RGB15(31, 26, 8));
+            }
+            gcr_text_c(120, 116, gcr_catch_fish_idx >= 0
+                                 ? "A/B: WEIGH IT" : "A/B: DETAILS",
+                       RGB15(31, 26, 8));
+        } else {
+            if (gcr_catch_detail[0])
+                gcr_text_c_wrap2(120, 56, gcr_catch_detail, 212, RGB15(28, 24, 16));
+            int ly = 73;
+            if (gcr_catch_extra[0]) {
+                gcr_text_c_fit(120, ly, gcr_catch_extra, 212, RGB15(31, 24, 28));
+                ly += 9;
+            }
+            if (gcr_catch_extra2[0]) {
+                gcr_text_c_fit(120, ly, gcr_catch_extra2, 212, RGB15(24, 28, 24));
+                ly += 9;
+            }
+            if (gcr_catch_extra3[0]) {
+                gcr_text_c_fit(120, ly, gcr_catch_extra3, 212, RGB15(20, 28, 31));
+                ly += 9;
+            }
+            if (gcr_deep_title[0]) {
+                gcr_text_c_fit(120, ly, gcr_deep_title, 212, RGB15(28, 16, 31));
+                ly += 9;
+            }
+            if (gcr_deep_detail[0])
+                gcr_text_c_fit(120, ly, gcr_deep_detail, 212, RGB15(18, 22, 28));
+            gcr_text_c(120, 116, "A/B: BACK TO FISHING", RGB15(31, 26, 8));
+        }
     } else if (gcr_toast_t > 0) gcr_toast_panel(106);
     gcr_panel(14, 128, 212, 24);
     fill_rect(20, 136, 200, 8, RGB15(6, 10, 18));
@@ -13894,23 +14088,23 @@ static void gcr_deep_catch(void) {
     if (e == 17 && m > 400) m = 400; /* heaviest: 400,000 tons */
     le = e * 2 / 5 + 2;
     uint32_t score = (uint32_t)(e * 1000 + m);
-    gcr_catch_title[0] = '\0';
-    gcr_cat(gcr_catch_title, (int)sizeof(gcr_catch_title), title[night][a]);
-    gcr_cat(gcr_catch_title, (int)sizeof(gcr_catch_title), " ");
-    gcr_cat(gcr_catch_title, (int)sizeof(gcr_catch_title), trait[t]);
-    gcr_cat(gcr_catch_title, (int)sizeof(gcr_catch_title), " ");
-    gcr_cat(gcr_catch_title, (int)sizeof(gcr_catch_title), beast[b]);
-    gcr_catch_detail[0] = '\0';
-    gcr_size_text(gcr_catch_detail, (int)sizeof(gcr_catch_detail), m, e, 0);
-    gcr_cat(gcr_catch_detail, (int)sizeof(gcr_catch_detail), "  ");
-    gcr_size_text(gcr_catch_detail, (int)sizeof(gcr_catch_detail), lm, le, 1);
-    gcr_catch_extra3[0] = '\0';
-    gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3),
+    gcr_deep_title[0] = '\0';
+    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), title[night][a]);
+    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), " ");
+    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), trait[t]);
+    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), " ");
+    gcr_cat(gcr_deep_title, (int)sizeof(gcr_deep_title), beast[b]);
+    gcr_deep_detail[0] = '\0';
+    gcr_size_text(gcr_deep_detail, (int)sizeof(gcr_deep_detail), m, e, 0);
+    gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), "  ");
+    gcr_size_text(gcr_deep_detail, (int)sizeof(gcr_deep_detail), lm, le, 1);
+    gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), "  ");
+    gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail),
             b < 30 ? "COMMON" : b < 40 ? "RARE" : b < 46 ? "LEGENDARY" : b < 49 ? "MYTHICAL" : "PRISMATIC");
-    gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), night ? " NIGHT #" : " DAY #");
-    gcr_cat_int(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), a * 2500 + t * 50 + b + 1);
-    if (score > big) { big = score; gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), " BIGGEST!"); }
-    if (score < small) { small = score; gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), " TINIEST!"); }
+    gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), night ? " NIGHT #" : " DAY #");
+    gcr_cat_int(gcr_deep_detail, (int)sizeof(gcr_deep_detail), a * 2500 + t * 50 + b + 1);
+    if (score > big) { big = score; gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), " BIGGEST!"); }
+    if (score < small) { small = score; gcr_cat(gcr_deep_detail, (int)sizeof(gcr_deep_detail), " TINIEST!"); }
 }
 static void gcr_fish_catch(void) {
     int pos = gcr_fish_pos;
@@ -13947,7 +14141,7 @@ static void gcr_fish_catch(void) {
         else if (j == 5) { gcr_hp = gcr_max_hp(); gcr_mp = gcr_max_mp(); }
         else if (j == 6) gcr_item2_add(1, 1);
         else gcr_item2_add(3, 1);
-        gcr_catch_hold_set(junk[j], j == 5 ? "HP AND MP RESTORED" : "");
+        gcr_catch_hold_set(junk[j], j == 5 ? "HP AND MP RESTORED" : "", -1);
         return;
     }
     if (roll >= 150) {
@@ -13955,13 +14149,13 @@ static void gcr_fish_catch(void) {
         if (!gcr_pet_unlocked(pet)) {
             gcr_pet_unlock(pet);
             gcr_pet_set_active(pet);
-            gcr_catch_hold_set("A LEVIATHAN JOINS YOU!", "NEW PET - IT FOLLOWS YOU NOW");
+            gcr_catch_hold_set("A LEVIATHAN JOINS YOU!", "NEW PET - IT FOLLOWS YOU NOW", -1);
             return;
         }
     }
     if (roll >= 140 && gcr_rand(100) < 30) {
         g_records.crypt_rejuv++;
-        gcr_catch_hold_set("GOLD REJUVENATION FISHED UP!", "A GOLDEN SECOND CHANCE");
+        gcr_catch_hold_set("GOLD REJUVENATION FISHED UP!", "A GOLDEN SECOND CHANCE", -1);
         return;
     }
     int tier;
@@ -14053,7 +14247,7 @@ static void gcr_fish_catch(void) {
       { char comp[32]; gcr_fish_composition(idx, comp, (int)sizeof(comp));
         gcr_cat(det, (int)sizeof(det), comp); }
       if (is_record) gcr_cat(det, (int)sizeof(det), " RECORD!");
-      gcr_catch_hold_set(buf, det); }
+      gcr_catch_hold_set(buf, det, idx); }
     if (gcr_tourney_active) {
         int pts = (int)(wt / 45359u);
         if (pts > 3000) pts = 3000;
@@ -14375,7 +14569,7 @@ static void gcr_pause_draw2(int full) {
         for (int i = 0; i < 4; i++) counts[4 + i] = gcr_item2_count(i);
         for (int i = 0; i < 8; i++) {
             int y = 34 + i * 13;
-            int sel = i == gcr_item_sel;
+            int sel = i == gcr_items_sel;
             gcr_art_button(20, y, 200, 12, sel, 0);
             gcr_art_icon(i, 32, y + 6, gcr_palette[i % 12]);
             buf[0] = '\0';
@@ -14482,15 +14676,15 @@ static void gcr_pause_draw2(int full) {
         gcr_cat(buf, (int)sizeof(buf), "/50  PET LV ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_pet_level());
         gcr_cat(buf, (int)sizeof(buf), "  PAGE ");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_item_sel / 8 + 1);
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_pet_sel / 8 + 1);
         gcr_cat(buf, (int)sizeof(buf), "/7");
         gcr_text_c_fit(120, 31, buf, 228, RGB15(28, 24, 20));
-        int page = gcr_item_sel / 8;
+        int page = gcr_pet_sel / 8;
         for (int i = 0; i < 8; i++) {
             int idx = page * 8 + i;
             if (idx >= GCR_PETS) break;
             int y = 42 + i * 12;
-            int sel = idx == gcr_item_sel;
+            int sel = idx == gcr_pet_sel;
             int active = idx == gcr_pet_active();
             gcr_art_button(14, y, 212, 11, sel, 0);
             gcr_art_egg(24, y + 5, 4, gcr_pet_unlocked(idx)
@@ -14526,7 +14720,7 @@ static void gcr_pause_draw2(int full) {
         gcr_text_c_fit(120, 44, buf, 228, RGB15(28, 16, 31));
         for (int i = 0; i < 4; i++) {
             int y = 58 + i * 18;
-            int sel = i == gcr_item_sel;
+            int sel = i == gcr_sell_sel;
             gcr_art_button(20, y, 200, 15, sel, 1);
             gcr_art_icon(i == 1 ? 9 : i == 2 ? 10 : 8, 36, y + 7,
                          gcr_palette[(i * 3) % 12]);
@@ -14609,6 +14803,11 @@ static void gcr_finish_summary(void) {
     gcr_legacy_add(souls);
     if (died) gcr_deaths_add();
     gcr_check_unlocks();
+    /* The run is over: only now may the next grandkid be chosen. */
+    gcr_active_class_set(-1);
+    gcr_run_live = 0;
+    gcr_clear_suspend();
+    g_crypt_blob2[GCR_B2_HEADER + 56] = 0;
     gcr_generation_set(gcr_generation() + 1);
     gcr_state = GS_SUMMARY;
     gcr_summary_draw(died, souls, loot_xp);
@@ -14656,6 +14855,8 @@ static void gcr_step_trigger(void) {
             return;
         }
         case GT_FISH:
+            gcr_fish_from_cabin = 0;
+            gcr_tourney_active = 0;
             gcr_fish_casts = 3;
             gcr_fish_hold = 0;
             gcr_fish_pos = 0; gcr_fish_dir = 1;
@@ -14663,7 +14864,7 @@ static void gcr_step_trigger(void) {
             gcr_fish_draw();
             return;
         case GT_KITCHEN:
-            gcr_cook_sel = 0;
+            gcr_cook_from_cabin = 0;
             gcr_state = GS_COOK;
             gcr_cook_draw();
             return;
@@ -15092,7 +15293,7 @@ static void gcr_cabin_rod_paint(void) {
 }
 static void gcr_cabin_collect_paint(void) {
     char buf[72];
-    int set = gcr_cabin_sel % GCR_COLLECT_SETS;
+    int set = gcr_collect_set_sel;
     gcr_backbuffer_begin_from_screen();
     /* Restore the wood strip a toast may have covered, aligned to the
      * full-screen planks (27 is a multiple of the 9px plank height). */
@@ -15108,8 +15309,8 @@ static void gcr_cabin_collect_paint(void) {
     gcr_art_wood(64, 32, 112, 76);
     draw_rect_outline(64, 32, 112, 76, RGB15(24, 16, 8));
     gcr_art_pedestal(104, 92, 32, 14);
-    if (gcr_collect_owned(set, gcr_rod_sel % 12))
-        gcr_draw_collect_big(120, 70, set, gcr_rod_sel % 12);
+    if (gcr_collect_owned(set, gcr_collect_piece_sel))
+        gcr_draw_collect_big(120, 70, set, gcr_collect_piece_sel);
     else
         gcr_text_c(120, 66, "? ? ?", RGB15(16, 18, 24));
     gcr_art_wood(20, 110, 200, 16);
@@ -15117,18 +15318,18 @@ static void gcr_cabin_collect_paint(void) {
         int x = 30 + i * 15;
         gcr_art_diamond(x, 118, 8, 11,
             gcr_collect_owned(set, i) ? gcr_palette[i % 12] : RGB15(12, 12, 18));
-        if (i == gcr_rod_sel % 12) draw_rect_outline(x - 6, 112, 12, 12, RGB15(31, 26, 8));
+        if (i == gcr_collect_piece_sel) draw_rect_outline(x - 6, 112, 12, 12, RGB15(31, 26, 8));
     }
     gcr_art_wood(4, 128, 232, 24);
     { char nm[36];
-      gcr_collect_name(set, gcr_rod_sel % 12, nm, (int)sizeof(nm));
+      gcr_collect_name(set, gcr_collect_piece_sel, nm, (int)sizeof(nm));
       gcr_text_c_fit(120, 130, nm, 228, RGB15(31, 30, 24)); }
     buf[0] = '\0';
-    if (gcr_collect_owned(set, gcr_rod_sel % 12))
+    if (gcr_collect_owned(set, gcr_collect_piece_sel))
         gcr_cat(buf, (int)sizeof(buf), "ON DISPLAY - BONUS ACTIVE");
     else {
         gcr_cat(buf, (int)sizeof(buf), "BUY FOR ");
-        gcr_cat_int(buf, (int)sizeof(buf), 400 + (gcr_rod_sel % 12) * 250);
+        gcr_cat_int(buf, (int)sizeof(buf), 400 + gcr_collect_piece_sel * 250);
         gcr_cat(buf, (int)sizeof(buf), " XP");
     }
     gcr_cat(buf, (int)sizeof(buf), "  UP/DN SET L/R PIECE");
@@ -15147,7 +15348,7 @@ static void gcr_cabin_upgrade_panel(int i) {
     levels[1] = gcr_kitchen_level();
     levels[2] = gcr_trophy_level();
     { int y = 38 + i * 34;
-      int sel = i == gcr_cabin_sel % 3;
+      int sel = i == gcr_upgrade_sel;
       gcr_panel(24, y, 192, 30);
       if (sel) draw_rect_outline(24, y, 192, 30, RGB15(31, 26, 8));
       buf[0] = '\0';
@@ -15535,7 +15736,7 @@ static void gcr_cabin_draw(void) {
         }
         gcr_text_c(120, 148, "B: BACK", RGB15(24, 28, 24));
     } else if (gcr_cabin_sub == 4) {
-        int set = gcr_cabin_sel % GCR_COLLECT_SETS;
+        int set = gcr_collect_set_sel;
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), gcr_collect_set[set]);
         gcr_cat(buf, (int)sizeof(buf), " ");
@@ -15545,25 +15746,25 @@ static void gcr_cabin_draw(void) {
         gcr_text_c_fit(120, 18, gcr_collect_bonus[set], 224, RGB15(20, 28, 20));
         fill_rect(64, 32, 112, 76, RGB15(6, 4, 2));
         draw_rect_outline(64, 32, 112, 76, RGB15(16, 10, 5));
-        if (gcr_collect_owned(set, gcr_rod_sel % 12))
-            gcr_draw_collect_big(120, 70, set, gcr_rod_sel % 12);
+        if (gcr_collect_owned(set, gcr_collect_piece_sel))
+            gcr_draw_collect_big(120, 70, set, gcr_collect_piece_sel);
         else
             gcr_text_c(120, 66, "? ? ?", RGB15(16, 18, 24));
         for (int i = 0; i < 12; i++) {
             int x = 30 + i * 15;
             draw_filled_circle(x, 118, 4,
                 gcr_collect_owned(set, i) ? gcr_palette[i % 12] : RGB15(10, 10, 14));
-            if (i == gcr_rod_sel % 12) draw_rect_outline(x - 6, 112, 12, 12, RGB15(31, 26, 8));
+            if (i == gcr_collect_piece_sel) draw_rect_outline(x - 6, 112, 12, 12, RGB15(31, 26, 8));
         }
         char nm[36];
-        gcr_collect_name(set, gcr_rod_sel % 12, nm, (int)sizeof(nm));
+        gcr_collect_name(set, gcr_collect_piece_sel, nm, (int)sizeof(nm));
         gcr_text_c_fit(120, 130, nm, 228, RGB15(31, 30, 24));
         buf[0] = '\0';
-        if (gcr_collect_owned(set, gcr_rod_sel % 12))
+        if (gcr_collect_owned(set, gcr_collect_piece_sel))
             gcr_cat(buf, (int)sizeof(buf), "ON DISPLAY - BONUS ACTIVE");
         else {
             gcr_cat(buf, (int)sizeof(buf), "BUY FOR ");
-            gcr_cat_int(buf, (int)sizeof(buf), 400 + (gcr_rod_sel % 12) * 250);
+            gcr_cat_int(buf, (int)sizeof(buf), 400 + gcr_collect_piece_sel * 250);
             gcr_cat(buf, (int)sizeof(buf), " XP");
         }
         gcr_cat(buf, (int)sizeof(buf), "  UP/DN SET L/R PIECE");
@@ -15584,7 +15785,7 @@ static void gcr_cabin_draw(void) {
         levels[2] = gcr_trophy_level();
         for (int i = 0; i < 3; i++) {
             int y = 38 + i * 34;
-            int sel = i == gcr_cabin_sel % 3;
+            int sel = i == gcr_upgrade_sel;
             gcr_panel(24, y, 192, 30);
             if (sel) draw_rect_outline(24, y, 192, 30, RGB15(31, 26, 8));
             buf[0] = '\0';
@@ -15787,9 +15988,20 @@ static void gcr_cabin_draw(void) {
 
 /* ---- tick ---- */
 static void gcr_enter(void) {
-    memset(gcr_fish_inv, 0, GCR_FISH); /* clear catch counts for a new crypt entry */
+    if (!gcr_run_live)
+        memset(gcr_fish_inv, 0, GCR_FISH); /* clear catch counts for a new crypt entry */
     gcr_blob2_init();
     gcr_retro_seed_xp();
+    if (gcr_active_class() >= 0) {
+        /* Same grandkid as before: restore them silently so class
+         * select shows their real level/gear, locked to them. */
+        if (!gcr_run_live && (g_records.crypt_suspend[0] & 1u))
+            gcr_resume_run2(2, 1);
+        else if (gcr_run_live)
+            gcr_snapshot_run();
+        gcr_class_sel = gcr_active_class();
+        gcr_class = gcr_active_class();
+    }
     gcr_state = GS_INTRO;
     gcr_toast_t = 0;
     gcr_popup_kind = 0;
@@ -15818,7 +16030,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 /* collect / upgrade paints restore the toast strip
                  * themselves, inside the backbuffer */
                 else if (gcr_cabin_sub == 4) gcr_cabin_collect_paint();
-                else if (gcr_cabin_sub == 5) gcr_cabin_upgrade_paint(gcr_cabin_sel % 3);
+                else if (gcr_cabin_sub == 5) gcr_cabin_upgrade_paint(gcr_upgrade_sel);
                 else if (gcr_cabin_sub == 9) gcr_cabin_museum_paint();
                 else if (gcr_cabin_sub == 1) gcr_cabin_trophy_paint();
                 else gcr_cabin_draw();
@@ -15832,6 +16044,13 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         }
     }
     if (gcr_state == GS_INTRO) {
+        if (gcr_active_class() >= 0) {
+            /* Locked to the living grandkid until retire/death. */
+            gcr_class_sel = gcr_active_class();
+            if (pressed & (KEY_A | KEY_START)) gcr_return_to_cabin();
+            else if (pressed & KEY_B) return 1;
+            return 0;
+        }
         int moved = 0;
         int old_class_sel = gcr_class_sel;
         if (pressed & KEY_LEFT) { gcr_class_sel = (gcr_class_sel + GCR_CLASSES - 1) % GCR_CLASSES; moved = 1; }
@@ -15895,8 +16114,17 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     }
     if (gcr_state == GS_FISH) {
         if (gcr_fish_hold) {
-            /* frozen on the catch until A; nothing redraws, nothing moves */
-            if (pressed & KEY_A) {
+            /* Popup stage 0 (the fish) -> A/B -> stage 1 (weight and
+             * length) -> A/B -> back to fishing. Brief lock so the
+             * cast press itself cannot skip a stage. */
+            if (gcr_catch_lock > 0) gcr_catch_lock--;
+            else if (pressed & (KEY_A | KEY_B)) {
+                if (gcr_catch_stage == 0) {
+                    gcr_catch_stage = 1;
+                    gcr_catch_lock = 8;
+                    gcr_fish_draw();
+                    return 0;
+                }
                 gcr_fish_hold = 0;
                 gcr_toast_t = 0;
                 if (gcr_fish_casts <= 0) {
@@ -15945,6 +16173,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         } else if (pressed & KEY_A) {
             gcr_fish_catch();
             gcr_fish_casts--;
+            gcr_snapshot_run();
             if (++gcr_season_casts >= 100) {
                 gcr_season_casts = 0;
                 gcr_season = (gcr_season + 1) % 4;
@@ -15959,6 +16188,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             } else if (gcr_fish_from_cabin) {
                 gcr_fish_from_cabin = 0;
                 gcr_fish_event = 0;
+                gcr_snapshot_run();
                 gcr_state = GS_CABIN;
                 gcr_cabin_draw();
             } else {
@@ -15986,9 +16216,9 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         if (pressed & KEY_L) { gcr_cook_sel = (gcr_cook_sel + GCR_RECIPES - 8) % GCR_RECIPES; moved = 1; }
         if (pressed & KEY_R) { gcr_cook_sel = (gcr_cook_sel + 8) % GCR_RECIPES; moved = 1; }
         if (moved) gcr_cook_paint();
-        else if (pressed & KEY_A) { gcr_cook_make(); gcr_cook_paint(); }
+        else if (pressed & KEY_A) { gcr_cook_make(); gcr_snapshot_run(); gcr_cook_paint(); }
         else if (pressed & KEY_B) {
-            if (gcr_cook_from_cabin) { gcr_cook_from_cabin = 0; gcr_state = GS_CABIN; gcr_cabin_draw(); }
+            if (gcr_cook_from_cabin) { gcr_cook_from_cabin = 0; gcr_snapshot_run(); gcr_state = GS_CABIN; gcr_cabin_draw(); }
             else { gcr_state = GS_MAP; gcr_draw_map_full(); }
         }
         return 0;
@@ -16002,13 +16232,16 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             if (pressed & KEY_DOWN) { gcr_cabin_sel = (gcr_cabin_sel + 2) % 14; moved = 1; }
             if (moved) gcr_cabin_main_move(old_sel);
             else if (pressed & KEY_B) {
+                gcr_pause_from_cabin = 1;
                 gcr_state = GS_PAUSE;
                 gcr_pause_sub = 0;
                 gcr_pause_draw();
             } else if (pressed & KEY_A) {
                 int sel = gcr_cabin_sel;
+                gcr_snapshot_run(); /* room cursor + run, as left */
                 if (sel == 0) {
                     gcr_crypt_entered = 1;
+                    gcr_snapshot_run();
                     gcr_state = GS_MAP;
                     gcr_toast_set(gcr_floor <= 1 ? "THE BASEMENT DOOR OPENS - FLOOR 1"
                                                  : "BACK DOWN INTO THE GEM CRYPT");
@@ -16018,8 +16251,10 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 else if (sel == 3) { gcr_cabin_sub = 9; gcr_cabin_draw(); }
                 else if (sel == 4) {
                     gcr_cabin_sub = 1;
-                    gcr_trophy_pos = 0;
-                    if (gcr_biggest_wt() > 0) {
+                    int trophy_first = !gcr_trophy_visited;
+                    gcr_trophy_visited = 1;
+                    if (trophy_first) gcr_trophy_pos = 0;
+                    if (trophy_first && gcr_biggest_wt() > 0) {
                         if (gcr_fish_seen(gcr_biggest_fish())) {
                             int n = 0;
                             for (int i = 0; i < gcr_biggest_fish(); i++)
@@ -16033,7 +16268,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 }
                 else if (sel == 5) { gcr_cabin_sub = 2; gcr_cabin_draw(); }
                 else if (sel == 6) { gcr_cabin_sub = 3; gcr_cabin_draw(); }
-                else if (sel == 7) { gcr_cabin_sub = 4; gcr_cabin_sel = 0; gcr_rod_sel = 0; gcr_cabin_draw(); }
+                else if (sel == 7) { gcr_cabin_sub = 4; gcr_cabin_draw(); }
                 else if (sel == 8) { gcr_cabin_sub = 6; gcr_cabin_draw(); }
                 else if (sel == 9) {
                     gcr_fish_from_cabin = 1;
@@ -16048,10 +16283,9 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 } else if (sel == 10) { gcr_cabin_sub = 10; gcr_cabin_draw(); }
                 else if (sel == 11) {
                     gcr_cook_from_cabin = 1;
-                    gcr_cook_sel = 0;
                     gcr_state = GS_COOK;
                     gcr_cook_draw();
-                } else if (sel == 12) { gcr_cabin_sub = 5; gcr_cabin_sel = 0; gcr_cabin_draw(); }
+                } else if (sel == 12) { gcr_cabin_sub = 5; gcr_cabin_draw(); }
                 else {
                     gcr_leave_summary(0);
                 }
@@ -16059,8 +16293,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             return 0;
         }
         if (pressed & KEY_B) {
-            gcr_cabin_sub = 0;
-            gcr_cabin_sel = 0;
+            gcr_cabin_sub = 0; /* cabin_sel stays on the room you left */
+            gcr_snapshot_run();
             gcr_cabin_draw();
             return 0;
         }
@@ -16215,13 +16449,13 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 gcr_cabin_rod_paint();
             }
         } else if (gcr_cabin_sub == 4) {
-            int set = gcr_cabin_sel % GCR_COLLECT_SETS;
-            if (pressed & KEY_UP) { gcr_cabin_sel = (gcr_cabin_sel + 3) % 4; gcr_cabin_collect_paint(); }
-            else if (pressed & KEY_DOWN) { gcr_cabin_sel = (gcr_cabin_sel + 1) % 4; gcr_cabin_collect_paint(); }
-            else if (pressed & (KEY_LEFT | KEY_L)) { gcr_rod_sel = (gcr_rod_sel + 11) % 12; gcr_cabin_collect_paint(); }
-            else if (pressed & (KEY_RIGHT | KEY_R)) { gcr_rod_sel = (gcr_rod_sel + 1) % 12; gcr_cabin_collect_paint(); }
+            int set = gcr_collect_set_sel;
+            if (pressed & KEY_UP) { gcr_collect_set_sel = (gcr_collect_set_sel + 3) % 4; gcr_cabin_collect_paint(); }
+            else if (pressed & KEY_DOWN) { gcr_collect_set_sel = (gcr_collect_set_sel + 1) % 4; gcr_cabin_collect_paint(); }
+            else if (pressed & (KEY_LEFT | KEY_L)) { gcr_collect_piece_sel = (gcr_collect_piece_sel + 11) % 12; gcr_cabin_collect_paint(); }
+            else if (pressed & (KEY_RIGHT | KEY_R)) { gcr_collect_piece_sel = (gcr_collect_piece_sel + 1) % 12; gcr_cabin_collect_paint(); }
             else if (pressed & KEY_A) {
-                int idx = gcr_rod_sel % 12;
+                int idx = gcr_collect_piece_sel;
                 if (!gcr_collect_owned(set, idx)) {
                     int cost = 400 + idx * 250;
                     if (g_records.crypt_xp_bank >= (uint32_t)cost) {
@@ -16233,11 +16467,11 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 gcr_cabin_collect_paint();
             }
         } else if (gcr_cabin_sub == 5) {
-            int old_up = gcr_cabin_sel % 3;
-            if (pressed & KEY_UP) { gcr_cabin_sel = (gcr_cabin_sel + 2) % 3; gcr_cabin_upgrade_paint(old_up); }
-            else if (pressed & KEY_DOWN) { gcr_cabin_sel = (gcr_cabin_sel + 1) % 3; gcr_cabin_upgrade_paint(old_up); }
+            int old_up = gcr_upgrade_sel;
+            if (pressed & KEY_UP) { gcr_upgrade_sel = (gcr_upgrade_sel + 2) % 3; gcr_cabin_upgrade_paint(old_up); }
+            else if (pressed & KEY_DOWN) { gcr_upgrade_sel = (gcr_upgrade_sel + 1) % 3; gcr_cabin_upgrade_paint(old_up); }
             else if (pressed & KEY_A) {
-                int which = gcr_cabin_sel % 3;
+                int which = gcr_upgrade_sel;
                 int lvl = which == 0 ? gcr_dock_level()
                         : which == 1 ? gcr_kitchen_level() : gcr_trophy_level();
                 if (lvl < 3) {
@@ -16250,7 +16484,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                         gcr_toast_set("UPGRADED!");
                     } else gcr_toast_set("NOT ENOUGH XP");
                 }
-                gcr_cabin_upgrade_paint(gcr_cabin_sel % 3);
+                gcr_cabin_upgrade_paint(gcr_upgrade_sel);
             }
         }
         return 0;
@@ -16260,49 +16494,52 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             if (pressed & KEY_UP) { gcr_pause_sel = (gcr_pause_sel + 9) % 10; gcr_pause_paint(); }
             else if (pressed & KEY_DOWN) { gcr_pause_sel = (gcr_pause_sel + 1) % 10; gcr_pause_paint(); }
             else if (pressed & KEY_B) {
-                if (gcr_crypt_entered) { gcr_state = GS_MAP; gcr_draw_map_full(); }
-                else { gcr_state = GS_CABIN; gcr_cabin_sub = 0; gcr_cabin_draw(); }
+                if (gcr_pause_from_cabin || !gcr_crypt_entered) {
+                    gcr_state = GS_CABIN; gcr_cabin_sub = 0; gcr_cabin_draw();
+                } else { gcr_state = GS_MAP; gcr_draw_map_full(); }
             }
             else if (pressed & KEY_A) {
                 if (gcr_pause_sel <= 5) {
                     gcr_pause_sub = gcr_pause_sel + 1;
-                    gcr_item_sel = 0;
                     gcr_pause_draw();
                 } else if (gcr_pause_sel == 6) {
-                    gcr_cabin_sub = 0;
-                    gcr_cabin_sel = 0;
+                    gcr_cabin_sub = 0; /* cabin cursor where it was left */
+                    gcr_pause_from_cabin = 1;
                     gcr_state = GS_CABIN;
                     gcr_cabin_draw();
                 } else if (gcr_pause_sel == 7) {
-                    gcr_suspend_run();
+                    /* SAVE + EXIT: snapshot stays, class stays locked */
+                    gcr_snapshot_run();
                     gcr_state = GS_INTRO;
+                    gcr_class_sel = gcr_active_class() >= 0
+                                  ? gcr_active_class() : gcr_class_sel;
                     gcr_intro_draw();
                 } else if (gcr_pause_sel == 8) {
                     gcr_leave_summary(0);
-                } else if (gcr_crypt_entered) {
-                    gcr_state = GS_MAP;
-                    gcr_draw_map_full();
-                } else {
+                } else if (gcr_pause_from_cabin || !gcr_crypt_entered) {
                     gcr_state = GS_CABIN;
                     gcr_cabin_sub = 0;
                     gcr_cabin_draw();
+                } else {
+                    gcr_state = GS_MAP;
+                    gcr_draw_map_full();
                 }
             }
             return 0;
         }
-        if (pressed & KEY_B) { gcr_pause_sub = 0; gcr_pause_paint(); return 0; }
+        if (pressed & KEY_B) { gcr_pause_sub = 0; gcr_snapshot_run(); gcr_pause_paint(); return 0; }
         if (gcr_pause_sub == 1) {
-            if (pressed & KEY_UP) { gcr_item_sel = (gcr_item_sel + 7) % 8; gcr_pause_paint(); }
-            else if (pressed & KEY_DOWN) { gcr_item_sel = (gcr_item_sel + 1) % 8; gcr_pause_paint(); }
-            else if (pressed & KEY_LEFT) { gcr_item_sel = (gcr_item_sel + 4) % 8; gcr_pause_paint(); }
-            else if (pressed & KEY_RIGHT) { gcr_item_sel = (gcr_item_sel + 4) % 8; gcr_pause_paint(); }
+            if (pressed & KEY_UP) { gcr_items_sel = (gcr_items_sel + 7) % 8; gcr_pause_paint(); }
+            else if (pressed & KEY_DOWN) { gcr_items_sel = (gcr_items_sel + 1) % 8; gcr_pause_paint(); }
+            else if (pressed & KEY_LEFT) { gcr_items_sel = (gcr_items_sel + 4) % 8; gcr_pause_paint(); }
+            else if (pressed & KEY_RIGHT) { gcr_items_sel = (gcr_items_sel + 4) % 8; gcr_pause_paint(); }
             else if (pressed & KEY_A) {
                 int heal = 0;
-                int ok = gcr_item_sel == 0 ? gcr_use_potion()
-                       : gcr_item_sel == 1 ? gcr_use_elixir()
-                       : gcr_item_sel == 2 ? gcr_use_fish(&heal) >= 0
-                       : gcr_item_sel == 3 ? gcr_use_meal(&heal) >= 0
-                       : gcr_use_item2(gcr_item_sel - 4, 0);
+                int ok = gcr_items_sel == 0 ? gcr_use_potion()
+                       : gcr_items_sel == 1 ? gcr_use_elixir()
+                       : gcr_items_sel == 2 ? gcr_use_fish(&heal) >= 0
+                       : gcr_items_sel == 3 ? gcr_use_meal(&heal) >= 0
+                       : gcr_use_item2(gcr_items_sel - 4, 0);
                 if (ok == 3) {
                     gcr_toast_set("SMOKE! BACK AT THE CABIN");
                     gcr_state = GS_CABIN;
@@ -16345,23 +16582,23 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             else if (pressed & KEY_DOWN) { gcr_od_sel_trigger = (gcr_od_sel_trigger + 1) % GCR_OD_TRIGGERS; gcr_pause_paint(); }
         } else if (gcr_pause_sub == 5) {
             int moved = 0;
-            if (pressed & KEY_LEFT) { gcr_item_sel = (gcr_item_sel + GCR_PETS - 8) % GCR_PETS; moved = 1; }
-            if (pressed & KEY_RIGHT) { gcr_item_sel = (gcr_item_sel + 8) % GCR_PETS; moved = 1; }
-            if (pressed & KEY_UP) { gcr_item_sel = (gcr_item_sel + GCR_PETS - 1) % GCR_PETS; moved = 1; }
-            if (pressed & KEY_DOWN) { gcr_item_sel = (gcr_item_sel + 1) % GCR_PETS; moved = 1; }
+            if (pressed & KEY_LEFT) { gcr_pet_sel = (gcr_pet_sel + GCR_PETS - 8) % GCR_PETS; moved = 1; }
+            if (pressed & KEY_RIGHT) { gcr_pet_sel = (gcr_pet_sel + 8) % GCR_PETS; moved = 1; }
+            if (pressed & KEY_UP) { gcr_pet_sel = (gcr_pet_sel + GCR_PETS - 1) % GCR_PETS; moved = 1; }
+            if (pressed & KEY_DOWN) { gcr_pet_sel = (gcr_pet_sel + 1) % GCR_PETS; moved = 1; }
             if (moved) gcr_pause_paint();
             else if (pressed & KEY_A) {
-                if (gcr_pet_unlocked(gcr_item_sel)) {
-                    gcr_pet_set_active(gcr_item_sel);
+                if (gcr_pet_unlocked(gcr_pet_sel)) {
+                    gcr_pet_set_active(gcr_pet_sel);
                     gcr_toast_set("PET SET ACTIVE");
                 }
                 gcr_pause_paint();
             }
         } else if (gcr_pause_sub == 6) {
-            if (pressed & KEY_UP) { gcr_item_sel = (gcr_item_sel + 3) % 4; gcr_pause_paint(); }
-            else if (pressed & KEY_DOWN) { gcr_item_sel = (gcr_item_sel + 1) % 4; gcr_pause_paint(); }
+            if (pressed & KEY_UP) { gcr_sell_sel = (gcr_sell_sel + 3) % 4; gcr_pause_paint(); }
+            else if (pressed & KEY_DOWN) { gcr_sell_sel = (gcr_sell_sel + 1) % 4; gcr_pause_paint(); }
             else if (pressed & KEY_A) {
-                if (gcr_item_sel == 0) {
+                if (gcr_sell_sel == 0) {
                     int v = gcr_sell_loot();
                     char buf[48];
                     buf[0] = '\0';
@@ -16369,7 +16606,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     gcr_cat_int(buf, (int)sizeof(buf), v);
                     gcr_cat(buf, (int)sizeof(buf), " XP");
                     gcr_toast_set(buf);
-                } else if (gcr_item_sel == 1) {
+                } else if (gcr_sell_sel == 1) {
                     uint32_t mana = (uint32_t)gcr_crystals * 2u;
                     prismatic_mana += mana;
                     if (prismatic_mana > MANA_MAX_DISPLAY) prismatic_mana = MANA_MAX_DISPLAY;
@@ -16380,7 +16617,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     gcr_cat_int(buf, (int)sizeof(buf), (int)mana);
                     gcr_cat(buf, (int)sizeof(buf), " MANA FOR PACKS");
                     gcr_toast_set(buf);
-                } else if (gcr_item_sel == 2) {
+                } else if (gcr_sell_sel == 2) {
                     if (g_records.crypt_xp_bank >= 500u) {
                         g_records.crypt_xp_bank -= 500u;
                         g_records.crypt_rejuv++;
@@ -16500,8 +16737,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     }
     /* GS_MAP */
     if (pressed & (KEY_START | KEY_SELECT)) {
+        gcr_pause_from_cabin = 0;
         gcr_pause_sub = 0;
-        gcr_pause_sel = 0;
         gcr_state = GS_PAUSE;
         gcr_pause_paint();
         return 0;
