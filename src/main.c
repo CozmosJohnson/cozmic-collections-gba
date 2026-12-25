@@ -9563,6 +9563,9 @@ static void gcr_gem_shape(int cx, int cy, int w, int h, uint16_t col) {
  * framebuffer to black. These screens repaint an opaque backdrop over
  * every pixel, so clearing first only creates a visible blank frame. */
 static void gcr_scene_begin(void) {
+    /* Full Gem Crypt scenes start together at a frame boundary. This avoids
+     * entering a new submenu midway through the LCD scan. */
+    vsync();
     title_star_prev_valid = 0;
     bgs_off();
     g_menu_bezel_on_screen = 0;
@@ -11071,7 +11074,7 @@ static void gcr_intro_details_draw(void) {
         gcr_cat_int(buf, (int)sizeof(buf), gcr_mag());
         gcr_cat(buf, (int)sizeof(buf), " DEF ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_def());
-        gcr_text_c_fit(120, 111, buf, 214, RGB15(28, 30, 28));
+        draw_text_fit(10, 111, buf, 214, RGB15(28, 30, 28));
         {
             char wname[40];
             gcr_gear_name(0, &gcr_gear[0], wname, (int)sizeof(wname));
@@ -11100,7 +11103,7 @@ static void gcr_intro_details_draw(void) {
             gcr_cat(buf, (int)sizeof(buf), " / ");
             gcr_cat(buf, (int)sizeof(buf), second_suffix);
             gcr_cat(buf, (int)sizeof(buf), " +4");
-            gcr_text_c_small(120, 132, buf, RGB15(26, 29, 31));
+            draw_text_fit(10, 132, buf, 214, RGB15(26, 29, 31));
         }
     } else {
         gcr_text_c(120, 102, "A SEALED CLASS SLEEPS HERE", RGB15(20, 22, 30));
@@ -11112,6 +11115,32 @@ static void gcr_intro_details_draw(void) {
         gcr_cat_int(buf, (int)sizeof(buf), gcr_unlock_cost(cls));
         gcr_cat(buf, (int)sizeof(buf), " XP (A)");
         gcr_text_c_fit(120, 132, buf, 224, RGB15(28, 16, 31));
+    }
+}
+
+/* Render the class-description panel away from the visible framebuffer.
+ * float_bg_snapshot is shared with the crypt fish inventory, so the panel
+ * uses only the scratch space after those GCR_FISH bytes. */
+_Static_assert(GCR_FISH + (44 * SCREEN_W * 2) <= SCREEN_W * SCREEN_H * 2,
+               "class detail scratch overlaps the fish inventory buffer");
+static void gcr_intro_details_draw_atomic(void) {
+    uint32_t saved_vofs = g_vofs;
+    uint16_t *scratch = float_bg_snapshot + (GCR_FISH / 2);
+    /* Map logical y=98 to the start of the scratch panel. All drawing
+     * performed by gcr_intro_details_draw stays inside y=98..141. */
+    g_vofs = (uint32_t)((uintptr_t)scratch - (uintptr_t)0x06000000u
+             - (uintptr_t)(98 * SCREEN_W * 2));
+    gcr_intro_details_draw();
+    g_vofs = saved_vofs;
+
+    /* Copy only the panel interior; the four-pixel side margins are left
+     * untouched, exactly as they were on the visible framebuffer. */
+    for (int row = 0; row < 44; row++) {
+        const uint32_t *src = (const uint32_t *)(const void *)(scratch
+                                + row * SCREEN_W + 4);
+        volatile uint32_t *dst = (volatile uint32_t *)(void *)&VRAM[
+                                    (98 + row) * SCREEN_W + 4];
+        for (int col = 0; col < 116; col++) dst[col] = src[col];
     }
 }
 
@@ -11144,7 +11173,7 @@ static void gcr_intro_update(int old_sel) {
         if (old_sel != gcr_class_sel)
             gcr_intro_class_button_draw(gcr_class_sel, page);
     }
-    gcr_intro_details_draw();
+    gcr_intro_details_draw_atomic();
     gcr_intro_footer_draw(page);
 }
 
@@ -11171,7 +11200,7 @@ static void gcr_intro_draw2(int full) {
     }
     int page = gcr_class_sel / 8;
     for (int i = 0; i < 8; i++) gcr_intro_class_button_draw(page * 8 + i, page);
-    gcr_intro_details_draw();
+    gcr_intro_details_draw_atomic();
     gcr_intro_footer_draw(page);
 }
 static void gcr_intro_draw(void) { gcr_intro_draw2(1); }
@@ -13947,7 +13976,9 @@ static const char *const gcr_cabin_rooms[14] = {
 };
 static void gcr_cabin_room_button(int i) {
     int x = 8 + (i % 2) * 114;
-    int y = 62 + (i / 2) * 12;
+    /* The title/status line occupies y=58..64. Start the menu below it;
+     * the seventh row then ends at y=148 without needing a footer. */
+    int y = 66 + (i / 2) * 12;
     int sel = i == gcr_cabin_sel;
     gcr_art_wood_button(x, y, 110, 11, sel);
     gcr_text_c_fit(x + 55, y + 2, gcr_cabin_rooms[i], 92,
@@ -14259,6 +14290,10 @@ static void gcr_cabin_trophy_paint(void) {
 }
 static void gcr_cabin_draw(void) {
     char buf[72];
+    /* Align room-entry redraws to VBlank so the new scene does not begin
+     * halfway through an LCD scan. The existing backdrop is still painted
+     * directly, with no black clear frame. */
+    vsync();
     /* Cabin screens paint their complete backdrop themselves. Avoid the
      * clear-to-black frame from gcr_clear_screen() on every room change. */
     title_star_prev_valid = 0;
@@ -14425,7 +14460,8 @@ static void gcr_cabin_draw(void) {
         gcr_text_c_fit(120, 58, buf, 232, RGB15(28, 24, 16));
 
         for (int i = 0; i < 14; i++) gcr_cabin_room_button(i);
-        gcr_text_c(120, 150, "D-PAD CHOOSE   A ENTER   B MENU", RGB15(24, 26, 22));
+        /* No bottom control strip: all fourteen rooms remain visible and
+         * the cabin's generation / season line stays unobstructed. */
         if (gcr_toast_t > 0) gcr_toast_panel(30);
         return;
     }
