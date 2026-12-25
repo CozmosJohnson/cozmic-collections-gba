@@ -800,9 +800,8 @@ static void clear_vram_fast(uint16_t color) {
 }
 /* Two keep-out rects for mover drawing: while on, fill_rect and
  * draw_line_15 split/skip around them instead of painting over.
- * The berry bush uses them so its message panel and footer can be
- * painted once and left alone instead of repainted every frame to
- * cover whatever fell behind them. Off everywhere else. */
+ * The berry bush used them for its message panel and footer;
+ * both are gone, so they stay off everywhere now. */
 static int g_band_on[2];
 static int g_band_x0[2], g_band_y0[2], g_band_x1[2], g_band_y1[2];
 static int g_band_hit(int x, int y) {
@@ -15452,6 +15451,8 @@ static void gcr_dock_scene(int cam) {
  * always agrees with the sky: dawn 05:00-07:00, day 07:00-18:00,
  * dusk 18:00-20:00, night 20:00-05:00. A season is 3 such days. */
 static int gcr_fish_clock_shown = -1; /* minute last painted, -1 = none */
+static int gcr_fish_clock_phase = -1, gcr_fish_clock_day = -1;
+static int gcr_fish_clock_season = -1, gcr_fish_clock_prog = -1;
 static int gcr_clock_minutes(void) {
     static const int start[4] = {5 * 60, 7 * 60, 18 * 60, 20 * 60};
     static const int span[4] = {2 * 60, 11 * 60, 2 * 60, 9 * 60};
@@ -15463,8 +15464,8 @@ static int gcr_clock_minutes(void) {
     return (start[phase] + (int)(el * (uint32_t)span[phase] / len)) % 1440;
 }
 /* Paint only the banner's second line. Used by the full draw (into
- * the backbuffer) and by the per-second tick (straight to VRAM),
- * so the clock runs without repainting the whole dock. */
+ * the backbuffer) and when the phase/day/season words change; a
+ * plain minute tick repaints digit cells only (see the tick). */
 static void gcr_fish_clock_strip(void) {
     static const uint16_t day_col[4] = {
         RGB15(31, 20, 10), RGB15(31, 30, 20),
@@ -15506,12 +15507,65 @@ static void gcr_fish_clock_strip(void) {
     fill_rect(70, 22, 100, 1, RGB15(14, 10, 5));
     if (prog > 0) fill_rect(70, 22, prog, 1, RGB15(31, 24, 8));
     gcr_fish_clock_shown = mins;
+    gcr_fish_clock_phase = gcr_day_phase & 3;
+    gcr_fish_clock_day = day;
+    gcr_fish_clock_season = gcr_season & 3;
+    gcr_fish_clock_prog = prog;
 }
 static void gcr_fish_clock_tick(void) {
     if (gcr_frame % 30) return; /* twice a second is plenty */
-    if (gcr_clock_minutes() == gcr_fish_clock_shown) return;
+    int mins = gcr_clock_minutes();
+    if (mins == gcr_fish_clock_shown) return;
     g_vofs = 0; /* real VRAM, like the meter strip */
-    gcr_fish_clock_strip();
+    int day = (int)gcr_days_in_season + 1;
+    if (day > (int)GCR_DAYS_PER_SEASON) day = (int)GCR_DAYS_PER_SEASON;
+    if (gcr_fish_clock_shown < 0
+        || (gcr_day_phase & 3) != gcr_fish_clock_phase
+        || day != gcr_fish_clock_day
+        || (gcr_season & 3) != gcr_fish_clock_season) {
+        gcr_fish_clock_strip(); /* phase/day/season words changed too */
+        return;
+    }
+    /* A plain minute tick: only the HH:MM digits changed. Repaint
+     * just the digit cells that differ (usually one 5x7 cell)
+     * instead of erasing and repainting the whole 220x9 strip,
+     * which flashed the banner every game minute. */
+    {
+        static const int8_t off[4] = {0, 1, 3, 4}; /* skip the colon */
+        int oh = gcr_fish_clock_shown / 60, om = gcr_fish_clock_shown % 60;
+        int hh = mins / 60, mm = mins % 60;
+        char od[4], nd[4];
+        od[0] = (char)('0' + oh / 10); od[1] = (char)('0' + oh % 10);
+        od[2] = (char)('0' + om / 10); od[3] = (char)('0' + om % 10);
+        nd[0] = (char)('0' + hh / 10); nd[1] = (char)('0' + hh % 10);
+        nd[2] = (char)('0' + mm / 10); nd[3] = (char)('0' + mm % 10);
+        /* time starts after "DAY d/3  " in the centred line */
+        int pre = 9, d = day;
+        while (d >= 10) { pre++; d /= 10; }
+        d = (int)GCR_DAYS_PER_SEASON;
+        while (d >= 10) { pre++; d /= 10; }
+        int tx = 120 - ((pre + 5) * 6 - 1) / 2 + pre * 6;
+        for (int i = 0; i < 4; i++) {
+            if (od[i] == nd[i]) continue;
+            int cx = tx + off[i] * 6;
+            char str[2];
+            str[0] = nd[i]; str[1] = '\0';
+            fill_rect(cx, 14, 5, 7, RGB15(6, 3, 2));
+            fill_rect(cx, 15, 5, 1, RGB15(8, 4, 2)); /* plank line */
+            draw_text_5x7(cx, 14, str, 1, RGB15(28, 29, 26));
+        }
+    }
+    /* progress bar only grows within a phase: paint the new sliver */
+    {
+        uint32_t plen = gcr_phase_len[gcr_day_phase & 3];
+        int prog = plen ? (int)(gcr_phase_elapsed * 100u / plen) : 0;
+        if (prog > 100) prog = 100;
+        if (prog > gcr_fish_clock_prog)
+            fill_rect(70 + gcr_fish_clock_prog, 22,
+                      prog - gcr_fish_clock_prog, 1, RGB15(31, 24, 8));
+        gcr_fish_clock_prog = prog;
+    }
+    gcr_fish_clock_shown = mins;
 }
 static void gcr_fish_header_draw(void) {
     static const char *const ev[6] = {
@@ -18195,8 +18249,11 @@ static int gcr_berry_tot_potion = 0, gcr_berry_tot_item = 0;
 static int gcr_berry_tot_egg = 0, gcr_berry_tot_xp = 0, gcr_berry_tot_misc = 0;
 static int gcr_berry_tot_dice = 0;
 static int gcr_berry_tot_cheese = 0, gcr_berry_tot_shakes = 0;
-static char gcr_berry_msg[96];
-static int gcr_berry_msg_t = 0;
+/* No catch messages, HUD, or footer during play: they repainted
+ * on every catch/miss/shake and clipped every mover around the
+ * panel, which was the lag and flashing. The run timer still
+ * counts down, just hidden; what you caught is described on the
+ * basket-review pages after. */
 static struct { int active, kind, sub, x, y, vx, vy, grav; }
     gcr_berry_drop[GCR_BERRY_MAX];
 static struct { int life, x, y, vx, vy; uint16_t col; }
@@ -18208,15 +18265,8 @@ static int16_t gcr_berry_prev_drop[GCR_BERRY_MAX][4]; /* x,y,w,h; w 0 = none */
 static int16_t gcr_berry_prev_part[GCR_BERRY_PARTS][2]; /* x,y; x -999 = none */
 static int16_t gcr_berry_prev_season[10][2];
 static int16_t gcr_berry_prev_basket[4];
-static int gcr_berry_prev_msg = 0;
-static int gcr_berry_hud_cache[7] = { -1, -1, -1, -1, -1, -1, -1 };
-/* Paint-once caches: the message panel, footer, and basket are only
- * repainted when what they show actually changes. Movers are clipped
- * around the panel/footer (see g_band_*) and restores avoid them, so
- * leaving them alone leaves them intact. Repainting the panel's
- * black fill every frame was the black flashing. */
-static int gcr_berry_msg_gen = 0, gcr_berry_msg_painted = -1;
-static int gcr_berry_footer_cache = -1;
+/* The basket is only repainted when it moved, tilted, grew its
+ * pile, or a mover's erase/draw touches it. */
 static int gcr_berry_prev_tilt = -99, gcr_berry_prev_pile = -1;
 /* Every catch this run, in order, for the basket review screens.
  * a..d carry what the award rolled: amount for gold/crystals/XP/
@@ -18237,12 +18287,6 @@ static char gcr_berry_log_name[8][44];
 static int gcr_berry_log_name_n = 0;
 static int gcr_berry_review_idx = 0, gcr_berry_review_lock = 0;
 
-static void gcr_berry_say(const char *m) {
-    gcr_berry_msg[0] = '\0';
-    gcr_cat(gcr_berry_msg, (int)sizeof(gcr_berry_msg), m);
-    gcr_berry_msg_t = 110;
-    gcr_berry_msg_gen++;
-}
 static void gcr_berry_burst(int x, int y, uint16_t col, int n) {
     for (int i = 0; i < GCR_BERRY_PARTS && n > 0; i++) {
         if (gcr_berry_part[i].life > 0) continue;
@@ -18255,7 +18299,7 @@ static void gcr_berry_burst(int x, int y, uint16_t col, int n) {
         n--;
     }
 }
-static void gcr_berry_kind_name(int kind, int sub, char *buf, int cap) {
+static __attribute__((unused)) void gcr_berry_kind_name(int kind, int sub, char *buf, int cap) {
     buf[0] = '\0';
     switch (kind) {
     case BK_BERRY: gcr_cat(buf, cap, "MAGIC BERRY"); break;
@@ -18630,7 +18674,6 @@ static void gcr_berry_award(int kind, int sub) {
         }
     }
     gcr_berry_score += pts + (gcr_berry_combo > 20 ? 20 : gcr_berry_combo);
-    gcr_berry_say(buf);
 }
 static void gcr_berry_draw_item(int x, int y, int kind, int sub) {
     uint16_t col = gcr_berry_kind_col(kind, sub);
@@ -18729,8 +18772,7 @@ static void gcr_berry_draw_item(int x, int y, int kind, int sub) {
 static void gcr_berry_bg_build(void) {
     int night = gcr_night();
     gcr_backbuffer_begin();
-    fill_rect(0, 0, SCREEN_W, 18, RGB15(4, 3, 6)); /* under the HUD */
-    /* sky behind the bush, by time of day (HUD covers y<18) */
+    /* sky behind the bush, by time of day, all the way up: no HUD */
     {
         uint16_t top = night ? RGB15(2, 3, 11)
                      : gcr_day_phase == 2 ? RGB15(24, 13, 16)
@@ -18739,8 +18781,8 @@ static void gcr_berry_bg_build(void) {
         uint16_t bot = night ? RGB15(4, 6, 14)
                      : gcr_day_phase == 2 ? RGB15(28, 17, 10)
                      : RGB15(18, 27, 28);
-        for (int y = 18; y < 142; y += 6) {
-            int t = (y - 18) / 6;
+        for (int y = 0; y < 142; y += 6) {
+            int t = y < 18 ? 0 : (y - 18) / 6;
             uint16_t c = RGB15(
                 (top & 31) + ((bot & 31) - (top & 31)) * t / 20,
                 ((top >> 5) & 31) + (((bot >> 5) & 31) - ((top >> 5) & 31)) * t / 20,
@@ -18818,12 +18860,10 @@ static void gcr_berry_bg_build(void) {
         fill_rect(34 + (i * 37) % 200, 146 + (i * 13) % 10, 2, 1,
                   i % 4 == 0 ? gcr_palette[i % 12] : RGB15(13, 24, 10));
 }
-/* Copy one rect of the cached backdrop back to the screen. The
- * top is clamped below the HUD: no mover is ever drawn up there,
- * and the HUD is cached, so nothing may erase it. */
+/* Copy one rect of the cached backdrop back to the screen. */
 static void gcr_berry_restore(int x, int y, int w, int h) {
     if (x < 0) { w += x; x = 0; }
-    if (y < 19) { h -= 19 - y; y = 19; }
+    if (y < 0) { h += y; y = 0; }
     if (x + w > SCREEN_W) w = SCREEN_W - x;
     if (y + h > SCREEN_H) h = SCREEN_H - y;
     if (w <= 0 || h <= 0) return;
@@ -18867,8 +18907,8 @@ static void gcr_berry_drop_rect(int i, int *rx, int *ry, int *rw, int *rh) {
     *rw = hw * 2 + 3;
     *rh = top + bot + 3;
 }
-/* Restore one mover rect without touching the message panel or
- * footer: split around whichever keep-out bands are on. */
+/* Restore one mover rect. The keep-out bands stay off now that
+ * there is no panel or footer, so this is a straight restore. */
 static void gcr_berry_restore_avoid(int x, int y, int w, int h, int band) {
     if (w <= 0 || h <= 0) return;
     if (band == 0
@@ -19364,123 +19404,31 @@ static void gcr_berry_draw_basket(int bx, int tilt, int pile) {
 /* One frame. full = entry / finish / popup-close: DMA the whole
  * backdrop in and paint everything. Otherwise erase last frame's
  * mover rects from the backdrop, then draw this frame's movers.
- * The message panel, footer, and basket are painted once and left
- * alone until what they show changes: movers and erases are
- * clipped around the panel/footer (keep-out bands), and the basket
- * is only repainted when it moved, tilted, grew its pile, or a
- * mover's erase/draw actually touches it. Repainting the panel's
- * black fill and the basket every frame, in front of the scanline,
- * was the black flashing; drawing movers first and restoring old
- * rects around their bounding boxes was the afterimages and,
- * through the keep-out splitting, the lag. */
+ * No HUD, message panel, or footer: the score/seconds/got/miss
+ * strip, the catch-description panel, and the shake footer all
+ * repainted on catch/miss/shake frames and forced every mover
+ * draw and erase to split around their keep-out bands (most items
+ * spawn right where the panel was), which was the lag, the
+ * flashing, and the basket flicker when the bush shook. The timer
+ * runs hidden; score and catches land on the review/totals pages.
+ * The basket is still painted once and left alone until it moves,
+ * tilts, grows its pile, or a mover touches it. */
 static void gcr_berry_paint_frame(int full) {
     char buf[72];
     g_vofs = 0;
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
     if (gcr_berry_phase == 1) full = 1;
     if (!full && !gcr_berry_prev_valid) full = 1;
-    int msg_on = gcr_berry_msg_t > 0 && gcr_berry_phase == 0;
     int16_t new_season[10][2], new_part[GCR_BERRY_PARTS][2];
     int16_t new_drop[GCR_BERRY_MAX][4];
-    g_band_x0[0] = 16;  g_band_y0[0] = 20;
-    g_band_x1[0] = 224; g_band_y1[0] = 44;  /* message panel */
-    g_band_x0[1] = 24;  g_band_y0[1] = 149;
-    g_band_x1[1] = 216; g_band_y1[1] = 160; /* footer */
-    g_band_on[0] = 0;
+    g_band_on[0] = 0; /* no panel/footer to keep movers out of */
     g_band_on[1] = 0;
     if (full) {
-        *(volatile uint32_t *)0x040000D4 =
-            (uint32_t)(float_bg_snapshot + 16 * SCREEN_W);
-        *(volatile uint32_t *)0x040000D8 = 0x06000000u + 16 * SCREEN_W * 2;
+        *(volatile uint32_t *)0x040000D4 = (uint32_t)float_bg_snapshot;
+        *(volatile uint32_t *)0x040000D8 = 0x06000000u;
         *(volatile uint32_t *)0x040000DC =
-            0x84000000u | ((SCREEN_H - 16) * SCREEN_W / 2);
-    } else if (gcr_berry_prev_msg && !msg_on) {
-        /* Panel going away: backdrop back over it before movers
-         * draw, so nothing has to be erased out from under them. */
-        gcr_berry_restore(16, 20, 208, 24);
+            0x84000000u | (SCREEN_W * SCREEN_H / 2);
     }
-    /* HUD fields, each only when its own numbers changed. The time
-     * bar only ever shrinks, so erase just the lost sliver. */
-    {
-        int sec = (gcr_berry_t + 59) / 60;
-        int red = gcr_berry_t < 600;
-        int combo = gcr_berry_combo >= 2 ? gcr_berry_combo : 0;
-        int bar_w = gcr_berry_t > 0 ? SCREEN_W * gcr_berry_t / 2700 : 0;
-        if (bar_w > SCREEN_W) bar_w = SCREEN_W;
-        if (full || gcr_berry_score != gcr_berry_hud_cache[0]
-                 || combo != gcr_berry_hud_cache[1]) {
-            /* text rows only: refilling all 16 rows on every catch
-             * delayed the movers behind the scanline */
-            if (full) fill_rect(0, 0, 112, 16, RGB15(4, 3, 6));
-            else fill_rect(0, 3, 112, 9, RGB15(4, 3, 6));
-            buf[0] = '\0';
-            gcr_cat(buf, (int)sizeof(buf), "SCORE ");
-            gcr_cat_int(buf, (int)sizeof(buf), gcr_berry_score);
-            if (combo) {
-                gcr_cat(buf, (int)sizeof(buf), "  x");
-                gcr_cat_int(buf, (int)sizeof(buf), combo);
-            }
-            draw_text_5x7(4, 4, buf, 1, RGB15(31, 28, 18));
-        }
-        if (full || sec != gcr_berry_hud_cache[2]
-                 || red != gcr_berry_hud_cache[6]
-                 || gcr_berry_caught != gcr_berry_hud_cache[3]
-                 || gcr_berry_missed != gcr_berry_hud_cache[4]) {
-            if (full) fill_rect(112, 0, SCREEN_W - 112, 16, RGB15(4, 3, 6));
-            else fill_rect(112, 3, SCREEN_W - 112, 9, RGB15(4, 3, 6));
-            buf[0] = '\0';
-            gcr_cat_int(buf, (int)sizeof(buf), sec);
-            gcr_cat(buf, (int)sizeof(buf), "s");
-            gcr_text_c(138, 4, buf, red ? RGB15(31, 14, 10)
-                                        : RGB15(24, 28, 30));
-            buf[0] = '\0';
-            gcr_cat(buf, (int)sizeof(buf), "GOT ");
-            gcr_cat_int(buf, (int)sizeof(buf), gcr_berry_caught);
-            gcr_cat(buf, (int)sizeof(buf), " MISS ");
-            gcr_cat_int(buf, (int)sizeof(buf), gcr_berry_missed);
-            { int w = 0; while (buf[w]) w++;
-              draw_text_5x7(236 - (w * 6 - 1), 4, buf, 1, RGB15(26, 30, 26)); }
-        }
-        if (full || red != gcr_berry_hud_cache[6]
-                 || bar_w > gcr_berry_hud_cache[5]) {
-            fill_rect(0, 16, SCREEN_W, 3, RGB15(8, 7, 10));
-            if (bar_w > 0)
-                fill_rect(0, 16, bar_w, 3,
-                          red ? RGB15(29, 10, 8) : RGB15(16, 26, 14));
-        } else if (bar_w < gcr_berry_hud_cache[5]) {
-            fill_rect(bar_w, 16, gcr_berry_hud_cache[5] - bar_w, 3,
-                      RGB15(8, 7, 10));
-        }
-        gcr_berry_hud_cache[0] = gcr_berry_score;
-        gcr_berry_hud_cache[1] = combo;
-        gcr_berry_hud_cache[2] = sec;
-        gcr_berry_hud_cache[3] = gcr_berry_caught;
-        gcr_berry_hud_cache[4] = gcr_berry_missed;
-        gcr_berry_hud_cache[5] = bar_w;
-        gcr_berry_hud_cache[6] = red;
-    }
-    /* Message panel: paint on a new message, then leave it. Movers
-     * below are clipped around it, so it stays intact. */
-    if (msg_on && (full || !gcr_berry_prev_msg
-                   || gcr_berry_msg_gen != gcr_berry_msg_painted)) {
-        if (!full && gcr_berry_prev_msg) {
-            /* Panel already up, only the words changed (every catch
-             * and miss): refill just the text rows inside the
-             * outline instead of the whole 208x24 panel. That fill
-             * was the biggest single cost on catch frames and pushed
-             * the item redraws behind the scanline: items blinked
-             * out for a frame. */
-            fill_rect(17, 22, 206, 19, RGB15(4, 3, 6));
-        } else {
-            fill_rect(16, 20, 208, 24, RGB15(4, 3, 6));
-            draw_rect_outline(16, 20, 208, 24, RGB15(24, 17, 7));
-        }
-        gcr_text_c_wrap2(120, 23, gcr_berry_msg, 196, RGB15(31, 30, 22));
-        gcr_berry_msg_painted = gcr_berry_msg_gen;
-    }
-    gcr_berry_prev_msg = msg_on;
-    g_band_on[0] = msg_on;
-    g_band_on[1] = gcr_berry_phase == 0;
     /* Where everything is this frame, before anything paints, so
      * the basket decision below sees old and new mover rects. */
     for (int i = 0; i < 10; i++) { /* same spots gcr_season_fall uses */
@@ -19543,10 +19491,9 @@ static void gcr_berry_paint_frame(int full) {
                 basket_redraw = 1;
     }
     if (!full) {
-        /* Erase first, everything, straight from the backdrop.
-         * Nothing is kept out of the erase except the panel/footer
-         * bands, so no fragment of last frame can survive inside
-         * another mover's bounding box. */
+        /* Erase first, everything, straight from the backdrop, so
+         * no fragment of last frame can survive inside another
+         * mover's bounding box. */
         for (int i = 0; i < 10; i++)
             if (gcr_berry_prev_season[i][0] >= 0)
                 gcr_berry_restore_avoid(gcr_berry_prev_season[i][0],
@@ -19658,17 +19605,6 @@ static void gcr_berry_paint_frame(int full) {
             gcr_berry_prev_drop[i][j] = new_drop[i][j];
     g_band_on[0] = 0;
     g_band_on[1] = 0;
-    if (gcr_berry_phase == 0) {
-        int ready = gcr_berry_shake_cd <= 0;
-        if (full || ready != gcr_berry_footer_cache) {
-            fill_rect(24, 149, 192, 11, RGB15(4, 3, 6));
-            gcr_text_c(120, 151,
-                ready ? "L/R MOVE  A SHAKE!  B DONE"
-                      : "L/R MOVE   B DONE",
-                RGB15(28, 30, 24));
-            gcr_berry_footer_cache = ready;
-        }
-    }
     if (gcr_berry_phase == 1) {
         static const char *const lab[16] = {
             "SCORE ", "BEST COMBO x", "CAUGHT ", "SPLATTED ",
@@ -19735,7 +19671,6 @@ static void gcr_berry_start(void) {
     gcr_berry_review_idx = 0;
     for (int i = 0; i < GCR_BERRY_MAX; i++) gcr_berry_drop[i].active = 0;
     for (int i = 0; i < GCR_BERRY_PARTS; i++) gcr_berry_part[i].life = 0;
-    gcr_berry_say("CATCH WHAT FALLS! MISS = GONE!");
     gcr_berry_spawn_one(BK_BERRY);
     gcr_berry_paint();
 }
@@ -19788,7 +19723,6 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
     if (pressed & KEY_B) { gcr_berry_finish(); return; }
     if (--gcr_berry_t <= 0) { gcr_berry_finish(); return; }
     if (gcr_berry_shake_cd > 0) gcr_berry_shake_cd--;
-    if (gcr_berry_msg_t > 0) gcr_berry_msg_t--;
     /* basket: held D-pad, with momentum so overshooting is real */
     if (keys & KEY_LEFT) gcr_berry_bvx -= 44;
     if (keys & KEY_RIGHT) gcr_berry_bvx += 44;
@@ -19806,7 +19740,6 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
         gcr_berry_spawn_one(-1);
         gcr_berry_spawn_one(-1);
         gcr_berry_burst(70 + gcr_rand(120), 44, gcr_leaf_col(), 14);
-        gcr_berry_say("SHAKE! HERE IT COMES!");
     }
     if (--gcr_berry_spawn <= 0) {
         gcr_berry_spawn_one(-1);
@@ -19853,7 +19786,6 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
                 gcr_berry_t -= 120;
                 screen_shake(8, 2);
                 gcr_berry_burst(gcr_berry_bx / 256, 132, RGB15(12, 18, 8), 8);
-                gcr_berry_say("THORN! OUCH! -2 SECONDS");
             } else {
                 gcr_berry_combo++;
                 if (gcr_berry_combo > gcr_berry_best_combo)
@@ -19873,19 +19805,9 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
             gcr_berry_drop[i].active = 0;
             gcr_berry_burst(gcr_berry_drop[i].x / 256, 146,
                             gcr_berry_kind_col(kind, sub), 7);
-            if (kind == BK_THORN) {
-                if (gcr_berry_msg_t <= 0)
-                    gcr_berry_say("THORN DODGED. GOOD.");
-            } else {
-                char buf[64], nm[40];
+            if (kind != BK_THORN) {
                 gcr_berry_missed++;
                 gcr_berry_combo = 0;
-                gcr_berry_kind_name(kind, sub, nm, (int)sizeof(nm));
-                buf[0] = '\0';
-                gcr_cat(buf, (int)sizeof(buf), "DAMN! MISSED THE ");
-                gcr_cat(buf, (int)sizeof(buf), nm);
-                gcr_cat(buf, (int)sizeof(buf), "!");
-                gcr_berry_say(buf);
             }
         }
     }
@@ -20447,7 +20369,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 else if (gcr_cabin_sub == 5) gcr_cabin_upgrade_paint(gcr_upgrade_sel);
                 else if (gcr_cabin_sub == 9) gcr_cabin_museum_paint();
                 else if (gcr_cabin_sub == 1) gcr_cabin_trophy_paint();
-                else if (gcr_cabin_sub == 11) { /* berry HUD carries it */ }
+                else if (gcr_cabin_sub == 11) { /* berry screen: nothing to restore */ }
                 else if (gcr_cabin_sub == 12) gcr_cabin_dice_paint();
                 else if (gcr_cabin_sub == 13) gcr_cabin_cheese_paint();
                 else gcr_cabin_draw();
