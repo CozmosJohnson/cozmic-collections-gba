@@ -1798,7 +1798,7 @@ static void fractal_tick(void) {
                 if ((iter & 3) == 0) col = RGB15(31,31,31);
                 else if ((iter & 3) == 1) col = RGB15(10,18,31);
             }
-            int x=px*2, y=py*2;
+            int x=px*2;
             volatile uint16_t *d = VRAM + row + x;
             d[0]=col; d[1]=col; d[SCREEN_W]=col; d[SCREEN_W+1]=col;
         }
@@ -9002,7 +9002,7 @@ static void gcr_text_c(int cx, int y, const char *s, uint16_t col) {
 /* Center the 4x6 font at its normal five-pixel character spacing. Unlike
  * draw_text_fit(), this never squeezes letters together to force a long
  * stat string into a single line. */
-static void gcr_text_c_small(int cx, int y, const char *s, uint16_t col) {
+static __attribute__((unused)) void gcr_text_c_small(int cx, int y, const char *s, uint16_t col) {
     int len = 0;
     while (s[len]) len++;
     if (len > 0) draw_text_small(cx - (len * 5) / 2, y, s, 1, col);
@@ -9185,7 +9185,7 @@ static void gcr_art_backdrop(void) {
         fill_rect(x - 1, SCREEN_H - hh + 4, 1, 4, RGB15(31, 31, 31));
     }
 }
-static void gcr_art_pillar(int x, int y, int h) {
+static __attribute__((unused)) void gcr_art_pillar(int x, int y, int h) {
     fill_rect(x - 1, y, 14, 5, RGB15(14, 14, 22));
     fill_rect(x - 1, y + h - 5, 14, 5, RGB15(14, 14, 22));
     gcr_art_stone(x, y + 5, 12, h - 10);
@@ -13481,7 +13481,7 @@ static void gcr_season_fall(int x, int y, int w, int h, int n) {
     }
 }
 static int gcr_night(void) { return gcr_day_phase >= 3; }
-static int gcr_dusk(void) { return gcr_day_phase == 2; }
+static __attribute__((unused)) int gcr_dusk(void) { return gcr_day_phase == 2; }
 static uint16_t gcr_leaf_col(void) {
     static const uint16_t c[4] = {RGB15(8, 19, 9), RGB15(3, 11, 5), RGB15(23, 10, 2), RGB15(22, 25, 29)};
     uint16_t col = c[gcr_season & 3];
@@ -13677,7 +13677,6 @@ static void gcr_dock_scene(int cam) {
     }
 }
 static void gcr_fish_draw(void) {
-    char buf[64];
     gcr_clear_screen();
     g_vofs = (uint32_t)float_bg_snapshot - 0x06000000u;
     if (gcr_area > gcr_dock_level()) gcr_area = 0;
@@ -24345,7 +24344,14 @@ static const uint16_t k_mana_coin_art[MANA_COIN_ART_W * MANA_COIN_ART_H] = {
     0x1C03,0x1C23,0x1C23,0x1C03,0x1C03,0x1C03,0x1C03,0x2024,0x2024,0x2024,0x2024,0x2024,0x2024,0x2045,0x2025,0x2424,0x2424,0x2424,0x2023,0x2023,0x2023,0x1C03,0x1C03,0x1C03,0x1C24,0x1C24,0x1C23,0x1C23,0x2023,0x1C24,0x2024,0x2024,0x2024,0x2024,0x2024,0x2424,0x2424,0x2424,0x2424,0x2424,0x2425,0x2425,0x2845,0x2C46,0x2C46,0x2C46,0x2C46,0x2C46,0x2C46,0x2C45,0x2845,0x2845,0x2845,0x2C46,0x3067,0x3467,0x3467,0x3067,0x3067,0x3066,0x2C66,0x2C45,0x2845,0x2845,0x2445,0x2444,0x2444,0x2424,0x2425,0x2825,0x2825,0x2825,0x2845,0x2845,0x2846,0x2845,0x2845,0x2825,0x2C45,0x2C46,0x2C46,0x3046,0x3046,0x3046,0x3046,0x2C46,0x2C45,0x2825,0x2825,0x2825,0x2825,0x2825,0x2825,0x2825,0x2825,0x2825,0x2825,0x2424,0x2824,0x2825,0x2824,0x2824,0x2824,0x2424,0x2424,0x2424,0x2825,0x2825,0x2425,0x2424,0x2424,0x2424
 };
 
-EWRAM_BSS static uint16_t mana_coin_base[FA_W * FA_H];
+/* EWRAM budget: no mana_coin_base cache. FA_W/FA_H match the ROM art
+ * exactly, and the shimmer below only reads interior pixels
+ * (1..FA_W-2, 1..FA_H-2), where the old cache was a byte-for-byte
+ * copy of k_mana_coin_art (only its border differed, and the border
+ * was never read back). Reading ROM directly frees 33,152 EWRAM
+ * bytes. mana_coin_base_ready now just means "coin is on screen". */
+_Static_assert(FA_W == MANA_COIN_ART_W && FA_H == MANA_COIN_ART_H,
+               "mana coin shimmer reads ROM art directly");
 static int mana_coin_base_ready = 0;
 static int mana_coin_prev_diag = -999;
 static int mana_coin_cached_x = -1, mana_coin_cached_y = -1;
@@ -24396,29 +24402,7 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
         /* Thin purple outer border */
         draw_rect_outline(art_x, art_y, art_w, art_h, coin_purple);
 
-        /* Cache static base pixels in EWRAM so animation never redraws the whole card */
         if (art_w == FA_W && art_h == FA_H) {
-            if (art_w == MANA_COIN_ART_W && art_h == MANA_COIN_ART_H) {
-                /* Same pixels as on screen (art + purple border), copied
-                 * from ROM instead of reading VRAM back. */
-                for (int ry = 0; ry < FA_H; ry++) {
-                    const uint16_t *src = &k_mana_coin_art[ry * MANA_COIN_ART_W];
-                    uint16_t *dst = &mana_coin_base[ry * FA_W];
-                    for (int rx = 0; rx < FA_W; rx++) dst[rx] = src[rx];
-                    dst[0] = coin_purple;
-                    dst[FA_W - 1] = coin_purple;
-                }
-                for (int rx = 0; rx < FA_W; rx++) {
-                    mana_coin_base[rx] = coin_purple;
-                    mana_coin_base[(FA_H - 1) * FA_W + rx] = coin_purple;
-                }
-            } else {
-                for (int ry = 0; ry < FA_H; ry++) {
-                    const volatile uint16_t *src = &VRAM[(art_y + ry) * SCREEN_W + art_x];
-                    uint16_t *dst = &mana_coin_base[ry * FA_W];
-                    for (int rx = 0; rx < FA_W; rx++) dst[rx] = src[rx];
-                }
-            }
             mana_coin_base_ready = 1;
             mana_coin_cached_x = art_x;
             mana_coin_cached_y = art_y;
@@ -24445,7 +24429,7 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
             for (int d = -2; d <= 6; d++) {
                 int rx = rx0 + d;
                 if (rx < 1 || rx >= art_w - 1 || art_x + rx < 0 || art_x + rx >= SCREEN_W) continue;
-                VRAM[py * SCREEN_W + art_x + rx] = mana_coin_base[ry * FA_W + rx];
+                VRAM[py * SCREEN_W + art_x + rx] = k_mana_coin_art[ry * MANA_COIN_ART_W + rx];
             }
         }
     }
@@ -24463,7 +24447,7 @@ static void draw_mana_coin_full_art_ex(int art_x, int art_y, int art_w, int art_
             int rx = rx0 + d;
             if (rx < 1 || rx >= art_w - 1 || art_x + rx < 0 || art_x + rx >= SCREEN_W) continue;
             uint16_t base = (mana_coin_base_ready && art_w == FA_W && art_h == FA_H)
-                            ? mana_coin_base[ry * FA_W + rx] : VRAM[py * SCREEN_W + art_x + rx];
+                            ? k_mana_coin_art[ry * MANA_COIN_ART_W + rx] : VRAM[py * SCREEN_W + art_x + rx];
             uint16_t tint = holo_grad[(d + 2) % 9];
             int br = base & 31, bg = (base >> 5) & 31, bb = (base >> 10) & 31;
             int tr = tint & 31, tg = (tint >> 5) & 31, tb = (tint >> 10) & 31;
@@ -40582,11 +40566,14 @@ static void hg_flip_tick(void) {
     int after = (hg_flip_frame > half);
     int pct = hg_pct_top();
     if (after) pct = 100 - pct;
-    /* render the squashed body off-screen into the mana coin buffer
-     * (a different widget, never live at the same time) */
-    hg_tgt = mana_coin_base;
+    /* Render the squashed body off-screen into the snapshot's own
+     * crop rect (the old mana coin buffer is gone). This stomps the
+     * snapshot body, which is safe: twinkle stars and the status
+     * line restore from outside the crop, and flip completion
+     * re-renders the whole scene snapshot before blitting. */
+    hg_tgt = float_bg_snapshot + HG_CROP_Y * SCREEN_W + HG_CROP_X;
     mana_coin_base_ready = 0;
-    hg_tgt_stride = HG_CROP_W;
+    hg_tgt_stride = SCREEN_W;
     hg_tgt_ox = HG_CROP_X; hg_tgt_oy = HG_CROP_Y;
     hg_tgt_w = HG_CROP_W; hg_tgt_h = HG_CROP_H;
     hg_render_background();
@@ -40598,7 +40585,7 @@ static void hg_flip_tick(void) {
     int uy0 = (y0 < hg_flip_prev_y0) ? y0 : hg_flip_prev_y0;
     int uy1 = (y1 > hg_flip_prev_y1) ? y1 : hg_flip_prev_y1;
     for (int y = uy0; y <= uy1; y++) {
-        const uint16_t *src = mana_coin_base + (y - HG_CROP_Y) * HG_CROP_W;
+        const uint16_t *src = float_bg_snapshot + y * SCREEN_W + HG_CROP_X;
         volatile uint32_t *dst32 =
             (volatile uint32_t *)(VRAM + y * SCREEN_W + HG_CROP_X);
         for (int x = 0; x < HG_CROP_W; x += 2)
