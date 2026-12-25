@@ -98,7 +98,7 @@ static int g_duel_max_hp = MAX_HP;
 #define UNLOAD_FRAMES_MAX    180
 #define MAX_MANA             10
 
-#define MENU_BTN_COUNT       5
+#define MENU_BTN_COUNT       4
 #define MENU_FILL_MAX        120
 #define MENU_FILL_ACC_ADD    9
 #define MENU_FILL_ACC_MOD    4
@@ -7028,7 +7028,7 @@ __attribute__((unused)) static void erase_menu_particles(struct MenuSparkPt spar
 
 static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int draining) {
     (void)draining; (void)fill_val;
-    static const char *labels[MENU_BTN_COUNT] = { "PLAY", "DECK", "CARDS", "SHOP", "OPTIONS" };
+    static const char *labels[MENU_BTN_COUNT] = { "PLAY", "DECK", "CARDS", "OPTIONS" };
     int sc = big_scroll_for(main_menu_scroll, selected_idx, MENU_BTN_COUNT);
     if (sc != main_menu_scroll) {
         main_menu_scroll = sc;
@@ -7040,21 +7040,22 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
 }
 
 /* === PLAY menu: same gem frame and big buttons as the main
- * menu. DUEL (difficulty prompt), CASINO, GEM CRYPT (sealed for
- * later). Cursor moves repaint only the two affected buttons. === */
+ * menu. GEM CRYPT first, then DUEL (difficulty prompt), CASINO,
+ * SHOP under it. Cursor moves repaint only the two affected
+ * buttons. === */
 static int play_menu_sel = 0;
 static int play_menu_drawn_sel = -1;
 static int casino_return_to_play = 0; /* 1 = casino B lands here, 0 = Widgets */
 static void draw_play_menu(int full) {
-    static const char *const labels[3] = { "DUEL", "CASINO", "GEM CRYPT" };
+    static const char *const labels[4] = { "GEM CRYPT", "DUEL", "CASINO", "SHOP" };
     if (full) {
         menu_shell_begin(); /* soft: main->play keeps bezel, no black flash */
         /* No title: the buttons sit centered on their own. */
         play_menu_drawn_sel = -1;
     }
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
         if (full || i == play_menu_sel || i == play_menu_drawn_sel)
-            big_button_y(i, labels[i], i == play_menu_sel, 0, BIG_BTN_Y0_CENTERED(3));
+            big_button_y(i, labels[i], i == play_menu_sel, 0, BIG_BTN_Y0_CENTERED(4));
     play_menu_drawn_sel = play_menu_sel;
 }
 
@@ -9488,16 +9489,29 @@ static void gcr_span(int x, int y, int w, uint16_t col) {
     uint32_t pair = ((uint32_t)col << 16) | (uint32_t)col;
     if ((x & 1) && w > 0) { *dst++ = col; w--; }
     volatile uint32_t *d32 = (volatile uint32_t *)dst;
+    while (w >= 8) { d32[0] = pair; d32[1] = pair; d32[2] = pair;
+                     d32[3] = pair; d32 += 4; w -= 8; }
     while (w >= 2) { *d32++ = pair; w -= 2; }
     if (w > 0) *(volatile uint16_t *)d32 = col;
 }
 static void gcr_frect(int x, int y, int w, int h, uint16_t col) {
     for (int r = 0; r < h; r++) gcr_span(x, y + r, w, col);
 }
+/* floor(sqrt(r*r-dy*dy)) for the small radii the falling icons and
+ * basket pile use every frame: the isqrt loop per row was a real
+ * slice of the berry paint. */
+static const int8_t gcr_disc_half[9][9] = {
+    {0,0,0,0,0,0,0,0,0}, {1,0,0,0,0,0,0,0,0},
+    {2,1,0,0,0,0,0,0,0}, {3,2,2,0,0,0,0,0,0},
+    {4,3,3,2,0,0,0,0,0}, {5,4,4,4,3,0,0,0,0},
+    {6,5,5,5,4,3,0,0,0}, {7,6,6,6,5,4,3,0,0},
+    {8,7,7,7,6,6,5,3,0}
+};
 static void gcr_disc(int cx, int cy, int r, uint16_t col) {
     if (r < 0) return;
     for (int dy = -r; dy <= r; dy++) {
-        int half = gcr_art_isqrt(r * r - dy * dy);
+        int half = r <= 8 ? gcr_disc_half[r][dy < 0 ? -dy : dy]
+                          : gcr_art_isqrt(r * r - dy * dy);
         gcr_span(cx - half, cy + dy, half * 2 + 1, col);
     }
 }
@@ -9505,7 +9519,9 @@ static void gcr_ellipse(int cx, int cy, int rx, int ry, uint16_t col) {
     if (rx < 0 || ry < 0) return;
     if (ry == 0) { gcr_span(cx - rx, cy, rx * 2 + 1, col); return; }
     for (int dy = -ry; dy <= ry; dy++) {
-        int half = rx * gcr_art_isqrt(ry * ry - dy * dy) / ry;
+        int sq = ry <= 8 ? gcr_disc_half[ry][dy < 0 ? -dy : dy]
+                          : gcr_art_isqrt(ry * ry - dy * dy);
+        int half = rx * sq / ry;
         gcr_span(cx - half, cy + dy, half * 2 + 1, col);
     }
 }
@@ -10869,6 +10885,45 @@ static int gcr_creature(struct GcrTf *f, int type, int cx, int cy, int bw, int b
     return 1;
 }
 #undef GCR_PC
+/* Comet streaks stream from wherever the tail actually is, not from
+ * the normal-fish tail spot: rays trail behind the whip, mantas and
+ * jellies (drawn facing up) trail downward, the seahorse trails
+ * down-left from its curled tail, round bodies from their left edge.
+ * Five streaks, longest in the middle, fading along their length. */
+static void gcr_tf_comet(const struct GcrTf *f, int type, int cx, int cy,
+                         int tl, int hh, int left, int bx) {
+    int ax, ay, dx, dy, spread;
+    if (type == 63) {          /* manta: head up, whip tail below */
+        ax = cx; ay = cy + hh + 4; dx = 0; dy = 1; spread = hh / 2;
+    } else if (type == 42) {   /* jelly: tentacles below */
+        ax = cx; ay = cy + hh / 2; dx = 0; dy = 1; spread = hh / 2;
+    } else if (type == 32) {   /* seahorse: curled tail low */
+        ax = cx - hh / 3; ay = cy + hh; dx = -1; dy = 1; spread = hh / 3;
+    } else if (type == 14) {   /* ray: whip tail to the left */
+        ax = left + 2; ay = cy; dx = -1; dy = 0; spread = hh / 3;
+    } else if (type == 18 || type == 22 || type == 24 || type == 31) {
+        ax = cx - hh; ay = cy; dx = -1; dy = 0; spread = hh / 2;
+    } else {                   /* normal fish and the rest: tail left */
+        ax = bx - 2; ay = cy; dx = -1; dy = 0; spread = hh / 3;
+    }
+    if (spread < 2) spread = 2;
+    int len = tl / 5;
+    if (len < 10) len = 10;
+    if (len > 34) len = 34;
+    for (int i = -2; i <= 2; i++) {
+        int l = len - (i < 0 ? -i : i) * len / 6;
+        int sx = ax + (dy ? i * spread / 2 : 0);
+        int sy = ay + (dx && !dy ? i * spread / 2 : 0);
+        uint16_t bright = (i & 1) ? RGB15(16, 24, 31) : RGB15(31, 29, 14);
+        for (int s = 0; s < 3; s++) {
+            int t0 = l * s / 3, t1 = l * (s + 1) / 3;
+            gcr_tf_line(f, sx + dx * t0, sy + dy * t0,
+                        sx + dx * t1, sy + dy * t1,
+                        gcr_tf_mix(bright, RGB15(6, 8, 20), s * 3));
+        }
+        gcr_tf_px(f, sx, sy, RGB15(31, 31, 31));
+    }
+}
 static void gcr_art_trophy_fish(int cx, int cy, int maxw, int maxh,
                                 int tier, int type, int variant, int bw, int bh) {
     const struct GcrFishLook *k = &gcr_fish_look[type & 63];
@@ -10903,10 +10958,8 @@ static void gcr_art_trophy_fish(int cx, int cy, int maxw, int maxh,
     const uint8_t *top = gcr_fish_top[k->prof], *bot = gcr_fish_bot[k->prof];
     int big = maxw >= 100;
 
-    if (variant == 1) /* comet trail */
-        for (int i = -2; i <= 2; i++)
-            gcr_tf_line(&f, left - tl / 8, cy + i * hh / 2, bx - 2, cy + i * hh / 5,
-                        i & 1 ? RGB15(16, 24, 31) : RGB15(31, 29, 14));
+    if (variant == 1) /* comet trail, anchored to the tail */
+        gcr_tf_comet(&f, type, cx, cy, tl, hh, left, bx);
 
     if (type == 32) { /* the seahorse has its own shape */
         int u = maxh * 9 / 10;
@@ -19102,10 +19155,38 @@ static void gcr_berry_draw_item(int x, int y, int kind, int sub) {
         gcr_span(x - 3, y - 4, 1, RGB15(31, 31, 31));
         break;
     }
-    case BK_CHEESE:
-        gcr_cheese_draw(x, y, 8, sub % GCR_CHEESE_TYPES,
-                        (sub * 13 + 40) % 64, 0, 1);
+    case BK_CHEESE: {
+        /* Falling wedge in spans only. This used to call the full
+         * collection painter (polygon top face, per-row divides,
+         * hole discs) for every cheese every frame, which is why
+         * cheese on screen was the lag. Point, pale top, orange
+         * rind and holes still read as cheese at falling size;
+         * the basket review shows the real art big. */
+        static const int8_t off[12] = { 2,-1,-4,-6,-7,-8,-8,-7,-6,-4,-1, 2 };
+        static const int8_t wid[12] = { 6, 9,12,14,15,16,16,15,14,12, 9, 6 };
+        int dir = (sub & 1) ? -1 : 1;
+        uint16_t base = gcr_mix(col, gcr_dice_mat_col[(sub * 13 + 40) % 64],
+                                3, 1);
+        for (int r = 0; r < 12; r++) { /* ink silhouette */
+            int w = wid[r] + 2;
+            int sx = dir > 0 ? x + off[r] - 1 : x - off[r] - wid[r] - 1;
+            gcr_span(sx, y - 6 + r, w, RGB15(9, 5, 2));
+        }
+        gcr_span(dir > 0 ? x + 1 : x - 8, y - 7, 8, RGB15(9, 5, 2));
+        gcr_span(dir > 0 ? x + 1 : x - 8, y + 6, 8, RGB15(9, 5, 2));
+        for (int r = 0; r < 12; r++) {
+            int sx = dir > 0 ? x + off[r] : x - off[r] - wid[r] + 1;
+            gcr_span(sx, y - 6 + r, wid[r],
+                     r < 3 ? RGB15(31, 28, 13) : base);
+        }
+        gcr_frect(dir > 0 ? x + 6 : x - 7, y - 6, 2, 12, RGB15(28, 15, 4));
+        gcr_span(x + dir * 1, y - 1, 3, RGB15(23, 16, 4)); /* holes */
+        gcr_span(x + dir * 1, y, 3, RGB15(23, 16, 4));
+        gcr_span(x - dir * 3, y + 2, 2, RGB15(23, 16, 4));
+        gcr_span(x + dir * 3, y + 3, 2, RGB15(23, 16, 4));
+        gcr_span(x - dir * 5, y - 3, 2, RGB15(31, 31, 28));
         break;
+    }
     default:
         gcr_berry_diamond(x, y, 11, 15, col);
         break;
@@ -19216,6 +19297,9 @@ static void gcr_berry_restore(int x, int y, int w, int h) {
         if ((x & 1) && n > 0) { *dst++ = *src++; n--; }
         const uint32_t *src32 = (const uint32_t *)(const void *)src;
         volatile uint32_t *dst32 = (volatile uint32_t *)dst;
+        while (n >= 8) { dst32[0] = src32[0]; dst32[1] = src32[1];
+                         dst32[2] = src32[2]; dst32[3] = src32[3];
+                         dst32 += 4; src32 += 4; n -= 8; }
         while (n >= 2) { *dst32++ = *src32++; n -= 2; }
         if (n > 0) *(volatile uint16_t *)dst32 = *(const uint16_t *)(const void *)src32;
     }
@@ -37398,7 +37482,7 @@ static void draw_shop_screen(int sel) {
     uint16_t bg_col = RGB15(0, 0, 0);
     if (!shop_shell_drawn) {
         shop_drawn_sel = -1;
-        menu_shell_begin(); /* soft: main->shop keeps bezel */
+        menu_shell_begin(); /* soft: play->shop keeps bezel */
         (void)bg_col;
         draw_text_small_crystal(16, 13, "SHOP", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_prismatic_mana_wallet(SCREEN_W - 16 - prismatic_mana_wallet_width(), 12);
@@ -48068,14 +48152,11 @@ reset_duel:
                 }
             } else if (pressed & (KEY_A | KEY_START)) {
                 if (menu_sel == 0) {
-                    /* PLAY: DUEL / CASINO / GEM CRYPT submenu */
+                    /* PLAY: GEM CRYPT / DUEL / CASINO / SHOP submenu */
                     duel_phase = PHASE_PLAY_MENU;
                     play_menu_sel = 0;
                     vsync(); draw_play_menu(1);
                 } else if (menu_sel == 3) {
-                    duel_phase = PHASE_SHOP; shop_sel = 0; shop_shell_drawn = 0;
-                    vsync(); draw_shop_screen(shop_sel);
-                } else if (menu_sel == 4) {
                     duel_phase = PHASE_OPTIONS; opt_sel = 0; opt_prev_sel = -1; opt_prev_step = -1; opt_credits_shown = 0;
                     g_options_shell_drawn = 0;
                     vsync(); draw_options_menu_overlay(opt_sel);
@@ -48117,10 +48198,10 @@ reset_duel:
         }
         if (duel_phase == PHASE_PLAY_MENU) {
             if (pressed & KEY_DOWN) {
-                play_menu_sel = (play_menu_sel + 1 > 2) ? 0 : play_menu_sel + 1;
+                play_menu_sel = (play_menu_sel + 1 > 3) ? 0 : play_menu_sel + 1;
                 vsync(); draw_play_menu(0);
             } else if (pressed & KEY_UP) {
-                play_menu_sel = (play_menu_sel - 1 < 0) ? 2 : play_menu_sel - 1;
+                play_menu_sel = (play_menu_sel - 1 < 0) ? 3 : play_menu_sel - 1;
                 vsync(); draw_play_menu(0);
             } else if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
@@ -48129,19 +48210,22 @@ reset_duel:
                 for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                 prev_menu_sel = menu_sel; bgs_draw_current();
             } else if (pressed & (KEY_A | KEY_START)) {
-                if (play_menu_sel == 0) {
+                if (play_menu_sel == 1) {
                     difficulty_menu_sel = g_duel_difficulty;
                     if (difficulty_menu_sel < DIFF_EASY || difficulty_menu_sel > DIFF_NIGHTMARE)
                         difficulty_menu_sel = DIFF_EASY;
                     difficulty_menu_drawn_sel = -1;
                     duel_phase = PHASE_DIFFICULTY_MENU;
                     vsync(); draw_difficulty_menu(1);
-                } else if (play_menu_sel == 1) {
+                } else if (play_menu_sel == 2) {
                     casino_return_to_play = 1;
                     duel_phase = PHASE_CASINO;
                     casino_menu_shell_drawn = 0;
                     cas_sel = 0;
                     vsync(); draw_casino_menu(cas_sel);
+                } else if (play_menu_sel == 3) {
+                    duel_phase = PHASE_SHOP; shop_sel = 0; shop_shell_drawn = 0;
+                    vsync(); draw_shop_screen(shop_sel);
                 } else {
                     duel_phase = PHASE_GEM_CRYPT;
                     vsync(); gcr_enter();
@@ -48546,14 +48630,11 @@ reset_duel:
                 shop_sel = (shop_sel + 1 > 2) ? 0 : shop_sel + 1;
                 vsync(); draw_shop_screen(shop_sel);
             } else if (pressed & KEY_B) {
-                duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
-                for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
-                vsync(); draw_main_menu_shell();
-                for (int i = 0; i < MENU_BTN_COUNT; i++) {
-                    draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]);
-                    prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]);
-                }
-                prev_menu_sel = menu_sel; bgs_draw_current();
+                /* Back to the play menu, SHOP still selected. */
+                duel_phase = PHASE_PLAY_MENU;
+                play_menu_sel = 3;
+                vsync(); draw_play_menu(1);
+                bgs_draw_current();
             } else if (pressed & (KEY_A | KEY_START)) {
                 static const int mults[3] = { 1, 3, 5 };
                 int cost = mults[shop_sel] * PACK_UNIT_COST;
@@ -48667,7 +48748,7 @@ reset_duel:
                 if (casino_return_to_play) {
                     /* Entered from PLAY: back there, CASINO still selected. */
                     duel_phase = PHASE_PLAY_MENU;
-                    play_menu_sel = 1;
+                    play_menu_sel = 2;
                     prev_keys = ~REG_KEYINPUT;
                     bgs_off();
                     vsync(); draw_play_menu(1);
