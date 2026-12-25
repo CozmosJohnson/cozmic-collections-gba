@@ -912,7 +912,7 @@ static uint16_t scale_rgb15_pct(uint16_t c, uint32_t pct) {
 static const uint8_t *glyph_5x7(char ch) {
     static const uint8_t g_space[7]={0},g_bang[7]={4,4,4,4,4,0,4},g_dash[7]={0,0,0,31,0,0,0},
         g_a[7]={14,17,17,31,17,17,17},g_b[7]={30,17,17,30,17,17,30},g_c[7]={14,17,16,16,16,17,14},
-        g_d[7]={30,17,17,17,17,17,30},g_e[7]={31,16,16,30,16,16,31},g_f[7]={31,16,16,28,16,16,16},
+        g_d[7]={28,18,17,17,17,18,28},g_e[7]={31,16,16,30,16,16,31},g_f[7]={31,16,16,28,16,16,16},
         g_g[7]={14,17,16,23,17,17,15},g_h[7]={17,17,17,31,17,17,17},g_i[7]={14,4,4,4,4,4,14},
         g_j[7]={7,2,2,2,18,18,12},g_k[7]={17,18,20,24,20,18,17},g_l[7]={16,16,16,16,16,16,31},
         g_m[7]={17,27,21,21,17,17,17},g_n[7]={17,25,21,19,17,17,17},g_o[7]={14,17,17,17,17,17,14},
@@ -931,11 +931,14 @@ static const uint8_t *glyph_5x7(char ch) {
         g_gt[7]={8,4,2,1,2,4,8},
         g_apos[7]={4,4,8,0,0,0,0},g_comma[7]={0,0,0,0,6,2,4},
         g_quest[7]={14,17,1,6,4,0,4},g_colon[7]={0,12,12,0,12,12,0},
-        g_lpar[7]={2,4,8,8,8,4,2},g_rpar[7]={8,4,2,2,2,4,8},
+        g_lpar[7]={4,8,8,8,8,8,4},g_rpar[7]={4,2,2,2,2,2,4},
         g_lbrack[7]={14,8,8,8,8,8,14},g_rbrack[7]={14,2,2,2,2,2,14},
         g_star[7]={0,21,14,31,14,21,0},g_under[7]={0,0,0,0,0,0,31},
         g_amp[7]={12,18,20,8,21,18,13},g_semi[7]={0,12,12,0,12,4,8},
-        g_dollar[7]={4,15,20,14,5,30,4},g_hash[7]={10,10,31,10,31,10,10};
+        g_dollar[7]={4,15,20,14,5,30,4},g_hash[7]={10,10,31,10,31,10,10},
+        g_quote[7]={10,10,10,0,0,0,0},g_caret[7]={4,10,17,0,0,0,0},g_tilde[7]={0,0,13,22,0,0,0},
+        g_at[7]={14,17,23,21,23,16,14},g_pipe[7]={4,4,4,4,4,4,4},g_bslash[7]={16,8,8,4,2,2,1},
+        g_lbrace[7]={6,8,8,28,8,8,6},g_rbrace[7]={12,2,2,7,2,2,12},g_btick[7]={8,8,4,0,0,0,0};
     if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
@@ -955,6 +958,9 @@ static const uint8_t *glyph_5x7(char ch) {
         case '[':return g_lbrack;case ']':return g_rbrack;
         case '*':return g_star;case '_':return g_under;case '&':return g_amp;
         case ';':return g_semi;case '$':return g_dollar;case '#':return g_hash;
+        case '"':return g_quote;case '^':return g_caret;case '~':return g_tilde;
+        case '@':return g_at;case '|':return g_pipe;case '\\':return g_bslash;
+        case '{':return g_lbrace;case '}':return g_rbrace;case '`':return g_btick;
         default:return g_space;
     }
 }
@@ -999,30 +1005,32 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
 static const uint8_t *glyph_4x6(char ch) {
     static const uint8_t g_space[6]={0},g_bang[6]={4,4,4,4,0,4},g_dash[6]={0,0,15,0,0,0},
         g_a[6]={6,9,9,15,9,9},g_b[6]={14,9,14,9,9,14},g_c[6]={7,8,8,8,9,6},
-        g_d[6]={14,9,9,9,9,14},g_e[6]={15,8,14,8,8,15},g_f[6]={15,8,14,8,8,8},
+        g_d[6]={12,10,9,9,10,12},g_e[6]={15,8,14,8,8,15},g_f[6]={15,8,12,8,8,8},
         g_g[6]={7,8,8,11,9,7},g_h[6]={9,9,15,9,9,9},g_i[6]={14,4,4,4,4,14},
         g_j[6]={3,1,1,1,9,6},g_k[6]={9,10,12,10,9,9},g_l[6]={8,8,8,8,8,15},
-        g_m[6]={9,15,15,9,9,9},g_n[6]={9,13,11,9,9,9},g_o[6]={6,9,9,9,9,6},
-        g_p[6]={14,9,14,8,8,8},g_q[6]={6,9,9,11,10,5},g_r[6]={14,9,14,10,9,9},
-        g_s[6]={7,8,6,1,1,14},g_t[6]={15,4,4,4,4,4},g_u[6]={9,9,9,9,9,6},
-        g_v[6]={9,9,9,9,10,4},g_w[6]={9,9,9,15,15,9},g_x[6]={9,9,6,6,9,9},
+        g_m[6]={9,15,9,9,9,9},g_n[6]={9,13,11,9,9,9},g_o[6]={6,9,9,9,9,6},
+        g_p[6]={14,9,15,8,8,8},g_q[6]={6,9,9,11,10,5},g_r[6]={14,9,14,10,9,9},
+        g_s[6]={7,8,6,1,1,7},g_t[6]={15,4,4,4,4,4},g_u[6]={9,9,9,9,9,6},
+        g_v[6]={9,9,9,9,10,4},g_w[6]={9,9,9,9,15,9},g_x[6]={9,9,6,6,9,9},
         g_y[6]={9,9,6,4,4,4},g_z[6]={15,1,2,4,8,15},
         g_0[6]={6,9,11,13,9,6},g_1[6]={2,6,2,2,2,7},g_2[6]={6,9,1,2,4,15},
         g_3[6]={14,1,6,1,1,14},g_4[6]={2,6,10,15,2,2},g_5[6]={15,8,14,1,1,14},
-        g_6[6]={6,8,14,9,9,6},g_7[6]={15,1,2,2,4,4},g_8[6]={6,9,6,9,9,6},
+        g_6[6]={7,8,14,9,9,6},g_7[6]={15,1,2,2,4,4},g_8[6]={6,9,6,9,9,6},
         g_9[6]={6,9,9,7,1,6},
-        g_plus[6]={0,4,14,4,0,0},g_dot[6]={0,0,0,0,6,6},
-        g_slash[6]={1,1,2,4,8,8},g_eq[6]={0,15,0,15,0,0},
-        g_pct[6]={13,13,2,4,11,11},g_lt[6]={1,2,4,2,1,0},
-        g_gt[6]={8,4,2,4,8,0},g_apos[6]={4,4,8,0,0,0},g_comma[6]={0,0,0,6,6,4},
+        g_plus[6]={0,0,4,14,4,0},g_dot[6]={0,0,0,0,6,6},
+        g_slash[6]={1,1,2,4,8,8},g_eq[6]={0,0,15,0,15,0},
+        g_pct[6]={13,13,2,4,11,11},g_lt[6]={0,1,2,4,2,1},
+        g_gt[6]={0,8,4,2,4,8},g_apos[6]={4,4,8,0,0,0},g_comma[6]={0,0,0,6,6,4},
         g_quest[6]={6,9,1,2,0,2},g_colon[6]={0,6,6,0,6,6},
         g_lpar[6]={2,4,4,4,4,2},g_rpar[6]={4,2,2,2,2,4},
-        g_star[6]={0,10,4,14,4,10},g_hash[6]={5,15,5,15,5,0},
+        g_star[6]={0,10,4,14,4,10},g_hash[6]={5,5,15,5,15,5},
         g_dollar[6]={7,10,6,5,14,6},g_amp[6]={6,9,6,10,9,7},
-        g_quote[6]={10,10,10,0,0,0},g_semi[6]={0,6,6,0,6,4},
+        g_quote[6]={10,10,10,0,0,0},g_semi[6]={0,6,6,0,2,4},
         g_under[6]={0,0,0,0,0,15},g_lbrack[6]={7,4,4,4,4,7},
         g_rbrack[6]={14,2,2,2,2,14},g_caret[6]={6,9,0,0,0,0},
-        g_tilde[6]={0,0,9,6,0,0};
+        g_tilde[6]={0,0,9,6,0,0},g_at[6]={6,9,11,11,8,7},g_pipe[6]={4,4,4,4,4,4},
+        g_bslash[6]={8,8,4,2,1,1},g_lbrace[6]={3,4,4,12,4,3},g_rbrace[6]={12,2,2,3,2,12},
+        g_btick[6]={4,4,2,0,0,0};
     if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
     switch (ch) {
         case '!':return g_bang;case '-':return g_dash;case 'A':return g_a;case 'B':return g_b;
@@ -1043,7 +1051,110 @@ static const uint8_t *glyph_4x6(char ch) {
         case '#':return g_hash;case '$':return g_dollar;case '&':return g_amp;
         case '"':return g_quote;case ';':return g_semi;case '_':return g_under;
         case '[':return g_lbrack;case ']':return g_rbrack;case '^':return g_caret;
-        case '~':return g_tilde;default:return g_space;
+        case '~':return g_tilde;case '@':return g_at;case '|':return g_pipe;
+        case '\\':return g_bslash;case '{':return g_lbrace;case '}':return g_rbrace;
+        case '`':return g_btick;default:return g_space;
+    }
+}
+/* Condensed fonts for fit-to-width text. The old fit path merged the
+ * first two columns of every glyph to make it narrower, which made
+ * some letters literally identical: O became D, B became 8, and in
+ * the small font H became N and S became 5. These are hand-drawn
+ * narrower glyphs at the same height and baseline instead, so every
+ * letter keeps its own shape and a blank column still separates
+ * neighbours at the steps the fit functions use them. */
+/* 4 wide, 7 tall: condensed partner of the 5x7 font. */
+static const uint8_t *glyph_4x7(char ch) {
+    static const uint8_t g_space[7]={0},g_a[7]={6,9,9,15,9,9,9},g_b[7]={14,9,9,14,9,9,14},
+        g_c[7]={7,8,8,8,8,9,6},g_d[7]={12,10,9,9,9,10,12},g_e[7]={15,8,8,14,8,8,15},
+        g_f[7]={15,8,8,12,8,8,8},g_g[7]={7,8,8,11,9,9,7},g_h[7]={9,9,9,15,9,9,9},
+        g_i[7]={14,4,4,4,4,4,14},g_j[7]={3,1,1,1,1,9,6},g_k[7]={9,9,10,12,10,9,9},
+        g_l[7]={8,8,8,8,8,8,15},g_m[7]={9,15,6,9,9,9,9},g_n[7]={9,13,11,9,9,9,9},
+        g_o[7]={6,9,9,9,9,9,6},g_p[7]={14,9,9,15,8,8,8},g_q[7]={6,9,9,9,11,10,5},
+        g_r[7]={14,9,9,14,10,9,9},g_s[7]={7,8,8,6,1,1,14},g_t[7]={15,4,4,4,4,4,4},
+        g_u[7]={9,9,9,9,9,9,6},g_v[7]={9,9,9,9,9,10,4},g_w[7]={9,9,9,9,9,15,9},
+        g_x[7]={9,9,6,6,6,9,9},g_y[7]={9,9,9,6,4,4,4},g_z[7]={15,1,1,2,4,8,15},
+        g_0[7]={6,11,11,13,13,9,6},g_1[7]={2,6,2,2,2,2,7},g_2[7]={6,9,1,2,4,8,15},
+        g_3[7]={14,1,1,6,1,1,14},g_4[7]={2,6,10,9,15,2,2},g_5[7]={15,8,8,14,1,1,6},
+        g_6[7]={6,8,8,15,9,9,6},g_7[7]={15,1,1,2,4,4,4},g_8[7]={6,9,9,6,9,9,6},
+        g_9[7]={6,9,9,7,1,1,6},g_bang[7]={4,4,4,4,4,0,4},g_quote[7]={10,10,10,0,0,0,0},
+        g_hash[7]={10,10,15,10,15,10,10},g_dollar[7]={4,7,10,6,5,14,6},g_pct[7]={13,13,1,2,4,11,11},
+        g_amp[7]={6,9,9,6,10,9,7},g_apos[7]={4,4,8,0,0,0,0},g_lpar[7]={2,4,4,4,4,4,2},
+        g_rpar[7]={4,2,2,2,2,2,4},g_star[7]={0,10,4,15,4,10,0},g_plus[7]={0,4,4,15,4,4,0},
+        g_comma[7]={0,0,0,0,6,2,4},g_dash[7]={0,0,0,15,0,0,0},g_dot[7]={0,0,0,0,0,6,6},
+        g_slash[7]={1,1,2,4,8,8,8},g_colon[7]={0,6,6,0,6,6,0},g_semi[7]={0,6,6,0,6,2,4},
+        g_lt[7]={1,2,4,8,4,2,1},g_eq[7]={0,0,15,0,15,0,0},g_gt[7]={8,4,2,1,2,4,8},
+        g_quest[7]={6,9,1,2,4,0,4},g_at[7]={6,9,11,11,8,8,7},g_lbrack[7]={7,4,4,4,4,4,7},
+        g_bslash[7]={8,8,4,2,1,1,1},g_rbrack[7]={14,2,2,2,2,2,14},g_caret[7]={4,10,0,0,0,0,0},
+        g_under[7]={0,0,0,0,0,0,15},g_btick[7]={4,4,2,0,0,0,0},g_lbrace[7]={3,4,4,12,4,4,3},
+        g_pipe[7]={4,4,4,4,4,4,4},g_rbrace[7]={12,2,2,3,2,2,12},g_tilde[7]={0,0,0,9,6,0,0};
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+    switch (ch) {
+        case 'A':return g_a;case 'B':return g_b;case 'C':return g_c;case 'D':return g_d;
+        case 'E':return g_e;case 'F':return g_f;case 'G':return g_g;case 'H':return g_h;
+        case 'I':return g_i;case 'J':return g_j;case 'K':return g_k;case 'L':return g_l;
+        case 'M':return g_m;case 'N':return g_n;case 'O':return g_o;case 'P':return g_p;
+        case 'Q':return g_q;case 'R':return g_r;case 'S':return g_s;case 'T':return g_t;
+        case 'U':return g_u;case 'V':return g_v;case 'W':return g_w;case 'X':return g_x;
+        case 'Y':return g_y;case 'Z':return g_z;case '0':return g_0;case '1':return g_1;
+        case '2':return g_2;case '3':return g_3;case '4':return g_4;case '5':return g_5;
+        case '6':return g_6;case '7':return g_7;case '8':return g_8;case '9':return g_9;
+        case '!':return g_bang;case '"':return g_quote;case '#':return g_hash;case '$':return g_dollar;
+        case '%':return g_pct;case '&':return g_amp;case '\'':return g_apos;case '(':return g_lpar;
+        case ')':return g_rpar;case '*':return g_star;case '+':return g_plus;case ',':return g_comma;
+        case '-':return g_dash;case '.':return g_dot;case '/':return g_slash;case ':':return g_colon;
+        case ';':return g_semi;case '<':return g_lt;case '=':return g_eq;case '>':return g_gt;
+        case '?':return g_quest;case '@':return g_at;case '[':return g_lbrack;case '\\':return g_bslash;
+        case ']':return g_rbrack;case '^':return g_caret;case '_':return g_under;case '`':return g_btick;
+        case '{':return g_lbrace;case '|':return g_pipe;case '}':return g_rbrace;case '~':return g_tilde;
+        default:return g_space;
+    }
+}
+/* 3 wide, 6 tall: condensed partner of the 4x6 font. */
+static const uint8_t *glyph_3x6(char ch) {
+    static const uint8_t g_space[6]={0},g_a[6]={2,5,5,7,5,5},g_b[6]={6,5,6,5,5,6},
+        g_c[6]={3,4,4,4,4,3},g_d[6]={4,6,5,5,6,4},g_e[6]={7,4,6,4,4,7},
+        g_f[6]={7,4,6,4,4,4},g_g[6]={3,4,4,7,5,3},g_h[6]={5,5,7,5,5,5},
+        g_i[6]={7,2,2,2,2,7},g_j[6]={1,1,1,1,5,2},g_k[6]={5,6,4,6,5,5},
+        g_l[6]={4,4,4,4,4,7},g_m[6]={5,7,5,5,5,5},g_n[6]={5,6,3,5,5,5},
+        g_o[6]={2,5,5,5,5,2},g_p[6]={6,5,7,4,4,4},g_q[6]={2,5,5,5,6,3},
+        g_r[6]={6,5,7,5,5,5},g_s[6]={3,4,2,1,1,6},g_t[6]={7,2,2,2,2,2},
+        g_u[6]={5,5,5,5,5,2},g_v[6]={5,5,5,5,2,2},g_w[6]={5,5,5,5,7,5},
+        g_x[6]={5,5,2,2,5,5},g_y[6]={5,5,2,2,2,2},g_z[6]={7,1,2,4,4,7},
+        g_0[6]={7,5,5,5,5,7},g_1[6]={2,6,2,2,2,7},g_2[6]={6,1,2,2,4,7},
+        g_3[6]={6,1,2,1,1,6},g_4[6]={5,5,7,1,1,1},g_5[6]={7,4,6,1,1,3},
+        g_6[6]={3,4,6,5,5,2},g_7[6]={7,1,1,2,2,2},g_8[6]={2,5,2,5,5,2},
+        g_9[6]={2,5,5,3,1,2},g_bang[6]={2,2,2,2,0,2},g_quote[6]={5,5,5,0,0,0},
+        g_hash[6]={2,7,2,7,2,2},g_dollar[6]={2,7,6,3,7,2},g_pct[6]={6,6,1,2,3,3},
+        g_amp[6]={6,5,2,5,5,3},g_apos[6]={2,2,4,0,0,0},g_lpar[6]={1,2,4,4,2,1},
+        g_rpar[6]={4,2,1,1,2,4},g_star[6]={0,5,2,7,2,5},g_plus[6]={0,2,2,7,2,0},
+        g_comma[6]={0,0,0,3,1,2},g_dash[6]={0,0,7,0,0,0},g_dot[6]={0,0,0,0,6,6},
+        g_slash[6]={1,1,2,4,4,4},g_colon[6]={0,6,6,0,6,6},g_semi[6]={0,6,6,0,6,2},
+        g_lt[6]={0,1,2,4,2,1},g_eq[6]={0,7,0,7,0,0},g_gt[6]={0,4,2,1,2,4},
+        g_quest[6]={6,1,2,2,0,2},g_at[6]={2,5,7,4,4,3},g_lbrack[6]={3,2,2,2,2,3},
+        g_bslash[6]={4,4,2,1,1,1},g_rbrack[6]={6,2,2,2,2,6},g_caret[6]={2,5,0,0,0,0},
+        g_under[6]={0,0,0,0,0,7},g_btick[6]={2,2,1,0,0,0},g_lbrace[6]={3,2,6,2,2,3},
+        g_pipe[6]={2,2,2,2,2,2},g_rbrace[6]={6,2,3,2,2,6},g_tilde[6]={0,0,5,3,0,0};
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+    switch (ch) {
+        case 'A':return g_a;case 'B':return g_b;case 'C':return g_c;case 'D':return g_d;
+        case 'E':return g_e;case 'F':return g_f;case 'G':return g_g;case 'H':return g_h;
+        case 'I':return g_i;case 'J':return g_j;case 'K':return g_k;case 'L':return g_l;
+        case 'M':return g_m;case 'N':return g_n;case 'O':return g_o;case 'P':return g_p;
+        case 'Q':return g_q;case 'R':return g_r;case 'S':return g_s;case 'T':return g_t;
+        case 'U':return g_u;case 'V':return g_v;case 'W':return g_w;case 'X':return g_x;
+        case 'Y':return g_y;case 'Z':return g_z;case '0':return g_0;case '1':return g_1;
+        case '2':return g_2;case '3':return g_3;case '4':return g_4;case '5':return g_5;
+        case '6':return g_6;case '7':return g_7;case '8':return g_8;case '9':return g_9;
+        case '!':return g_bang;case '"':return g_quote;case '#':return g_hash;case '$':return g_dollar;
+        case '%':return g_pct;case '&':return g_amp;case '\'':return g_apos;case '(':return g_lpar;
+        case ')':return g_rpar;case '*':return g_star;case '+':return g_plus;case ',':return g_comma;
+        case '-':return g_dash;case '.':return g_dot;case '/':return g_slash;case ':':return g_colon;
+        case ';':return g_semi;case '<':return g_lt;case '=':return g_eq;case '>':return g_gt;
+        case '?':return g_quest;case '@':return g_at;case '[':return g_lbrack;case '\\':return g_bslash;
+        case ']':return g_rbrack;case '^':return g_caret;case '_':return g_under;case '`':return g_btick;
+        case '{':return g_lbrace;case '|':return g_pipe;case '}':return g_rbrace;case '~':return g_tilde;
+        default:return g_space;
     }
 }
 /* Horizontal clip for small text, full screen by default. The deck
@@ -1076,10 +1187,13 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
         cx += 5 * scale;
     }
 }
-/* Small-font text inside max_w, compressing evenly when it does not fit.
- * The squeezed glyph is kept at least one column narrower than the
- * tightest character step, so there is always a blank column between
- * letters instead of neighbours melding into each other. */
+/* Small-font text inside max_w. When it does not fit at the normal
+ * 5px step it switches to the hand-drawn 3-wide condensed font and
+ * spreads evenly across max_w: at a 4px step or wider there is still
+ * a blank column between letters, and no letter is ever made by
+ * merging columns of a wider glyph (that turned O into D, B into 8,
+ * H into N and S into 5). Only a step under 4px lets neighbours
+ * touch, and even then each letter keeps its full shape. */
 static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16_t color) {
     int len = 0;
     if (!str || max_w <= 0) return;
@@ -1087,22 +1201,19 @@ static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16
     while (str[len] != '\0') len++;
     if (len <= 0) return;
     if (len * 5 <= max_w) { draw_text_small(x, y, str, 1, color); return; }
-    int glyph_w = max_w / len - 1;
-    if (glyph_w > 3) glyph_w = 3;
-    if (glyph_w < 1) glyph_w = 1;
     for (int i = 0; i < len; i++) {
         int cx = x + (i * max_w) / len;
         if (cx >= text_clip_x1) break;
-        if (cx + 4 <= text_clip_x0) continue;
-        const uint8_t *rows = glyph_4x6(str[i]);
-            uint16_t ink = candy_ink(color, cx);
+        if (cx + 3 <= text_clip_x0) continue;
+        const uint8_t *rows = glyph_3x6(str[i]);
+        uint16_t ink = candy_ink(color, cx);
         for (int r = 0; r < 6; r++) {
             uint8_t bits = rows[r];
             int py = y + r;
             if (py < 0 || py >= SCREEN_H) continue;
-            for (int c = 0; c < 4; c++) {
-                if (!(bits & (1 << (3 - c)))) continue;
-                int px = cx + (c * glyph_w) / 4;
+            for (int c = 0; c < 3; c++) {
+                if (!(bits & (1 << (2 - c)))) continue;
+                int px = cx + c;
                 if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W)
                     VRAM[py * SCREEN_W + px] = ink;
             }
@@ -1118,12 +1229,12 @@ static void draw_two_digits_small(int x, int y, int val, uint16_t color) {
     buf[p] = '\0';
     draw_text_small(x, y, buf, 1, color);
 }
-/* Draw text inside max_w: normal 6px step when it fits, otherwise the
- * step compresses evenly so long PRISMATIC names (up to 26 chars) are
- * never truncated. The glyph itself is always drawn at least one
- * column narrower than the tightest step: squeezing a full 5-wide
- * glyph into a 5px step left no blank column, so some letter pairs
- * melded together with no space between them. */
+/* Draw text inside max_w: normal 6px step when it fits, otherwise
+ * the hand-drawn 4-wide condensed font spread evenly across max_w,
+ * so long PRISMATIC names (up to 26 chars) are never truncated and
+ * there is always a blank column between letters. Narrower still
+ * falls through to the small font. Columns are never merged to
+ * narrow a glyph: that made O identical to D and B identical to 8. */
 static void draw_text_fit(int x, int y, const char *str, int max_w, uint16_t color) {
     int len = 0;
     if (!str || max_w <= 0) return;
@@ -1131,18 +1242,17 @@ static void draw_text_fit(int x, int y, const char *str, int max_w, uint16_t col
     if (len <= 0) return;
     if (len * 6 <= max_w) { draw_text_5x7(x, y, str, 1, color); return; }
     if (len * 5 > max_w) { draw_text_small_fit(x, y + 1, str, max_w, color); return; }
-    int glyph_w = 4;
     for (int i = 0; i < len; i++) {
         int cx = x + (i * max_w) / len;
-        const uint8_t *rows = glyph_5x7(str[i]);
-            uint16_t ink = candy_ink(color, cx);
+        const uint8_t *rows = glyph_4x7(str[i]);
+        uint16_t ink = candy_ink(color, cx);
         for (int r = 0; r < 7; r++) {
             uint8_t bits = rows[r];
             int py = y + r;
             if (py < 0 || py >= SCREEN_H) continue;
-            for (int c = 0; c < 5; c++) {
-                if (!(bits & (1 << (4 - c)))) continue;
-                int px = cx + (c * glyph_w) / 5;
+            for (int c = 0; c < 4; c++) {
+                if (!(bits & (1 << (3 - c)))) continue;
+                int px = cx + c;
                 if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = ink;
             }
         }
