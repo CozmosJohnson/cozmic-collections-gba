@@ -9188,6 +9188,8 @@ static int gcr_catch_stage = 1, gcr_catch_lock = 0;
 static int gcr_catch_scroll = 0, gcr_catch_quality = -1;
 static int gcr_catch_bag = 0; /* popup is a dice bag, contents in gcr_dice_bag_* */
 static int gcr_catch_cheese = 0; /* popup is a cheese, in gcr_cheese_last_* */
+static int gcr_catch_junk = -1; /* 0 boot 1 bottle 2 gems 3 pouch 4 salt
+                                 * 5 fairy 6 tonic 7 bomb, -1 = not junk */
 static uint32_t gcr_recent_wt[5];   /* milligrams */
 static int gcr_recent_len[5];       /* hundredths of an inch */
 static int gp_undying_used = 0;
@@ -14322,6 +14324,7 @@ static void gcr_catch_hold_set(const char *title, const char *detail, int fish_i
     gcr_catch_fish_idx = fish_idx;
     gcr_catch_bag = 0;
     gcr_catch_cheese = 0;
+    gcr_catch_junk = -1;
     gcr_catch_stage = 0;
     gcr_catch_scroll = 0;
     gcr_catch_quality = -1;
@@ -14357,7 +14360,9 @@ static void gcr_loot_add(const char *str, uint16_t col) {
     }
 }
 static int gcr_loot_visible(void) {
-    return (gcr_catch_stage == 2 && !gcr_catch_bag) ? 3 : 5;
+    /* Taller catch panel (see gcr_fish_draw): six stat rows, or four
+     * under the egg art. Keep these in step with the draw calls. */
+    return (gcr_catch_stage == 2 && !gcr_catch_bag) ? 4 : 6;
 }
 static int gcr_loot_build(void) {
     char buf[96];
@@ -14428,7 +14433,7 @@ static int gcr_loot_build(void) {
     } else if (gcr_catch_stage == 1 && !gcr_catch_bag) {
         if (gcr_catch_detail[0])
             gcr_loot_add(gcr_catch_detail, RGB15(31, 30, 24));
-        if (gcr_catch_fish_idx >= 0 && gcr_catch_quality >= 0)
+        if (gcr_catch_quality >= 0)
             gcr_loot_add(gcr_catch_quality == 3 ? "PERFECT CAST!"
                          : gcr_catch_quality == 2 ? "GREAT CAST"
                          : gcr_catch_quality == 1 ? "GOOD CAST"
@@ -14438,6 +14443,9 @@ static int gcr_loot_build(void) {
         if (gcr_catch_extra3[0]) gcr_loot_add(gcr_catch_extra3, RGB15(24, 30, 31));
         if (gcr_catch_extra4[0]) gcr_loot_add(gcr_catch_extra4, RGB15(31, 26, 29));
         if (gcr_catch_extra5[0]) gcr_loot_add(gcr_catch_extra5, RGB15(26, 31, 24));
+        /* Safety net: a catch page must never come up blank under its
+         * title (the old gold pouch did exactly that). */
+        if (gcr_loot_n == 0) gcr_loot_add("IT IS YOURS NOW.", RGB15(31, 30, 24));
     }
     return gcr_loot_n;
 }
@@ -15250,6 +15258,217 @@ static void gcr_dock_scene(int cam) {
             draw_filled_circle(120 - half + i, 55 + (i & 1) * 3, 2, RGB15(31, 17, 23));
     }
 }
+
+/* ---- fishing header: slim banner, live clock/calendar ----
+ * The banner used to be 34px tall with one line in it, and DAWN /
+ * SUMMER floated loose over the sky underneath. Now it is 24px:
+ * place (or event) on top, then phase, calendar day, clock and
+ * season, with a thin bar showing how far through this phase we
+ * are. The clock is derived from the real phase timers, so it
+ * always agrees with the sky: dawn 05:00-07:00, day 07:00-18:00,
+ * dusk 18:00-20:00, night 20:00-05:00. A season is 3 such days. */
+static int gcr_fish_clock_shown = -1; /* minute last painted, -1 = none */
+static int gcr_clock_minutes(void) {
+    static const int start[4] = {5 * 60, 7 * 60, 18 * 60, 20 * 60};
+    static const int span[4] = {2 * 60, 11 * 60, 2 * 60, 9 * 60};
+    int phase = gcr_day_phase & 3;
+    uint32_t len = gcr_phase_len[phase];
+    uint32_t el = gcr_phase_elapsed;
+    if (len == 0) len = 1;
+    if (el >= len) el = len - 1;
+    return (start[phase] + (int)(el * (uint32_t)span[phase] / len)) % 1440;
+}
+/* Paint only the banner's second line. Used by the full draw (into
+ * the backbuffer) and by the per-second tick (straight to VRAM),
+ * so the clock runs without repainting the whole dock. */
+static void gcr_fish_clock_strip(void) {
+    static const uint16_t day_col[4] = {
+        RGB15(31, 20, 10), RGB15(31, 30, 20),
+        RGB15(31, 16, 18), RGB15(20, 24, 31)
+    };
+    static const uint16_t season_col[4] = {
+        RGB15(31, 22, 26), RGB15(24, 31, 16),
+        RGB15(31, 18, 6), RGB15(26, 29, 31)
+    };
+    char buf[24];
+    int mins = gcr_clock_minutes();
+    int hh = mins / 60, mm = mins % 60, len = 0;
+    int day = (int)gcr_days_in_season + 1;
+    uint32_t plen = gcr_phase_len[gcr_day_phase & 3];
+    int prog = plen ? (int)(gcr_phase_elapsed * 100u / plen) : 0;
+    if (day > (int)GCR_DAYS_PER_SEASON) day = (int)GCR_DAYS_PER_SEASON;
+    if (prog > 100) prog = 100;
+    fill_rect(10, 14, 220, 9, RGB15(6, 3, 2));
+    fill_rect(10, 15, 220, 1, RGB15(8, 4, 2)); /* panel plank line */
+    gcr_text_c(34, 14, gcr_day_name[gcr_day_phase & 3],
+               day_col[gcr_day_phase & 3]);
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "DAY ");
+    gcr_cat_int(buf, (int)sizeof(buf), day);
+    gcr_cat(buf, (int)sizeof(buf), "/");
+    gcr_cat_int(buf, (int)sizeof(buf), (int)GCR_DAYS_PER_SEASON);
+    gcr_cat(buf, (int)sizeof(buf), "  ");
+    while (buf[len]) len++;
+    buf[len++] = (char)('0' + hh / 10);
+    buf[len++] = (char)('0' + hh % 10);
+    buf[len++] = ':';
+    buf[len++] = (char)('0' + mm / 10);
+    buf[len++] = (char)('0' + mm % 10);
+    buf[len] = '\0';
+    gcr_text_c(120, 14, buf, RGB15(28, 29, 26));
+    gcr_text_c(206, 14, gcr_season_name[gcr_season & 3],
+               season_col[gcr_season & 3]);
+    /* how far through this phase: fills, then the sky changes */
+    fill_rect(70, 22, 100, 1, RGB15(14, 10, 5));
+    if (prog > 0) fill_rect(70, 22, prog, 1, RGB15(31, 24, 8));
+    gcr_fish_clock_shown = mins;
+}
+static void gcr_fish_clock_tick(void) {
+    if (gcr_frame % 30) return; /* twice a second is plenty */
+    if (gcr_clock_minutes() == gcr_fish_clock_shown) return;
+    g_vofs = 0; /* real VRAM, like the meter strip */
+    gcr_fish_clock_strip();
+}
+static void gcr_fish_header_draw(void) {
+    static const char *const ev[6] = {
+        "CRYSTAL FISHING", "RAIN ON THE DOCK", "MOONLIT WATER",
+        "RAINBOW OVER THE LAKE", "FISHING FRENZY!", "TOURNAMENT CASTS"
+    };
+    static const char *const place[4] = {
+        "SUNSET COVE", "WILLOW BAY", "THE FALLS", "MOON DEEP"
+    };
+    gcr_panel(4, 2, 232, 24);
+    gcr_text_c(120, 5, gcr_fish_event % 6 ? ev[gcr_fish_event % 6]
+                                          : place[gcr_area & 3],
+               RGB15(31, 28, 16));
+    gcr_fish_clock_strip();
+}
+/* ---- fishing meter: taller, prettier, same 0..199 timing ----
+ * One painter for the full draw and the every-frame tick, painting
+ * exactly the strip x18..221, y130..145, so the needle never
+ * leaves an afterimage and the footer text below is never touched. */
+static void gcr_fish_zone(int x, int w, uint16_t hi, uint16_t mid,
+                          uint16_t lo) {
+    fill_rect(x, 133, w, 2, hi);
+    fill_rect(x, 135, w, 6, mid);
+    fill_rect(x, 141, w, 3, lo);
+}
+static void gcr_fish_meter_draw(void) {
+    int cx = 20 + gcr_fish_pos; /* needle centre, pos 0..199 */
+    fill_rect(18, 130, 204, 16, RGB15(6, 3, 2));
+    fill_rect(18, 132, 204, 1, RGB15(8, 4, 2)); /* panel plank line */
+    fill_rect(19, 132, 202, 13, RGB15(24, 17, 7)); /* brass frame */
+    fill_rect(19, 132, 202, 1, RGB15(31, 26, 12));
+    gcr_fish_zone(20, 200, RGB15(10, 16, 26), RGB15(6, 10, 18),
+                  RGB15(3, 5, 11));              /* water */
+    gcr_fish_zone(100, 40, RGB15(14, 26, 28), RGB15(8, 20, 22),
+                  RGB15(4, 11, 13));             /* good: 80..119 */
+    gcr_fish_zone(112, 16, RGB15(18, 31, 16), RGB15(10, 26, 12),
+                  RGB15(5, 14, 7));              /* great: 92..107 */
+    gcr_fish_zone(118, 4, RGB15(31, 28, 12), RGB15(31, 22, 6),
+                  RGB15(20, 12, 3));             /* perfect: 98..101 */
+    fill_rect(119, 133, 2, 11, RGB15(31, 31, 24)); /* perfect core */
+    for (int p = 0; p < 200; p += 20) { /* tick marks */
+        if (p == 100) continue;
+        fill_rect(20 + p, 133, 1, 2, RGB15(2, 3, 7));
+        fill_rect(20 + p, 142, 1, 2, RGB15(2, 3, 7));
+    }
+    draw_filled_circle(24, 138, 2, RGB15(31, 26, 12));
+    draw_filled_circle(216, 138, 2, RGB15(31, 26, 12));
+    /* needle: shadow, white body, gold spine, capped ends */
+    fill_rect(cx, 132, 3, 14, RGB15(1, 1, 3));
+    fill_rect(cx - 1, 131, 3, 15, RGB15(31, 31, 31));
+    fill_rect(cx, 131, 1, 15, RGB15(31, 24, 6));
+    fill_rect(cx - 2, 131, 5, 2, RGB15(31, 26, 8));
+    fill_rect(cx - 2, 144, 5, 2, RGB15(31, 26, 8));
+}
+/* ---- junk catch art: each find looks like itself ----
+ * These used to all get the generic egg-and-diamonds picture. */
+static void gcr_junk_art(int kind, int cx, int cy) {
+    if (kind == 0) { /* old boot */
+        fill_rect(cx - 20, cy - 24, 18, 36, RGB15(13, 8, 4));
+        fill_rect(cx - 20, cy - 24, 6, 36, RGB15(19, 12, 6));
+        fill_rect(cx - 22, cy - 27, 22, 5, RGB15(24, 16, 7));
+        fill_rect(cx - 20, cy + 6, 42, 12, RGB15(13, 8, 4));
+        fill_rect(cx - 20, cy + 6, 42, 4, RGB15(19, 12, 6));
+        fill_rect(cx - 22, cy + 18, 46, 4, RGB15(5, 3, 2));
+        draw_filled_circle(cx + 16, cy + 10, 3, RGB15(8, 20, 10));
+    } else if (kind == 1) { /* message bottle */
+        fill_rect(cx - 5, cy - 28, 10, 16, RGB15(8, 22, 20));
+        fill_rect(cx - 6, cy - 31, 12, 5, RGB15(24, 17, 8));
+        draw_filled_circle(cx, cy + 4, 17, RGB15(7, 19, 18));
+        draw_filled_circle(cx, cy + 4, 14, RGB15(10, 25, 23));
+        fill_rect(cx - 9, cy - 4, 18, 15, RGB15(29, 27, 20));
+        fill_rect(cx - 6, cy, 12, 1, RGB15(16, 14, 10));
+        fill_rect(cx - 6, cy + 4, 9, 1, RGB15(16, 14, 10));
+        fill_rect(cx - 12, cy - 10, 3, 22, RGB15(22, 31, 29));
+    } else if (kind == 2) { /* loose gems */
+        gcr_art_diamond(cx, cy, 20, 30, RGB15(24, 10, 31));
+        gcr_art_diamond(cx - 30, cy + 8, 14, 20, RGB15(8, 28, 28));
+        gcr_art_diamond(cx + 30, cy + 8, 14, 20, RGB15(31, 8, 12));
+        gcr_art_diamond(cx - 16, cy - 18, 9, 12, RGB15(31, 26, 8));
+        gcr_art_diamond(cx + 17, cy - 16, 9, 12, RGB15(14, 20, 31));
+    } else if (kind == 3) { /* gold pouch */
+        draw_filled_circle(cx - 14, cy - 24, 7, RGB15(31, 24, 6));
+        draw_filled_circle(cx + 2, cy - 29, 8, RGB15(31, 27, 9));
+        draw_filled_circle(cx + 17, cy - 23, 6, RGB15(28, 20, 5));
+        draw_filled_circle(cx + 2, cy - 29, 4, RGB15(31, 30, 16));
+        for (int dy = -12; dy <= 24; dy++) {
+            int half = 13 + (dy + 12) * 14 / 37;
+            if (dy > 17) half -= (dy - 17) / 2;
+            fill_rect(cx - half, cy + dy, half, 1, RGB15(16, 10, 5));
+            fill_rect(cx, cy + dy, half + 1, 1, RGB15(23, 15, 7));
+        }
+        fill_rect(cx - 15, cy - 16, 31, 5, RGB15(31, 24, 8));
+        fill_rect(cx - 15, cy - 12, 31, 2, RGB15(20, 14, 4));
+        draw_line_15(cx + 13, cy - 13, cx + 24, cy - 4, RGB15(31, 24, 8));
+        draw_line_15(cx - 13, cy - 13, cx - 24, cy - 6, RGB15(31, 24, 8));
+        draw_filled_circle(cx, cy + 8, 9, RGB15(31, 24, 6));
+        draw_filled_circle(cx, cy + 8, 6, RGB15(31, 28, 12));
+        gcr_art_diamond(cx, cy + 8, 5, 7, RGB15(24, 16, 3));
+    } else if (kind == 4) { /* crystal salt */
+        gcr_art_diamond(cx, cy - 6, 15, 34, RGB15(26, 29, 31));
+        gcr_art_diamond(cx - 20, cy + 4, 11, 24, RGB15(18, 24, 29));
+        gcr_art_diamond(cx + 20, cy + 4, 11, 24, RGB15(22, 27, 31));
+        draw_filled_circle(cx - 14, cy + 18, 8, RGB15(28, 29, 30));
+        draw_filled_circle(cx + 12, cy + 18, 9, RGB15(24, 27, 29));
+        draw_filled_circle(cx, cy + 15, 9, RGB15(31, 31, 31));
+    } else if (kind == 5) { /* fairy */
+        draw_filled_circle(cx - 20, cy - 8, 11, RGB15(20, 28, 31));
+        draw_filled_circle(cx + 20, cy - 8, 11, RGB15(20, 28, 31));
+        draw_filled_circle(cx - 16, cy + 6, 8, RGB15(16, 23, 28));
+        draw_filled_circle(cx + 16, cy + 6, 8, RGB15(16, 23, 28));
+        for (int dy = 0; dy <= 24; dy++) {
+            int half = 4 + dy / 2;
+            fill_rect(cx - half, cy + dy, half, 1, RGB15(18, 24, 20));
+            fill_rect(cx, cy + dy, half + 1, 1, RGB15(26, 31, 24));
+        }
+        draw_filled_circle(cx, cy - 14, 9, RGB15(31, 24, 18));
+        draw_filled_circle(cx, cy - 19, 8, RGB15(31, 26, 8));
+        draw_filled_circle(cx, cy - 13, 7, RGB15(31, 24, 18));
+        gcr_art_diamond(cx - 32, cy - 22, 5, 7, RGB15(31, 30, 16));
+        gcr_art_diamond(cx + 32, cy - 18, 5, 7, RGB15(31, 30, 16));
+        gcr_art_diamond(cx + 28, cy + 16, 5, 7, RGB15(24, 28, 31));
+    } else if (kind == 6) { /* star tonic */
+        fill_rect(cx - 5, cy - 26, 10, 14, RGB15(12, 20, 28));
+        fill_rect(cx - 6, cy - 30, 12, 5, RGB15(24, 17, 8));
+        draw_filled_circle(cx, cy + 5, 18, RGB15(8, 16, 26));
+        draw_filled_circle(cx, cy + 5, 15, RGB15(12, 24, 31));
+        gcr_art_diamond(cx, cy + 5, 11, 15, RGB15(31, 28, 12));
+        fill_rect(cx - 11, cy - 6, 3, 14, RGB15(24, 29, 31));
+    } else if (kind == 7) { /* smoke bomb */
+        draw_line_15(cx + 4, cy - 16, cx + 14, cy - 27, RGB15(24, 17, 8));
+        gcr_art_diamond(cx + 17, cy - 29, 7, 9, RGB15(31, 18, 4));
+        fill_rect(cx - 7, cy - 20, 14, 7, RGB15(14, 13, 16));
+        draw_filled_circle(cx, cy + 4, 19, RGB15(7, 7, 10));
+        draw_filled_circle(cx, cy + 4, 16, RGB15(13, 13, 17));
+        draw_filled_circle(cx - 6, cy - 3, 5, RGB15(24, 24, 28));
+    } else {
+        gcr_art_egg(cx, cy, 20, RGB15(24, 10, 31));
+        gcr_art_diamond(cx - 36, cy, 15, 22, RGB15(8, 28, 28));
+        gcr_art_diamond(cx + 36, cy, 15, 22, RGB15(31, 26, 8));
+    }
+}
 static void gcr_fish_draw(void) {
     /* Clear into the hidden backbuffer, not the visible screen:
      * clearing VRAM first flashed the whole dock dark, top to
@@ -15260,47 +15479,40 @@ static void gcr_fish_draw(void) {
     clear_vram_fast(RGB15(0, 1, 4));
     if (gcr_area > gcr_dock_level()) gcr_area = 0;
     gcr_dock_scene(gcr_area * 240);
-    gcr_panel(4, 2, 232, 34);
-    {
-        static const char *const ev[6] = {
-            "CRYSTAL FISHING", "RAIN ON THE DOCK", "MOONLIT WATER",
-            "RAINBOW OVER THE LAKE", "FISHING FRENZY!", "TOURNAMENT CASTS"
-        };
-        static const char *const place[4] = {"SUNSET COVE", "WILLOW BAY", "THE FALLS", "MOON DEEP"};
-        gcr_text_c(120, 6, gcr_fish_event % 6 ? ev[gcr_fish_event % 6] : place[gcr_area], RGB15(31, 28, 16));
-        gcr_text_c(206, 38, gcr_season_name[gcr_season & 3], RGB15(31, 31, 31));
-        gcr_text_c(34, 38, gcr_day_name[gcr_day_phase & 3], RGB15(31, 31, 31));
-    }
+    gcr_fish_header_draw(); /* slim banner: place, phase, clock, season */
     if (gcr_fish_hold) {
         /* Catch popup, meter frozen. One fish per cast. Stage 0:
          * the fish itself, drawn with its own tier/type/variant
          * art. A/B flips to stage 1: scrollable stats. A/B again
          * shows the egg clutch (stage 2) if eggs rolled, then
          * back to fishing. */
-        gcr_panel(4, 34, 232, 92);
-        gcr_text_c_wrap2(120, 37,
+        /* Taller now the banner shrank: 26..124, six stat rows. */
+        gcr_panel(4, 26, 232, 98);
+        gcr_text_c_wrap2(120, 29,
                          gcr_catch_stage == 2
                              ? (gcr_catch_bag ? "INSIDE THE BAG" : "EGG CLUTCH")
                              : gcr_catch_title,
                          204, RGB15(31, 30, 24));
         if (gcr_catch_stage == 0 && gcr_catch_bag) {
-            gcr_dice_bag_draw(120, 84, 26);
-            gcr_text_c(120, 117, "A/B: OPEN IT", RGB15(31, 26, 8));
+            gcr_dice_bag_draw(120, 80, 26);
+            gcr_text_c(120, 114, "A/B: OPEN IT", RGB15(31, 26, 8));
         } else if (gcr_catch_stage == 0 && gcr_catch_cheese) {
-            gcr_cheese_draw(120, 84, 26, gcr_cheese_last_type,
+            gcr_cheese_draw(120, 80, 26, gcr_cheese_last_type,
                             gcr_cheese_last_mat, gcr_cheese_last_var, 1);
-            gcr_text_c(120, 117, "A/B: WEIGH IT", RGB15(31, 26, 8));
+            gcr_text_c(120, 114, "A/B: WEIGH IT", RGB15(31, 26, 8));
         } else if (gcr_catch_stage == 0) {
             if (gcr_catch_fish_idx >= 0) {
                 int tier, type, variant;
                 gcr_fish_decode(gcr_catch_fish_idx, &tier, &type, &variant);
-                gcr_art_trophy_fish(120, 84, 190, 40, tier, type, variant, 102, 28);
+                gcr_art_trophy_fish(120, 80, 190, 40, tier, type, variant, 102, 28);
+            } else if (gcr_catch_junk >= 0) {
+                gcr_junk_art(gcr_catch_junk, 120, 80);
             } else {
-                gcr_art_egg(120, 84, 20, RGB15(24, 10, 31));
-                gcr_art_diamond(84, 84, 15, 22, RGB15(8, 28, 28));
-                gcr_art_diamond(156, 84, 15, 22, RGB15(31, 26, 8));
+                gcr_art_egg(120, 80, 20, RGB15(24, 10, 31));
+                gcr_art_diamond(84, 80, 15, 22, RGB15(8, 28, 28));
+                gcr_art_diamond(156, 80, 15, 22, RGB15(31, 26, 8));
             }
-            gcr_text_c(120, 117, gcr_catch_fish_idx >= 0
+            gcr_text_c(120, 114, gcr_catch_fish_idx >= 0
                                  ? "A/B: WEIGH IT" : "A/B: DETAILS",
                        RGB15(31, 26, 8));
         } else if (gcr_catch_stage == 1 && gcr_catch_bag) {
@@ -15313,7 +15525,7 @@ static void gcr_fish_draw(void) {
                 int col = i % cols, row = i / cols;
                 int in_row = row == rows - 1 ? n - row * cols : cols;
                 int cx = 120 + (col * 2 - (in_row - 1)) * 28;
-                int cy = rows == 1 ? 72 : 62 + row * 28;
+                int cy = rows == 1 ? 72 : 56 + row * 28;
                 int r = rows == 1 ? 15 : 10;
                 char lb[16];
                 gcr_dice_draw(cx, cy, r, gcr_dice_bag_shape[i],
@@ -15326,44 +15538,44 @@ static void gcr_fish_draw(void) {
                             gcr_dice_sides[gcr_dice_bag_shape[i]]);
                 gcr_text_c(cx, cy + r + 3, lb, RGB15(31, 30, 24));
             }
-            gcr_text_c(120, 117, "A/B: WEIGH THEM", RGB15(31, 26, 8));
+            gcr_text_c(120, 114, "A/B: WEIGH THEM", RGB15(31, 26, 8));
         } else if (gcr_catch_stage == 1) {
-            int n = gcr_loot_rows_draw(55, 12, 5);
-            gcr_text_c(120, 117,
-                       n > 5 ? (gcr_catch_extra[0]
+            int n = gcr_loot_rows_draw(47, 11, 6);
+            gcr_text_c(120, 114,
+                       n > 6 ? (gcr_catch_extra[0]
                                     ? "UP/DN SCROLL  A/B: EGGS"
                                     : "UP/DN SCROLL  A/B: BACK")
                              : (gcr_catch_extra[0] ? "A/B: EGGS"
                                                    : "A/B: BACK TO FISHING"),
                        RGB15(31, 26, 8));
         } else if (gcr_catch_bag) {
-            int n = gcr_loot_rows_draw(55, 12, 5);
-            gcr_text_c(120, 117,
-                       n > 5 ? "UP/DN SCROLL  A/B: BACK"
+            int n = gcr_loot_rows_draw(47, 11, 6);
+            gcr_text_c(120, 114,
+                       n > 6 ? "UP/DN SCROLL  A/B: BACK"
                              : "A/B: BACK TO FISHING",
                        RGB15(31, 26, 8));
         } else {
             /* Eggs are their own catch page: clutch art on top,
              * wrapped full-size rows under it. */
             int n;
-            gcr_art_egg(82, 66, 8, RGB15(8, 28, 28));
-            gcr_art_egg(158, 66, 8, RGB15(31, 26, 8));
-            gcr_art_egg(120, 62, 12, RGB15(24, 10, 31));
-            n = gcr_loot_rows_draw(82, 11, 3);
-            gcr_text_c(120, 117,
-                       n > 3 ? "UP/DN SCROLL  A/B: BACK"
+            gcr_art_egg(82, 60, 8, RGB15(8, 28, 28));
+            gcr_art_egg(158, 60, 8, RGB15(31, 26, 8));
+            gcr_art_egg(120, 56, 12, RGB15(24, 10, 31));
+            n = gcr_loot_rows_draw(74, 10, 4);
+            gcr_text_c(120, 114,
+                       n > 4 ? "UP/DN SCROLL  A/B: BACK"
                              : "A/B: BACK TO FISHING",
                        RGB15(31, 26, 8));
         }
-    } else if (gcr_toast_t > 0) gcr_toast_panel(106);
-    gcr_panel(14, 128, 212, 24);
-    fill_rect(20, 136, 200, 8, RGB15(6, 10, 18));
-    fill_rect(100, 136, 40, 8, RGB15(8, 20, 28));  /* good: pos 80..119 */
-    fill_rect(112, 136, 16, 8, RGB15(10, 28, 12)); /* great: pos 92..107 */
-    fill_rect(118, 136, 4, 8, RGB15(31, 24, 6));   /* perfect: pos 98..101 */
-    fill_rect(20 + gcr_fish_pos - 1, 134, 3, 12, RGB15(31, 31, 31));
+    } else if (gcr_toast_t > 0) gcr_toast_panel(102);
+    /* Bigger meter panel: wider, taller track, footer clear of it. */
+    gcr_panel(8, 126, 224, 31);
+    gcr_fish_meter_draw();
     /* No hold text here: the catch panel already says A: CONTINUE. */
-    if (!gcr_fish_hold) gcr_text_c(120, 146, "A CAST  B LEAVE  < > TRAVEL", RGB15(24, 26, 28));
+    if (!gcr_fish_hold) {
+        fill_rect(28, 146, 184, 1, RGB15(6, 3, 2)); /* plank off the text */
+        gcr_text_c(120, 146, "A CAST  B LEAVE  < > TRAVEL", RGB15(24, 26, 28));
+    }
     gcr_present();
 }
 /* The old 50% "deep species" roll is gone: it stacked a second,
@@ -15393,21 +15605,76 @@ static void gcr_fish_catch(void) {
              + event_bonus + (ench_type == 1 ? ench_lvl * 4 : 0)
              + (ench_type == 6 ? ench_lvl * 3 : 0);
     if (roll < 18) {
+        /* Every find says exactly what it gave. This used to pass an
+         * empty detail for most of them, so page two was the title
+         * again over a blank panel (the gold pouch did this). */
         static const char *const junk[8] = {
-            "AN OLD BOOT. IT BECOMES XP.", "A MESSAGE BOTTLE: +XP",
-            "LOOSE GEMS!", "A GOLD POUCH!", "CRYSTAL SALT!", "A FAIRY BLESSES YOU",
-            "A STAR TONIC!", "A SMOKE BOMB!"
+            "AN OLD BOOT!", "A MESSAGE BOTTLE!",
+            "LOOSE GEMS!", "A GOLD POUCH!", "CRYSTAL SALT!",
+            "A FAIRY BLESSES YOU!", "A STAR TONIC!", "A SMOKE BOMB!"
         };
         int j = gcr_rand(8);
-        if (j == 0) gcr_gain_xp(15);
-        else if (j == 1) gcr_gain_xp(40 + gcr_floor * 5);
-        else if (j == 2) gcr_gems[gcr_rand(GCR_GEMS)]++;
-        else if (j == 3) gcr_gold += 20 + gcr_rand(30);
-        else if (j == 4) gcr_ing[3]++;
-        else if (j == 5) { gcr_hp = gcr_max_hp(); gcr_mp = gcr_max_mp(); }
-        else if (j == 6) gcr_item2_add(1, 1);
-        else gcr_item2_add(3, 1);
-        gcr_catch_hold_set(junk[j], j == 5 ? "HP AND MP RESTORED" : "", -1);
+        char det[80], extra[80];
+        det[0] = '\0'; extra[0] = '\0';
+        if (j == 0) {
+            gcr_gain_xp(15);
+            gcr_cat(det, (int)sizeof(det), "+15 XP");
+            gcr_cat(extra, (int)sizeof(extra), "IT BECOMES XP. SOMEHOW.");
+        } else if (j == 1) {
+            int xp = 40 + gcr_floor * 5;
+            gcr_gain_xp(xp);
+            gcr_cat(det, (int)sizeof(det), "+");
+            gcr_cat_int(det, (int)sizeof(det), xp);
+            gcr_cat(det, (int)sizeof(det), " XP");
+            gcr_cat(extra, (int)sizeof(extra), "THE NOTE SAYS: KEEP FISHING.");
+        } else if (j == 2) {
+            int g = gcr_rand(GCR_GEMS);
+            gcr_gems[g]++;
+            gcr_cat(det, (int)sizeof(det), "+1 ");
+            gcr_cat(det, (int)sizeof(det), gcr_gem_name[g]);
+            gcr_cat(extra, (int)sizeof(extra), "YOU NOW HAVE ");
+            gcr_cat_int(extra, (int)sizeof(extra), gcr_gems[g]);
+        } else if (j == 3) {
+            int amt = 20 + gcr_rand(30);
+            gcr_gold += amt;
+            gcr_cat(det, (int)sizeof(det), "+");
+            gcr_cat_int(det, (int)sizeof(det), amt);
+            gcr_cat(det, (int)sizeof(det), " GOLD");
+            gcr_cat(extra, (int)sizeof(extra), "YOU NOW HAVE ");
+            gcr_cat_int(extra, (int)sizeof(extra), gcr_gold);
+            gcr_cat(extra, (int)sizeof(extra), " GOLD");
+        } else if (j == 4) {
+            gcr_ing[3]++;
+            gcr_cat(det, (int)sizeof(det), "+1 CRYSTAL SALT");
+            gcr_cat(extra, (int)sizeof(extra), "YOU NOW HAVE ");
+            gcr_cat_int(extra, (int)sizeof(extra), gcr_ing[3]);
+            gcr_cat(extra, (int)sizeof(extra), " - FOR COOKING");
+        } else if (j == 5) {
+            gcr_hp = gcr_max_hp(); gcr_mp = gcr_max_mp();
+            gcr_cat(det, (int)sizeof(det), "HP AND MP RESTORED");
+            gcr_cat(extra, (int)sizeof(extra), "HP ");
+            gcr_cat_int(extra, (int)sizeof(extra), gcr_hp);
+            gcr_cat(extra, (int)sizeof(extra), "/");
+            gcr_cat_int(extra, (int)sizeof(extra), gcr_max_hp());
+            gcr_cat(extra, (int)sizeof(extra), "  MP ");
+            gcr_cat_int(extra, (int)sizeof(extra), gcr_mp);
+            gcr_cat(extra, (int)sizeof(extra), "/");
+            gcr_cat_int(extra, (int)sizeof(extra), gcr_max_mp());
+        } else if (j == 6) {
+            gcr_item2_add(1, 1);
+            gcr_cat(det, (int)sizeof(det), "+1 STAR TONIC");
+            gcr_cat(extra, (int)sizeof(extra), "YOU NOW HAVE ");
+            gcr_cat_int(extra, (int)sizeof(extra), gcr_item2_count(1));
+        } else {
+            gcr_item2_add(3, 1);
+            gcr_cat(det, (int)sizeof(det), "+1 SMOKE BOMB");
+            gcr_cat(extra, (int)sizeof(extra), "YOU NOW HAVE ");
+            gcr_cat_int(extra, (int)sizeof(extra), gcr_item2_count(3));
+        }
+        gcr_catch_hold_set(junk[j], det, -1);
+        gcr_catch_junk = j;
+        gcr_catch_quality = quality;
+        gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), extra);
         return;
     }
     if (roll >= 150) {
@@ -15416,12 +15683,14 @@ static void gcr_fish_catch(void) {
             gcr_pet_unlock(pet);
             gcr_pet_set_active(pet);
             gcr_catch_hold_set("A LEVIATHAN JOINS YOU!", "NEW PET - IT FOLLOWS YOU NOW", -1);
+            gcr_catch_quality = quality;
             return;
         }
     }
     if (roll >= 140 && gcr_rand(100) < 30) {
         g_records.crypt_rejuv++;
         gcr_catch_hold_set("GOLD REJUVENATION FISHED UP!", "A GOLDEN SECOND CHANCE", -1);
+        gcr_catch_quality = quality;
         return;
     }
     /* sometimes the line comes up rattling: a bag of dice instead
@@ -20008,6 +20277,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     }
     if (gcr_state == GS_FISH) {
         if (gcr_fish_hold) {
+            gcr_fish_clock_tick(); /* banner clock keeps running */
             /* Popup stage 0 (the fish) -> A/B -> stage 1 (scrollable
              * stats, UP/DN) -> A/B -> stage 2 (egg clutch, if any)
              * -> A/B -> back to fishing. Brief lock so the cast
@@ -20060,12 +20330,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             gcr_fish_speed8 = 26 + gcr_rand(7);
         }
         gcr_fish_pos = gcr_fish_pos8 >> 3;
-        fill_rect(20, 134, 200, 12, RGB15(1, 2, 7));
-        fill_rect(20, 136, 200, 8, RGB15(6, 10, 18));
-        fill_rect(100, 136, 40, 8, RGB15(8, 20, 28));
-        fill_rect(112, 136, 16, 8, RGB15(10, 28, 12));
-        fill_rect(118, 136, 4, 8, RGB15(31, 24, 6));
-        fill_rect(20 + gcr_fish_pos - 1, 134, 3, 12, RGB15(31, 31, 31));
+        gcr_fish_clock_tick();
+        gcr_fish_meter_draw(); /* same painter as the full draw */
         int go = (pressed & KEY_RIGHT) ? 1 : (pressed & KEY_LEFT) ? -1 : 0;
         if (go && gcr_area + go >= 0 && gcr_area + go <= gcr_dock_level()) {
             for (int f = 1; f < 8; f++) { /* glide across the lake */
@@ -20077,6 +20343,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             gcr_fish_draw();
         } else if (pressed & KEY_SELECT) {
             gcr_season = (gcr_season + 1) % 4;
+            gcr_days_in_season = 0;
             gcr_popup_show_season();
             gcr_fish_draw();
         } else if (pressed & KEY_L) {
@@ -20089,6 +20356,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             if (++gcr_season_casts >= 100) {
                 gcr_season_casts = 0;
                 gcr_season = (gcr_season + 1) % 4;
+                gcr_days_in_season = 0;
                 gcr_popup_show_season();
             }
             /* hold shows the catch first; leaving waits for the next A,
