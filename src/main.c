@@ -9990,7 +9990,7 @@ static const char *const gcr_vault_plural[GCR_VAULT_FAMS] = {
 static const int16_t gcr_vault_std[GCR_VAULT_FAMS] = {
     720,778,811,810,830,830,790,830,770,800,760,730,845,760
 };
-static const int8_t gcr_vault_vol[GCR_VAULT_FAMS] = {
+static const int16_t gcr_vault_vol[GCR_VAULT_FAMS] = {
     -28,-160,-150,-160,-170,-60,-70,-80,-90,-220,-110,-140,-180,-150
 };
 static const uint16_t gcr_vault_accent[GCR_VAULT_FAMS] = {
@@ -10073,7 +10073,7 @@ static int gcr_vault_off(int fam) {
 static void gcr_vault_init(int fam) {
     gcr_vsec_init(gcr_vault_off(fam), 'V', (char)('A' + fam), GCR_VAULT_TYPES);
 }
-static int gcr_vault_count(int fam, int type) {
+static __attribute__((unused)) int gcr_vault_count(int fam, int type) {
     gcr_vault_init(fam);
     return gcr_vsec_count(gcr_vault_off(fam), type % GCR_VAULT_TYPES);
 }
@@ -10463,7 +10463,7 @@ static int gcr_coin_count(int face) {
     gcr_coin_init();
     return gcr_vsec_count(GCR_B3_COIN, face % GCR_COIN_FACES);
 }
-static int gcr_coin_owned(int face) { return gcr_coin_count(face) > 0; }
+static __attribute__((unused)) int gcr_coin_owned(int face) { return gcr_coin_count(face) > 0; }
 static int gcr_coin_total(void) {
     gcr_coin_init();
     return gcr_vsec_total(GCR_B3_COIN);
@@ -10482,14 +10482,14 @@ static void gcr_coin_get(int face, int *count, int *mat, int *var,
     gcr_vrec_get(GCR_B3_COIN, face % GCR_COIN_FACES,
                  count, mat, var, small, avg, big);
 }
-static void gcr_coin_fmt_size(char *buf, int cap, int score) {
+static __attribute__((unused)) void gcr_coin_fmt_size(char *buf, int cap, int score) {
     gcr_dice_fmt_size(buf, cap, score);
 }
 static int gcr_coin_weight_log(int mat, int var, int score) {
     return 3 * score - 2100 - 80 + gcr_dice_mat_dens[mat % GCR_DICE_MATS]
          + gcr_coin_var_dens[var % GCR_COIN_VARS];
 }
-static void gcr_coin_fmt_weight(char *buf, int cap, int mat, int var, int score) {
+static __attribute__((unused)) void gcr_coin_fmt_weight(char *buf, int cap, int mat, int var, int score) {
     static const int16_t thresh[12] = {
         -9999,-1200,-900,-600,-300,0,300,600,900,2400,2650,3150 };
     static const int16_t ulog[12] = {
@@ -10547,7 +10547,7 @@ static int gcr_chip_count(int face) {
     gcr_coin_init();
     return gcr_vsec_count(GCR_B3_CHIP, face % GCR_CHIP_FACES);
 }
-static int gcr_chip_owned(int face) { return gcr_chip_count(face) > 0; }
+static __attribute__((unused)) int gcr_chip_owned(int face) { return gcr_chip_count(face) > 0; }
 static int gcr_chip_total(void) {
     gcr_coin_init();
     return gcr_vsec_total(GCR_B3_CHIP);
@@ -10594,7 +10594,7 @@ static int gcr_chip_roll_award(int luck, int *face_out, int *mat_out,
     return gcr_chip_award(face, mat, var, score);
 }
 
-/* ---- cheese cellar: 54 cheese types/* ---- cheese cellar: 54 cheese types x 100 materials (the first
+/* ---- cheese cellar: 54 cheese types x 100 materials (the first
  * hundred dice materials, same colours and densities) x 18
  * variants. Size is the dice log score (log10 diameter in nm
  * x100): 150 is microscopic, 1554 one moon across, and the roll
@@ -13257,7 +13257,7 @@ static void gcr_scene_begin(void) {
     bgs_off();
     g_menu_bezel_on_screen = 0;
 }
-static void gcr_clear_screen(void) {
+static __attribute__((unused)) void gcr_clear_screen(void) {
     gcr_scene_begin();
     screen_hide();
     clear_vram_fast(RGB15(0, 1, 4));
@@ -16379,7 +16379,7 @@ static void gcr_catch_hold_set(const char *title, const char *detail, int fish_i
  * onto extra rows (36 chars fit the panel) and the list scrolls
  * with UP/DN, so names and bonuses stay readable. */
 #define GCR_LOOT_ROWS 32
-static char gcr_loot_row[GCR_LOOT_ROWS][40];
+EWRAM_BSS static char gcr_loot_row[GCR_LOOT_ROWS][40]; /* cold text rows: EWRAM, not IWRAM */
 static uint16_t gcr_loot_col[GCR_LOOT_ROWS];
 static int gcr_loot_n;
 static void gcr_loot_add(const char *str, uint16_t col) {
@@ -20620,7 +20620,7 @@ static int gcr_berry_prev_tilt = -99, gcr_berry_prev_pile = -1;
 static struct { uint8_t kind, flags; int8_t name_i; int16_t sub, a, b, c, d, pts; }
     gcr_berry_log[GCR_BERRY_LOG_MAX];
 static int gcr_berry_log_n = 0;
-static char gcr_berry_log_name[8][44];
+EWRAM_BSS static char gcr_berry_log_name[8][44]; /* review-screen text: EWRAM */
 static int gcr_berry_log_name_n = 0;
 static int gcr_berry_review_idx = 0, gcr_berry_review_lock = 0;
 
@@ -47482,7 +47482,7 @@ static int gc_sel = 0;
 static int gc_drawn_sel = -1;
 static int gc_sub = 0;          /* 0 root menus handled by phase; 1+ submodes */
 static int gc_sub_sel = 0;
-static int gc_prev_keys = 0;
+static __attribute__((unused)) int gc_prev_keys = 0;
 static uint32_t gc_rng = 0x61C0u;
 
 enum {
@@ -47620,7 +47620,7 @@ static void pong_init(void) {
     pong_py = 60; pong_ay = 60; pong_ps = 0; pong_as = 0;
     pong_reset_ball(1);
 }
-static uint16_t gc_prism_rgb(int t) {
+static __attribute__((unused)) uint16_t gc_prism_rgb(int t) {
     /* cycling rock-candy spectrum */
     int phase = (t / 3) % 96;
     int r, g, b;
@@ -47630,8 +47630,12 @@ static uint16_t gc_prism_rgb(int t) {
     else if (phase < 64) { r = 8; g = 31 - (phase - 48) * 2; b = 31; }
     else if (phase < 80) { r = (phase - 64) * 2; g = 8; b = 31; }
     else { r = 31; g = 8; b = 31 - (phase - 80) * 2; }
-    if (r < 0) r = 0; if (g < 0) g = 0; if (b < 0) b = 0;
-    if (r > 31) r = 31; if (g > 31) g = 31; if (b > 31) b = 31;
+    if (r < 0) r = 0;
+    if (g < 0) g = 0;
+    if (b < 0) b = 0;
+    if (r > 31) r = 31;
+    if (g > 31) g = 31;
+    if (b > 31) b = 31;
     return RGB15(r, g, b);
 }
 static void pong_draw(void) {
@@ -47787,8 +47791,10 @@ static void asteroids_tick(uint16_t keys, uint16_t pressed) {
     if (keys & KEY_A) {
         int c = ast_isin(ast_ang), s = ast_isin(ast_ang + 64);
         ast_vx += c / 40; ast_vy += s / 40;
-        if (ast_vx > 4) ast_vx = 4; if (ast_vx < -4) ast_vx = -4;
-        if (ast_vy > 4) ast_vy = 4; if (ast_vy < -4) ast_vy = -4;
+        if (ast_vx > 4) ast_vx = 4;
+        if (ast_vx < -4) ast_vx = -4;
+        if (ast_vy > 4) ast_vy = 4;
+        if (ast_vy < -4) ast_vy = -4;
     }
     if (pressed & KEY_B || pressed & KEY_START) {
         /* fire */
@@ -47814,8 +47820,10 @@ static void asteroids_tick(uint16_t keys, uint16_t pressed) {
     }
     if (ast_alive) {
         ast_x += ast_vx; ast_y += ast_vy;
-        if (ast_x < 0) ast_x += 240; if (ast_x >= 240) ast_x -= 240;
-        if (ast_y < 0) ast_y += 160; if (ast_y >= 160) ast_y -= 160;
+        if (ast_x < 0) ast_x += 240;
+        if (ast_x >= 240) ast_x -= 240;
+        if (ast_y < 0) ast_y += 160;
+        if (ast_y >= 160) ast_y -= 160;
         /* friction */
         if ((g_coin_anim_frame & 7) == 0) {
             if (ast_vx > 0) ast_vx--; else if (ast_vx < 0) ast_vx++;
@@ -47829,8 +47837,10 @@ static void asteroids_tick(uint16_t keys, uint16_t pressed) {
     }
     for (int i = 0; i < AST_N; i++) if (ast_ar[i] > 0) {
         ast_ax[i] += ast_avx[i]; ast_ay[i] += ast_avy[i];
-        if (ast_ax[i] < 0) ast_ax[i] += 240; if (ast_ax[i] >= 240) ast_ax[i] -= 240;
-        if (ast_ay[i] < 0) ast_ay[i] += 160; if (ast_ay[i] >= 160) ast_ay[i] -= 160;
+        if (ast_ax[i] < 0) ast_ax[i] += 240;
+        if (ast_ax[i] >= 240) ast_ax[i] -= 240;
+        if (ast_ay[i] < 0) ast_ay[i] += 160;
+        if (ast_ay[i] >= 160) ast_ay[i] -= 160;
         /* shot hits */
         for (int s = 0; s < AST_SHOT; s++) if (ast_sl[s] > 0) {
             int dx = ast_sx[s] - ast_ax[i], dy = ast_sy[s] - ast_ay[i];
@@ -47936,7 +47946,8 @@ static void joust_tick(uint16_t keys, uint16_t pressed) {
     if (pressed & KEY_A) joust_vy = -5;
     joust_vy++; if (joust_vy > 4) joust_vy = 4;
     joust_y += joust_vy;
-    if (joust_x < 0) joust_x = 0; if (joust_x > 230) joust_x = 230;
+    if (joust_x < 0) joust_x = 0;
+    if (joust_x > 230) joust_x = 230;
     int land = joust_on_plat(joust_x, joust_y);
     if (land >= 0 && joust_vy >= 0) { joust_y = land; joust_vy = 0; }
     if (joust_y > 150) { joust_lives--; joust_x = 40; joust_y = 100; joust_vy = 0;
@@ -48215,8 +48226,10 @@ static void snake_tick(uint16_t keys, uint16_t pressed) {
     if ((sn_tickc & 7) == 0) {
         for (int i = sn_len - 1; i > 0; i--) { sn_x[i] = sn_x[i-1]; sn_y[i] = sn_y[i-1]; }
         sn_x[0] += sn_dx; sn_y[0] += sn_dy;
-        if (sn_x[0] < 0) sn_x[0] = 29; if (sn_x[0] > 29) sn_x[0] = 0;
-        if (sn_y[0] < 1) sn_y[0] = 18; if (sn_y[0] > 18) sn_y[0] = 1;
+        if (sn_x[0] < 0) sn_x[0] = 29;
+        if (sn_x[0] > 29) sn_x[0] = 0;
+        if (sn_y[0] < 1) sn_y[0] = 18;
+        if (sn_y[0] > 18) sn_y[0] = 1;
         if (sn_x[0] == sn_foodx && sn_y[0] == sn_foody) {
             if (sn_len < SN_MAX - 1) sn_len++;
             sn_score++;
@@ -48258,14 +48271,16 @@ static void breakout_tick(uint16_t keys, uint16_t pressed) {
     (void)pressed;
     if (keys & KEY_LEFT) br_px -= 4;
     if (keys & KEY_RIGHT) br_px += 4;
-    if (br_px < 4) br_px = 4; if (br_px > 204) br_px = 204;
+    if (br_px < 4) br_px = 4;
+    if (br_px > 204) br_px = 204;
     br_bx += br_bvx; br_by += br_bvy;
     if (br_bx < 4 || br_bx > 236) br_bvx = -br_bvx;
     if (br_by < 8) br_bvy = -br_bvy;
     if (br_by >= 146 && br_bx >= br_px && br_bx <= br_px + 32) {
         br_bvy = -br_bvy;
         br_bvx += (br_bx - (br_px + 16)) / 8;
-        if (br_bvx > 3) br_bvx = 3; if (br_bvx < -3) br_bvx = -3;
+        if (br_bvx > 3) br_bvx = 3;
+        if (br_bvx < -3) br_bvx = -3;
         br_by = 145;
     }
     if (br_by > 160) {
@@ -48294,7 +48309,8 @@ static const uint16_t tank_col[4] = {
 };
 static void tank_init(int n) {
     gc_sub = GCS_TANK;
-    if (n < 2) n = 2; if (n > 4) n = 4;
+    if (n < 2) n = 2;
+    if (n > 4) n = 4;
     tank_n = n; tank_cur = 0; tank_ballive = 0; tank_pass = 1;
     static const int ix[4] = { 30, 200, 30, 200 };
     static const int iy[4] = { 30, 30, 120, 120 };
@@ -48337,6 +48353,7 @@ static int tank_blocked(int x, int y) {
     return 0;
 }
 static void tank_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
     if (tank_pass) {
         if (pressed & KEY_A) tank_pass = 0;
         tank_draw();
@@ -48399,7 +48416,8 @@ static void tank_tick(uint16_t keys, uint16_t pressed) {
 static int hs_n, hs_cur, hs_hp[4], hs_def[4], hs_pass;
 static void hotseat_init(int n) {
     gc_sub = GCS_HOTSEAT;
-    if (n < 2) n = 2; if (n > 4) n = 4;
+    if (n < 2) n = 2;
+    if (n > 4) n = 4;
     hs_n = n; hs_cur = 0; hs_pass = 1;
     for (int i = 0; i < 4; i++) { hs_hp[i] = 20; hs_def[i] = 0; }
 }
@@ -48477,7 +48495,8 @@ static void th_setlog(const char *s) {
 }
 static void threshold_init(int n) {
     gc_sub = GCS_THRESHOLD;
-    if (n < 2) n = 2; if (n > 8) n = 8;
+    if (n < 2) n = 2;
+    if (n > 8) n = 8;
     th_n = n; th_cur = 0; th_pass = 1; th_rift = 0; th_log_timer = 0;
     for (int i = 0; i < 8; i++) {
         th_pos[i] = 0; th_sanity[i] = 6; th_alive[i] = (i < n) ? 1 : 0;
@@ -48979,7 +48998,8 @@ static void invaders_draw(void) {
 static void invaders_tick(uint16_t keys, uint16_t pressed) {
     if (keys & KEY_LEFT) inv_px -= 3;
     if (keys & KEY_RIGHT) inv_px += 3;
-    if (inv_px < 4) inv_px = 4; if (inv_px > 220) inv_px = 220;
+    if (inv_px < 4) inv_px = 4;
+    if (inv_px > 220) inv_px = 220;
     if ((pressed & KEY_A) && !inv_bon) { inv_bon = 1; inv_bx = inv_px + 7; inv_by = 140; }
     if (inv_bon) {
         inv_by -= 4;
@@ -49092,8 +49112,10 @@ static void frog_tick(uint16_t keys, uint16_t pressed) {
     if (pressed & KEY_RIGHT) fr_x += 12;
     if (pressed & KEY_UP) fr_y -= 12;
     if (pressed & KEY_DOWN) fr_y += 12;
-    if (fr_x < 0) fr_x = 0; if (fr_x > 228) fr_x = 228;
-    if (fr_y < 4) fr_y = 4; if (fr_y > 150) fr_y = 150;
+    if (fr_x < 0) fr_x = 0;
+    if (fr_x > 228) fr_x = 228;
+    if (fr_y < 4) fr_y = 4;
+    if (fr_y > 150) fr_y = 150;
     fr_frame++;
     for (int i = 0; i < 4; i++) {
         fr_car_x[i] += fr_car_dir[i] * (2 + (i & 1));
@@ -49162,10 +49184,12 @@ static void western_next_wave(void) {
 }
 static void western_draw_bar(void) {
     int pos = wd_pos8 >> 3;
-    if (pos < 0) pos = 0; if (pos > 199) pos = 199;
+    if (pos < 0) pos = 0;
+    if (pos > 199) pos = 199;
     int cx = 20 + pos;
     int z0 = 100 - wd_zone, z1 = 100 + wd_zone;
-    if (z0 < 0) z0 = 0; if (z1 > 199) z1 = 199;
+    if (z0 < 0) z0 = 0;
+    if (z1 > 199) z1 = 199;
     /* Brass plate with rivets — fishing-meter lineage, westernized */
     fill_rect(16, 126, 208, 24, RGB15(8, 4, 2));
     fill_rect(18, 128, 204, 20, RGB15(18, 12, 5));
@@ -49539,7 +49563,8 @@ static int rr_living(void) {
 }
 static void rr_init(int n, int with_ai) {
     gc_sub = GCS_ROULETTE;
-    if (n < 1) n = 1; if (n > RR_MAXP) n = RR_MAXP;
+    if (n < 1) n = 1;
+    if (n > RR_MAXP) n = RR_MAXP;
     /* single-player: 1 human + 3 AI always when with_ai or n==1 */
     if (with_ai || n == 1) {
         rr_n = 4;
@@ -51185,7 +51210,8 @@ static void life_draw(void) {
         draw_text_small(4, y, line, 1, col);
     }
     int s = lf_pos[lf_turn];
-    if (s < 0) s = 0; if (s >= LF_SPACES) s = LF_SPACES - 1;
+    if (s < 0) s = 0;
+    if (s >= LF_SPACES) s = LF_SPACES - 1;
     draw_text_small(4, 80, lf_space_name[s], 1, RGB15(22, 24, 28));
     if (lf_spin) {
         char dbuf[10] = "SPIN 0";
@@ -51247,7 +51273,7 @@ static void draw_gc_pick(void) {
 }
 
 /* Legacy placeholder stub kept for any stray calls */
-static void draw_game_console_placeholder(void) {
+static __attribute__((unused)) void draw_game_console_placeholder(void) {
     draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel);
 }
 
@@ -52281,7 +52307,7 @@ static int16_t matrix_head[MATRIX_COLS];
 static uint8_t matrix_len[MATRIX_COLS];
 static uint8_t matrix_speed[MATRIX_COLS];
 static uint8_t matrix_acc[MATRIX_COLS];
-static char matrix_grid[MATRIX_COLS][MATRIX_ROWS];
+EWRAM_BSS static char matrix_grid[MATRIX_COLS][MATRIX_ROWS]; /* screensaver only: EWRAM */
 static uint32_t matrix_seed = 0x1337C0DEu;
 
 static char matrix_rand_char(void) {
@@ -53123,9 +53149,9 @@ static void portal_tick(void) {
 static int snow_active = 0;
 struct SnowFlake { int16_t x, y, z; uint8_t speed, size; };
 EWRAM_BSS static struct SnowFlake snowflakes[SNOW_COUNT];
-static int16_t snow_prev_sx[SNOW_COUNT];
-static int16_t snow_prev_sy[SNOW_COUNT];
-static uint8_t snow_prev_sz[SNOW_COUNT];
+EWRAM_BSS static int16_t snow_prev_sx[SNOW_COUNT]; /* screensaver only: EWRAM (flakes already there) */
+EWRAM_BSS static int16_t snow_prev_sy[SNOW_COUNT];
+EWRAM_BSS static uint8_t snow_prev_sz[SNOW_COUNT];
 static uint32_t snow_frame = 0;
 
 /* Spawn inside the view frustum for the flake's depth. The old spawn picked
@@ -53246,9 +53272,9 @@ static void snow_tick(void) {
 #define MANA_RAIN_COUNT SNOW_COUNT
 static int mana_rain_active = 0;
 EWRAM_BSS static struct SnowFlake mana_rain_flakes[MANA_RAIN_COUNT];
-static int16_t mana_rain_prev_sx[MANA_RAIN_COUNT];
-static int16_t mana_rain_prev_sy[MANA_RAIN_COUNT];
-static uint8_t mana_rain_prev_sz[MANA_RAIN_COUNT];
+EWRAM_BSS static int16_t mana_rain_prev_sx[MANA_RAIN_COUNT]; /* screensaver only: EWRAM */
+EWRAM_BSS static int16_t mana_rain_prev_sy[MANA_RAIN_COUNT];
+EWRAM_BSS static uint8_t mana_rain_prev_sz[MANA_RAIN_COUNT];
 static uint32_t mana_rain_frame = 0;
 static uint16_t mana_pal_dim[8][3]; /* [hue][far, mid, near], built once */
 static int mana_pal_ready = 0;
@@ -53555,8 +53581,8 @@ static const uint16_t hg_star_pal[4][4] = {
     { RGB15(5,10,13),  RGB15(8,16,20),  RGB15(13,23,27), RGB15(20,29,31) },
     { RGB15(12,7,11),  RGB15(18,11,16), RGB15(24,16,22), RGB15(30,21,27) }
 };
-static uint8_t hg_star_x[HG_STARS], hg_star_y[HG_STARS];
-static uint8_t hg_star_phase[HG_STARS], hg_star_kind[HG_STARS];
+EWRAM_BSS static uint8_t hg_star_x[HG_STARS], hg_star_y[HG_STARS]; /* widget only: EWRAM */
+EWRAM_BSS static uint8_t hg_star_phase[HG_STARS], hg_star_kind[HG_STARS];
 static int hg_stars_ready = 0;
 /* off-screen render target: snapshot (full) or flip crop buffer */
 static uint16_t *hg_tgt = 0;
@@ -54363,7 +54389,7 @@ reset_duel:
     int duel_paused = 0, pause_sel = 0, ui_hidden_ss = 0;
     int opt_sel = 0, cas_sel = 0, coin_bet = 0, coin_side = 0, coin_phase = 0, coin_result = 0, coin_won = 0, coin_flip_timer = 0;
     int menu_fill[MENU_BTN_COUNT] = { 0 };
-    int prev_menu_fill_w[MENU_BTN_COUNT] __attribute__((unused)) = { -1, -1, -1, -1, -1 };
+    int prev_menu_fill_w[MENU_BTN_COUNT] __attribute__((unused)) = { -1, -1, -1, -1 };
     int menu_fill_acc[MENU_BTN_COUNT] __attribute__((unused)) = { 0 }, menu_drain_acc[MENU_BTN_COUNT] __attribute__((unused)) = { 0 }, menu_draining[MENU_BTN_COUNT] = { 0 }, menu_spark[MENU_BTN_COUNT] __attribute__((unused)) = { 0 };
     struct MenuSparkPt menu_sparks[MENU_BTN_COUNT][3] __attribute__((unused));
     struct SandGrain menu_sand[MENU_BTN_COUNT][MENU_SAND_GRAINS] __attribute__((unused));
