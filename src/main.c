@@ -46433,14 +46433,16 @@ static const char *gc_root_label(int i) {
     if (i == 1) return "MULTIPLAYER";
     return "ADVENTURE";
 }
-static void draw_gc_card(int i, int sel) {
-    big_button(i, gc_root_label(i), i == sel, 0);
+static void draw_gc_card(int i, int is_sel) {
+    /* Center the 3 root buttons vertically under the title. */
+    int y0 = BIG_BTN_Y0_CENTERED(3);
+    big_button_y(i, gc_root_label(i), is_sel, 0, y0);
 }
 static void draw_game_console_menu(int full) {
     title_star_prev_valid = 0;
     if (bgs_on) bgs_off();
-    if (!full && gc_drawn_sel >= 0) {
-        if (gc_drawn_sel != gc_sel) draw_gc_card(gc_drawn_sel, 0);
+    if (!full && gc_drawn_sel >= 0 && gc_drawn_sel != gc_sel) {
+        draw_gc_card(gc_drawn_sel, 0);
         draw_gc_card(gc_sel, 1);
         gc_drawn_sel = gc_sel;
         return;
@@ -46506,8 +46508,8 @@ static const char *const gc_mini_names[] = {
 static const char *const gc_multi_names[] = {
     "TANK DUEL (2-4)", "HOTSEAT DUEL (2-4)", "THE THRESHOLD (2-8)",
     "TABLE ROULETTE (1-4)",
-    "CHESS (2P / AI)", "CHECKERS (2P / AI)",
-    "GEM CRYPT MONOPOLY (1-4)", "GEM CRYPT LIFE (1-4)"
+    "CHESS (AI / 2P)", "CHECKERS (AI / 2P)",
+    "GEM CRYPT MONOPOLY", "GEM CRYPT LIFE"
 };
 #define GC_MULTI_N 8
 
@@ -49274,9 +49276,12 @@ static void chess_setup(void) {
     ch_turn = 0; ch_sel = 52; ch_from = -1; ch_over = 0; ch_promo = -1; ch_ai_delay = 0;
 }
 
-static void chess_init(int vs_ai) {
+static int ch_ai_diff = 1; /* 1 easy, 2 medium, 3 hard */
+static void chess_init(int vs_ai_or_diff) {
     gc_sub = GCS_CHESS;
-    ch_vs_ai = vs_ai ? 1 : 0;
+    /* 0 = 2P, 1..3 = AI difficulty */
+    ch_vs_ai = (vs_ai_or_diff > 0) ? 1 : 0;
+    ch_ai_diff = (vs_ai_or_diff >= 1 && vs_ai_or_diff <= 3) ? vs_ai_or_diff : 2;
     chess_setup();
 }
 
@@ -49439,6 +49444,8 @@ static void ch_ai_move(void) {
     ch_ai_best_from = -1; ch_ai_best_to = -1;
     int best = -999999;
     int side = 1; /* black AI */
+    int depth = (ch_ai_diff <= 1) ? 1 : (ch_ai_diff == 2 ? 2 : 3);
+    int cand_f[8], cand_t[8], nc = 0;
     for (int f = 0; f < 64; f++) {
         if (ch_side(ch_b[f]) != side) continue;
         int mv[32]; int n = ch_gen_moves(f, mv, 32);
@@ -49446,10 +49453,24 @@ static void ch_ai_move(void) {
             if (!ch_legal_move(f, mv[i])) continue;
             int cap, promo;
             ch_apply(f, mv[i], &cap, &promo);
-            int sc = -ch_negamax(2, 0, -999999, 999999);
+            int sc = -ch_negamax(depth, 0, -999999, 999999);
             ch_undo(f, mv[i], cap, promo);
-            if (sc > best) { best = sc; ch_ai_best_from = f; ch_ai_best_to = mv[i]; }
+            if (sc > best) {
+                best = sc;
+                ch_ai_best_from = f; ch_ai_best_to = mv[i];
+                nc = 0;
+                cand_f[nc] = f; cand_t[nc] = mv[i]; nc = 1;
+            } else if (sc == best && nc < 8) {
+                cand_f[nc] = f; cand_t[nc] = mv[i]; nc++;
+            } else if (ch_ai_diff <= 1 && sc >= best - 80 && nc < 8) {
+                cand_f[nc] = f; cand_t[nc] = mv[i]; nc++;
+            }
         }
+    }
+    if (nc > 1 && ch_ai_diff <= 2) {
+        int pick = (int)(gc_rand() % (uint32_t)nc);
+        ch_ai_best_from = cand_f[pick];
+        ch_ai_best_to = cand_t[pick];
     }
     if (ch_ai_best_from >= 0) {
         int cap, promo;
@@ -49468,25 +49489,35 @@ static const char *ch_glyph(int p) {
 }
 
 static void chess_draw(void) {
-    gc_clear(RGB15(1, 2, 4));
-    int ox = 24, oy = 12, cs = 16;
+    gc_clear(RGB15(1, 0, 3)); /* deep void */
+    int ox = 24, oy = 10, cs = 16;
+    /* Gem Candy galactic board: prismatic light / deep indigo dark squares */
     for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
         int sq = y * 8 + x;
         int light = ((x + y) & 1) == 0;
-        uint16_t bg = light ? RGB15(18, 16, 12) : RGB15(8, 10, 14);
-        if (sq == ch_from) bg = RGB15(8, 20, 10);
-        else if (sq == ch_sel) bg = RGB15(20, 18, 6);
+        uint16_t bg = light ? RGB15(10, 14, 22) : RGB15(3, 4, 10);
+        if (sq == ch_from) bg = RGB15(4, 22, 12);
+        else if (sq == ch_sel) bg = RGB15(22, 16, 4);
         fill_rect(ox + x * cs, oy + y * cs, cs - 1, cs - 1, bg);
+        if (light && sq != ch_from && sq != ch_sel)
+            draw_rect_outline(ox + x * cs, oy + y * cs, cs - 1, cs - 1, RGB15(6, 10, 18));
         int p = ch_b[sq];
         if (p) {
-            uint16_t col = ch_is_white(p) ? RGB15(31, 30, 28) : RGB15(6, 8, 12);
-            draw_text_small(ox + x * cs + 4, oy + y * cs + 4, ch_glyph(p), 1, col);
+            int px = ox + x * cs + 4, py = oy + y * cs + 4;
+            if (ch_is_white(p)) {
+                draw_text_small(px + 1, py + 1, ch_glyph(p), 1, RGB15(8, 10, 16));
+                draw_text_small(px, py, ch_glyph(p), 1, RGB15(31, 28, 22));
+            } else {
+                draw_text_small(px + 1, py + 1, ch_glyph(p), 1, RGB15(2, 2, 6));
+                draw_text_small(px, py, ch_glyph(p), 1, RGB15(14, 12, 22));
+            }
         }
     }
+    draw_rect_outline(ox - 2, oy - 2, 8 * cs + 2, 8 * cs + 2, RGB15(12, 18, 28));
     const char *turn = ch_over ? (ch_over == 1 ? "WHITE WINS" : ch_over == 2 ? "BLACK WINS" : "DRAW")
                                : (ch_turn == 0 ? "WHITE" : (ch_vs_ai ? "AI THINKING" : "BLACK"));
     draw_text_small(4, 148, turn, 1, RGB15(28, 28, 20));
-    draw_text_small(120, 148, "A PICK/MOVE  B QUIT", 1, RGB15(10, 16, 20));
+    draw_text_small(110, 148, "A MOVE  B QUIT", 1, RGB15(10, 16, 20));
 }
 
 static void chess_tick(uint16_t keys, uint16_t pressed) {
@@ -49546,9 +49577,11 @@ static void checkers_setup(void) {
     for (int i = 20; i < 32; i++) ck_b[i] = 1;     /* red bottom */
     ck_turn = 0; ck_sel = 20; ck_from = -1; ck_over = 0; ck_ai_delay = 0;
 }
-static void checkers_init(int vs_ai) {
+static int ck_ai_diff = 1;
+static void checkers_init(int vs_ai_or_diff) {
     gc_sub = GCS_CHECKERS;
-    ck_vs_ai = vs_ai ? 1 : 0;
+    ck_vs_ai = (vs_ai_or_diff > 0) ? 1 : 0;
+    ck_ai_diff = (vs_ai_or_diff >= 1 && vs_ai_or_diff <= 3) ? vs_ai_or_diff : 2;
     checkers_setup();
 }
 
@@ -49620,15 +49653,35 @@ static void ck_do_move(int from, int to, int cap) {
 
 static void ck_ai_move(void) {
     int best_f = -1, best_t = -1, best_c = -1, best_sc = -9999;
+    int cand_f[6], cand_t[6], cand_c[6], nc = 0;
+    int any_cap = 0;
     for (int f = 0; f < 32; f++) {
         if (ck_side(ck_b[f]) != 1) continue;
-        int mv[8], cap[8]; int n = ck_gen(f, mv, cap, 8, 0);
+        int mv[8], cap[8]; int n = ck_gen(f, mv, cap, 8, 1);
+        if (n) any_cap = 1;
+    }
+    for (int f = 0; f < 32; f++) {
+        if (ck_side(ck_b[f]) != 1) continue;
+        int mv[8], cap[8]; int n = ck_gen(f, mv, cap, 8, any_cap);
         for (int i = 0; i < n; i++) {
-            int sc = (cap[i] >= 0) ? 50 : 0;
+            int sc = (cap[i] >= 0) ? 80 : 0;
             int tx, ty; ck_xy(mv[i], &tx, &ty);
-            sc += ty; /* prefer advancing */
-            if (sc > best_sc) { best_sc = sc; best_f = f; best_t = mv[i]; best_c = cap[i]; }
+            sc += ty * 2;
+            if (ck_is_king(ck_b[f])) sc += 5;
+            if (ck_ai_diff >= 2 && cap[i] >= 0) sc += 20;
+            if (ck_ai_diff >= 3 && (tx == 0 || tx == 7)) sc -= 3;
+            if (sc > best_sc) {
+                best_sc = sc; best_f = f; best_t = mv[i]; best_c = cap[i];
+                nc = 0;
+                cand_f[nc] = f; cand_t[nc] = mv[i]; cand_c[nc] = cap[i]; nc = 1;
+            } else if (sc >= best_sc - (ck_ai_diff <= 1 ? 40 : 5) && nc < 6) {
+                cand_f[nc] = f; cand_t[nc] = mv[i]; cand_c[nc] = cap[i]; nc++;
+            }
         }
+    }
+    if (nc > 1 && ck_ai_diff <= 2) {
+        int pick = (int)(gc_rand() % (uint32_t)nc);
+        best_f = cand_f[pick]; best_t = cand_t[pick]; best_c = cand_c[pick];
     }
     if (best_f >= 0) {
         ck_do_move(best_f, best_t, best_c);
@@ -49638,27 +49691,37 @@ static void ck_ai_move(void) {
 }
 
 static void checkers_draw(void) {
-    gc_clear(RGB15(1, 2, 3));
+    gc_clear(RGB15(1, 0, 3));
     int ox = 40, oy = 8, cs = 16;
     for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
         int light = ((x + y) & 1) == 0;
-        uint16_t bg = light ? RGB15(20, 18, 14) : RGB15(6, 8, 10);
+        /* Gem Candy galactic board */
+        uint16_t bg = light ? RGB15(12, 10, 18) : RGB15(3, 5, 10);
         int i = ck_idx(x, y);
-        if (i == ck_from) bg = RGB15(8, 18, 8);
-        else if (i == ck_sel) bg = RGB15(22, 18, 4);
+        if (i == ck_from) bg = RGB15(6, 20, 10);
+        else if (i == ck_sel) bg = RGB15(22, 16, 4);
         fill_rect(ox + x * cs, oy + y * cs, cs - 1, cs - 1, bg);
+        if (!light && i != ck_from && i != ck_sel)
+            draw_rect_outline(ox + x * cs, oy + y * cs, cs - 1, cs - 1, RGB15(5, 8, 14));
         if (i >= 0 && ck_b[i]) {
             int p = ck_b[i];
-            uint16_t col = (p <= 2) ? RGB15(28, 8, 8) : RGB15(4, 4, 6);
-            fill_rect(ox + x * cs + 3, oy + y * cs + 3, cs - 7, cs - 7, col);
+            int cx = ox + x * cs + cs / 2, cy = oy + y * cs + cs / 2;
+            if (p <= 2) {
+                draw_filled_circle(cx, cy, 5, RGB15(24, 6, 8));
+                draw_filled_circle(cx, cy, 3, RGB15(31, 12, 12));
+            } else {
+                draw_filled_circle(cx, cy, 5, RGB15(4, 4, 10));
+                draw_filled_circle(cx, cy, 3, RGB15(10, 10, 20));
+            }
             if (ck_is_king(p))
-                draw_text_small(ox + x * cs + 5, oy + y * cs + 4, "K", 1, RGB15(31, 28, 8));
+                draw_text_small(cx - 2, cy - 3, "K", 1, RGB15(31, 28, 8));
         }
     }
+    draw_rect_outline(ox - 2, oy - 2, 8 * cs + 2, 8 * cs + 2, RGB15(12, 18, 28));
     const char *t = ck_over ? (ck_over == 1 ? "RED WINS" : "BLACK WINS")
                             : (ck_turn == 0 ? "RED" : (ck_vs_ai ? "AI" : "BLACK"));
     draw_text_small(4, 148, t, 1, RGB15(28, 28, 20));
-    draw_text_small(100, 148, "A PICK/MOVE  B QUIT", 1, RGB15(10, 16, 20));
+    draw_text_small(100, 148, "A MOVE  B QUIT", 1, RGB15(10, 16, 20));
 }
 
 static void checkers_tick(uint16_t keys, uint16_t pressed) {
@@ -50047,7 +50110,7 @@ static void life_tick(uint16_t keys, uint16_t pressed) {
 
 /* ---- player-count picker for multi ---- */
 static int gc_pick_n = 2;
-static int gc_pick_mode = 0; /* 0 none, 1 tank, 2 hotseat, 3 threshold */
+static int gc_pick_mode = 0; /* 0 none, 1 tank, 2 hotseat, 3 threshold, 4 roulette, 5 chess, 6 checkers, 7 monopoly, 8 life */
 static void draw_gc_pick(void) {
     gc_clear(RGB15(0, 0, 2));
     const char *title = "PLAYERS";
@@ -50055,7 +50118,11 @@ static void draw_gc_pick(void) {
     else if (gc_pick_mode == 7 || gc_pick_mode == 8) title = "HUMAN PLAYERS";
     gc_center(title, 40, RGB15(28, 28, 20));
     if (gc_pick_mode == 5 || gc_pick_mode == 6) {
-        gc_center(gc_pick_n == 1 ? "VS AI" : "2 PLAYER", 70, RGB15(31, 28, 12));
+        const char *lab = "2 PLAYER";
+        if (gc_pick_n == 1) lab = "VS AI EASY";
+        else if (gc_pick_n == 2) lab = "VS AI MEDIUM";
+        else if (gc_pick_n == 3) lab = "VS AI HARD";
+        gc_center(lab, 70, RGB15(31, 28, 12));
     } else {
         char buf[8]; buf[0] = (char)('0' + gc_pick_n); buf[1] = 0;
         gc_center(buf, 70, RGB15(31, 28, 12));
@@ -54944,7 +55011,7 @@ reset_duel:
                 } else if (pressed & KEY_RIGHT) {
                     int mx = 4;
                     if (gc_pick_mode == 3) mx = 8;
-                    else if (gc_pick_mode == 5 || gc_pick_mode == 6) mx = 2; /* chess/checkers: 1 AI / 2 human */
+                    else if (gc_pick_mode == 5 || gc_pick_mode == 6) mx = 4; /* 1-3 AI diff, 4 = 2P */
                     if (gc_pick_n < mx) gc_pick_n++;
                     vsync(); draw_gc_pick();
                 } else if (pressed & KEY_B) {
@@ -54957,8 +55024,14 @@ reset_duel:
                     else if (mode == 2) hotseat_init(n);
                     else if (mode == 3) threshold_init(n);
                     else if (mode == 4) rr_init(n, n <= 1); /* 1 player => vs 3 AI */
-                    else if (mode == 5) { chess_init(n == 1); chess_draw(); } /* 1 = vs AI */
-                    else if (mode == 6) { checkers_init(n == 1); checkers_draw(); }
+                    else if (mode == 5) {
+                        /* n=1 easy, 2 med, 3 hard AI; 4 = human vs human */
+                        chess_init(n <= 3 ? n : 0);
+                        chess_draw();
+                    } else if (mode == 6) {
+                        checkers_init(n <= 3 ? n : 0);
+                        checkers_draw();
+                    }
                     else if (mode == 7) { monopoly_init(n); monopoly_draw(); }
                     else if (mode == 8) { life_init(n); life_draw(); }
                     vsync();
