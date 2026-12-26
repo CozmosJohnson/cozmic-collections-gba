@@ -23484,12 +23484,16 @@ static void gcr_berry_paint(void) {
     gcr_berry_paint_frame(1);
 }
 static void gcr_berry_start(void) {
+    /* Room entry is always a cabin scene. Set the state explicitly
+     * instead of relying on the caller's previous state. */
+    gcr_state = GS_CABIN;
     gcr_cabin_sub = 11;
     gcr_berry_phase = 0;
     gcr_popup_kind = 0; gcr_popup_drawn = 0; gcr_popup_lock = 0;
     gcr_toast_t = 0;
     gcr_input_lock = 0;
-    bgs_off(); title_star_prev_valid = 0;
+    /* Sync a full-scene transition before composing the bush backdrop. */
+    gcr_scene_begin();
     autosave_deferred = 1; /* clock/catches would force a full SRAM write mid-play */
     gcr_berry_t = 2700; /* 45 seconds at 60fps */
     gcr_berry_spawn = 16;
@@ -24140,8 +24144,13 @@ static void gcr_cabin_enter_room(int sel) {
         gcr_coin_page = 0;
         gcr_cabin_sub = 14;
         gcr_cabin_draw();
+    } else if (sel == 13) {
+        gcr_leave_summary(0); /* the explicit RETIRE / PASS ON room only */
     } else {
-        gcr_leave_summary(0); /* retire / pass on */
+        /* A stale or invalid room id must never masquerade as RETIRE. */
+        gcr_cabin_sub = 0;
+        gcr_cabin_sel = GCR_CABIN_HUB;
+        gcr_cabin_draw();
     }
 }
 
@@ -24454,8 +24463,15 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             } else if ((pressed & KEY_A) && !gcr_input_lock) {
                 gcr_input_lock = 12; /* bounce cannot confirm inside */
                 gcr_collect_from = 0;
-                gcr_snapshot_run(); /* room cursor + run, as left */
-                gcr_cabin_enter_room(gcr_cabin_sel);
+                if (gcr_cabin_sel == 14) {
+                    /* Berry Bush saves when its run finishes. The room we
+                     * just left already snapshots on exit, so skip a second
+                     * full run pack immediately before starting the bush. */
+                    gcr_cabin_enter_room(gcr_cabin_sel);
+                } else {
+                    gcr_snapshot_run(); /* room cursor + run, as left */
+                    gcr_cabin_enter_room(gcr_cabin_sel);
+                }
             }
             return 0;
         }
