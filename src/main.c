@@ -9712,6 +9712,9 @@ static void gcr_dice_fmt_size(char *buf, int cap, int score) {
     gcr_dice_fmt_log(buf, cap, score, thresh, ulog, unit, 7);
 }
 static int gcr_dice_weight_log(int shape, int mat, int var, int score) {
+    shape = gcr_clamp(shape, 0, GCR_DICE_SHAPES - 1);
+    mat = gcr_clamp(mat, 0, GCR_DICE_MATS - 1);
+    var = gcr_clamp(var, 0, GCR_DICE_VARS - 1);
     return 3 * score - 2100 + gcr_dice_vol[shape]
          + gcr_dice_mat_dens[mat] + gcr_dice_var_dens[var];
 }
@@ -9728,6 +9731,9 @@ static void gcr_dice_fmt_weight(char *buf, int cap, int shape, int mat,
                      thresh, ulog, unit, 12);
 }
 static void gcr_dice_name(int shape, int mat, int var, char *buf, int cap) {
+    shape = gcr_clamp(shape, 0, GCR_DICE_SHAPES - 1);
+    mat = gcr_clamp(mat, 0, GCR_DICE_MATS - 1);
+    var = gcr_clamp(var, 0, GCR_DICE_VARS - 1);
     buf[0] = '\0';
     if (var) { gcr_cat(buf, cap, gcr_dice_var_name[var]); gcr_cat(buf, cap, " "); }
     gcr_cat(buf, cap, gcr_dice_mat_name[mat]);
@@ -9787,6 +9793,9 @@ static int gcr_dice_roll_size(int shape) {
 /* flags: 1 new shape, 2 smallest, 4 biggest, 8 most average, 16 finest */
 static int gcr_dice_award(int shape, int mat, int var, int score) {
     gcr_dice_init();
+    shape = gcr_clamp(shape, 0, GCR_DICE_SHAPES - 1);
+    mat = gcr_clamp(mat, 0, GCR_DICE_MATS - 1);
+    var = gcr_clamp(var, 0, GCR_DICE_VARS - 1);
     score = gcr_clamp(score, 150, 1560);
     int off = gcr_dice_off(shape);
     int have = g_crypt_blob2[off] > 0;
@@ -11253,6 +11262,8 @@ static void gem_cut(int cx, int cy, int r, int n, uint16_t dark, uint16_t col) {
     gem_facet(cx, cy, in, n, gem_tone(dark, col, 5), gem_tone(dark, col, 8));
 }
 static uint16_t gcr_dice_col(int mat, int var) {
+    mat = gcr_clamp(mat, 0, GCR_DICE_MATS - 1);
+    var = gcr_clamp(var, 0, GCR_DICE_VARS - 1);
     uint16_t c = gcr_dice_mat_col[mat];
     if (mat == 95) c = gcr_palette[(gcr_frame / 8) % 12]; /* prismatic */
     if (var == 14) c = gcr_mix(c, RGB15(16, 13, 8), 2, 1); /* ancient */
@@ -11384,6 +11395,9 @@ static void gcr_dice_cube(int cx, int cy, int r, uint16_t dark, uint16_t col, ui
 }
 static void gcr_dice_draw(int cx, int cy, int r, int shape, int mat,
                           int var, int own) {
+    shape = gcr_clamp(shape, 0, GCR_DICE_SHAPES - 1);
+    mat = gcr_clamp(mat, 0, GCR_DICE_MATS - 1);
+    var = gcr_clamp(var, 0, GCR_DICE_VARS - 1);
     uint16_t col = own ? gcr_dice_col(mat, var) : RGB15(7, 7, 10);
     uint16_t dark = gcr_shade(col, 1, 3);
     uint16_t hi = gcr_mix(col, RGB15(31, 31, 31), 1, 1);
@@ -16411,7 +16425,7 @@ static int gcr_loot_build(void) {
     char buf[96];
     gcr_loot_n = 0;
     if (gcr_catch_bag && gcr_catch_stage == 2) {
-        for (int k = 0; k < gcr_dice_bag_n; k++) {
+        for (int k = 0; k < gcr_clamp(gcr_dice_bag_n, 0, GCR_DICE_BAG_MAX); k++) {
             uint16_t col = gcr_dice_bag_flags[k]
                          ? RGB15(31, 26, 8) : RGB15(31, 30, 24);
             buf[0] = '\0';
@@ -17658,8 +17672,8 @@ static void gcr_fish_draw(void) {
         } else if (gcr_catch_stage == 1 && gcr_catch_bag) {
             /* the bag emptied onto the dock: every die, big, with its
              * D-number. Full names live on the weigh page, full size. */
-            int n = gcr_dice_bag_n;
-            int cols = n <= 4 ? n : 4;
+            int n = gcr_clamp(gcr_dice_bag_n, 0, GCR_DICE_BAG_MAX);
+            int cols = n <= 4 ? (n ? n : 1) : 4;
             int rows = (n + cols - 1) / cols;
             for (int i = 0; i < n; i++) {
                 int col = i % cols, row = i / cols;
@@ -17675,7 +17689,7 @@ static void gcr_fish_draw(void) {
                 lb[0] = '\0';
                 gcr_cat(lb, (int)sizeof(lb), "D");
                 gcr_cat_int(lb, (int)sizeof(lb),
-                            gcr_dice_sides[gcr_dice_bag_shape[i]]);
+                            gcr_dice_sides[gcr_clamp(gcr_dice_bag_shape[i], 0, GCR_DICE_SHAPES - 1)]);
                 gcr_text_c(cx, cy + r + 3, lb, RGB15(31, 30, 24));
             }
             gcr_text_c(120, 114, "A/B: WEIGH THEM", RGB15(31, 26, 8));
@@ -17714,7 +17728,7 @@ static void gcr_fish_draw(void) {
     /* No hold text here: the catch panel already says A: CONTINUE. */
     if (!gcr_fish_hold) {
         fill_rect(28, 146, 184, 1, RGB15(6, 3, 2)); /* plank off the text */
-        gcr_text_c(120, 146, "A CAST  B LEAVE  < > TRAVEL", RGB15(24, 26, 28));
+        gcr_text_c(120, 146, "A CAST  SEL LEAVE  < > TRAVEL", RGB15(24, 26, 28));
     }
     gcr_present();
 }
@@ -22689,7 +22703,7 @@ static void gcr_berry_finish(void) {
 static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
     if (gcr_berry_phase == 2) {
         if (gcr_berry_review_lock > 0) gcr_berry_review_lock--;
-        else if (pressed & KEY_SELECT) {
+        else if (pressed & (KEY_SELECT | KEY_B)) {
             gcr_berry_phase = 1;
             gcr_berry_paint();
         } else if (pressed & (KEY_A | KEY_RIGHT | KEY_START)) {
@@ -23457,7 +23471,16 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
              * -> A/B -> back to fishing. Brief lock so the cast
              * press itself cannot skip a stage. */
             if (gcr_catch_lock > 0) gcr_catch_lock--;
-            else if (gcr_catch_stage >= 1
+            else if (pressed & KEY_SELECT) {
+                /* SELECT always gets you off the popup, even if the
+                 * stage state is wedged; last tournament cast ends
+                 * the tournament instead of stranding you here. */
+                gcr_fish_hold = 0;
+                gcr_toast_t = 0;
+                if (gcr_tourney_active && gcr_fish_casts <= 0)
+                    gcr_tourney_finish();
+                else gcr_fish_draw();
+            } else if (gcr_catch_stage >= 1
                       && !(gcr_catch_bag && gcr_catch_stage == 1)
                      && ((pressed & (KEY_UP | KEY_DOWN))
                          || ((keys & (KEY_UP | KEY_DOWN))
