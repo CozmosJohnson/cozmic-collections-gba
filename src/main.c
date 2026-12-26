@@ -46415,13 +46415,16 @@ static void gc_exit_game_to_multi(void) {
  * Camera follows the orb. The Moon Universal Station is a persistent world
  * landmark, deliberately much larger than the viewport. Asteroids recycle
  * beyond the camera edges to create continuous travel without loading screens.
- * Controls: D-pad direct screen-space thrusters, L brakes, R booster, B mode, A interact/mine.
+ * Controls: D-pad direct screen-space thrusters, R booster, B mode, A interact/mine.
+ * Tapping the opposite direction fires a short counter-thrust pulse.
  * START pause. SELECT is intentionally unused.
  */
 #define DO_ROCKS 8
 #define DO_WORLD_SPAN 320
-static int do_active=0, do_combat=0, do_boost_cd=0;
+static int do_active=0, do_combat=0, do_boost_cd=0, do_boost_timer=0;
 static int do_thrust_dx=0, do_thrust_dy=0;
+static int do_counter_timer=0, do_counter_dx=0, do_counter_dy=0;
+static int do_face_dx=1, do_face_dy=0;
 static int do_paused=0, do_pause_page=0, do_pause_sel=0, do_exit_requested=0;
 static int32_t do_vx=0, do_vy=0, do_camx=0, do_camy=0;
 static int do_ore=0, do_credits=0, do_level=1, do_tick=0;
@@ -46431,8 +46434,9 @@ static unsigned do_seed=1;
 static unsigned do_rand(void){ do_seed=do_seed*1664525u+1013904223u; return do_seed; }
 static int do_wrap(int v,int lo,int hi){ int span=hi-lo; while(v<lo)v+=span; while(v>=hi)v-=span; return v; }
 static void do_init(void){
- int i; do_active=1;do_combat=0;do_boost_cd=0;do_vx=do_vy=0;do_camx=do_camy=0;
+ int i; do_active=1;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
+ do_counter_timer=do_counter_dx=do_counter_dy=0;do_face_dx=1;do_face_dy=0;
  do_ore=0;do_credits=0;do_level=1;do_tick=0;do_seed=gc_rand()|1u;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
  do_station_x=174;do_station_y=106;
@@ -46452,6 +46456,30 @@ static void do_draw_station(void){
  draw_line_15(x+44,y+20, x+44,159,RGB15(17,20,24));
  draw_filled_circle(x+25,y+25,4,RGB15(19,23,27));
 }
+static int do_sign(int v){ return (v>0)-(v<0); }
+static int do_speed_value(void){
+ int ax=do_vx<0?(int)-do_vx:(int)do_vx;
+ int ay=do_vy<0?(int)-do_vy:(int)do_vy;
+ int hi=ax>ay?ax:ay,lo=ax>ay?ay:ax;
+ /* Fast integer approximation of vector speed; no floating point on GBA. */
+ return hi+(lo/2);
+}
+static void do_draw_speedometer(void){
+ int speed=do_speed_value(),fill;
+ int color=do_boost_timer>0?RGB15(31,5,5):RGB15(6,25,9);
+ char b[8];int n=0,v=speed;
+ if(v>270)v=270;
+ if(v==0)b[n++]='0';
+ else{char t[6];int k=0;while(v&&k<5){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}
+ b[n]=0;
+ draw_text_small(166,2,"SPD",1,do_boost_timer>0?RGB15(31,11,9):RGB15(17,23,18));
+ draw_text_small(187,2,b,1,color);
+ fill_rect(162,11,238,18,RGB15(3,5,7));
+ draw_rect_outline(162,11,238,18,RGB15(12,16,19));
+ fill=(speed*72)/270;if(fill<0)fill=0;if(fill>72)fill=72;
+ if(fill>0)fill_rect(164,13,163+fill,16,color);
+ if(do_boost_timer>0)draw_text_small(198,21,"BOOST",1,RGB15(31,9,7));
+}
 static void do_draw(void){
  int i,x,y;
  /* Pure black void: deliberately no stars, grid, particles or scenery. */
@@ -46468,13 +46496,29 @@ static void do_draw(void){
  do_draw_station();
  /* Player vessel: polished silver orb with a dark glass cockpit. */
  x=120;y=80;
- if(do_thrust_dx||do_thrust_dy||do_boost_cd>0){
+ if(do_boost_timer>0){
+  int tx=-do_face_dx,ty=-do_face_dy;
+  int flick=(do_tick&3);
+  int len=25+flick*2;
+  if(tx==0&&ty==0)tx=-1;
+  /* Bigger, animated blue/cyan exhaust while the R booster is firing. */
+  draw_line_15(x+tx*7,y+ty*7,x+tx*len,y+ty*len,RGB15(4,13,31));
+  draw_line_15(x+tx*8-ty*2,y+ty*8+tx*2,x+tx*(len-3),y+ty*(len-3),RGB15(5,23,31));
+  draw_line_15(x+tx*8+ty*2,y+ty*8-tx*2,x+tx*(len-5),y+ty*(len-5),RGB15(8,16,31));
+  if(flick&1)draw_line_15(x+tx*10-ty*3,y+ty*10+tx*3,x+tx*(len+3),y+ty*(len+3),RGB15(11,25,31));
+ }else if(do_thrust_dx||do_thrust_dy){
   int tx=-do_thrust_dx,ty=-do_thrust_dy;
-  if(tx==0&&ty==0){tx=-1;ty=1;}
-  if(tx>0)tx=1;if(tx<0)tx=-1;if(ty>0)ty=1;if(ty<0)ty=-1;
   draw_line_15(x+tx*7,y+ty*7,x+tx*15,y+ty*15,RGB15(28,15,5));
   draw_line_15(x+tx*8-ty*2,y+ty*8+tx*2,x+tx*15,y+ty*15,RGB15(31,23,8));
   draw_line_15(x+tx*8+ty*2,y+ty*8-tx*2,x+tx*15,y+ty*15,RGB15(25,8,3));
+ }
+ if(do_counter_timer>0&&(do_counter_dx||do_counter_dy)){
+  int fx=-do_counter_dx,fy=-do_counter_dy;
+  int px=-fy,py=fx;
+  if(fx==0&&fy==0){fx=do_face_dx;fy=do_face_dy;px=-fy;py=fx;}
+  /* Tiny forward maneuvering jets: counter-thrust, not a large brake effect. */
+  draw_line_15(x+fx*7+px*3,y+fy*7+py*3,x+fx*12+px*3,y+fy*12+py*3,RGB15(8,20,29));
+  draw_line_15(x+fx*7-px*3,y+fy*7-py*3,x+fx*12-px*3,y+fy*12-py*3,RGB15(8,20,29));
  }
  draw_filled_circle(x,y,9,RGB15(12,14,17));
  draw_filled_circle(x,y,8,RGB15(25,27,29));
@@ -46484,6 +46528,7 @@ static void do_draw(void){
  draw_line_15(x-5,y-5,x-2,y-7,RGB15(31,31,31));
  draw_text_small(3,2,"DARKORBIT // MOON SECTOR",1,RGB15(24,27,31));
  draw_text_small(3,13,do_combat?"COMBAT MODE":"FLIGHT / LOOT MODE",1,do_combat?RGB15(31,12,9):RGB15(9,24,19));
+ do_draw_speedometer();
  draw_text_small(3,137,"ORE:",1,RGB15(20,23,27));
  {char b[12];int n=0,v=do_ore;if(v==0)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(29,137,b,1,RGB15(23,25,29));}
  /* No on-screen control legend; controls are intentionally unobtrusive. */
@@ -46506,7 +46551,7 @@ static void do_draw_pause(void){
   draw_text_small(55,72,"FRAME: ORB",1,RGB15(20,23,27));
   draw_text_small(55,86,"WEAPON: AUTO TURRET",1,RGB15(20,23,27));
   draw_text_small(55,100,"AMMO: INFINITE",1,RGB15(20,23,27));
-  draw_text_small(55,114,"R BOOST / L BRAKE",1,RGB15(20,23,27));
+  draw_text_small(55,114,"R BOOST / TAP OPPOSITE",1,RGB15(20,23,27));
  }
 }
 static void do_tick_game(uint16_t keys,uint16_t pressed){
@@ -46521,32 +46566,61 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_paused){do_draw();do_draw_pause();gc_present();}return;
  }
  if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();gc_present();return;}
- /* Direct screen-space flight controls:
-  * UP/DOWN change Y only; LEFT/RIGHT change X only.
-  * A diagonal combines one X and one Y input. No axis rotation. */
- do_thrust_dx=0;do_thrust_dy=0;
- if(keys&KEY_L){
-  /* Hold L to brake both axes smoothly to a complete stop. */
-  do_vx=do_vx*190/256;do_vy=do_vy*190/256;
-  if(do_vx>-1&&do_vx<1)do_vx=0;
-  if(do_vy>-1&&do_vy<1)do_vy=0;
- }else{
-  {
-   int ix=((keys&KEY_RIGHT)?1:0)-((keys&KEY_LEFT)?1:0);
-   int iy=((keys&KEY_DOWN)?1:0)-((keys&KEY_UP)?1:0);
-   /* Slightly lower per-axis push on diagonals keeps their overall
-    * acceleration close to cardinal acceleration. */
-   int accel=(ix&&iy)?4:6;
-   do_vx+=ix*accel;
-   do_vy+=iy*accel;
-   do_thrust_dx=ix;
-   do_thrust_dy=iy;
+ /* Direct screen-space flight controls remain unchanged: UP/DOWN are Y,
+  * LEFT/RIGHT are X. There is no brake button; an opposite-direction tap
+  * triggers a brief, self-limiting burst from the small forward thrusters. */
+ {
+  int ix=((keys&KEY_RIGHT)?1:0)-((keys&KEY_LEFT)?1:0);
+  int iy=((keys&KEY_DOWN)?1:0)-((keys&KEY_UP)?1:0);
+  int accel=(ix&&iy)?4:6;
+  do_thrust_dx=ix;do_thrust_dy=iy;
+
+  /* A fresh opposite-direction tap starts a 12-frame counter-thrust pulse.
+   * The pulse stops at zero velocity, so it never slams the ship backwards. */
+  if((pressed&KEY_LEFT)&&do_vx>8){do_counter_dx=-1;do_counter_timer=12;}
+  else if((pressed&KEY_RIGHT)&&do_vx< -8){do_counter_dx=1;do_counter_timer=12;}
+  if((pressed&KEY_UP)&&do_vy>8){do_counter_dy=-1;do_counter_timer=12;}
+  else if((pressed&KEY_DOWN)&&do_vy< -8){do_counter_dy=1;do_counter_timer=12;}
+
+  if(do_counter_timer>0){
+   if(do_counter_dx<0&&do_vx>0){do_vx-=16;if(do_vx<0)do_vx=0;}
+   else if(do_counter_dx>0&&do_vx<0){do_vx+=16;if(do_vx>0)do_vx=0;}
+   else do_counter_dx=0;
+   if(do_counter_dy<0&&do_vy>0){do_vy-=16;if(do_vy<0)do_vy=0;}
+   else if(do_counter_dy>0&&do_vy<0){do_vy+=16;if(do_vy>0)do_vy=0;}
+   else do_counter_dy=0;
+   if(do_counter_dx==0&&do_counter_dy==0)do_counter_timer=0;
+   else do_counter_timer--;
   }
+
+  /* Ordinary steering force. Don't let normal thrust push past normal
+   * cruise speed after a booster burst has finished. */
+  if(!(do_boost_timer==0&&((do_vx>=120&&ix>0)||(do_vx<=-120&&ix<0))))do_vx+=ix*accel;
+  if(!(do_boost_timer==0&&((do_vy>=120&&iy>0)||(do_vy<=-120&&iy<0))))do_vy+=iy*accel;
  }
- if(pressed&KEY_R){if(do_boost_cd==0){do_vx*=2;do_vy*=2;do_boost_cd=90;}}
- if(!(keys&KEY_L)){do_vx=do_vx*254/256;do_vy=do_vy*254/256;}
- if(do_vx>120)do_vx=120;if(do_vx< -120)do_vx=-120;
- if(do_vy>120)do_vy=120;if(do_vy< -120)do_vy=-120;
+
+ /* R fires a two-second afterburner. It adds thrust along the current
+  * motion vector, so speed visibly climbs instead of merely flashing. */
+ if(pressed&KEY_R){if(do_boost_cd==0){do_boost_timer=120;do_boost_cd=300;}}
+ if(do_boost_timer>0){
+  int bx=do_sign((int)do_vx),by=do_sign((int)do_vy);
+  if(!bx&&!by){bx=do_face_dx;by=do_face_dy;}
+  if(bx)do_vx+=bx*4;
+  if(by)do_vy+=by*4;
+  if(do_vx>180)do_vx=180;if(do_vx< -180)do_vx=-180;
+  if(do_vy>180)do_vy=180;if(do_vy< -180)do_vy=-180;
+ }else{
+  /* Softly bleed off booster-only overspeed after it expires. */
+  if(do_vx>120)do_vx-=2;else if(do_vx< -120)do_vx+=2;
+  if(do_vy>120)do_vy-=2;else if(do_vy< -120)do_vy+=2;
+ }
+ /* Space has inertia: very light background drag only. */
+ do_vx=do_vx*254/256;do_vy=do_vy*254/256;
+ if(do_vx>180)do_vx=180;if(do_vx< -180)do_vx=-180;
+ if(do_vy>180)do_vy=180;if(do_vy< -180)do_vy=-180;
+ if(do_vx||do_vy){int fx=do_sign((int)do_vx),fy=do_sign((int)do_vy);
+  if(fx||fy){do_face_dx=fx;do_face_dy=fy;}
+ }
  /* No station collision: fly freely over the visible station surface. */
  do_camx+=do_vx;do_camy+=do_vy;
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){do_rx[i]-=(int)(do_vx/10);do_ry[i]-=(int)(do_vy/10);
@@ -46563,7 +46637,9 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(dx*dx+dy*dy<22500){do_credits+=do_ore*2;do_ore=0;do_level=1+do_credits/100;}
   else if(near>=0&&best<2304){do_rhp[near]--;do_ore+=2+(int)(do_rand()%4);if(do_rhp[near]<=0){do_ore+=5;do_rx[near]=264+(int)(do_rand()%100);do_ry[near]=18+(int)(do_rand()%124);do_rr[near]=5+(int)(do_rand()%11);do_rhp[near]=3+(int)(do_rand()%6);}}
  }
- if(do_boost_cd>0)do_boost_cd--;do_tick++;do_draw();gc_present();
+ if(do_boost_timer>0)do_boost_timer--;
+ if(do_boost_cd>0)do_boost_cd--;
+ do_tick++;do_draw();gc_present();
 }
 
 /* ---- sub-menus ---- */
