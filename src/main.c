@@ -46415,10 +46415,10 @@ static void gc_exit_game_to_multi(void) {
  * Camera follows the orb. The Moon Universal Station is a persistent world
  * landmark, deliberately much larger than the viewport. Asteroids recycle
  * beyond the camera edges to create continuous travel without loading screens.
- * Controls: D-pad isometric thrusters, R booster, B mode, A interact/mine.
- * START pause. SELECT and L are intentionally unused.
+ * Controls: D-pad isometric thrusters, L brakes, R booster, B mode, A interact/mine.
+ * START pause. SELECT is intentionally unused.
  */
-#define DO_ROCKS 14
+#define DO_ROCKS 8
 #define DO_WORLD_SPAN 320
 static int do_active=0, do_combat=0, do_boost_cd=0;
 static int do_paused=0, do_pause_page=0, do_pause_sel=0, do_exit_requested=0;
@@ -46434,72 +46434,40 @@ static void do_init(void){
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;
  do_ore=0;do_credits=0;do_level=1;do_tick=0;do_seed=gc_rand()|1u;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
- do_station_x=226;do_station_y=137;
+ do_station_x=174;do_station_y=106;
  for(i=0;i<DO_ROCKS;i++){do_rx[i]=35+(int)(do_rand()%330);do_ry[i]=20+(int)(do_rand()%230);do_rr[i]=5+(int)(do_rand()%10);do_rhp[i]=3+(int)(do_rand()%6);}
 }
 static void do_draw_station(void){
  int x=do_station_x,y=do_station_y;
- /* Huge layered circular/elliptical orbital complex, clipped by screen. */
- draw_filled_circle(x,y,92,RGB15(3,5,12));
- draw_filled_circle(x,y,84,RGB15(7,11,20));
- draw_filled_circle(x,y,70,RGB15(10,16,26));
- draw_filled_circle(x,y,58,RGB15(5,9,17));
- draw_line_15(x-90,y-5,x+90,y-5,RGB15(14,21,29));
- draw_line_15(x-76,y-28,x+76,y-28,RGB15(10,18,27));
- draw_line_15(x-68,y+25,x+68,y+25,RGB15(13,20,29));
- draw_filled_circle(x-44,y-42,12,RGB15(12,20,29));
- draw_filled_circle(x+39,y-48,10,RGB15(12,19,28));
- draw_filled_circle(x-55,y+34,14,RGB15(8,15,25));
- draw_filled_circle(x+48,y+30,16,RGB15(8,15,25));
- draw_filled_circle(x,y,22,RGB15(13,21,30));
- draw_filled_circle(x,y,10,RGB15(20,25,29));
- draw_filled_circle(x,y,4,RGB15(8,25,31));
- draw_text_small(151,116,"MOONBASE",1,RGB15(23,27,31));
+ /* Only a clipped corner of the enormous Moonbase is visible. */
+ fill_rect(x,y,240,160,RGB15(5,8,13));
+ fill_rect(x+5,y+5,240,160,RGB15(9,14,21));
+ draw_line_15(x,y+8,239,y+8,RGB15(18,24,29));
+ draw_line_15(x+8,y, x+8,159,RGB15(18,24,29));
+ draw_line_15(x+24,y+2,239,y+2,RGB15(12,19,26));
+ draw_line_15(x+2,y+25,x+2,159,RGB15(12,19,26));
+ draw_line_15(x+18,y+32,239,y+32,RGB15(14,20,27));
+ draw_line_15(x+32,y+18,x+32,159,RGB15(14,20,27));
+ draw_filled_circle(x+18,y+18,3,RGB15(13,25,30));
+ draw_text_small(x+5,y+42,"MOONBASE",1,RGB15(23,27,31));
 }
 static void do_draw(void){
- int i,x,y; uint16_t c;
- gc_clear(RGB15(0,0,3));
- /* Deep field stars scroll smoothly with the camera. */
- for(i=0;i<78;i++){
-  x=(i*47-(int)(do_camx/3)+do_tick*(i%3==0))%240;if(x<0)x+=240;
-  y=(i*29-(int)(do_camy/3)+do_tick*(i%5==0))%160;if(y<0)y+=160;
-  c=(i%9==0)?RGB15(14,18,29):RGB15(5,8,16);draw_filled_circle(x,y,(i%13==0)?1:0,c);
- }
- /* Navigational radiation grid: persistent sector rails, not a loading boundary.
-    The bright rails make a visible route reference back toward Moonbase. */
- for(i=-3;i<=3;i++){
-  int gx=do_wrap(120-(int)(do_camx/2)+i*64,0,240);
-  int gy=do_wrap(80-(int)(do_camy/2)+i*48,0,160);
-  draw_line_15(gx,0,gx,159,RGB15(8,3,13));
-  draw_line_15(0,gy,239,gy,RGB15(8,3,13));
-  draw_line_15(gx+1,0,gx+1,159,RGB15(13,5,18));
-  draw_line_15(0,gy+1,239,gy+1,RGB15(13,5,18));
- }
- /* Radiation warning markers at grid intersections. */
- for(i=0;i<5;i++){
-  x=do_wrap(22+i*51-(int)(do_camx/2),0,240);
-  y=do_wrap(18+i*31-(int)(do_camy/2),0,160);
-  draw_filled_circle(x,y,1,RGB15(25,8,7));
- }
- /* Asteroid field, projected in the same angled camera plane. */
+ int i,x,y;
+ /* Pure black void: deliberately no stars, grid, particles or scenery. */
+ gc_clear(RGB15(0,0,0));
+ /* Sparse, cheap asteroid silhouettes. */
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){
   int rx=do_rx[i],ry=do_ry[i],r=do_rr[i];
-  draw_line_15(rx-r,ry,rx,ry-r/2,RGB15(7,9,14));draw_line_15(rx,ry-r/2,rx+r,ry,RGB15(7,9,14));
-  draw_line_15(rx+r,ry,rx,ry+r/2,RGB15(7,9,14));draw_line_15(rx,ry+r/2,rx-r,ry,RGB15(7,9,14));
-  draw_line_15(rx-r,ry,rx,ry+r/2,RGB15(12,13,17));draw_line_15(rx,ry+r/2,rx+r,ry,RGB15(8,9,13));
-  draw_line_15(rx-r+1,ry-1,rx,ry-r/2+1,RGB15(20,21,23));
-  draw_line_15(rx,ry-r/2+1,rx+r-1,ry-1,RGB15(15,17,20));
-  draw_line_15(rx-r/2,ry-r/5,rx+r/3,ry-r/3,RGB15(23,23,24));
-  if(do_rhp[i]<=2)draw_line_15(rx-2,ry-2,rx+2,ry+2,RGB15(24,16,8));
+  draw_line_15(rx-r,ry,rx,ry-r/2,RGB15(9,11,15));
+  draw_line_15(rx,ry-r/2,rx+r,ry,RGB15(9,11,15));
+  draw_line_15(rx+r,ry,rx,ry+r/2,RGB15(9,11,15));
+  draw_line_15(rx,ry+r/2,rx-r,ry,RGB15(9,11,15));
+  draw_line_15(rx-r+2,ry-1,rx,ry-r/2+2,RGB15(19,20,22));
  }
- /* Pale lunar ground visible beneath the enormous station in the home corner. */
- draw_filled_circle(do_station_x,do_station_y+20,112,RGB15(8,9,13));
- draw_filled_circle(do_station_x-55,do_station_y+45,13,RGB15(5,6,10));
- draw_filled_circle(do_station_x+54,do_station_y-58,9,RGB15(5,6,10));
  do_draw_station();
- /* Permanent orb core; camera stays centered on it. */
+ /* Permanent indestructible orb core. */
  x=120;y=80;
- if(do_boost_cd>0)draw_filled_circle(x,y,12,RGB15(5,18,29));
+ if(do_boost_cd>0)draw_filled_circle(x,y,10,RGB15(5,18,29));
  draw_line_15(x-8,y+1,x+3,y-8,RGB15(29,30,31));draw_line_15(x+3,y-8,x+10,y-2,RGB15(26,29,31));
  draw_line_15(x+10,y-2,x-1,y+8,RGB15(21,25,31));draw_line_15(x-1,y+8,x-8,y+1,RGB15(18,22,29));
  draw_line_15(x-3,y+1,x+4,y-5,RGB15(10,23,31));draw_line_15(x-1,y+5,x+7,y-2,RGB15(14,24,31));
@@ -46508,21 +46476,19 @@ static void do_draw(void){
  draw_text_small(3,13,do_combat?"COMBAT MODE":"FLIGHT / LOOT MODE",1,do_combat?RGB15(31,12,9):RGB15(9,24,19));
  draw_text_small(3,137,"ORE:",1,RGB15(20,23,27));
  {char b[12];int n=0,v=do_ore;if(v==0)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(29,137,b,1,RGB15(23,25,29));}
- draw_text_small(3,149,"D-PAD FLIGHT  R BOOST  B MODE  A INTERACT  START PAUSE",1,RGB15(14,17,22));
- gc_present();
+ /* No on-screen control legend; controls are intentionally unobtrusive. */
 }
 static void do_draw_pause(void){
  int i;fill_rect(20,14,200,132,RGB15(2,4,12));draw_rect_outline(20,14,200,132,RGB15(12,22,31));
  draw_text_small(83,21,do_pause_page?"INVENTORY":"PAUSED",1,RGB15(26,29,31));
- if(!do_pause_page){const char *items[3]={"RESUME","INVENTORY","EXIT TO CONSOLE"};for(i=0;i<3;i++){int y=49+i*24;if(i==do_pause_sel)fill_rect(32,y-3,208,y+16,RGB15(8,17,29));draw_text_small(45,y,items[i],1,i==do_pause_sel?RGB15(31,27,12):RGB15(19,23,29));}draw_text_small(38,126,"UP/DOWN  A SELECT  B BACK",1,RGB15(12,18,25));}
+ if(!do_pause_page){const char *items[3]={"RESUME","INVENTORY","EXIT TO CONSOLE"};for(i=0;i<3;i++){int y=49+i*24;if(i==do_pause_sel)fill_rect(32,y-3,208,y+16,RGB15(8,17,29));draw_text_small(45,y,items[i],1,i==do_pause_sel?RGB15(31,27,12):RGB15(19,23,29));}}
  else{
   draw_text_small(34,40,"CORE: ORB  FRAME: ORB",1,RGB15(22,26,31));draw_text_small(34,54,"WEAPON: AUTO TURRET",1,RGB15(20,24,30));
   draw_text_small(34,66,"AMMO: INFINITE",1,RGB15(20,24,30));draw_text_small(34,78,"SPECIAL: R BOOSTER",1,RGB15(20,24,30));
   draw_text_small(34,90,"ORE:",1,RGB15(20,24,30));{char b[12];int n=0,v=do_ore;if(!v)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(70,90,b,1,RGB15(25,28,31));}
   draw_text_small(34,102,"CREDITS:",1,RGB15(20,24,30));{char b[12];int n=0,v=do_credits;if(!v)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(88,102,b,1,RGB15(25,28,31));}
-  draw_text_small(34,114,"LEVEL: 1+",1,RGB15(20,24,30));draw_text_small(34,130,"B OR START: BACK",1,RGB15(12,18,25));
+  draw_text_small(34,114,"LEVEL: 1+",1,RGB15(20,24,30));
  }
- gc_present();
 }
 static void do_tick_game(uint16_t keys,uint16_t pressed){
  int i,near=-1,best=99999,dx,dy;
@@ -46533,15 +46499,24 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    else if(pressed&KEY_A){if(do_pause_sel==0)do_paused=0;else if(do_pause_sel==1)do_pause_page=1;else{do_paused=0;do_active=0;do_exit_requested=1;}}
   }
   /* Redraw every paused frame; prevents the pause panel being overwritten/flickering away. */
-  if(do_paused){do_draw();do_draw_pause();}return;
+  if(do_paused){do_draw();do_draw_pause();gc_present();}return;
  }
- if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();return;}
- /* Isometric thruster axes. L reverse has been removed and is unused. */
- if(keys&KEY_UP){do_vx-=2;do_vy-=2;}if(keys&KEY_DOWN){do_vx+=2;do_vy+=2;}
- if(keys&KEY_LEFT){do_vx-=2;do_vy+=2;}if(keys&KEY_RIGHT){do_vx+=2;do_vy-=2;}
+ if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();gc_present();return;}
+ /* L is a true hold-to-brake: damp velocity to a complete stop. */
+ if(keys&KEY_L){
+  do_vx=do_vx*208/256;do_vy=do_vy*208/256;
+  if(do_vx>-2&&do_vx<2)do_vx=0;
+  if(do_vy>-2&&do_vy<2)do_vy=0;
+ }else{
+  if(keys&KEY_UP){do_vx-=2;do_vy-=2;}if(keys&KEY_DOWN){do_vx+=2;do_vy+=2;}
+  if(keys&KEY_LEFT){do_vx-=2;do_vy+=2;}if(keys&KEY_RIGHT){do_vx+=2;do_vy-=2;}
+ }
  if(pressed&KEY_R){if(do_boost_cd==0){do_vx*=2;do_vy*=2;do_boost_cd=90;}}
- do_vx=do_vx*247/256;do_vy=do_vy*247/256;
+ if(!(keys&KEY_L)){do_vx=do_vx*247/256;do_vy=do_vy*247/256;}
  if(do_vx>42)do_vx=42;if(do_vx< -42)do_vx=-42;if(do_vy>42)do_vy=42;if(do_vy< -42)do_vy=-42;
+ /* The base is a hard map edge. Allow return flight, but never cross its face. */
+ if(do_vx>0 && do_station_x-(int)(do_vx/10)<174)do_vx=0;
+ if(do_vy>0 && do_station_y-(int)(do_vy/10)<106)do_vy=0;
  do_camx+=do_vx;do_camy+=do_vy;
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){do_rx[i]-=(int)(do_vx/10);do_ry[i]-=(int)(do_vy/10);
   if(do_rx[i]<-24){do_rx[i]=264+(int)(do_rand()%100);do_ry[i]=18+(int)(do_rand()%124);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
@@ -46549,14 +46524,15 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_ry[i]<-20){do_ry[i]=180+(int)(do_rand()%90);do_rx[i]=8+(int)(do_rand()%224);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
   if(do_ry[i]>180){do_ry[i]=-20-(int)(do_rand()%90);do_rx[i]=8+(int)(do_rand()%224);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
  }
+ /* Camera travel makes the base recede; it remains behind the home-sector wall. */
  do_station_x-=(int)(do_vx/10);do_station_y-=(int)(do_vy/10);
  if(pressed&KEY_B)do_combat=!do_combat;
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){dx=do_rx[i]-120;dy=do_ry[i]-80;{int d=dx*dx+dy*dy;if(d<best){best=d;near=i;}}}
  if(pressed&KEY_A){dx=do_station_x-120;dy=do_station_y-80;
-  if(dx*dx+dy*dy<8100){do_credits+=do_ore*2;do_ore=0;do_level=1+do_credits/100;}
+  if(dx*dx+dy*dy<22500){do_credits+=do_ore*2;do_ore=0;do_level=1+do_credits/100;}
   else if(near>=0&&best<2304){do_rhp[near]--;do_ore+=2+(int)(do_rand()%4);if(do_rhp[near]<=0){do_ore+=5;do_rx[near]=264+(int)(do_rand()%100);do_ry[near]=18+(int)(do_rand()%124);do_rr[near]=5+(int)(do_rand()%11);do_rhp[near]=3+(int)(do_rand()%6);}}
  }
- if(do_boost_cd>0)do_boost_cd--;do_tick++;do_draw();
+ if(do_boost_cd>0)do_boost_cd--;do_tick++;do_draw();gc_present();
 }
 
 /* ---- sub-menus ---- */
@@ -55129,7 +55105,7 @@ reset_duel:
                 gc_pick_mode = 0;
                 prev_keys = ~REG_KEYINPUT;
                 vsync();
-                if (gc_sub == GCS_DARKORBIT) { do_init(); do_draw(); }
+                if (gc_sub == GCS_DARKORBIT) { do_init(); do_draw(); gc_present(); }
                 else if (gc_sub == GCS_MINI_MENU) draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel);
                 else if (gc_sub == GCS_MULTI_MENU) draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel);
                 else { adv_init(); adventure_draw(); }
