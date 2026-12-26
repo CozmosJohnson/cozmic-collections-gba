@@ -1658,9 +1658,9 @@ static int roll_load_frames(uint32_t *seed) {
     int lo, hi;
     if (pick < 40u) {          /* ~16% quick */
         lo = LOAD_MIN_FRAMES; hi = 90;
-    } else if (pick < 180u) {  /* ~55% medium 1.5–3.5s */
+    } else if (pick < 180u) {  /* ~55% medium 1.5â3.5s */
         lo = 90; hi = 210;
-    } else if (pick < 230u) {  /* ~20% slow 3.5–5.5s */
+    } else if (pick < 230u) {  /* ~20% slow 3.5â5.5s */
         lo = 210; hi = 330;
     } else {                   /* ~9% full slog almost 7s */
         lo = 330; hi = LOAD_MAX_FRAMES;
@@ -1711,7 +1711,7 @@ static struct LoadBarPalette roll_load_palette(uint32_t *seed) {
     /* Fixed gemstone-sand theme for loading AND unloading.
      * Random purple/pink/gold tube themes removed so the bar always
      * reads as hourglass gemstone sand (hg_sand_color) in a dark
-     * crystal tube — never a solid purple/gas fill. */
+     * crystal tube â never a solid purple/gas fill. */
     (void)seed;
     static const struct LoadBarPalette gem = {
         RGB15(0,0,1),   /* bg */
@@ -6683,7 +6683,7 @@ static uint8_t rc_title_facet_code_cached(int px, int py, int is_top_edge, int i
 }
 
 /* Faceted prismatic rock-candy frame copied directly from title_candy_build_letter(),
- * title_candy_draw_letter(), and title_candy_glints() — same nubs, facets, thin tinted
+ * title_candy_draw_letter(), and title_candy_glints() â same nubs, facets, thin tinted
  * outline, rainbow ripple, and swelling glints, with NO fairy dust. */
 static int rc_dim_shade(int shade, int dim) {
     if (!dim) return shade;
@@ -6943,7 +6943,7 @@ static void menu_shell_begin(void) {
     title_star_prev_valid = 0;
     bgs_off();
     if (g_menu_bezel_on_screen) {
-        /* Inside the 5,5,230x150 bezel — leave the outer frame intact. */
+        /* Inside the 5,5,230x150 bezel â leave the outer frame intact. */
         fill_rect(8, 8, SCREEN_W - 16, SCREEN_H - 16, RGB15(0, 0, 0));
     } else {
         screen_hide();
@@ -16979,7 +16979,7 @@ static int gcr_loot_rows_draw(int y0, int row_h, int vis) {
 static int gcr_area;
 /* ---- weather / seasons / day-night (playtime driven) ----
  * Advances only while inside Gem Crypt (gcr_tick): cabin, dock, kitchen,
- * class select, map — not duels or the outer menus. Day and night are long
+ * class select, map â not duels or the outer menus. Day and night are long
  * on purpose so fishing sessions are not strobed by the sky. */
 static int gcr_season, gcr_season_casts; /* casts still nudge the clock a little */
 static int gcr_day_phase;               /* 0 dawn 1 day 2 dusk 3 night */
@@ -17039,7 +17039,7 @@ static void gcr_clock_load(void) {
     } else gcr_clock_save(); /* first run: stamp the starting clock */
 }
 
-/* 64 lines per season / day-phase — rotate so repeats are rare */
+/* 64 lines per season / day-phase â rotate so repeats are rare */
 #define GCR_MSG_COUNT 64
 static const char *const gcr_season_msgs[4][GCR_MSG_COUNT] = {
   { /* SPRING */
@@ -17576,7 +17576,7 @@ static const char *const gcr_day_msgs[4][GCR_MSG_COUNT] = {
 };
 
 static void gcr_season_fall(int x, int y, int w, int h, int n) {
-    /* petals, fireflies, leaves, snow — colour and size by season */
+    /* petals, fireflies, leaves, snow â colour and size by season */
     static const uint16_t c[4] = {
         RGB15(31, 20, 25), RGB15(30, 31, 10), RGB15(31, 14, 2), RGB15(31, 31, 31)
     };
@@ -17764,7 +17764,7 @@ static void gcr_lake_area(int k, int x) {
             fill_rect(x + (i * 83) % 220, 66 + (i * 17) % 54, 10 + i % 3 * 4, 3, RGB15(24, 28, 31));
     }
     gcr_season_fall(x, 4, 240, 112, 34);
-    /* No surface fish sprites — they read as cardboard on the water.
+    /* No surface fish sprites â they read as cardboard on the water.
      * Subtle submerged darts only, fully below the waterline. */
     for (int i = 0; i < 3; i++) {
         int fx = x + 50 + i * 60 + (int)((gcr_play_frames / 20 + i * 17) % 40);
@@ -25386,7 +25386,7 @@ static void draw_prismatic_heart_mini(int ax, int ay, int aw, int ah) {
     }
 }
 
-/* No prismatic / foil frames — type color only for easy eye-ID */
+/* No prismatic / foil frames â type color only for easy eye-ID */
 static void draw_rect_outline(int x, int y, int w, int h, uint16_t color) {
     fill_rect(x, y, w, 1, color); fill_rect(x, y + h - 1, w, 1, color);
     fill_rect(x, y, 1, h, color); fill_rect(x + w - 1, y, 1, h, color);
@@ -26194,7 +26194,7 @@ static void animate_molecular_fusion_prismatic(int src_x, int src_y, const int *
 }
 
 static void animate_shield_shatter_dust(int cx, int cy) {
-    /* Snapshot once so every frame restores cleanly — prevents leftover pixels */
+    /* Snapshot once so every frame restores cleanly â prevents leftover pixels */
     snapshot_vram_fast();
     static const int8_t dx_lut[20] = { 0, 5, 9, 12, 13, 12, 9, 5, 0, -5,
                                        -9, -12, -13, -12, -9, -5, 7, -7, 11, -11 };
@@ -27857,7 +27857,7 @@ static void animate_direct_hp_attack_multi(const int *from_xs, const int *from_y
                                            int is_ai_hp_target,
                                            int old_hp, int new_hp, int power, uint16_t bg_color,
                                            int normal_monster) {
-    /* Match HUD heart positions exactly — never draw a second heart style */
+    /* Match HUD heart positions exactly â never draw a second heart style */
     int hx = 208, hy = is_ai_hp_target ? 3 : 150;
     int heart_x = 203;
     int heart_y = is_ai_hp_target ? 5 : 153;
@@ -40472,7 +40472,7 @@ static void draw_options_menu_overlay(int opt_sel) {
 /* Repaint menu + Options so no edge of a larger dialog is left behind
  * and the wallet shows its current value. */
 static void redraw_options_screen(int opt_sel, int menu_sel, const int *menu_fill, const int *menu_draining) {
-    /* Options is its own full window now — never rebuild the main menu
+    /* Options is its own full window now â never rebuild the main menu
      * underneath (that was the multi-frame + lag source). */
     (void)menu_sel; (void)menu_fill; (void)menu_draining;
     int step = opt_reset_step;
@@ -40572,7 +40572,7 @@ static __attribute__((unused)) void draw_slots_wallet_right(void) {
 static int cas_scroll = 0;
 /* Clean casino list: same quiet big_button language as main / play /
  * difficulty menus. No scale-2 text, no rainbow crystal frames on the
- * rows — just black, white outline, readable scale-1 labels. */
+ * rows â just black, white outline, readable scale-1 labels. */
 static void draw_casino_menu(int cas_sel) {
     static const char *opts[CASINO_OPT_COUNT] = {
         "50/50", "BLACKJACK", "SLOTS", "HOLD EM", "WAR", "SCOUNDREL"
@@ -41314,7 +41314,7 @@ static void draw_blackjack_screen(void) {
         int hide_hole = (bj_phase == 1);
         int cards_changed = phase_changed || (bj_plr_n != last_bj_plr_n) || (bj_dlr_n != last_bj_dlr_n) || (bj_outcome != last_bj_outcome);
         if (cards_changed) {
-            /* Redraw dealer band only when cards/phase actually change — reduces flicker */
+            /* Redraw dealer band only when cards/phase actually change â reduces flicker */
             fill_rect(4, 26, SCREEN_W - 8, 54, RGB15(0, 0, 0));
             draw_text_small(6, 32, "DLR", 1, RGB15(26, 20, 20));
             if (!hide_hole) draw_two_digits_small(6, 44, bj_hand_value(bj_dlr, bj_dlr_n), RGB15(31, 26, 6));
@@ -41345,7 +41345,7 @@ static void draw_blackjack_screen(void) {
             last_bj_dlr_n = bj_dlr_n;
             last_bj_outcome = bj_outcome;
         }
-        /* Prompt / result text only when phase or outcome changes — kills blink on A */
+        /* Prompt / result text only when phase or outcome changes â kills blink on A */
         if (cards_changed) {
             if (bj_phase == 1) {
                 fill_rect(4, 140, SCREEN_W - 8, 16, RGB15(0, 0, 0));
@@ -41499,7 +41499,7 @@ static void draw_holdem_screen(void) {
     } else {
         int need_table = phase_changed || (he_board_n != last_he_board_n) || (he_outcome != last_he_outcome) || (he_pot != last_he_pot);
         if (need_table) {
-            /* Pot display — erase first so multi-digit changes never stack */
+            /* Pot display â erase first so multi-digit changes never stack */
             fill_rect(84, 7, 52, 12, RGB15(0, 0, 0));
             draw_text_small(84, 9, "POT", 1, RGB15(18, 28, 31));
             draw_two_digits_small(108, 9, he_pot, gold);
@@ -41528,7 +41528,7 @@ static void draw_holdem_screen(void) {
             last_he_outcome = he_outcome;
             last_he_pot = he_pot;
         }
-        /* Only redraw bottom prompt when table/state actually changed — stops card blink */
+        /* Only redraw bottom prompt when table/state actually changed â stops card blink */
         if (need_table) {
             if (he_phase < 5) {
                 fill_rect(4, 144, SCREEN_W - 8, 12, RGB15(0, 0, 0));
@@ -43182,7 +43182,7 @@ static void book_global_from_cursor(void) {
     book_sel = bookcase_idx * BOOKS_PER_CASE + local;
 }
 static void book_redraw_selection(int old_x, int old_y, int new_x, int new_y) {
-    /* Repaint only the two books whose selection state changed – no full clear, no blink */
+    /* Repaint only the two books whose selection state changed â no full clear, no blink */
     uint16_t gold = RGB15(31, 26, 6);
     for (int pass = 0; pass < 2; pass++) {
         int c = (pass == 0) ? old_x : new_x;
@@ -43229,7 +43229,7 @@ static void draw_bookcase_shelf(void) {
     uint16_t wood_lo = RGB15(6, 3, 1);
     uint16_t cyan = RGB15(4, 30, 31);
     uint16_t gold = RGB15(31, 26, 6);
-    /* Soft fill only the interior – never full-screen clear – prevents
+    /* Soft fill only the interior â never full-screen clear â prevents
      * visible blink when switching cases with L/R. Outer frame stays. */
     fill_rect(12, 12, SCREEN_W - 24, SCREEN_H - 24, bg);
     (void)cyan; (void)gold;
@@ -43507,7 +43507,7 @@ static void draw_open_book(void) {
     uint16_t page = RGB15(27, 23, 16); /* light tan parchment */
     uint16_t spine = RGB15(10, 5, 2);
     int left_x = 12, right_x = 122, page_w = 106, page_h = 128, page_y = 16;
-    /* Soft page redraw only – avoid full-screen clear to stop flash on page turn */
+    /* Soft page redraw only â avoid full-screen clear to stop flash on page turn */
     if (!book_drawn) {
         clear_vram_fast(bg);
         fill_rect(116, page_y, 8, page_h, spine);
@@ -43515,7 +43515,7 @@ static void draw_open_book(void) {
     }
     fill_rect(left_x, page_y, page_w, page_h, page);
     fill_rect(right_x, page_y, page_w, page_h, page);
-    /* No notebook lines – clean parchment */
+    /* No notebook lines â clean parchment */
     if (book_sel == 0 && book_page < 10) {
         draw_book1_page_content(left_x, right_x, page_w, page_y);
     }
@@ -46368,7 +46368,7 @@ static uint32_t gc_rand(void) {
 static void gc_clear(uint16_t c) {
     title_star_prev_valid = 0;
     if (bgs_on) bgs_off();
-    /* Draw off-screen then DMA at VBlank — full clears on the live
+    /* Draw off-screen then DMA at VBlank â full clears on the live
      * Mode-3 buffer mid-frame were the console minigame flicker. */
     gcr_backbuffer_begin();
     clear_vram_fast(c);
@@ -46411,131 +46411,152 @@ static void gc_exit_game_to_multi(void) {
     gc_sub = GCS_MULTI_MENU;
 }
 
-/* ---- DARKORBIT: first playable flight/mining slice --------------------
- * Fixed-point inertial flight; screen-space asteroid field follows the ship.
- * Controls: D-pad thrusters, L reverse, R booster, B combat/loot mode, A mine/dock.
+/* ---- DARKORBIT: Moonbase + continuous procedural space -----------------
+ * Camera follows the orb. The Moon Universal Station is a persistent world
+ * landmark, deliberately much larger than the viewport. Asteroids recycle
+ * beyond the camera edges to create continuous travel without loading screens.
+ * Controls: D-pad isometric thrusters, R booster, B mode, A interact/mine.
+ * START pause. SELECT and L are intentionally unused.
  */
-#define DO_ROCKS 9
-static int do_active = 0, do_combat = 0, do_boost_cd = 0;
-static int do_paused = 0, do_pause_page = 0, do_pause_sel = 0, do_exit_requested = 0;
-static int32_t do_vx = 0, do_vy = 0;
-static int do_ore = 0, do_credits = 0, do_level = 1;
-static int do_tick = 0, do_station_x = 190, do_station_y = 48;
-static int do_rx[DO_ROCKS], do_ry[DO_ROCKS], do_rr[DO_ROCKS], do_rhp[DO_ROCKS];
-static void do_init(void) {
-    int i; do_active=1; do_combat=0; do_boost_cd=0; do_vx=0; do_vy=0;
-    do_paused=0; do_pause_page=0; do_pause_sel=0; do_exit_requested=0;
-    do_ore=0; do_credits=0; do_level=1; do_tick=0;
-    for(i=0;i<DO_ROCKS;i++){ do_rx[i]=12+(int)(gc_rand()%216); do_ry[i]=22+(int)(gc_rand()%112); do_rr[i]=5+(int)(gc_rand()%8); do_rhp[i]=3+(int)(gc_rand()%5); }
-    do_station_x=190; do_station_y=48;
+#define DO_ROCKS 14
+#define DO_WORLD_SPAN 320
+static int do_active=0, do_combat=0, do_boost_cd=0;
+static int do_paused=0, do_pause_page=0, do_pause_sel=0, do_exit_requested=0;
+static int32_t do_vx=0, do_vy=0, do_camx=0, do_camy=0;
+static int do_ore=0, do_credits=0, do_level=1, do_tick=0;
+static int do_station_x=0, do_station_y=0;
+static int do_rx[DO_ROCKS],do_ry[DO_ROCKS],do_rr[DO_ROCKS],do_rhp[DO_ROCKS];
+static unsigned do_seed=1;
+static unsigned do_rand(void){ do_seed=do_seed*1664525u+1013904223u; return do_seed; }
+static int do_wrap(int v,int lo,int hi){ int span=hi-lo; while(v<lo)v+=span; while(v>=hi)v-=span; return v; }
+static void do_init(void){
+ int i; do_active=1;do_combat=0;do_boost_cd=0;do_vx=do_vy=0;do_camx=do_camy=0;
+ do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;
+ do_ore=0;do_credits=0;do_level=1;do_tick=0;do_seed=gc_rand()|1u;
+ /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
+ do_station_x=226;do_station_y=137;
+ for(i=0;i<DO_ROCKS;i++){do_rx[i]=35+(int)(do_rand()%330);do_ry[i]=20+(int)(do_rand()%230);do_rr[i]=5+(int)(do_rand()%10);do_rhp[i]=3+(int)(do_rand()%6);}
 }
-static void do_draw(void) {
-    int i, x, y; uint16_t star;
-    gc_clear(RGB15(0,0,3));
-    /* Deep-space star layers drift with inertial velocity. */
-    for(i=0;i<54;i++){
-        x=(int)((i*47 + do_tick*(1+(i&1)) - (do_vx>>3))%240); if(x<0)x+=240;
-        y=(int)((i*29 + do_tick*(i%3==0) - (do_vy>>3))%142); if(y<0)y+=142;
-        star=(i%7==0)?RGB15(13,18,28):RGB15(6,9,17); draw_filled_circle(x,y,(i%11==0)?1:0,star);
-    }
-    /* distant nebula haze */
-    for(i=0;i<4;i++) draw_filled_circle(35+i*62,65+(i&1)*24,18,RGB15(1,1,7));
-    /* rocks */
-    for(i=0;i<DO_ROCKS;i++) if(do_rhp[i]>0){
-        int rx=do_rx[i], ry=do_ry[i];
-        draw_filled_circle(rx,ry,do_rr[i]+2,RGB15(5,6,10));
-        draw_filled_circle(rx,ry,do_rr[i],RGB15(12,13,16));
-        draw_line_15(rx-do_rr[i]/2,ry-do_rr[i]/3,rx+do_rr[i]/3,ry-do_rr[i]/2,RGB15(20,20,22));
-        draw_filled_circle(rx+do_rr[i]/3,ry+do_rr[i]/3,1,RGB15(7,8,11));
-        if(do_rhp[i]<=2) draw_line_15(rx-2,ry-2,rx+2,ry+2,RGB15(24,16,8));
-    }
-    /* respite station */
-    draw_filled_circle(do_station_x,do_station_y,12,RGB15(7,11,20));
-    draw_filled_circle(do_station_x,do_station_y,8,RGB15(12,18,27));
-    draw_line_15(do_station_x-16,do_station_y,do_station_x+16,do_station_y,RGB15(16,23,29));
-    draw_line_15(do_station_x,do_station_y-16,do_station_x,do_station_y+16,RGB15(16,23,29));
-    draw_filled_circle(do_station_x,do_station_y,3,RGB15(20,26,31));
-    /* indestructible orb ship, isometric diamond silhouette */
-    x=120; y=82;
-    if(do_boost_cd>0) draw_filled_circle(x,y,11,RGB15(5,18,29));
-    draw_line_15(x,y-9,x+9,y,x>=0?RGB15(26,29,31):RGB15(26,29,31));
-    draw_line_15(x+9,y,x,y+7,RGB15(21,25,31));
-    draw_line_15(x,y+7,x-9,y,RGB15(18,22,29));
-    draw_line_15(x-9,y,x,y-9,RGB15(29,30,31));
-    draw_filled_circle(x,y,3,RGB15(10,23,31));
-    if(do_boost_cd>0){ draw_line_15(x-5,y+5,x-11,y+12,RGB15(25,12,4)); draw_line_15(x+5,y+5,x+11,y+12,RGB15(25,12,4)); }
-    /* HUD */
-    draw_text_small(3,2,"DARKORBIT  //  ORB FRAME",1,RGB15(24,27,31));
-    draw_text_small(3,13,do_combat?"COMBAT MODE":"FLIGHT / LOOT MODE",1,do_combat?RGB15(31,12,9):RGB15(9,24,19));
-    draw_text_small(3,137,"ORE:",1,RGB15(20,23,27));
-    { char b[12]; int n=0,v=do_ore; if(v==0)b[n++]='0'; else {char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(29,137,b,1,RGB15(23,25,29)); }
-    draw_text_small(3,149,"D-PAD THRUST  L REVERSE  R BOOST  B MODE  A MINE/DOCK",1,RGB15(14,17,22));
-    gc_present();
+static void do_draw_station(void){
+ int x=do_station_x,y=do_station_y;
+ /* Huge layered circular/elliptical orbital complex, clipped by screen. */
+ draw_filled_circle(x,y,92,RGB15(3,5,12));
+ draw_filled_circle(x,y,84,RGB15(7,11,20));
+ draw_filled_circle(x,y,70,RGB15(10,16,26));
+ draw_filled_circle(x,y,58,RGB15(5,9,17));
+ draw_line_15(x-90,y-5,x+90,y-5,RGB15(14,21,29));
+ draw_line_15(x-76,y-28,x+76,y-28,RGB15(10,18,27));
+ draw_line_15(x-68,y+25,x+68,y+25,RGB15(13,20,29));
+ draw_filled_circle(x-44,y-42,12,RGB15(12,20,29));
+ draw_filled_circle(x+39,y-48,10,RGB15(12,19,28));
+ draw_filled_circle(x-55,y+34,14,RGB15(8,15,25));
+ draw_filled_circle(x+48,y+30,16,RGB15(8,15,25));
+ draw_filled_circle(x,y,22,RGB15(13,21,30));
+ draw_filled_circle(x,y,10,RGB15(20,25,29));
+ draw_filled_circle(x,y,4,RGB15(8,25,31));
+ draw_text_small(151,116,"MOONBASE",1,RGB15(23,27,31));
 }
-static void do_draw_pause(void) {
-    int i;
-    /* Opaque, centered panel keeps the flight scene visible around its edges. */
-    fill_rect(25,18,190,125,RGB15(2,4,12));
-    draw_rect_outline(25,18,190,125,RGB15(12,22,31));
-    draw_text_small(83,25,do_pause_page?"INVENTORY":"PAUSED",1,RGB15(26,29,31));
-    if (!do_pause_page) {
-        const char *items[3] = {"RESUME", "INVENTORY", "EXIT TO CONSOLE"};
-        for(i=0;i<3;i++) {
-            int y=55+i*23;
-            if(i==do_pause_sel) fill_rect(39,y-3,162,y+16,RGB15(8,17,29));
-            draw_text_small(52,y,items[i],1,i==do_pause_sel?RGB15(31,27,12):RGB15(19,23,29));
-        }
-        draw_text_small(43,124,"UP/DOWN SELECT   A CONFIRM",1,RGB15(12,18,25));
-    } else {
-        draw_text_small(39,44,"CORE: ORB  /  FRAME: ORB",1,RGB15(22,26,31));
-        draw_text_small(39,58,"WEAPONS: AUTO TURRET",1,RGB15(20,24,30));
-        draw_text_small(39,70,"AMMO: INFINITE",1,RGB15(20,24,30));
-        draw_text_small(39,82,"SPECIAL: R BOOSTER",1,RGB15(20,24,30));
-        draw_text_small(39,94,"MINERALS / ORE:",1,RGB15(20,24,30));
-        { char b[12]; int n=0,v=do_ore; if(v==0)b[n++]='0'; else {char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(145,94,b,1,RGB15(25,28,31)); }
-        draw_text_small(39,106,"CREDITS:",1,RGB15(20,24,30));
-        { char b[12]; int n=0,v=do_credits; if(v==0)b[n++]='0'; else {char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(92,106,b,1,RGB15(25,28,31)); }
-        draw_text_small(39,118,"LEVEL:",1,RGB15(20,24,30));
-        { char b[8]; int n=0,v=do_level; if(v==0)b[n++]='0'; else {char t[6];int k=0;while(v&&k<5){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(78,118,b,1,RGB15(25,28,31)); }
-        draw_text_small(39,133,"B OR START: BACK",1,RGB15(12,18,25));
-    }
-    gc_present();
+static void do_draw(void){
+ int i,x,y; uint16_t c;
+ gc_clear(RGB15(0,0,3));
+ /* Deep field stars scroll smoothly with the camera. */
+ for(i=0;i<78;i++){
+  x=(i*47-(int)(do_camx/3)+do_tick*(i%3==0))%240;if(x<0)x+=240;
+  y=(i*29-(int)(do_camy/3)+do_tick*(i%5==0))%160;if(y<0)y+=160;
+  c=(i%9==0)?RGB15(14,18,29):RGB15(5,8,16);draw_filled_circle(x,y,(i%13==0)?1:0,c);
+ }
+ /* Navigational radiation grid: persistent sector rails, not a loading boundary.
+    The bright rails make a visible route reference back toward Moonbase. */
+ for(i=-3;i<=3;i++){
+  int gx=do_wrap(120-(int)(do_camx/2)+i*64,0,240);
+  int gy=do_wrap(80-(int)(do_camy/2)+i*48,0,160);
+  draw_line_15(gx,0,gx,159,RGB15(8,3,13));
+  draw_line_15(0,gy,239,gy,RGB15(8,3,13));
+  draw_line_15(gx+1,0,gx+1,159,RGB15(13,5,18));
+  draw_line_15(0,gy+1,239,gy+1,RGB15(13,5,18));
+ }
+ /* Radiation warning markers at grid intersections. */
+ for(i=0;i<5;i++){
+  x=do_wrap(22+i*51-(int)(do_camx/2),0,240);
+  y=do_wrap(18+i*31-(int)(do_camy/2),0,160);
+  draw_filled_circle(x,y,1,RGB15(25,8,7));
+ }
+ /* Asteroid field, projected in the same angled camera plane. */
+ for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){
+  int rx=do_rx[i],ry=do_ry[i],r=do_rr[i];
+  draw_line_15(rx-r,ry,rx,ry-r/2,RGB15(7,9,14));draw_line_15(rx,ry-r/2,rx+r,ry,RGB15(7,9,14));
+  draw_line_15(rx+r,ry,rx,ry+r/2,RGB15(7,9,14));draw_line_15(rx,ry+r/2,rx-r,ry,RGB15(7,9,14));
+  draw_line_15(rx-r,ry,rx,ry+r/2,RGB15(12,13,17));draw_line_15(rx,ry+r/2,rx+r,ry,RGB15(8,9,13));
+  draw_line_15(rx-r+1,ry-1,rx,ry-r/2+1,RGB15(20,21,23));
+  draw_line_15(rx,ry-r/2+1,rx+r-1,ry-1,RGB15(15,17,20));
+  draw_line_15(rx-r/2,ry-r/5,rx+r/3,ry-r/3,RGB15(23,23,24));
+  if(do_rhp[i]<=2)draw_line_15(rx-2,ry-2,rx+2,ry+2,RGB15(24,16,8));
+ }
+ /* Pale lunar ground visible beneath the enormous station in the home corner. */
+ draw_filled_circle(do_station_x,do_station_y+20,112,RGB15(8,9,13));
+ draw_filled_circle(do_station_x-55,do_station_y+45,13,RGB15(5,6,10));
+ draw_filled_circle(do_station_x+54,do_station_y-58,9,RGB15(5,6,10));
+ do_draw_station();
+ /* Permanent orb core; camera stays centered on it. */
+ x=120;y=80;
+ if(do_boost_cd>0)draw_filled_circle(x,y,12,RGB15(5,18,29));
+ draw_line_15(x-8,y+1,x+3,y-8,RGB15(29,30,31));draw_line_15(x+3,y-8,x+10,y-2,RGB15(26,29,31));
+ draw_line_15(x+10,y-2,x-1,y+8,RGB15(21,25,31));draw_line_15(x-1,y+8,x-8,y+1,RGB15(18,22,29));
+ draw_line_15(x-3,y+1,x+4,y-5,RGB15(10,23,31));draw_line_15(x-1,y+5,x+7,y-2,RGB15(14,24,31));
+ if(do_boost_cd>0){draw_line_15(x-7,y+7,x-14,y+12,RGB15(25,12,4));draw_line_15(x-3,y+9,x-8,y+15,RGB15(25,12,4));}
+ draw_text_small(3,2,"DARKORBIT // MOON SECTOR",1,RGB15(24,27,31));
+ draw_text_small(3,13,do_combat?"COMBAT MODE":"FLIGHT / LOOT MODE",1,do_combat?RGB15(31,12,9):RGB15(9,24,19));
+ draw_text_small(3,137,"ORE:",1,RGB15(20,23,27));
+ {char b[12];int n=0,v=do_ore;if(v==0)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(29,137,b,1,RGB15(23,25,29));}
+ draw_text_small(3,149,"D-PAD FLIGHT  R BOOST  B MODE  A INTERACT  START PAUSE",1,RGB15(14,17,22));
+ gc_present();
 }
-static void do_tick_game(uint16_t keys,uint16_t pressed) {
-    int i,near=-1,best=999,dx,dy;
-    /* SELECT is intentionally unassigned for now. START opens the pause menu. */
-    if (do_paused) {
-        if (do_pause_page) {
-            if (pressed & (KEY_B|KEY_START)) { do_pause_page=0; do_pause_sel=1; do_draw(); do_draw_pause(); }
-            else if (pressed & KEY_A) { do_pause_page=0; do_draw(); do_draw_pause(); }
-            else if (pressed & KEY_SELECT) { /* reserved; intentionally does nothing */ }
-        } else {
-            if (pressed & KEY_UP) { do_pause_sel=(do_pause_sel+2)%3; do_draw(); do_draw_pause(); }
-            else if (pressed & KEY_DOWN) { do_pause_sel=(do_pause_sel+1)%3; do_draw(); do_draw_pause(); }
-            else if (pressed & (KEY_B|KEY_START)) { do_paused=0; do_draw(); }
-            else if (pressed & KEY_A) {
-                if (do_pause_sel==0) { do_paused=0; do_draw(); }
-                else if (do_pause_sel==1) { do_pause_page=1; do_draw(); do_draw_pause(); }
-                else { do_paused=0; do_active=0; do_exit_requested=1; }
-            }
-            /* SELECT intentionally has no action. */
-        }
-        return;
-    }
-    if (pressed & KEY_START) { do_paused=1; do_pause_page=0; do_pause_sel=0; do_draw_pause(); return; }
-    /* Gentle acceleration + drag creates smooth gliding. */
-    if(keys&KEY_UP) do_vy-=3; if(keys&KEY_DOWN) do_vy+=3;
-    if(keys&KEY_LEFT) do_vx-=3; if(keys&KEY_RIGHT) do_vx+=3;
-    if(keys&KEY_L){do_vy+=2; if(do_vy>0)do_vy+=1;}
-    if(pressed&KEY_R){if(do_boost_cd==0){do_vx*=2;do_vy*=2;do_boost_cd=90;}}
-    do_vx=do_vx*247/256; do_vy=do_vy*247/256;
-    if(do_vx>42)do_vx=42;if(do_vx< -42)do_vx=-42;if(do_vy>42)do_vy=42;if(do_vy< -42)do_vy=-42;
-    for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){do_rx[i]-=(int)(do_vx/10);do_ry[i]-=(int)(do_vy/10);if(do_rx[i]<-18)do_rx[i]=258;if(do_rx[i]>258)do_rx[i]=-18;if(do_ry[i]<18)do_ry[i]=142;if(do_ry[i]>142)do_ry[i]=18;}
-    do_station_x-=(int)(do_vx/14);do_station_y-=(int)(do_vy/14);if(do_station_x< -20)do_station_x=260;if(do_station_x>260)do_station_x=-20;if(do_station_y<18)do_station_y=142;if(do_station_y>142)do_station_y=18;
-    if(pressed&KEY_B)do_combat=!do_combat;
-    for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){dx=do_rx[i]-120;dy=do_ry[i]-82;int d=dx*dx+dy*dy;if(d<best){best=d;near=i;}}
-    if(pressed&KEY_A){dx=do_station_x-120;dy=do_station_y-82;if(dx*dx+dy*dy<625){do_credits+=do_ore*2;do_ore=0;do_level=1+do_credits/100;}else if(near>=0&&best<2304){do_rhp[near]--;do_ore+=2+(int)(gc_rand()%4);if(do_rhp[near]<=0){do_ore+=5;do_rx[near]=12+(int)(gc_rand()%216);do_ry[near]=22+(int)(gc_rand()%112);do_rr[near]=5+(int)(gc_rand()%8);do_rhp[near]=3+(int)(gc_rand()%5);}}}
-    if(do_boost_cd>0)do_boost_cd--; do_tick++; do_draw();
+static void do_draw_pause(void){
+ int i;fill_rect(20,14,200,132,RGB15(2,4,12));draw_rect_outline(20,14,200,132,RGB15(12,22,31));
+ draw_text_small(83,21,do_pause_page?"INVENTORY":"PAUSED",1,RGB15(26,29,31));
+ if(!do_pause_page){const char *items[3]={"RESUME","INVENTORY","EXIT TO CONSOLE"};for(i=0;i<3;i++){int y=49+i*24;if(i==do_pause_sel)fill_rect(32,y-3,208,y+16,RGB15(8,17,29));draw_text_small(45,y,items[i],1,i==do_pause_sel?RGB15(31,27,12):RGB15(19,23,29));}draw_text_small(38,126,"UP/DOWN  A SELECT  B BACK",1,RGB15(12,18,25));}
+ else{
+  draw_text_small(34,40,"CORE: ORB  FRAME: ORB",1,RGB15(22,26,31));draw_text_small(34,54,"WEAPON: AUTO TURRET",1,RGB15(20,24,30));
+  draw_text_small(34,66,"AMMO: INFINITE",1,RGB15(20,24,30));draw_text_small(34,78,"SPECIAL: R BOOSTER",1,RGB15(20,24,30));
+  draw_text_small(34,90,"ORE:",1,RGB15(20,24,30));{char b[12];int n=0,v=do_ore;if(!v)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(70,90,b,1,RGB15(25,28,31));}
+  draw_text_small(34,102,"CREDITS:",1,RGB15(20,24,30));{char b[12];int n=0,v=do_credits;if(!v)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(88,102,b,1,RGB15(25,28,31));}
+  draw_text_small(34,114,"LEVEL: 1+",1,RGB15(20,24,30));draw_text_small(34,130,"B OR START: BACK",1,RGB15(12,18,25));
+ }
+ gc_present();
+}
+static void do_tick_game(uint16_t keys,uint16_t pressed){
+ int i,near=-1,best=99999,dx,dy;
+ if(do_paused){
+  if(do_pause_page){if(pressed&(KEY_B|KEY_START)){do_pause_page=0;do_pause_sel=1;}else if(pressed&KEY_A){do_pause_page=0;do_pause_sel=1;}}
+  else{if(pressed&KEY_UP)do_pause_sel=(do_pause_sel+2)%3;else if(pressed&KEY_DOWN)do_pause_sel=(do_pause_sel+1)%3;
+   else if(pressed&(KEY_B|KEY_START)){do_paused=0;}
+   else if(pressed&KEY_A){if(do_pause_sel==0)do_paused=0;else if(do_pause_sel==1)do_pause_page=1;else{do_paused=0;do_active=0;do_exit_requested=1;}}
+  }
+  /* Redraw every paused frame; prevents the pause panel being overwritten/flickering away. */
+  if(do_paused){do_draw();do_draw_pause();}return;
+ }
+ if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();return;}
+ /* Isometric thruster axes. L reverse has been removed and is unused. */
+ if(keys&KEY_UP){do_vx-=2;do_vy-=2;}if(keys&KEY_DOWN){do_vx+=2;do_vy+=2;}
+ if(keys&KEY_LEFT){do_vx-=2;do_vy+=2;}if(keys&KEY_RIGHT){do_vx+=2;do_vy-=2;}
+ if(pressed&KEY_R){if(do_boost_cd==0){do_vx*=2;do_vy*=2;do_boost_cd=90;}}
+ do_vx=do_vx*247/256;do_vy=do_vy*247/256;
+ if(do_vx>42)do_vx=42;if(do_vx< -42)do_vx=-42;if(do_vy>42)do_vy=42;if(do_vy< -42)do_vy=-42;
+ do_camx+=do_vx;do_camy+=do_vy;
+ for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){do_rx[i]-=(int)(do_vx/10);do_ry[i]-=(int)(do_vy/10);
+  if(do_rx[i]<-24){do_rx[i]=264+(int)(do_rand()%100);do_ry[i]=18+(int)(do_rand()%124);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
+  if(do_rx[i]>264){do_rx[i]=-24-(int)(do_rand()%100);do_ry[i]=18+(int)(do_rand()%124);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
+  if(do_ry[i]<-20){do_ry[i]=180+(int)(do_rand()%90);do_rx[i]=8+(int)(do_rand()%224);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
+  if(do_ry[i]>180){do_ry[i]=-20-(int)(do_rand()%90);do_rx[i]=8+(int)(do_rand()%224);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
+ }
+ do_station_x-=(int)(do_vx/10);do_station_y-=(int)(do_vy/10);
+ if(pressed&KEY_B)do_combat=!do_combat;
+ for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){dx=do_rx[i]-120;dy=do_ry[i]-80;{int d=dx*dx+dy*dy;if(d<best){best=d;near=i;}}}
+ if(pressed&KEY_A){dx=do_station_x-120;dy=do_station_y-80;
+  if(dx*dx+dy*dy<8100){do_credits+=do_ore*2;do_ore=0;do_level=1+do_credits/100;}
+  else if(near>=0&&best<2304){do_rhp[near]--;do_ore+=2+(int)(do_rand()%4);if(do_rhp[near]<=0){do_ore+=5;do_rx[near]=264+(int)(do_rand()%100);do_ry[near]=18+(int)(do_rand()%124);do_rr[near]=5+(int)(do_rand()%11);do_rhp[near]=3+(int)(do_rand()%6);}}
+ }
+ if(do_boost_cd>0)do_boost_cd--;do_tick++;do_draw();
 }
 
 /* ---- sub-menus ---- */
@@ -46607,7 +46628,7 @@ static __attribute__((unused)) uint16_t gc_prism_rgb(int t) {
 }
 static void pong_draw(void) {
     gcr_backbuffer_begin();
-    /* Fast solid court — full-pixel gradient + stars every frame was the lag source */
+    /* Fast solid court â full-pixel gradient + stars every frame was the lag source */
     clear_vram_fast(RGB15(2, 0, 8));
     /* sparse static stars */
     for (int s = 0; s < 24; s++) {
@@ -47266,7 +47287,7 @@ static void breakout_tick(uint16_t keys, uint16_t pressed) {
 }
 
 /* ========================================================================
- * TANK DUEL — pass-and-play, 2-4 players
+ * TANK DUEL â pass-and-play, 2-4 players
  * ====================================================================== */
 static int tank_n, tank_cur, tank_x[4], tank_y[4], tank_hp[4], tank_dir[4], tank_alive[4];
 static int tank_bx, tank_by, tank_bvx, tank_bvy, tank_bowner, tank_ballive;
@@ -47378,7 +47399,7 @@ static void tank_tick(uint16_t keys, uint16_t pressed) {
 }
 
 /* ========================================================================
- * HOTSEAT DUEL — abstract HP brawler, 2-4 pass
+ * HOTSEAT DUEL â abstract HP brawler, 2-4 pass
  * ====================================================================== */
 static int hs_n, hs_cur, hs_hp[4], hs_def[4], hs_pass;
 static void hotseat_init(int n) {
@@ -47451,7 +47472,7 @@ static void hotseat_tick(uint16_t keys, uint16_t pressed) {
 }
 
 /* ========================================================================
- * THE THRESHOLD — cosmic horror board game, 2-8 pass-around
+ * THE THRESHOLD â cosmic horror board game, 2-8 pass-around
  * ====================================================================== */
 static int th_n, th_cur, th_pos[8], th_sanity[8], th_alive[8], th_pass, th_rift;
 static int th_log_timer;
@@ -47565,7 +47586,7 @@ static void threshold_tick(uint16_t keys, uint16_t pressed) {
 }
 
 /* ========================================================================
- * STREET SWEEP — fake light-gun arcade (D-pad aim + A shoot)
+ * STREET SWEEP â fake light-gun arcade (D-pad aim + A shoot)
  * Criminals pop up; civilians too. Score for crooks, penalty for civs.
  * ====================================================================== */
 #define SG_SLOTS 6
@@ -47733,7 +47754,7 @@ static void street_tick(uint16_t keys, uint16_t pressed) {
 }
 
 /* ========================================================================
- * CAVE FLAP — flap through gaps
+ * CAVE FLAP â flap through gaps
  * ====================================================================== */
 static int fl_y, fl_vy, fl_score, fl_alive, fl_frame;
 static int fl_px[3], fl_gap[3];
@@ -47801,7 +47822,7 @@ static void flap_tick(uint16_t keys, uint16_t pressed) {
 }
 
 /* ========================================================================
- * MEMORY MATCH — 4x4 card pairs
+ * MEMORY MATCH â 4x4 card pairs
  * ====================================================================== */
 static int mem_grid[16], mem_flip[16], mem_matched[16];
 static int mem_first, mem_second, mem_lock, mem_score, mem_moves;
@@ -47911,7 +47932,7 @@ static void memory_tick(uint16_t keys, uint16_t pressed) {
 static void memory_init_full(void) { memory_init(); mem_cur = 0; }
 
 /* ========================================================================
- * INVADERS — lite space invaders
+ * INVADERS â lite space invaders
  * ====================================================================== */
 #define INV_R 3
 #define INV_C 6
@@ -48012,7 +48033,7 @@ static void invaders_tick(uint16_t keys, uint16_t pressed) {
 }
 
 /* ========================================================================
- * FROG CROSS — cross the road / river
+ * FROG CROSS â cross the road / river
  * ====================================================================== */
 static int fr_x, fr_y, fr_score, fr_lives, fr_frame;
 static int fr_car_x[4], fr_car_dir[4], fr_log_x[3];
@@ -48117,7 +48138,7 @@ static void frog_tick(uint16_t keys, uint16_t pressed) {
 
 
 /* ========================================================================
- * QUICK DRAW — Western tournament. Fishing-style center bar; hit the
+ * QUICK DRAW â Western tournament. Fishing-style center bar; hit the
  * sweet spot when the needle sweeps. Black-hat gunmen keep walking out;
  * each win tightens the window and speeds the needle until you miss.
  * ====================================================================== */
@@ -48157,7 +48178,7 @@ static void western_draw_bar(void) {
     int z0 = 100 - wd_zone, z1 = 100 + wd_zone;
     if (z0 < 0) z0 = 0;
     if (z1 > 199) z1 = 199;
-    /* Brass plate with rivets — fishing-meter lineage, westernized */
+    /* Brass plate with rivets â fishing-meter lineage, westernized */
     fill_rect(16, 126, 208, 24, RGB15(8, 4, 2));
     fill_rect(18, 128, 204, 20, RGB15(18, 12, 5));
     fill_rect(19, 129, 202, 18, RGB15(24, 16, 7));
@@ -48216,7 +48237,7 @@ static void western_draw_scene(void) {
     western_draw_cactus(130, 92);
     western_draw_cactus(220, 90);
 
-    /* Saloon building — detailed */
+    /* Saloon building â detailed */
     fill_rect(6, 48, 88, 64, RGB15(12, 7, 3)); /* wall */
     fill_rect(8, 50, 84, 60, RGB15(14, 8, 4));
     /* wood plank lines */
@@ -48264,7 +48285,7 @@ static void western_draw_scene(void) {
     /* dust path */
     fill_rect(100, 120, 140, 8, RGB15(20, 14, 7));
 
-    /* Opponent gunman — detailed black hat figure */
+    /* Opponent gunman â detailed black hat figure */
     int ox = wd_opp_x, oy = 68;
     if (wd_phase != WD_DEAD || (wd_timer & 2)) {
         /* shadow */
@@ -48288,7 +48309,7 @@ static void western_draw_scene(void) {
             fill_rect(ox + 30, oy + 15, 12, 4, RGB15(16, 16, 14)); /* barrel */
             fill_rect(ox + 40, oy + 14, 3, 3, RGB15(28, 28, 20));
         } else if (wd_phase == WD_RESULT && wd_result > 0) {
-            /* hit — recoiling / falling tilt via offset */
+            /* hit â recoiling / falling tilt via offset */
             fill_rect(ox + 16, oy + 20, 8, 5, RGB15(3, 3, 5));
         } else {
             fill_rect(ox + 18, oy + 16, 5, 12, RGB15(3, 3, 5));
@@ -48459,7 +48480,7 @@ static void western_tick(uint16_t keys, uint16_t pressed) {
 
 
 /* ========================================================================
- * TABLE ROULETTE — Buckshot-style Russian roulette
+ * TABLE ROULETTE â Buckshot-style Russian roulette
  * First-person table: revolver or shotgun, live/blank shells, items,
  * aim at self or opponent. Single-player vs 3 AI, or 2-4 pass-and-play.
  * ====================================================================== */
@@ -48953,7 +48974,7 @@ static void roulette_tick(uint16_t keys, uint16_t pressed) {
 
 
 /* ========================================================================
- * ADVENTURE — 10-chapter dark fantasy / cosmic horror text adventure
+ * ADVENTURE â 10-chapter dark fantasy / cosmic horror text adventure
  * ====================================================================== */
 struct AdvNode {
     const char *text;
@@ -48975,7 +48996,7 @@ static const struct AdvNode adv_nodes[] = {
     {"THE ASH SINGS. YOU LEARN THE FIRST OF SEVEN SILENCES. IT COSTS A MEMORY OF YOUR MOTHER'S FACE.",
      "ACCEPT THE SILENCE", "CLAP YOUR HANDS TO BREAK IT", "NORTH, QUICKLY", 8, 1, 1},
     /* 4 fight knight */
-    {"STEEL RINGS. YOU CUT THE RUST AND FIND NO MAN INSIDE—ONLY A KNOT OF WORMS WEARING ARMOR. THEY REMEMBER YOU.",
+    {"STEEL RINGS. YOU CUT THE RUST AND FIND NO MAN INSIDEâONLY A KNOT OF WORMS WEARING ARMOR. THEY REMEMBER YOU.",
      "BURN THEM", "ASK WHAT THEY REMEMBER", "RUN", 9, 10, 6},
     /* 5 name shadow */
     {"THE SHADOW BOWS. 'THREE DOORS REMAIN,' IT SAYS. 'ONE LEADS TO THE THRONE. ONE TO THE MOUTH. ONE TO HOME.'",
@@ -49001,7 +49022,7 @@ static const struct AdvNode adv_nodes[] = {
     /* 12 mouth path */
     {"THE GROUND BECOMES A TONGUE. TASTE OF COPPER AND LITURGY. TEETH ON THE HORIZON CLOSE A FINGER'S WIDTH.",
      "RUN TOWARD THE TEETH", "LIE FLAT AND PLAY DEAD", "SPEAK THE FIRST SILENCE", 25, 26, 27},
-    /* 13 home path — false */
+    /* 13 home path â false */
     {"HOME IS A COTTAGE WITH YOUR NAME ON THE GATE. INSIDE, YOUR FAMILY HAS TOO MANY JOINTS. THEY HAVE BEEN WAITING.",
      "EMBRACE THEM", "SET THE COTTAGE ALIGHT", "ASK WHO THEY REALLY ARE", -1, 28, 29},
     /* 14 knock village */
@@ -49014,7 +49035,7 @@ static const struct AdvNode adv_nodes[] = {
     {"BREAD THAT BLEEDS. YOU EAT ANYWAY. STRENGTH RETURNS. FAR OFF, A BELL TOLLS ONCE FOR YOU.",
      "TOWARD THE BELL", "AWAY FROM THE BELL", "INTO THE FOREST", 34, 20, 35},
     /* 17 call sun */
-    {"THE BLACK SUN TURNS. IT IS AN EYE. IT BLINKS. WHEN IT OPENS AGAIN YOU ARE ELSEWHERE—CHAPTER FOUR.",
+    {"THE BLACK SUN TURNS. IT IS AN EYE. IT BLINKS. WHEN IT OPENS AGAIN YOU ARE ELSEWHEREâCHAPTER FOUR.",
      "TAKE STOCK", "PRAY", "LAUGH", 20, 20, 20},
     /* 18 door open */
     {"BEYOND THE DOOR: A LIBRARY OF BOOKS BOUND IN FACES. ONE BOOK IS STILL BEING WRITTEN. THE QUILL IS A FINGER.",
@@ -49083,7 +49104,7 @@ static const struct AdvNode adv_nodes[] = {
     {"NIGHT-TEETH CIRCLE. YOUR FIRE IS A SMALL HERESY. SOMETHING LARGE SNIFFS, SNORTS, MOVES ON.",
      "SLEEP", "KEEP WATCH", "FOLLOW THE LARGE THING", 20, 20, 60},
     /* 40 cathedral */
-    {"FLIES FORM STAINED GLASS. THE SERMON IS BUZZING. AT THE ALTAR: A RELIC—THE THIRD SILENCE, CASED IN AMBER.",
+    {"FLIES FORM STAINED GLASS. THE SERMON IS BUZZING. AT THE ALTAR: A RELICâTHE THIRD SILENCE, CASED IN AMBER.",
      "TAKE THE RELIC", "JOIN THE CONGREGATION", "RELEASE THE FLIES", 65, 66, 67},
     /* 41 sea of glass */
     {"A FROZEN OCEAN OF MIRRORS. BENEATH, SHAPES SWIM. ONE SHAPE HAS YOUR FACE AND A CROWN.",
@@ -49098,7 +49119,7 @@ static const struct AdvNode adv_nodes[] = {
     {"THE DOOR SLEEPS DEEPER. YOU SLIP THROUGH INTO A THRONE ROOM LIT BY A DYING STAR.",
      "APPROACH THE THRONE", "HIDE", "CALL OUT", 73, 74, 73},
     /* 45 kill reflections */
-    {"YOU WIN. YOU ARE LESS THAN YOU WERE. THE HALL POINTS TO A STAIR UP—CHAPTER SEVEN.",
+    {"YOU WIN. YOU ARE LESS THAN YOU WERE. THE HALL POINTS TO A STAIR UPâCHAPTER SEVEN.",
      "ASCEND", "MOURN", "COUNT YOUR WOUNDS", 47, 47, 47},
     /* 46 kill happy one */
     {"THE HAPPY REFLECTION LAUGHS AS IT DIES. 'THAT WAS THE ONLY WAY OUT THAT DID NOT HURT.' TOO LATE.",
@@ -49137,7 +49158,7 @@ static const struct AdvNode adv_nodes[] = {
     {"THE TOLL OPENS A HOLE IN THE SKY. THROUGH IT: THE UPSIDE-DOWN CITY. A LADDER OF LIGHT DESCENDS.",
      "CLIMB", "CUT THE LADDER", "WAIT", 75, 59, 75},
     /* 58 climb into bell */
-    {"INSIDE, A SECOND CLAPPER—A HUMAN HEART STILL BEATING. IF YOU STOP IT, THE WARNINGS END. IF YOU DON'T, THEY MULTIPLY.",
+    {"INSIDE, A SECOND CLAPPERâA HUMAN HEART STILL BEATING. IF YOU STOP IT, THE WARNINGS END. IF YOU DON'T, THEY MULTIPLY.",
      "STOP THE HEART", "LEAVE IT", "REPLACE IT WITH YOURS", 59, 34, -1},
     /* 59 destroy bell */
     {"BRONZE AND SPLEEN. THE SPORES SPELL ONE LAST WORD: THRESHOLD.",
@@ -49152,7 +49173,7 @@ static const struct AdvNode adv_nodes[] = {
     {"KNOWING THE END IS A KIND OF CHAIN. YOU WALK FASTER TO MEET IT. CHAPTER NINE OPENS EARLY.",
      "ENTER CH9", "RESIST", "SKIP TO TEN", 85, 47, 90},
     /* 63 write ending */
-    {"THE QUILL—ANOTHER FINGER—WRITES WHAT YOU DICTATE. REALITY CREAKS. YOU MAY CHOOSE A KINDER LAST PAGE.",
+    {"THE QUILLâANOTHER FINGERâWRITES WHAT YOU DICTATE. REALITY CREAKS. YOU MAY CHOOSE A KINDER LAST PAGE.",
      "WRITE VICTORY", "WRITE ESCAPE", "WRITE NOTHING", 86, 87, 81},
     /* 64 invent card */
     {"THE DUST LIBRARIAN ACCEPTS YOUR FAKE. 'OVERDUE,' IT NOTES, AND STAMPS YOUR FOREHEAD WITH A DUE DATE: CHAPTER TEN.",
@@ -49254,7 +49275,7 @@ static const struct AdvNode adv_nodes[] = {
     {"IT HOLDS YOUR HAND WITH TOO MANY FINGERS. AT THE THRONE IT CRAWLS INTO THE SEAT AND BECOMES THE HOLE-IN-ROBES.",
      "BOW", "FIGHT", "SIT BESIDE IT", 98, -1, 98},
     /* 97 coffin */
-    {"A COFFIN WITH YOUR MEASUREMENTS. INSIDE: PILLOW, MAP, AND A NOTE—'REST IS ALSO A KIND OF WINNING.'",
+    {"A COFFIN WITH YOUR MEASUREMENTS. INSIDE: PILLOW, MAP, AND A NOTEâ'REST IS ALSO A KIND OF WINNING.'",
      "LIE DOWN", "CLOSE IT EMPTY", "CARRY IT TO THE THRONE", -2, 90, 91},
     /* 98 win rule */
     {"YOU RULE. THE BLACK SUN IS YOUR EYE. ASH FALLS UP ON COMMAND. THE STORY ENDS WITH YOUR NAME IN THE MOUTH OF THE WORLD.",
@@ -49475,7 +49496,7 @@ static void ch_undo(int from, int to, int cap, int promo) {
     if (k == 5) { /* might have been promo */
         int fy = from >> 3;
         if ((ch_is_white(ch_b[from]) && fy == 1) || (ch_is_black(ch_b[from]) && fy == 6)) {
-            /* leave as queen — rare edge in AI search depth */
+            /* leave as queen â rare edge in AI search depth */
         }
     }
 }
@@ -49881,7 +49902,7 @@ static void checkers_tick(uint16_t keys, uint16_t pressed) {
 }
 
 /* ========================================================================
- * GEM CRYPT MONOPOLY — simplified 24-space loop, 1-4 humans + AI to 4
+ * GEM CRYPT MONOPOLY â simplified 24-space loop, 1-4 humans + AI to 4
  * ====================================================================== */
 #define MP_SPACES 24
 #define MP_PLAYERS 4
@@ -50072,7 +50093,7 @@ static void monopoly_tick(uint16_t keys, uint16_t pressed) {
 }
 
 /* ========================================================================
- * GEM CRYPT LIFE — simplified path, spin, jobs, payday, 1-4 humans + AI
+ * GEM CRYPT LIFE â simplified path, spin, jobs, payday, 1-4 humans + AI
  * ====================================================================== */
 #define LF_SPACES 20
 #define LF_PLAYERS 4
@@ -51324,22 +51345,22 @@ static void matrix_draw_cell(int c, int row, char ch, uint16_t col) {
     if (ch == ' ') return;
     /* Custom 5x7 stroke patterns for half-width katakana-ish (0x80-0x8F) */
     static const uint8_t kata[16][7] = {
-        {0x0E,0x11,0x01,0x0E,0x10,0x11,0x0E}, /* ア-ish */
-        {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, /* イ */
-        {0x0E,0x11,0x01,0x06,0x01,0x11,0x0E}, /* ウ */
-        {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, /* エ */
-        {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, /* オ */
-        {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, /* カ */
-        {0x1F,0x04,0x04,0x0E,0x04,0x04,0x04}, /* キ */
-        {0x0E,0x11,0x10,0x0C,0x02,0x11,0x0E}, /* ク */
-        {0x1F,0x08,0x08,0x0E,0x08,0x08,0x08}, /* ケ */
-        {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, /* コ */
-        {0x0E,0x11,0x10,0x1C,0x10,0x11,0x0E}, /* サ */
-        {0x04,0x04,0x1F,0x04,0x04,0x04,0x04}, /* シ */
-        {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, /* ス */
-        {0x11,0x11,0x11,0x0E,0x04,0x04,0x04}, /* セ */
-        {0x1F,0x10,0x08,0x04,0x08,0x10,0x1F}, /* ソ */
-        {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}  /* タ-ish */
+        {0x0E,0x11,0x01,0x0E,0x10,0x11,0x0E}, /* ã¢-ish */
+        {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, /* ã¤ */
+        {0x0E,0x11,0x01,0x06,0x01,0x11,0x0E}, /* ã¦ */
+        {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, /* ã¨ */
+        {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, /* ãª */
+        {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, /* ã« */
+        {0x1F,0x04,0x04,0x0E,0x04,0x04,0x04}, /* ã­ */
+        {0x0E,0x11,0x10,0x0C,0x02,0x11,0x0E}, /* ã¯ */
+        {0x1F,0x08,0x08,0x0E,0x08,0x08,0x08}, /* ã± */
+        {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, /* ã³ */
+        {0x0E,0x11,0x10,0x1C,0x10,0x11,0x0E}, /* ãµ */
+        {0x04,0x04,0x1F,0x04,0x04,0x04,0x04}, /* ã· */
+        {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, /* ã¹ */
+        {0x11,0x11,0x11,0x0E,0x04,0x04,0x04}, /* ã» */
+        {0x1F,0x10,0x08,0x04,0x08,0x10,0x1F}, /* ã½ */
+        {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}  /* ã¿-ish */
     };
     const uint8_t *rows;
     if ((unsigned char)ch >= 0x80 && (unsigned char)ch <= 0x8F) {
@@ -54283,7 +54304,7 @@ reset_duel:
                 coin_flip_timer--;
                 int flip_frame = 48 - coin_flip_timer;
                 if (coin_flip_timer <= 0) {
-                    /* Fair 50/50 — high bits of LCG, not low bits */
+                    /* Fair 50/50 â high bits of LCG, not low bits */
                     uint32_t r = lcg_next(&rng_seed);
                     coin_result = (int)((r >> 16) & 1u);
                     coin_won = (coin_result == coin_side);
@@ -54417,7 +54438,7 @@ reset_duel:
                 if (pressed & (KEY_A | KEY_START)) {
                     slot_phase = 0;
                     slot_won_amt = 0;
-                    /* soft return to bet — no full black clear */
+                    /* soft return to bet â no full black clear */
                     casino_game_force_redraw = 0;
                     vsync(); draw_slots_screen();
                 } else if (pressed & KEY_SELECT) {
@@ -54840,7 +54861,7 @@ reset_duel:
                     bgs_off();
                     vsync(); draw_widget_menu(widget_menu_sel);
                 } else if (pressed & KEY_L) {
-                    /* Previous bookcase – no blink, soft redraw */
+                    /* Previous bookcase â no blink, soft redraw */
                     if (bookcase_idx > 0) bookcase_idx--;
                     else bookcase_idx = BOOK_CASE_COUNT - 1;
                     book_global_from_cursor();
@@ -54849,7 +54870,7 @@ reset_duel:
                     vsync();
                     draw_bookcase_shelf();
                 } else if (pressed & KEY_R) {
-                    /* Next bookcase – no blink, soft redraw */
+                    /* Next bookcase â no blink, soft redraw */
                     if (bookcase_idx < BOOK_CASE_COUNT - 1) bookcase_idx++;
                     else bookcase_idx = 0;
                     book_global_from_cursor();
@@ -55086,7 +55107,7 @@ reset_duel:
         if (duel_phase == PHASE_WIDGET_GAMECONSOLE) {
             if (pressed & KEY_UP) {
                 gc_sel = (gc_sel + 3) % 4;
-                gc_drawn_sel = -1; /* force full redraw — partial left two buttons lit */
+                gc_drawn_sel = -1; /* force full redraw â partial left two buttons lit */
                 prev_keys = keys;
                 vsync(); draw_game_console_menu(1);
             } else if (pressed & KEY_DOWN) {
@@ -56180,7 +56201,7 @@ reset_duel:
                             animate_taunt_angry_emoji(anim_tx + C_W / 2, anim_ty + C_H / 2);
                         }
                         /* Spells: brief fire-fall then fade away (never stay on board).
-                         * Do NOT paint large solid bg rects over inter-slot board space —
+                         * Do NOT paint large solid bg rects over inter-slot board space â
                          * that left temporary black boxes between minion slots. */
                         /* Mana Coin skips the fire-fall fade: it spins
                          * in place and fades in animate_mana_coin_boost. */
@@ -56258,7 +56279,7 @@ reset_duel:
                                 animate_direct_hp_attack(anim_tx + CARD_W / 2, anim_ty + CARD_H / 2, 1, old, ai_hp, played.atk, bg_color, 0, 0);
                             }
                             {
-                                /* Snapshot restore only — avoid solid black boxes between slots */
+                                /* Snapshot restore only â avoid solid black boxes between slots */
                                 int dx0 = anim_tx - 4; if (dx0 < BOARD_X0) dx0 = BOARD_X0;
                                 int dy0 = anim_ty - 4; if (dy0 < 8) dy0 = 8;
                                 int dw = CARD_W + 8; if (dx0 + dw > BOARD_X1) dw = BOARD_X1 - dx0;
