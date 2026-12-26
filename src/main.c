@@ -46411,6 +46411,133 @@ static void gc_exit_game_to_multi(void) {
     gc_sub = GCS_MULTI_MENU;
 }
 
+/* ---- DARKORBIT: first playable flight/mining slice --------------------
+ * Fixed-point inertial flight; screen-space asteroid field follows the ship.
+ * Controls: D-pad thrusters, L reverse, R booster, B combat/loot mode, A mine/dock.
+ */
+#define DO_ROCKS 9
+static int do_active = 0, do_combat = 0, do_boost_cd = 0;
+static int do_paused = 0, do_pause_page = 0, do_pause_sel = 0, do_exit_requested = 0;
+static int32_t do_vx = 0, do_vy = 0;
+static int do_ore = 0, do_credits = 0, do_level = 1;
+static int do_tick = 0, do_station_x = 190, do_station_y = 48;
+static int do_rx[DO_ROCKS], do_ry[DO_ROCKS], do_rr[DO_ROCKS], do_rhp[DO_ROCKS];
+static void do_init(void) {
+    int i; do_active=1; do_combat=0; do_boost_cd=0; do_vx=0; do_vy=0;
+    do_paused=0; do_pause_page=0; do_pause_sel=0; do_exit_requested=0;
+    do_ore=0; do_credits=0; do_level=1; do_tick=0;
+    for(i=0;i<DO_ROCKS;i++){ do_rx[i]=12+(int)(gc_rand()%216); do_ry[i]=22+(int)(gc_rand()%112); do_rr[i]=5+(int)(gc_rand()%8); do_rhp[i]=3+(int)(gc_rand()%5); }
+    do_station_x=190; do_station_y=48;
+}
+static void do_draw(void) {
+    int i, x, y; uint16_t star;
+    gc_clear(RGB15(0,0,3));
+    /* Deep-space star layers drift with inertial velocity. */
+    for(i=0;i<54;i++){
+        x=(int)((i*47 + do_tick*(1+(i&1)) - (do_vx>>3))%240); if(x<0)x+=240;
+        y=(int)((i*29 + do_tick*(i%3==0) - (do_vy>>3))%142); if(y<0)y+=142;
+        star=(i%7==0)?RGB15(13,18,28):RGB15(6,9,17); draw_filled_circle(x,y,(i%11==0)?1:0,star);
+    }
+    /* distant nebula haze */
+    for(i=0;i<4;i++) draw_filled_circle(35+i*62,65+(i&1)*24,18,RGB15(1,1,7));
+    /* rocks */
+    for(i=0;i<DO_ROCKS;i++) if(do_rhp[i]>0){
+        int rx=do_rx[i], ry=do_ry[i];
+        draw_filled_circle(rx,ry,do_rr[i]+2,RGB15(5,6,10));
+        draw_filled_circle(rx,ry,do_rr[i],RGB15(12,13,16));
+        draw_line_15(rx-do_rr[i]/2,ry-do_rr[i]/3,rx+do_rr[i]/3,ry-do_rr[i]/2,RGB15(20,20,22));
+        draw_filled_circle(rx+do_rr[i]/3,ry+do_rr[i]/3,1,RGB15(7,8,11));
+        if(do_rhp[i]<=2) draw_line_15(rx-2,ry-2,rx+2,ry+2,RGB15(24,16,8));
+    }
+    /* respite station */
+    draw_filled_circle(do_station_x,do_station_y,12,RGB15(7,11,20));
+    draw_filled_circle(do_station_x,do_station_y,8,RGB15(12,18,27));
+    draw_line_15(do_station_x-16,do_station_y,do_station_x+16,do_station_y,RGB15(16,23,29));
+    draw_line_15(do_station_x,do_station_y-16,do_station_x,do_station_y+16,RGB15(16,23,29));
+    draw_filled_circle(do_station_x,do_station_y,3,RGB15(20,26,31));
+    /* indestructible orb ship, isometric diamond silhouette */
+    x=120; y=82;
+    if(do_boost_cd>0) draw_filled_circle(x,y,11,RGB15(5,18,29));
+    draw_line_15(x,y-9,x+9,y,x>=0?RGB15(26,29,31):RGB15(26,29,31));
+    draw_line_15(x+9,y,x,y+7,RGB15(21,25,31));
+    draw_line_15(x,y+7,x-9,y,RGB15(18,22,29));
+    draw_line_15(x-9,y,x,y-9,RGB15(29,30,31));
+    draw_filled_circle(x,y,3,RGB15(10,23,31));
+    if(do_boost_cd>0){ draw_line_15(x-5,y+5,x-11,y+12,RGB15(25,12,4)); draw_line_15(x+5,y+5,x+11,y+12,RGB15(25,12,4)); }
+    /* HUD */
+    draw_text_small(3,2,"DARKORBIT  //  ORB FRAME",1,RGB15(24,27,31));
+    draw_text_small(3,13,do_combat?"COMBAT MODE":"FLIGHT / LOOT MODE",1,do_combat?RGB15(31,12,9):RGB15(9,24,19));
+    draw_text_small(3,137,"ORE:",1,RGB15(20,23,27));
+    { char b[12]; int n=0,v=do_ore; if(v==0)b[n++]='0'; else {char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(29,137,b,1,RGB15(23,25,29)); }
+    draw_text_small(3,149,"D-PAD THRUST  L REVERSE  R BOOST  B MODE  A MINE/DOCK",1,RGB15(14,17,22));
+    gc_present();
+}
+static void do_draw_pause(void) {
+    int i;
+    /* Opaque, centered panel keeps the flight scene visible around its edges. */
+    fill_rect(25,18,190,125,RGB15(2,4,12));
+    draw_rect_outline(25,18,190,125,RGB15(12,22,31));
+    draw_text_small(83,25,do_pause_page?"INVENTORY":"PAUSED",1,RGB15(26,29,31));
+    if (!do_pause_page) {
+        const char *items[3] = {"RESUME", "INVENTORY", "EXIT TO CONSOLE"};
+        for(i=0;i<3;i++) {
+            int y=55+i*23;
+            if(i==do_pause_sel) fill_rect(39,y-3,162,y+16,RGB15(8,17,29));
+            draw_text_small(52,y,items[i],1,i==do_pause_sel?RGB15(31,27,12):RGB15(19,23,29));
+        }
+        draw_text_small(43,124,"UP/DOWN SELECT   A CONFIRM",1,RGB15(12,18,25));
+    } else {
+        draw_text_small(39,44,"CORE: ORB  /  FRAME: ORB",1,RGB15(22,26,31));
+        draw_text_small(39,58,"WEAPONS: AUTO TURRET",1,RGB15(20,24,30));
+        draw_text_small(39,70,"AMMO: INFINITE",1,RGB15(20,24,30));
+        draw_text_small(39,82,"SPECIAL: R BOOSTER",1,RGB15(20,24,30));
+        draw_text_small(39,94,"MINERALS / ORE:",1,RGB15(20,24,30));
+        { char b[12]; int n=0,v=do_ore; if(v==0)b[n++]='0'; else {char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(145,94,b,1,RGB15(25,28,31)); }
+        draw_text_small(39,106,"CREDITS:",1,RGB15(20,24,30));
+        { char b[12]; int n=0,v=do_credits; if(v==0)b[n++]='0'; else {char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(92,106,b,1,RGB15(25,28,31)); }
+        draw_text_small(39,118,"LEVEL:",1,RGB15(20,24,30));
+        { char b[8]; int n=0,v=do_level; if(v==0)b[n++]='0'; else {char t[6];int k=0;while(v&&k<5){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(78,118,b,1,RGB15(25,28,31)); }
+        draw_text_small(39,133,"B OR START: BACK",1,RGB15(12,18,25));
+    }
+    gc_present();
+}
+static void do_tick_game(uint16_t keys,uint16_t pressed) {
+    int i,near=-1,best=999,dx,dy;
+    /* SELECT is intentionally unassigned for now. START opens the pause menu. */
+    if (do_paused) {
+        if (do_pause_page) {
+            if (pressed & (KEY_B|KEY_START)) { do_pause_page=0; do_pause_sel=1; do_draw(); do_draw_pause(); }
+            else if (pressed & KEY_A) { do_pause_page=0; do_draw(); do_draw_pause(); }
+            else if (pressed & KEY_SELECT) { /* reserved; intentionally does nothing */ }
+        } else {
+            if (pressed & KEY_UP) { do_pause_sel=(do_pause_sel+2)%3; do_draw(); do_draw_pause(); }
+            else if (pressed & KEY_DOWN) { do_pause_sel=(do_pause_sel+1)%3; do_draw(); do_draw_pause(); }
+            else if (pressed & (KEY_B|KEY_START)) { do_paused=0; do_draw(); }
+            else if (pressed & KEY_A) {
+                if (do_pause_sel==0) { do_paused=0; do_draw(); }
+                else if (do_pause_sel==1) { do_pause_page=1; do_draw(); do_draw_pause(); }
+                else { do_paused=0; do_active=0; do_exit_requested=1; }
+            }
+            /* SELECT intentionally has no action. */
+        }
+        return;
+    }
+    if (pressed & KEY_START) { do_paused=1; do_pause_page=0; do_pause_sel=0; do_draw_pause(); return; }
+    /* Gentle acceleration + drag creates smooth gliding. */
+    if(keys&KEY_UP) do_vy-=3; if(keys&KEY_DOWN) do_vy+=3;
+    if(keys&KEY_LEFT) do_vx-=3; if(keys&KEY_RIGHT) do_vx+=3;
+    if(keys&KEY_L){do_vy+=2; if(do_vy>0)do_vy+=1;}
+    if(pressed&KEY_R){if(do_boost_cd==0){do_vx*=2;do_vy*=2;do_boost_cd=90;}}
+    do_vx=do_vx*247/256; do_vy=do_vy*247/256;
+    if(do_vx>42)do_vx=42;if(do_vx< -42)do_vx=-42;if(do_vy>42)do_vy=42;if(do_vy< -42)do_vy=-42;
+    for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){do_rx[i]-=(int)(do_vx/10);do_ry[i]-=(int)(do_vy/10);if(do_rx[i]<-18)do_rx[i]=258;if(do_rx[i]>258)do_rx[i]=-18;if(do_ry[i]<18)do_ry[i]=142;if(do_ry[i]>142)do_ry[i]=18;}
+    do_station_x-=(int)(do_vx/14);do_station_y-=(int)(do_vy/14);if(do_station_x< -20)do_station_x=260;if(do_station_x>260)do_station_x=-20;if(do_station_y<18)do_station_y=142;if(do_station_y>142)do_station_y=18;
+    if(pressed&KEY_B)do_combat=!do_combat;
+    for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){dx=do_rx[i]-120;dy=do_ry[i]-82;int d=dx*dx+dy*dy;if(d<best){best=d;near=i;}}
+    if(pressed&KEY_A){dx=do_station_x-120;dy=do_station_y-82;if(dx*dx+dy*dy<625){do_credits+=do_ore*2;do_ore=0;do_level=1+do_credits/100;}else if(near>=0&&best<2304){do_rhp[near]--;do_ore+=2+(int)(gc_rand()%4);if(do_rhp[near]<=0){do_ore+=5;do_rx[near]=12+(int)(gc_rand()%216);do_ry[near]=22+(int)(gc_rand()%112);do_rr[near]=5+(int)(gc_rand()%8);do_rhp[near]=3+(int)(gc_rand()%5);}}}
+    if(do_boost_cd>0)do_boost_cd--; do_tick++; do_draw();
+}
+
 /* ---- sub-menus ---- */
 static const char *const gc_mini_names[] = {
     "ROCK CANDY PONG", "ASTEROIDS", "JOUST", "PAC-MAN", "HORIZON RALLY", "SNAKE", "BREAKOUT",
@@ -54981,16 +55108,8 @@ reset_duel:
                 gc_pick_mode = 0;
                 prev_keys = ~REG_KEYINPUT;
                 vsync();
-                if (gc_sub == GCS_DARKORBIT) {
-                    gc_clear(RGB15(0, 0, 5));
-                    gc_center("DARKORBIT", 20, RGB15(26, 27, 31));
-                    gc_center("SINGLE-PILOT SPACE RPG", 38, RGB15(18, 23, 31));
-                    gc_center("A NEW GALAXY AWAITS", 66, RGB15(20, 24, 31));
-                    gc_center("FLIGHT / COMBAT / MINING", 86, RGB15(17, 22, 29));
-                    gc_center("TRADING / CRAFTING / EXPLORING", 98, RGB15(17, 22, 29));
-                    gc_center("SELECT: BACK", 148, RGB15(20, 20, 20));
-                    gc_present();
-                } else if (gc_sub == GCS_MINI_MENU) draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel);
+                if (gc_sub == GCS_DARKORBIT) { do_init(); do_draw(); }
+                else if (gc_sub == GCS_MINI_MENU) draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel);
                 else if (gc_sub == GCS_MULTI_MENU) draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel);
                 else { adv_init(); adventure_draw(); }
             } else vsync();
@@ -54998,7 +55117,18 @@ reset_duel:
         }
         if (duel_phase == PHASE_WIDGET_GC_PLACEHOLDER) {
             /* Unified game-console runtime: menus + all minigames + multi + adventure. */
-            if (gc_pick_mode) {
+            if (gc_sub == GCS_DARKORBIT && do_active) {
+                do_tick_game(keys, pressed);
+                if (do_exit_requested) {
+                    do_exit_requested = 0;
+                    gc_sub = GCS_ROOT;
+                    duel_phase = PHASE_WIDGET_GAMECONSOLE;
+                    gc_sel = 0;
+                    gc_drawn_sel = -1;
+                    prev_keys = ~REG_KEYINPUT;
+                    vsync(); draw_game_console_menu(1);
+                }
+            } else if (gc_pick_mode) {
                 if (pressed & KEY_LEFT) {
                     int mn = 1;
                     if (gc_pick_mode == 1 || gc_pick_mode == 2) mn = 2;
