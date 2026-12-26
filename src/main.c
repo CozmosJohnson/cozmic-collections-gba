@@ -9210,6 +9210,8 @@ static int gcr_talent_branch = 0, gcr_talent_node = 0;
 static int gcr_asc_spent_run = 0;
 static int gcr_cook_sel = 0, gcr_fish_casts = -1, gcr_bait = 0; /* casts: -1 = unlimited, 0 = tournament spent */
 static int gcr_cabin_sel = 0, gcr_cabin_sub = 0, gcr_lure_sel = 0, gcr_rod_sel = 0;
+static int gcr_collect_sel = 7; /* room cursor in the collectibles vault */
+static int gcr_collect_from = 0; /* current room entered from the vault */
 static int gcr_fish_from_cabin = 0, gcr_cook_from_cabin = 0;
 static int gcr_museum_sel = 0, gcr_heirloom_sel = 0, gcr_enchant_sel = 1;
 /* Collections and upgrades used to borrow the cabin/rod cursors, so
@@ -15055,7 +15057,8 @@ static void gcr_menu_pack(void) {
     h[15] = (uint8_t)((gcr_pause_sel & 15) | ((gcr_items_sel & 7) << 4));
     gcr_b2_u16_set(GCR_B2_HEADER + 28, gcr_trophy_pos);
     gcr_b2_u16_set(GCR_B2_HEADER + 30, gcr_museum_sel);
-    h[58] = (uint8_t)((gcr_cabin_sel & 15)
+    int cabin_packed = gcr_cabin_sel > 31 ? 7 : gcr_cabin_sel;
+    h[58] = (uint8_t)((cabin_packed & 15)
                     | ((gcr_collect_set_sel & 3) << 4)
                     | ((gcr_upgrade_sel & 3) << 6));
     h[59] = (uint8_t)((gcr_collect_piece_sel & 15)
@@ -15067,7 +15070,7 @@ static void gcr_menu_pack(void) {
     h[63] = (uint8_t)((gcr_bait & 15)
                     | (gcr_crypt_entered ? 16 : 0)
                     | ((gcr_sell_sel & 3) << 5)
-                    | ((gcr_cabin_sel & 16) << 3)); /* room 16+ bit */
+                    | ((cabin_packed & 16) << 3)); /* room 16+ bit */
 }
 static void gcr_menu_unpack(void) {
     const uint8_t *h = &g_crypt_blob2[GCR_B2_HEADER];
@@ -19379,7 +19382,7 @@ static void gcr_heirloom_paint(void) { gcr_heirloom_pick_draw2(0); }
  * blinked every pixel. These repaint only what changed, over the same
  * background colour, so nothing flashes. Full gcr_cabin_draw is now
  * only for entering a room. */
-static const char *const gcr_cabin_rooms[32] = {
+static const char *const gcr_cabin_rooms[33] = {
     "BASEMENT DOOR", "FAMILY CHEST", "FAMILY ANVIL", "FAMILY CRYPT",
     "TROPHY WALL", "LURE WALL", "ROD RACK", "COLLECTIONS",
     "EGG ROOM", "PRIVATE DOCK", "TOURNAMENT", "KITCHEN",
@@ -19387,31 +19390,133 @@ static const char *const gcr_cabin_rooms[32] = {
     "CHEESE CELLAR", "COIN VAULT", "MARBLE HALL", "KEY VAULT",
     "SPOON DRAWER", "FORK DRAWER", "KNIFE BLOCK", "TEAPOT SHELF",
     "MUG RACK", "BOTTLE CELLAR", "MUSHROOM GROTTO", "FEATHER LOFT",
-    "WATCH CASE", "RING BOX", "NECKLACE STAND", "MONEY CLIP TIN"
+    "WATCH CASE", "RING BOX", "NECKLACE STAND", "MONEY CLIP TIN",
+    "COLLECTIBLES VAULT"
 };
-/* Page 1 HOUSE: practical rooms (basement, berry bush, kitchen,
- * dock, tournament, upgrades, anvil, retire). Pages 2-4 BACKROOM:
- * collections, chest, crypt, trophy/lure/rod, eggs, dice, and the
- * vault families. Room ids stay put so saved cursors still land
- * on the room they left. */
-static const int8_t gcr_cabin_order[32] = {
-    /* Page 1 HOUSE: practical rooms only */
-    0, 14, 11, 9, 10, 12, 2, 13,
-    /* Page 2 BACKROOM: collections hub + displays */
-    7, 1, 3, 4, 5, 6, 8, 15,
-    /* Pages 3-4 BACKROOM vaults; retire last on page 1 already */
-    16, 17, 18, 19, 20, 21, 22, 23,
-    24, 25, 26, 27, 28, 29, 30, 31
+/* Six buttons a page, two columns by three rows, everywhere in the
+ * cabin. The main cabin only carries the do-stuff rooms plus one
+ * COLLECTIBLES VAULT button; every collectible room (collections,
+ * trophy, egg, dice, cheese, crypt, lure, rod, and all fifteen
+ * vault families) lives behind it in its own menu (cabin_sub 15),
+ * also six a page. Room ids stay put so saved cursors still land
+ * on the room they left; 32 is the vault hub button itself. */
+#define GCR_CABIN_HUB 32
+#define GCR_CABIN_MAIN_N 10
+#define GCR_COLLECT_N 23
+#define GCR_CABIN_PER_PAGE 6
+static const int8_t gcr_cabin_order[GCR_CABIN_MAIN_N] = {
+    /* Page 1: basement, berry, kitchen, dock, tournament, vault */
+    0, 14, 11, 9, 10, GCR_CABIN_HUB,
+    /* Page 2: upgrades, chest, anvil, retire */
+    12, 1, 2, 13
+};
+static const int8_t gcr_collect_order[GCR_COLLECT_N] = {
+    7, 4, 8, 15, 16, 3,          /* collections trophy egg dice cheese crypt */
+    5, 6, 17, 18, 19, 20,        /* lure rod coin marble key spoon */
+    21, 22, 23, 24, 25, 26,      /* fork knife teapot mug bottle mushroom */
+    27, 28, 29, 30, 31           /* feather watch ring necklace money clip */
 };
 static int gcr_cabin_slot_of(int room) {
-    for (int i = 0; i < 32; i++) if (gcr_cabin_order[i] == room) return i;
+    for (int i = 0; i < GCR_CABIN_MAIN_N; i++)
+        if (gcr_cabin_order[i] == room) return i;
+    return 5; /* collectible room: its main-cabin home is the hub */
+}
+static int gcr_collect_slot_of(int room) {
+    for (int i = 0; i < GCR_COLLECT_N; i++)
+        if (gcr_collect_order[i] == room) return i;
+    return 0;
+}
+static int gcr_is_collect_room(int room) {
+    for (int i = 0; i < GCR_COLLECT_N; i++)
+        if (gcr_collect_order[i] == room) return 1;
     return 0;
 }
 static int gcr_cabin_page_count(int page) {
-    int n = 32 - page * 8;
-    return n > 8 ? 8 : n;
+    int n = GCR_CABIN_MAIN_N - page * GCR_CABIN_PER_PAGE;
+    return n > GCR_CABIN_PER_PAGE ? GCR_CABIN_PER_PAGE : n < 0 ? 0 : n;
 }
-static int gcr_cabin_page_of(int room) { return gcr_cabin_slot_of(room) / 8; }
+static int gcr_collect_page_count(int page) {
+    int n = GCR_COLLECT_N - page * GCR_CABIN_PER_PAGE;
+    return n > GCR_CABIN_PER_PAGE ? GCR_CABIN_PER_PAGE : n < 0 ? 0 : n;
+}
+static int gcr_cabin_page_of(int room) {
+    return gcr_cabin_slot_of(room) / GCR_CABIN_PER_PAGE;
+}
+static int gcr_collect_page_of(int room) {
+    return gcr_collect_slot_of(room) / GCR_CABIN_PER_PAGE;
+}
+/* Main cabin cursor must sit on a main button. A saved cursor (or a
+ * vault room left via pause/smoke) can name a collectible room:
+ * park that as the vault cursor and land on the hub button. */
+static void gcr_cabin_normalize_main(void) {
+    int on_main = 0;
+    for (int i = 0; i < GCR_CABIN_MAIN_N; i++)
+        if (gcr_cabin_order[i] == gcr_cabin_sel) on_main = 1;
+    if (!on_main) {
+        if (gcr_is_collect_room(gcr_cabin_sel))
+            gcr_collect_sel = gcr_cabin_sel;
+        gcr_cabin_sel = GCR_CABIN_HUB;
+    }
+    gcr_collect_from = 0;
+}
+/* Walk a six-a-page, two-column button grid. Up off the top and
+ * down off the bottom flip the page, L/R flip it outright,
+ * keeping your row and column where the next page has one. */
+static int gcr_cabin_nav_slot(int slot, int total, uint16_t pressed) {
+    int pages = (total + GCR_CABIN_PER_PAGE - 1) / GCR_CABIN_PER_PAGE;
+    int page = slot / GCR_CABIN_PER_PAGE, pos = slot % GCR_CABIN_PER_PAGE;
+    int count = total - page * GCR_CABIN_PER_PAGE;
+    if (count > GCR_CABIN_PER_PAGE) count = GCR_CABIN_PER_PAGE;
+    int col = pos % 2;
+    if (pressed & (KEY_L | KEY_R)) {
+        int np = (pressed & KEY_L) ? (page + pages - 1) % pages
+                                   : (page + 1) % pages;
+        int ncount = total - np * GCR_CABIN_PER_PAGE;
+        if (ncount > GCR_CABIN_PER_PAGE) ncount = GCR_CABIN_PER_PAGE;
+        int npos = pos < ncount ? pos : ncount - 1;
+        slot = np * GCR_CABIN_PER_PAGE + npos;
+    } else if (pressed & KEY_LEFT) {
+        if (col) slot--;
+    } else if (pressed & KEY_RIGHT) {
+        if (!col && pos + 1 < count) slot++;
+    } else if (pressed & KEY_UP) {
+        if (pos >= 2) slot -= 2;
+        else {
+            int np = (page + pages - 1) % pages;
+            int ncount = total - np * GCR_CABIN_PER_PAGE;
+            if (ncount > GCR_CABIN_PER_PAGE) ncount = GCR_CABIN_PER_PAGE;
+            int npos = 4 + col;
+            if (npos >= ncount) npos = ncount - 1;
+            slot = np * GCR_CABIN_PER_PAGE + npos;
+        }
+    } else if (pressed & KEY_DOWN) {
+        if (pos + 2 < count) slot += 2;
+        else {
+            int np = (page + 1) % pages;
+            int ncount = total - np * GCR_CABIN_PER_PAGE;
+            if (ncount > GCR_CABIN_PER_PAGE) ncount = GCR_CABIN_PER_PAGE;
+            int npos = col < ncount ? col : 0;
+            slot = np * GCR_CABIN_PER_PAGE + npos;
+        }
+    }
+    return slot;
+}
+static void gcr_cabin_footer(int page, int pages, const char *label) {
+    char buf[72];
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "PAGE ");
+    gcr_cat_int(buf, (int)sizeof(buf), page + 1);
+    gcr_cat(buf, (int)sizeof(buf), "/");
+    gcr_cat_int(buf, (int)sizeof(buf), pages);
+    gcr_cat(buf, (int)sizeof(buf), " - ");
+    gcr_cat(buf, (int)sizeof(buf), label);
+    gcr_cat(buf, (int)sizeof(buf), " - L/R FLIP");
+    gcr_text_c_fit(120, 150, buf, 232, RGB15(24, 22, 16));
+    for (int i = 0; i < pages; i++)
+        draw_filled_circle(120 - (pages - 1) * 4 + i * 8, 157, 2,
+                           i == page ? RGB15(31, 26, 8)
+                                     : RGB15(12, 10, 8));
+}
 /* One little glyph per cabin room, so the buttons stop being
  * bare planks with a diamond stud. */
 static void gcr_room_icon(int i, int cx, int cy) {
@@ -19493,16 +19598,17 @@ static void gcr_room_icon(int i, int cx, int cy) {
     }
 }
 static void gcr_cabin_room_button(int i) {
-    int slot = gcr_cabin_slot_of(i);
-    int pos = slot % 8;
+    int hub = gcr_cabin_sub == 15;
+    int slot = hub ? gcr_collect_slot_of(i) : gcr_cabin_slot_of(i);
+    int pos = slot % GCR_CABIN_PER_PAGE;
     int x = 8 + (pos % 2) * 114;
-    /* Four tall rows under the title line, footer strip below.
-     * Buttons went from 11px tall to 17px: no more squinting. */
-    int y = 68 + (pos / 2) * 20;
-    int sel = i == gcr_cabin_sel;
-    gcr_art_wood_button(x, y, 110, 17, sel);
+    /* Three tall rows under the title line, footer strip below.
+     * Six buttons a page, so the planks get real height. */
+    int y = 68 + (pos / 2) * 26;
+    int sel = hub ? i == gcr_collect_sel : i == gcr_cabin_sel;
+    gcr_art_wood_button(x, y, 110, 23, sel);
     /* Icons removed: buttons were too crowded. Text centered in the plank. */
-    gcr_text_c_fit(x + 55, y + 5, gcr_cabin_rooms[i], 100,
+    gcr_text_c_fit(x + 55, y + 8, gcr_cabin_rooms[i], 100,
                    sel ? RGB15(31, 30, 24) : RGB15(26, 24, 20));
 }
 /* Cursor moves paint straight to VRAM and only the pixels that
@@ -19513,9 +19619,10 @@ static void gcr_cabin_room_button(int i) {
  * room never loads top to bottom; moves are small enough that
  * direct painting is invisible. */
 static void gcr_cabin_main_move(int old_sel) {
+    int cur = gcr_cabin_sub == 15 ? gcr_collect_sel : gcr_cabin_sel;
     g_vofs = 0;
-    if (old_sel != gcr_cabin_sel) gcr_cabin_room_button(old_sel);
-    gcr_cabin_room_button(gcr_cabin_sel);
+    if (old_sel != cur) gcr_cabin_room_button(old_sel);
+    gcr_cabin_room_button(cur);
     if (gcr_toast_t > 0) gcr_toast_panel(30);
 }
 /* Page flip repaints only the button field (y66 down): log
@@ -19526,7 +19633,6 @@ static void gcr_cabin_main_move(int old_sel) {
  * whole button field to dark log wall before the new buttons
  * landed, so every page flip flashed the UI black. */
 static void gcr_cabin_page_flip(void) {
-    char buf[72];
     gcr_backbuffer_begin_from_screen();
     for (int y = 66; y < 118; y++) {
         int base = 5 + (y % 12 == 0 ? 0 : (y % 12 < 6 ? 2 : 1));
@@ -19571,21 +19677,17 @@ static void gcr_cabin_page_flip(void) {
     for (int i = 0; i < 5; i++)
         fill_rect(14 + i * 10, 105, 6, 6, RGB15(14 + (i & 1) * 4, 6, 4));
     {
-        int page = gcr_cabin_page_of(gcr_cabin_sel);
-        int count = gcr_cabin_page_count(page);
+        int hub = gcr_cabin_sub == 15;
+        int page = hub ? gcr_collect_page_of(gcr_collect_sel)
+                       : gcr_cabin_page_of(gcr_cabin_sel);
+        int count = hub ? gcr_collect_page_count(page)
+                        : gcr_cabin_page_count(page);
         for (int i = 0; i < count; i++)
-            gcr_cabin_room_button(gcr_cabin_order[page * 8 + i]);
-        buf[0] = '\0';
-        gcr_cat(buf, (int)sizeof(buf),
-                page == 3 ? "PAGE 4/4 - BACKROOM VAULTS - L/R"
-                : page == 2 ? "PAGE 3/4 - BACKROOM VAULTS - L/R"
-                : page ? "PAGE 2/4 - BACKROOM - L/R FLIP"
-                       : "PAGE 1/4 - HOUSE - L/R FLIP");
-        gcr_text_c_fit(120, 150, buf, 232, RGB15(24, 22, 16));
-        for (int i = 0; i < 4; i++)
-            draw_filled_circle(108 + i * 8, 157, 2,
-                               i == page ? RGB15(31, 26, 8)
-                                         : RGB15(12, 10, 8));
+            gcr_cabin_room_button(hub
+                ? gcr_collect_order[page * GCR_CABIN_PER_PAGE + i]
+                : gcr_cabin_order[page * GCR_CABIN_PER_PAGE + i]);
+        gcr_cabin_footer(page, hub ? 4 : 2,
+                         hub ? "COLLECTIBLES" : "HOUSE");
     }
     if (gcr_toast_t > 0) gcr_toast_panel(30);
     gcr_present();
@@ -22482,16 +22584,14 @@ static void gcr_berry_paint_frame(int full) {
     g_band_on[0] = 0; /* no panel/footer to keep movers out of */
     g_band_on[1] = 0;
     if (full) {
-        /* Wait out any prior DMA, copy the still backdrop, then wait
-         * again so CPU VRAM writes below never race the DMA bus.
-         * Skipping the wait left the bush frozen on entry on some
-         * hardware/emulators when the cabin present DMA was still live. */
-        while (*(volatile uint32_t *)0x040000DC & 0x80000000u) {}
-        *(volatile uint32_t *)0x040000D4 = (uint32_t)float_bg_snapshot;
-        *(volatile uint32_t *)0x040000D8 = 0x06000000u;
-        *(volatile uint32_t *)0x040000DC =
-            0x84000000u | (SCREEN_W * SCREEN_H / 2);
-        while (*(volatile uint32_t *)0x040000DC & 0x80000000u) {}
+        /* Copy the still backdrop in with the normal present. Never
+         * poll DMA3CNT to wait for it: the count register is
+         * write-only, so reading it back returns open-bus garbage
+         * and the enable bit may never read clear (phone emulators
+         * especially), which froze the game on the cabin screen
+         * straight on entry. Immediate DMA halts the CPU until the
+         * copy is done, so the mover writes below cannot race it. */
+        gcr_present();
     }
     /* Where everything is this frame, before anything paints, so
      * the basket decision below sees old and new mover rects. */
@@ -22898,6 +22998,7 @@ static void gcr_cabin_draw(void) {
     title_star_prev_valid = 0;
     bgs_off();
     g_menu_bezel_on_screen = 0;
+    if (gcr_cabin_sub == 0) gcr_cabin_normalize_main();
     if (gcr_cabin_sub == 1) { gcr_cabin_trophy_paint(); return; }
     if (gcr_cabin_sub == 2) { gcr_cabin_lure_paint(); return; }
     if (gcr_cabin_sub == 3) { gcr_cabin_rod_paint(); return; }
@@ -22906,8 +23007,8 @@ static void gcr_cabin_draw(void) {
     if (gcr_cabin_sub == 13) { gcr_cabin_cheese_paint(); return; }
     if (gcr_cabin_sub == 14) { gcr_cabin_vault_paint(); return; }
     gcr_backbuffer_begin();
-    if (gcr_cabin_sub == 0) {
-        /* ========== FAMILY CABIN — HOME SCREEN ========== */
+    if (gcr_cabin_sub == 0 || gcr_cabin_sub == 15) {
+        /* ===== FAMILY CABIN HOME / COLLECTIBLES VAULT MENU ===== */
         int night = gcr_night();
         int dusk = gcr_day_phase == 2;
 
@@ -23062,31 +23163,32 @@ static void gcr_cabin_draw(void) {
         draw_filled_circle(120, 10, 2, RGB15(31, 30, 20));
         fill_rect(116, 14, 8, 2, RGB15(16, 10, 4));
 
-        buf[0] = '\0';
-        gcr_cat(buf, (int)sizeof(buf), "FAMILY CABIN  GEN ");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_generation());
-        gcr_cat(buf, (int)sizeof(buf), "  ");
-        gcr_cat(buf, (int)sizeof(buf), gcr_season_name[gcr_season & 3]);
-        gcr_cat(buf, (int)sizeof(buf), " ");
-        gcr_cat(buf, (int)sizeof(buf), gcr_day_name[gcr_day_phase & 3]);
-        gcr_text_c_fit(120, 58, buf, 232, RGB15(28, 24, 16));
+        if (gcr_cabin_sub == 15) {
+            gcr_text_c_fit(120, 58, "COLLECTIBLES VAULT", 232,
+                           RGB15(31, 26, 8));
+        } else {
+            buf[0] = '\0';
+            gcr_cat(buf, (int)sizeof(buf), "FAMILY CABIN  GEN ");
+            gcr_cat_int(buf, (int)sizeof(buf), gcr_generation());
+            gcr_cat(buf, (int)sizeof(buf), "  ");
+            gcr_cat(buf, (int)sizeof(buf), gcr_season_name[gcr_season & 3]);
+            gcr_cat(buf, (int)sizeof(buf), " ");
+            gcr_cat(buf, (int)sizeof(buf), gcr_day_name[gcr_day_phase & 3]);
+            gcr_text_c_fit(120, 58, buf, 232, RGB15(28, 24, 16));
+        }
 
         {
-            int page = gcr_cabin_page_of(gcr_cabin_sel);
-            int count = gcr_cabin_page_count(page);
+            int hub = gcr_cabin_sub == 15;
+            int page = hub ? gcr_collect_page_of(gcr_collect_sel)
+                           : gcr_cabin_page_of(gcr_cabin_sel);
+            int count = hub ? gcr_collect_page_count(page)
+                            : gcr_cabin_page_count(page);
             for (int i = 0; i < count; i++)
-                gcr_cabin_room_button(gcr_cabin_order[page * 8 + i]);
-            buf[0] = '\0';
-            gcr_cat(buf, (int)sizeof(buf),
-                    page == 3 ? "PAGE 4/4 - BACKROOM VAULTS - L/R"
-                    : page == 2 ? "PAGE 3/4 - BACKROOM VAULTS - L/R"
-                    : page ? "PAGE 2/4 - BACKROOM - L/R FLIP"
-                           : "PAGE 1/4 - HOUSE - L/R FLIP");
-            gcr_text_c_fit(120, 150, buf, 232, RGB15(24, 22, 16));
-            for (int i = 0; i < 4; i++)
-                draw_filled_circle(108 + i * 8, 157, 2,
-                                   i == page ? RGB15(31, 26, 8)
-                                             : RGB15(12, 10, 8));
+                gcr_cabin_room_button(hub
+                    ? gcr_collect_order[page * GCR_CABIN_PER_PAGE + i]
+                    : gcr_cabin_order[page * GCR_CABIN_PER_PAGE + i]);
+            gcr_cabin_footer(page, hub ? 4 : 2,
+                             hub ? "COLLECTIBLES" : "HOUSE");
         }
         if (gcr_toast_t > 0) gcr_toast_panel(30);
         gcr_present();
@@ -23401,6 +23503,77 @@ static uint16_t gcr_nav_repeat(uint16_t keys, uint16_t pressed) {
     return pressed;
 }
 
+/* Enter a cabin room by id, from the main grid or from the
+ * collectibles vault. Caller sets gcr_collect_from (so SELECT in
+ * the room returns to the right menu), the cursor, input lock,
+ * and snapshot first. */
+static void gcr_cabin_enter_room(int sel) {
+    if (sel == GCR_CABIN_HUB) {
+        gcr_collect_from = 0;
+        gcr_cabin_sub = 15;
+        gcr_cabin_draw();
+    } else if (sel == 0) {
+        gcr_crypt_entered = 1;
+        gcr_snapshot_run();
+        gcr_state = GS_MAP;
+        gcr_toast_set(gcr_floor <= 1 ? "THE BASEMENT DOOR OPENS - FLOOR 1"
+                                     : "BACK DOWN INTO THE GEM CRYPT");
+        gcr_draw_map_full();
+    } else if (sel == 1) { gcr_cabin_sub = 7; gcr_cabin_draw(); }
+    else if (sel == 2) { gcr_cabin_sub = 8; gcr_cabin_draw(); }
+    else if (sel == 3) { gcr_cabin_sub = 9; gcr_cabin_draw(); }
+    else if (sel == 4) {
+        gcr_cabin_sub = 1;
+        int trophy_first = !gcr_trophy_visited;
+        gcr_trophy_visited = 1;
+        if (trophy_first) gcr_trophy_pos = 0;
+        if (trophy_first && gcr_biggest_wt() > 0) {
+            if (gcr_fish_seen(gcr_biggest_fish())) {
+                int n = 0;
+                for (int i = 0; i < gcr_biggest_fish(); i++)
+                    if (gcr_fish_seen(i)) n++;
+                gcr_trophy_pos = n;
+            } else {
+                gcr_trophy_pos = gcr_trophy_count() - 1;
+            }
+        }
+        gcr_cabin_draw();
+    }
+    else if (sel == 5) { gcr_cabin_sub = 2; gcr_cabin_draw(); }
+    else if (sel == 6) { gcr_cabin_sub = 3; gcr_cabin_draw(); }
+    else if (sel == 7) { gcr_cabin_sub = 4; gcr_cabin_draw(); }
+    else if (sel == 8) { gcr_cabin_sub = 6; gcr_cabin_draw(); }
+    else if (sel == 9) {
+        gcr_fish_from_cabin = 1;
+        gcr_tourney_active = 0;
+        gcr_tourney_score = 0;
+        gcr_cabin_sub = 0;
+        gcr_fish_event = gcr_rand(100) < 45 ? 1 + gcr_rand(4) : 0;
+        gcr_fish_hold = 0;
+        gcr_fish_casts = -1; /* unlimited: never the tournament's spent 0 */
+        gcr_fish_pos = 0; gcr_fish_pos8 = 0; gcr_fish_dir = 1; gcr_fish_speed8 = 32;
+        gcr_state = GS_FISH;
+        gcr_fish_draw();
+    } else if (sel == 10) { gcr_cabin_sub = 10; gcr_cabin_draw(); }
+    else if (sel == 11) {
+        gcr_cook_from_cabin = 1;
+        gcr_state = GS_COOK;
+        gcr_cook_draw();
+    } else if (sel == 12) { gcr_cabin_sub = 5; gcr_cabin_draw(); }
+    else if (sel == 14) { gcr_berry_start(); }
+    else if (sel == 15) { gcr_cabin_sub = 12; gcr_dice_roll_result = -1; gcr_cabin_draw(); }
+    else if (sel == 16) { gcr_cabin_sub = 13; gcr_cabin_draw(); }
+    else if (sel >= 17 && sel <= 31) {
+        gcr_vault_fam = sel == 17 ? 14 : sel - 18;
+        gcr_vault_sel = 0;
+        gcr_coin_page = 0;
+        gcr_cabin_sub = 14;
+        gcr_cabin_draw();
+    } else {
+        gcr_leave_summary(0); /* retire / pass on */
+    }
+}
+
 /* ---- tick ---- */
 static void gcr_enter(void) {
     gcr_tourney_active = 0;
@@ -23685,48 +23858,14 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         if (gcr_cabin_sub != 11 && gcr_cabin_sub != 8)
             pressed = gcr_nav_repeat(keys, pressed);
         if (gcr_cabin_sub == 0) {
+            gcr_cabin_normalize_main();
             int moved = 0;
             int old_sel = gcr_cabin_sel;
-            {
-                /* Walk the four-page slot grid. Up off the top
-                 * and down off the bottom flip the page, L/R flip
-                 * it outright, keeping your row and column. */
-                int slot = gcr_cabin_slot_of(gcr_cabin_sel);
-                int page = slot / 8, pos = slot % 8;
-                int count = gcr_cabin_page_count(page);
-                int col = pos % 2;
-                /* B does nothing on the cabin home grid (no paging). */
-                if (pressed & (KEY_L | KEY_R)) {
-                    int np = (pressed & KEY_L) ? (page + 3) % 4
-                                               : (page + 1) % 4;
-                    int ncount = gcr_cabin_page_count(np);
-                    int npos = pos < ncount ? pos : ncount - 1;
-                    slot = np * 8 + npos;
-                } else if (pressed & KEY_LEFT) {
-                    if (col) slot--;
-                } else if (pressed & KEY_RIGHT) {
-                    if (!col && pos + 1 < count) slot++;
-                } else if (pressed & KEY_UP) {
-                    if (pos >= 2) slot -= 2;
-                    else {
-                        int np = (page + 3) % 4;
-                        int ncount = gcr_cabin_page_count(np);
-                        int npos = 6 + col;
-                        if (npos >= ncount) npos = ncount - 1;
-                        slot = np * 8 + npos;
-                    }
-                } else if (pressed & KEY_DOWN) {
-                    if (pos + 2 < count) slot += 2;
-                    else {
-                        int np = (page + 1) % 4;
-                        int npos = col < gcr_cabin_page_count(np) ? col : 0;
-                        slot = np * 8 + npos;
-                    }
-                }
-                if (slot != gcr_cabin_slot_of(old_sel)) {
-                    gcr_cabin_sel = gcr_cabin_order[slot];
-                    moved = 1;
-                }
+            int slot = gcr_cabin_nav_slot(gcr_cabin_slot_of(old_sel),
+                                          GCR_CABIN_MAIN_N, pressed);
+            if (slot != gcr_cabin_slot_of(old_sel)) {
+                gcr_cabin_sel = gcr_cabin_order[slot];
+                moved = 1;
             }
             if (moved && !(pressed & KEY_A)) {
                 if (gcr_cabin_page_of(old_sel) != gcr_cabin_page_of(gcr_cabin_sel))
@@ -23736,75 +23875,57 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             else if (pressed & KEY_SELECT) {
                 gcr_pause_open(1, 0);
             } else if ((pressed & KEY_A) && !gcr_input_lock) {
-                int sel = gcr_cabin_sel;
                 gcr_input_lock = 12; /* bounce cannot confirm inside */
+                gcr_collect_from = 0;
                 gcr_snapshot_run(); /* room cursor + run, as left */
-                if (sel == 0) {
-                    gcr_crypt_entered = 1;
-                    gcr_snapshot_run();
-                    gcr_state = GS_MAP;
-                    gcr_toast_set(gcr_floor <= 1 ? "THE BASEMENT DOOR OPENS - FLOOR 1"
-                                                 : "BACK DOWN INTO THE GEM CRYPT");
-                    gcr_draw_map_full();
-                } else if (sel == 1) { gcr_cabin_sub = 7; gcr_cabin_draw(); }
-                else if (sel == 2) { gcr_cabin_sub = 8; gcr_cabin_draw(); }
-                else if (sel == 3) { gcr_cabin_sub = 9; gcr_cabin_draw(); }
-                else if (sel == 4) {
-                    gcr_cabin_sub = 1;
-                    int trophy_first = !gcr_trophy_visited;
-                    gcr_trophy_visited = 1;
-                    if (trophy_first) gcr_trophy_pos = 0;
-                    if (trophy_first && gcr_biggest_wt() > 0) {
-                        if (gcr_fish_seen(gcr_biggest_fish())) {
-                            int n = 0;
-                            for (int i = 0; i < gcr_biggest_fish(); i++)
-                                if (gcr_fish_seen(i)) n++;
-                            gcr_trophy_pos = n;
-                        } else {
-                            gcr_trophy_pos = gcr_trophy_count() - 1;
-                        }
-                    }
-                    gcr_cabin_draw();
-                }
-                else if (sel == 5) { gcr_cabin_sub = 2; gcr_cabin_draw(); }
-                else if (sel == 6) { gcr_cabin_sub = 3; gcr_cabin_draw(); }
-                else if (sel == 7) { gcr_cabin_sub = 4; gcr_cabin_draw(); }
-                else if (sel == 8) { gcr_cabin_sub = 6; gcr_cabin_draw(); }
-                else if (sel == 9) {
-                    gcr_fish_from_cabin = 1;
-                    gcr_tourney_active = 0;
-                    gcr_tourney_score = 0;
-                    gcr_cabin_sub = 0;
-                    gcr_fish_event = gcr_rand(100) < 45 ? 1 + gcr_rand(4) : 0;
-                    gcr_fish_hold = 0;
-                    gcr_fish_casts = -1; /* unlimited: never the tournament's spent 0 */
-                    gcr_fish_pos = 0; gcr_fish_pos8 = 0; gcr_fish_dir = 1; gcr_fish_speed8 = 32;
-                    gcr_state = GS_FISH;
-                    gcr_fish_draw();
-                } else if (sel == 10) { gcr_cabin_sub = 10; gcr_cabin_draw(); }
-                else if (sel == 11) {
-                    gcr_cook_from_cabin = 1;
-                    gcr_state = GS_COOK;
-                    gcr_cook_draw();
-                } else if (sel == 12) { gcr_cabin_sub = 5; gcr_cabin_draw(); }
-                else if (sel == 14) { gcr_berry_start(); }
-                else if (sel == 15) { gcr_cabin_sub = 12; gcr_dice_roll_result = -1; gcr_cabin_draw(); }
-                else if (sel == 16) { gcr_cabin_sub = 13; gcr_cabin_draw(); }
-                else if (sel >= 17) {
-                    gcr_vault_fam = sel == 17 ? 14 : sel - 18;
-                    gcr_vault_sel = 0;
-                    gcr_coin_page = 0;
-                    gcr_cabin_sub = 14;
-                    gcr_cabin_draw();
-                } else {
-                    gcr_leave_summary(0);
-                }
+                gcr_cabin_enter_room(gcr_cabin_sel);
+            }
+            return 0;
+        }
+        if (gcr_cabin_sub == 15) {
+            /* Collectibles vault menu: same six-a-page grid.
+             * SELECT backs out to the main cabin, A opens the room
+             * and SELECT in there comes back here. B does nothing. */
+            if (pressed & KEY_SELECT) {
+                gcr_cabin_sub = 0;
+                gcr_collect_from = 0;
+                gcr_snapshot_run(); /* packs the vault cursor room */
+                gcr_cabin_sel = GCR_CABIN_HUB;
+                gcr_cabin_draw();
+                return 0;
+            }
+            int moved = 0;
+            int old_sel = gcr_collect_sel;
+            int slot = gcr_cabin_nav_slot(gcr_collect_slot_of(old_sel),
+                                          GCR_COLLECT_N, pressed);
+            if (slot != gcr_collect_slot_of(old_sel)) {
+                gcr_collect_sel = gcr_collect_order[slot];
+                gcr_cabin_sel = gcr_collect_sel;
+                moved = 1;
+            }
+            if (moved && !(pressed & KEY_A)) {
+                if (gcr_collect_page_of(old_sel)
+                        != gcr_collect_page_of(gcr_collect_sel))
+                    gcr_cabin_page_flip();
+                else gcr_cabin_main_move(old_sel);
+            }
+            else if ((pressed & KEY_A) && !gcr_input_lock) {
+                gcr_input_lock = 12; /* bounce cannot confirm inside */
+                gcr_collect_from = 1;
+                gcr_cabin_sel = gcr_collect_sel;
+                gcr_snapshot_run(); /* room cursor + run, as left */
+                gcr_cabin_enter_room(gcr_collect_sel);
             }
             return 0;
         }
         if (gcr_cabin_sub == 11) { gcr_berry_tick(keys, pressed); return 0; }
         if (pressed & KEY_SELECT) {
-            gcr_cabin_sub = 0; /* cabin_sel stays on the room you left */
+            /* Back to the menu you came from: the collectibles
+             * vault, or the main cabin (cabin_sel stays on the
+             * room you left either way). */
+            gcr_cabin_sub = gcr_collect_from ? 15 : 0;
+            if (gcr_collect_from && gcr_is_collect_room(gcr_cabin_sel))
+                gcr_collect_sel = gcr_cabin_sel;
             gcr_tourney_active = 0;
             gcr_tourney_score = 0;
             gcr_fish_casts = -1;
