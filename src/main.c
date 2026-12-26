@@ -9208,7 +9208,7 @@ static int gcr_pause_from_battle = 0; /* opened mid-fight: resume goes back to t
 static int gcr_run_live = 0; /* RAM holds the active run (not just a snapshot) */
 static int gcr_talent_branch = 0, gcr_talent_node = 0;
 static int gcr_asc_spent_run = 0;
-static int gcr_cook_sel = 0, gcr_fish_casts = 0, gcr_bait = 0;
+static int gcr_cook_sel = 0, gcr_fish_casts = -1, gcr_bait = 0; /* casts: -1 = unlimited, 0 = tournament spent */
 static int gcr_cabin_sel = 0, gcr_cabin_sub = 0, gcr_lure_sel = 0, gcr_rod_sel = 0;
 static int gcr_fish_from_cabin = 0, gcr_cook_from_cabin = 0;
 static int gcr_museum_sel = 0, gcr_heirloom_sel = 0, gcr_enchant_sel = 1;
@@ -15369,6 +15369,10 @@ static void gcr_return_to_cabin(void) {
     gcr_class_sel = active;
     if (gcr_run_live) {
         gcr_cabin_sub = 0;
+        gcr_tourney_active = 0;
+        gcr_tourney_score = 0;
+        gcr_fish_casts = -1;
+        gcr_fish_event = 0;
         gcr_snapshot_run();
         gcr_state = GS_CABIN;
         gcr_cabin_draw();
@@ -18555,6 +18559,10 @@ static void gcr_pause_resume(void) {
     } else if (gcr_pause_from_cabin || !gcr_crypt_entered) {
         gcr_state = GS_CABIN;
         gcr_cabin_sub = 0;
+        gcr_tourney_active = 0;
+        gcr_tourney_score = 0;
+        gcr_fish_casts = -1;
+        gcr_fish_event = 0;
         gcr_cabin_draw();
     } else {
         gcr_state = GS_MAP;
@@ -18677,7 +18685,9 @@ static void gcr_step_trigger(void) {
         case GT_FISH:
             gcr_fish_from_cabin = 0;
             gcr_tourney_active = 0;
-            gcr_fish_casts = 0; /* no cast limit: B leaves */
+            gcr_tourney_score = 0;
+            gcr_fish_event = 0;
+            gcr_fish_casts = -1; /* unlimited: never the tournament's spent 0 */
             gcr_fish_hold = 0;
             gcr_fish_pos = 0; gcr_fish_pos8 = 0; gcr_fish_dir = 1; gcr_fish_speed8 = 32;
             gcr_state = GS_FISH;
@@ -19226,6 +19236,19 @@ static void gcr_collect_mini(int cx, int cy, int set, int idx, int own) {
 #undef GCR_SIL
 
 static void gcr_tourney_finish(void) {
+    if (!gcr_tourney_active || gcr_fish_casts < 0) {
+        /* Not a real tournament (unlimited fishing): never pop the
+         * tournament room or pay out. Back to the cabin main menu. */
+        gcr_tourney_active = 0;
+        gcr_tourney_score = 0;
+        gcr_fish_casts = -1;
+        gcr_fish_event = 0;
+        gcr_fish_from_cabin = 0;
+        gcr_cabin_sub = 0;
+        gcr_state = GS_CABIN;
+        gcr_cabin_draw();
+        return;
+    }
     int score = gcr_tourney_score;
     int best = gcr_b2_u16(GCR_B2_HEADER + 9);
     if (score > best) gcr_b2_u16_set(GCR_B2_HEADER + 9, score > 65535 ? 65535 : score);
@@ -19248,6 +19271,8 @@ static void gcr_tourney_finish(void) {
     gcr_egg_find(12);
     if (!gcr_roll_tackle(35)) gcr_roll_collect(35);
     gcr_tourney_active = 0;
+    gcr_tourney_score = 0;
+    gcr_fish_casts = -1;
     gcr_fish_event = 0;
     gcr_fish_from_cabin = 0;
     gcr_cabin_sub = 10;
@@ -23334,6 +23359,10 @@ static uint16_t gcr_nav_repeat(uint16_t keys, uint16_t pressed) {
 
 /* ---- tick ---- */
 static void gcr_enter(void) {
+    gcr_tourney_active = 0;
+    gcr_tourney_score = 0;
+    gcr_fish_casts = -1;
+    gcr_fish_event = 0;
     if (!gcr_run_live)
         memset(gcr_fish_inv, 0, GCR_FISH); /* clear catch counts for a new crypt entry */
     gcr_blob2_init();
@@ -23477,7 +23506,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                  * the tournament instead of stranding you here. */
                 gcr_fish_hold = 0;
                 gcr_toast_t = 0;
-                if (gcr_tourney_active && gcr_fish_casts <= 0)
+                if (gcr_tourney_active && gcr_fish_casts == 0)
                     gcr_tourney_finish();
                 else gcr_fish_draw();
             } else if (gcr_catch_stage >= 1
@@ -23511,7 +23540,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 }
                 gcr_fish_hold = 0;
                 gcr_toast_t = 0;
-                if (gcr_tourney_active && gcr_fish_casts <= 0)
+                if (gcr_tourney_active && gcr_fish_casts == 0)
                     gcr_tourney_finish();
                 else gcr_fish_draw();
             }
@@ -23548,7 +23577,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             gcr_fish_draw();
         } else if (pressed & KEY_A) {
             gcr_fish_catch();
-            if (gcr_tourney_active) gcr_fish_casts--;
+            if (gcr_tourney_active && gcr_fish_casts > 0) gcr_fish_casts--;
             gcr_snapshot_run();
             if (++gcr_season_casts >= 100) {
                 gcr_season_casts = 0;
@@ -23560,15 +23589,23 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
              * even on the last cast */
             gcr_fish_draw();
         } else if (pressed & KEY_SELECT) {
-            if (gcr_tourney_active) {
+            if (gcr_tourney_active && gcr_fish_casts >= 0) {
                 gcr_tourney_finish();
             } else if (gcr_fish_from_cabin) {
+                gcr_tourney_active = 0;
+                gcr_tourney_score = 0;
+                gcr_fish_casts = -1;
                 gcr_fish_from_cabin = 0;
                 gcr_fish_event = 0;
+                gcr_cabin_sub = 0;
                 gcr_snapshot_run();
                 gcr_state = GS_CABIN;
                 gcr_cabin_draw();
             } else {
+                gcr_tourney_active = 0;
+                gcr_tourney_score = 0;
+                gcr_fish_casts = -1;
+                gcr_fish_event = 0;
                 gcr_state = GS_MAP;
                 gcr_draw_map_full();
             }
@@ -23693,9 +23730,11 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 else if (sel == 9) {
                     gcr_fish_from_cabin = 1;
                     gcr_tourney_active = 0;
+                    gcr_tourney_score = 0;
+                    gcr_cabin_sub = 0;
                     gcr_fish_event = gcr_rand(100) < 45 ? 1 + gcr_rand(4) : 0;
                     gcr_fish_hold = 0;
-                    gcr_fish_casts = 0; /* no cast limit: B leaves */
+                    gcr_fish_casts = -1; /* unlimited: never the tournament's spent 0 */
                     gcr_fish_pos = 0; gcr_fish_pos8 = 0; gcr_fish_dir = 1; gcr_fish_speed8 = 32;
                     gcr_state = GS_FISH;
                     gcr_fish_draw();
@@ -23723,6 +23762,10 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         if (gcr_cabin_sub == 11) { gcr_berry_tick(keys, pressed); return 0; }
         if (pressed & KEY_SELECT) {
             gcr_cabin_sub = 0; /* cabin_sel stays on the room you left */
+            gcr_tourney_active = 0;
+            gcr_tourney_score = 0;
+            gcr_fish_casts = -1;
+            gcr_fish_event = 0;
             gcr_snapshot_run();
             gcr_cabin_draw();
             return 0;
@@ -24050,6 +24093,10 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     gcr_pause_draw();
                 } else if (gcr_pause_sel == 6) {
                     gcr_cabin_sub = 0; /* cabin cursor where it was left */
+                    gcr_tourney_active = 0;
+                    gcr_tourney_score = 0;
+                    gcr_fish_casts = -1;
+                    gcr_fish_event = 0;
                     gcr_pause_from_cabin = 1;
                     gcr_pause_from_battle = 0;
                     gcr_state = GS_CABIN;
@@ -24089,6 +24136,10 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     gcr_toast_set("SMOKE! BACK AT THE CABIN");
                     gcr_state = GS_CABIN;
                     gcr_cabin_sub = 0;
+                    gcr_tourney_active = 0;
+                    gcr_tourney_score = 0;
+                    gcr_fish_casts = -1;
+                    gcr_fish_event = 0;
                     gcr_cabin_draw();
                 } else {
                     gcr_toast_set(ok ? "USED!" : "CANNOT USE THAT");
