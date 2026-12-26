@@ -46326,7 +46326,7 @@ static uint32_t gc_rng = 0x61C0u;
 
 enum {
     GCS_ROOT = 0,
-    GCS_MINI_MENU, GCS_MULTI_MENU, GCS_ADV_INTRO,
+    GCS_DARKORBIT, GCS_MINI_MENU, GCS_MULTI_MENU, GCS_ADV_INTRO,
     GCS_PONG, GCS_ASTEROIDS, GCS_JOUST, GCS_PAC, GCS_RALLY, GCS_SNAKE, GCS_BREAKOUT,
     GCS_GUN, GCS_FLAP, GCS_MEMORY, GCS_INVADERS, GCS_FROGGER, GCS_WESTERN,
     GCS_TANK, GCS_HOTSEAT, GCS_THRESHOLD, GCS_ROULETTE,
@@ -46335,13 +46335,14 @@ enum {
 };
 
 static const char *gc_root_label(int i) {
-    if (i == 0) return "MINI GAMES";
-    if (i == 1) return "MULTIPLAYER";
+    if (i == 0) return "DARKORBIT";
+    if (i == 1) return "MINI GAMES";
+    if (i == 2) return "MULTIPLAYER";
     return "ADVENTURE";
 }
 static void draw_gc_card(int i, int is_sel) {
-    /* Center the 3 root buttons vertically like Play / main menus (no title). */
-    int y0 = BIG_BTN_Y0_CENTERED(3);
+    /* Center the 4 root buttons vertically like Play / main menus (no title). */
+    int y0 = BIG_BTN_Y0_CENTERED(4);
     big_button_y(i, gc_root_label(i), is_sel, 0, y0);
 }
 static void draw_game_console_menu(int full) {
@@ -46354,7 +46355,7 @@ static void draw_game_console_menu(int full) {
         return;
     }
     menu_shell_begin();
-    for (int i = 0; i < 3; i++) draw_gc_card(i, gc_sel == i);
+    for (int i = 0; i < 4; i++) draw_gc_card(i, gc_sel == i);
     gc_drawn_sel = gc_sel;
     draw_menu_crystal_finish();
 }
@@ -54957,12 +54958,12 @@ reset_duel:
         }
         if (duel_phase == PHASE_WIDGET_GAMECONSOLE) {
             if (pressed & KEY_UP) {
-                gc_sel = (gc_sel + 2) % 3;
+                gc_sel = (gc_sel + 3) % 4;
                 gc_drawn_sel = -1; /* force full redraw — partial left two buttons lit */
                 prev_keys = keys;
                 vsync(); draw_game_console_menu(1);
             } else if (pressed & KEY_DOWN) {
-                gc_sel = (gc_sel + 1) % 3;
+                gc_sel = (gc_sel + 1) % 4;
                 gc_drawn_sel = -1;
                 prev_keys = keys;
                 vsync(); draw_game_console_menu(1);
@@ -54975,12 +54976,21 @@ reset_duel:
                 vsync(); draw_play_menu(1);
             } else if (pressed & (KEY_A | KEY_START)) {
                 duel_phase = PHASE_WIDGET_GC_PLACEHOLDER;
-                gc_sub = (gc_sel == 0) ? GCS_MINI_MENU : (gc_sel == 1) ? GCS_MULTI_MENU : GCS_ADV_INTRO;
+                gc_sub = (gc_sel == 0) ? GCS_DARKORBIT : (gc_sel == 1) ? GCS_MINI_MENU : (gc_sel == 2) ? GCS_MULTI_MENU : GCS_ADV_INTRO;
                 gc_sub_sel = 0;
                 gc_pick_mode = 0;
                 prev_keys = ~REG_KEYINPUT;
                 vsync();
-                if (gc_sub == GCS_MINI_MENU) draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel);
+                if (gc_sub == GCS_DARKORBIT) {
+                    gc_clear(RGB15(0, 0, 5));
+                    gc_center("DARKORBIT", 20, RGB15(26, 27, 31));
+                    gc_center("SINGLE-PILOT SPACE RPG", 38, RGB15(18, 23, 31));
+                    gc_center("A NEW GALAXY AWAITS", 66, RGB15(20, 24, 31));
+                    gc_center("FLIGHT / COMBAT / MINING", 86, RGB15(17, 22, 29));
+                    gc_center("TRADING / CRAFTING / EXPLORING", 98, RGB15(17, 22, 29));
+                    gc_center("SELECT: BACK", 148, RGB15(20, 20, 20));
+                    gc_present();
+                } else if (gc_sub == GCS_MINI_MENU) draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel);
                 else if (gc_sub == GCS_MULTI_MENU) draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel);
                 else { adv_init(); adventure_draw(); }
             } else vsync();
@@ -55021,6 +55031,11 @@ reset_duel:
                     else if (mode == 7) { monopoly_init(n); monopoly_draw(); }
                     else if (mode == 8) { life_init(n); life_draw(); }
                     vsync();
+                } else vsync();
+            } else if (gc_sub == GCS_DARKORBIT) {
+                if (pressed & KEY_SELECT) {
+                    duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
+                    prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
                 } else vsync();
             } else if (gc_sub == GCS_MINI_MENU) {
                 if (pressed & KEY_UP) { gc_sub_sel = (gc_sub_sel + GC_MINI_N - 1) % GC_MINI_N; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
