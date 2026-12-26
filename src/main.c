@@ -46415,16 +46415,16 @@ static void gc_exit_game_to_multi(void) {
  * Camera follows the orb. The Moon Universal Station is a persistent world
  * landmark, deliberately much larger than the viewport. Asteroids recycle
  * beyond the camera edges to create continuous travel without loading screens.
- * Controls: D-pad vector thrust/steering, R booster, B mode, A interact/mine.
- * A tap into the reverse half-plane latches nose counter-thrust until stopped.
- * START pause. SELECT is intentionally unused.
+ * Controls: D-pad vector steering/thrust, L tap full-vector brake, R booster,
+ * B mode, A interact/mine. D-pad input always steers through an arc; it never
+ * triggers braking. START pause. SELECT is intentionally unused.
  */
 #define DO_ROCKS 8
 #define DO_WORLD_SPAN 320
 static int do_active=0, do_combat=0, do_boost_cd=0, do_boost_timer=0;
 static int do_thrust_dx=0, do_thrust_dy=0;
 static int do_braking=0, do_brake_latched=0, do_brake_wait_release=0;
-static int do_turn_fx=0;
+static int do_turn_fx=0, do_turn_sign=1;
 static int do_face_dx=1, do_face_dy=0;
 static int do_paused=0, do_pause_page=0, do_pause_sel=0, do_exit_requested=0;
 static int32_t do_vx=0, do_vy=0, do_camx=0, do_camy=0;
@@ -46439,7 +46439,7 @@ static int do_wrap(int v,int lo,int hi){ int span=hi-lo; while(v<lo)v+=span; whi
 static void do_init(void){
  int i; do_active=1;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
- do_braking=do_brake_latched=do_brake_wait_release=do_turn_fx=0;
+ do_braking=do_brake_latched=do_brake_wait_release=do_turn_fx=0;do_turn_sign=1;
  do_move_frac_x=do_move_frac_y=0;do_face_dx=1;do_face_dy=0;
  do_ore=0;do_credits=0;do_level=1;do_tick=0;do_seed=gc_rand()|1u;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
@@ -46573,7 +46573,7 @@ static void do_draw_pause(void){
   draw_text_small(55,72,"FRAME: ORB",1,RGB15(20,23,27));
   draw_text_small(55,86,"WEAPON: AUTO TURRET",1,RGB15(20,23,27));
   draw_text_small(55,100,"AMMO: INFINITE",1,RGB15(20,23,27));
-  draw_text_small(55,114,"D-PAD STEER / REVERSE TO STOP",1,RGB15(20,23,27));
+  draw_text_small(55,114,"D-PAD STEER / L TAP BRAKE",1,RGB15(20,23,27));
  }
 }
 static void do_tick_game(uint16_t keys,uint16_t pressed){
@@ -46588,99 +46588,116 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_paused){do_draw();do_draw_pause();gc_present();}return;
  }
  if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();gc_present();return;}
- /* Vector-based flight. A direction adds thrust to the whole velocity vector,
-  * so changing from UP to RIGHT makes a smooth arc instead of leaving two
-  * unrelated axis velocities that later need two separate brake inputs.
-  * A fresh input sufficiently opposite the current travel direction latches
-  * paired nose counter-thrust until the complete vector reaches zero. */
+ /* Inertial vector flight. D-pad directions steer the velocity heading in
+  * smooth increments while preserving momentum, so cycling UP/RIGHT/DOWN/LEFT
+  * can sustain a wide orbit instead of accidentally triggering counter-thrust.
+  * Only an L tap engages the whole-vector brake. */
  {
   const uint16_t dir_mask=(uint16_t)(KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT);
   int ix=((keys&KEY_RIGHT)?1:0)-((keys&KEY_LEFT)?1:0);
   int iy=((keys&KEY_DOWN)?1:0)-((keys&KEY_UP)?1:0);
   int speed=do_speed_value();
-  int dot=(int)do_vx*ix+(int)do_vy*iy;
+  int input_down=(ix||iy);
   flight_speed_limit=(speed>180)?speed:180;
   if(do_boost_timer>0 || ((pressed&KEY_R)&&do_boost_cd==0))flight_speed_limit=270;
-  int input_down=(ix||iy);
-  int accel_x,accel_y;
   do_thrust_dx=do_thrust_dy=0;
   do_braking=0;
   do_turn_fx=0;
 
-  /* A single cardinal tap against the dominant direction is enough to
-   * brake a diagonal glide; no matching second-axis input is required. */
-  if(!do_brake_latched && speed>5 && (pressed&dir_mask) && input_down &&
-     dot <= -((speed*2)/3)){
+  /* L is an edge-triggered brake command: one tap brakes the complete
+   * velocity vector to rest, even during diagonal or circular flight. */
+  if((pressed&KEY_L) && speed>0){
    do_brake_latched=1;
+   do_brake_wait_release=0;
   }
 
-  /* A deliberate new input that is no longer opposed to the current glide
-   * cancels the brake and becomes a steering/thrust command. Releasing the
-   * D-pad does not cancel a brake already triggered by a tap. */
-  if(do_brake_latched && input_down && (pressed&dir_mask) && speed>5 &&
-     dot > -((speed)/3)){
-   do_brake_latched=0;
-  }
+  if(do_brake_wait_release && !(keys&dir_mask))do_brake_wait_release=0;
 
   if(do_brake_latched && speed>0){
-   const int decel=5;
+   int decel=(speed>210)?9:((speed>120)?7:5);
+   int new_speed=speed-decel;
    do_braking=1;
-   if(speed<=decel+1){
+   if(new_speed<=1){
     do_vx=0;do_vy=0;
     do_brake_latched=0;
-    if(keys&dir_mask)do_brake_wait_release=1;
+    do_brake_wait_release=(keys&dir_mask)?1:0;
    }else{
-    /* Scale both components by the same factor: this subtracts thrust
-     * along the complete travel vector and preserves the glide direction. */
-    do_vx-=((int32_t)do_vx*decel)/speed;
-    do_vy-=((int32_t)do_vy*decel)/speed;
+    /* Uniform scaling keeps the original travel direction while braking. */
+    do_vx=(do_vx*new_speed)/speed;
+    do_vy=(do_vy*new_speed)/speed;
    }
-  }else if(speed==0){
-   do_brake_latched=0;
-  }
-
-  /* When a held reverse key brings the ship to rest, require a release
-   * before it can become forward thrust. A quick tap needs no extra input. */
-  if(do_brake_wait_release){
-   if(!(keys&dir_mask))do_brake_wait_release=0;
-  }
-
-  if(!do_braking && !do_brake_latched && !do_brake_wait_release && input_down){
+  }else if(do_brake_latched){
+   do_vx=0;do_vy=0;do_brake_latched=0;
+   do_brake_wait_release=(keys&dir_mask)?1:0;
+  }else if(!do_brake_wait_release && input_down){
    do_thrust_dx=ix;do_thrust_dy=iy;
-   /* The base orb has meaningful turning authority at high speed: lateral
-    * input gets a stronger side-RCS impulse, while aligned input remains a
-    * gentle accelerator. This keeps a readable arc without axis snapping. */
-   if(speed>20 && dot < ((speed*95)/100) && dot > -((speed*2)/3)){
-    int turn_accel=speed/15;
-    if(turn_accel<3)turn_accel=3;
-    if(turn_accel>12)turn_accel=12;
-    if(ix&&iy)turn_accel=(turn_accel*181)/256;
-    accel_x=turn_accel;
-    accel_y=turn_accel;
+   speed=do_speed_value();
+   if(speed==0){
+    /* From a standstill, the requested direction is the initial thrust axis. */
+    do_vx=ix*((ix&&iy)?2:3);
+    do_vy=iy*((ix&&iy)?2:3);
+   }else if(speed<12){
+    /* At walking speed, let the orb reorient cleanly without losing its
+     * tiny glide. The target vector is normalized to the existing speed. */
+    if(ix&&iy){
+     int component=(speed*2+1)/3;
+     if(component<1)component=1;
+     do_vx=ix*component;do_vy=iy*component;
+    }else{
+     do_vx=ix*speed;do_vy=iy*speed;
+    }
+    do_vx+=ix*((ix&&iy)?2:3);
+    do_vy+=iy*((ix&&iy)?2:3);
    }else{
-    /* Diagonal thrust is normalized so it does not get a free speed bonus. */
-    accel_x=(ix&&iy)?2:3;
-    accel_y=(ix&&iy)?2:3;
-   }
-   do_vx+=ix*accel_x;
-   do_vy+=iy*accel_y;
-   if(speed>4){
-    int cross=(int)do_vx*iy-(int)do_vy*ix;
-    if(cross>0)do_turn_fx=1;
-    else if(cross<0)do_turn_fx=-1;
+    int32_t cross=(int32_t)do_vx*iy-(int32_t)do_vy*ix;
+    int32_t dot=(int32_t)do_vx*ix+(int32_t)do_vy*iy;
+    int32_t abs_cross=(cross<0)?-cross:cross;
+    int target_scale=(ix&&iy)?362:256;
+    int turn_threshold=(speed*target_scale*18)/(256*256);
+    int turn=0;
+    int32_t old_vx=do_vx,old_vy=do_vy;
+    if(turn_threshold<1)turn_threshold=1;
+
+    /* Follow the shortest side toward the requested heading. For an exactly
+     * opposite heading, retain the last turn side so the orb takes a smooth
+     * half-circle rather than stopping or snapping around. */
+    if(cross>0)do_turn_sign=1;
+    else if(cross<0)do_turn_sign=-1;
+    if(abs_cross>turn_threshold || dot<0)turn=do_turn_sign;
+
+    if(turn>0){
+     /* Approximately +4 degrees in screen-space (clockwise). */
+     do_vx=(old_vx*255-old_vy*18)/256;
+     do_vy=(old_vy*255+old_vx*18)/256;
+    }else if(turn<0){
+     /* Approximately -4 degrees in screen-space (counter-clockwise). */
+     do_vx=(old_vx*255+old_vy*18)/256;
+     do_vy=(old_vy*255-old_vx*18)/256;
+    }
+    if(turn)do_turn_fx=turn;
+
+    /* Thrust follows the new travel vector instead of pushing against it.
+     * This keeps speed up while the D-pad bends the ship through a circle. */
+    speed=do_speed_value();
+    if(speed>0){
+     int accel=(ix&&iy)?2:3;
+     int addx=(int)(do_vx*accel)/speed;
+     int addy=(int)(do_vy*accel)/speed;
+     if(!addx && do_vx)addx=do_sign((int)do_vx);
+     if(!addy && do_vy)addy=do_sign((int)do_vy);
+     do_vx+=addx;do_vy+=addy;
+    }
    }
   }
 
-  /* Cap by vector speed, never by separate X/Y axes. The limit is captured
-   * before this frame's thrust, preserving overspeed without creeping faster
-   * after the afterburner has expired. */
+  /* Bound the complete vector, not independent axes. Existing booster
+   * overspeed is retained; ordinary flight tops out at the cruise limit. */
   speed=do_speed_value();
   if(speed>flight_speed_limit){
    do_vx=(do_vx*flight_speed_limit)/speed;
    do_vy=(do_vy*flight_speed_limit)/speed;
   }
  }
-
  /* R fires a two-second afterburner. It adds thrust along the current
   * motion vector, so speed visibly climbs instead of merely flashing. */
  if((pressed&KEY_R)&&do_boost_cd==0&&!do_braking){do_boost_timer=120;do_boost_cd=300;}
@@ -46714,6 +46731,10 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(ax*2<ay)fx=0;
   else if(ay*2<ax)fy=0;
   if(fx||fy){do_face_dx=fx;do_face_dy=fy;}
+ }
+ if((do_thrust_dx||do_thrust_dy) && !do_braking){
+  /* Rear exhaust stays behind the ship's actual velocity, not the raw key. */
+  do_thrust_dx=do_face_dx;do_thrust_dy=do_face_dy;
  }
  /* Fractional camera motion makes very low-speed taps visibly drift over time. */
  {
