@@ -9174,6 +9174,7 @@ static int gcr_pause_sel = 0, gcr_pause_sub = 0;
  * submenu reset it to the top. */
 static int gcr_items_sel = 0, gcr_pet_sel = 0, gcr_sell_sel = 0;
 static int gcr_pause_from_cabin = 0; /* B in pause returns where you came from */
+static int gcr_pause_from_battle = 0; /* opened mid-fight: resume goes back to the fight */
 static int gcr_run_live = 0; /* RAM holds the active run (not just a snapshot) */
 static int gcr_talent_branch = 0, gcr_talent_node = 0;
 static int gcr_asc_spent_run = 0;
@@ -9237,6 +9238,7 @@ static void gcr_present(void);
 static void gcr_fish_draw(void);
 static void gcr_cook_paint(void);
 static void gcr_pause_paint(void);
+static void gcr_pause_draw(void);
 static void gcr_intro_draw(void);
 static void gcr_draw_map_full(void);
 static void gcr_arrival_draw(void);
@@ -15933,7 +15935,7 @@ static int gcr_popup_handle(uint16_t pressed) {
         else if (gcr_state == GS_FISH) gcr_fish_draw();
         else if (gcr_state == GS_MAP) gcr_draw_map_full();
         else if (gcr_state == GS_COOK) gcr_cook_paint();
-        else if (gcr_state == GS_PAUSE) gcr_pause_paint();
+        else if (gcr_state == GS_PAUSE) gcr_pause_draw();
         else if (gcr_state == GS_INTRO) gcr_intro_draw();
         return 1;
     }
@@ -17249,6 +17251,39 @@ static void gcr_pause_draw(void) {
     gcr_pause_draw2(1);
 }
 static void gcr_pause_paint(void) { gcr_pause_draw2(0); }
+/* Opening pause must always paint the whole menu. gcr_pause_paint()
+ * is the cursor-move fast path: when the top-level list was the last
+ * thing drawn it repaints only the selected row, so opening pause
+ * from the map with paint() left the map up with one lone ITEMS
+ * button on it, and the full menu only appeared after clicking into
+ * that row and backing out. Every entry goes through here instead. */
+static void gcr_pause_open(int from_cabin, int from_battle) {
+    gcr_pause_from_cabin = from_cabin;
+    gcr_pause_from_battle = from_battle;
+    gcr_pause_sub = 0;
+    gcr_state = GS_PAUSE;
+    gcr_pause_draw();
+}
+static void gcr_pause_resume(void) {
+    gcr_pause_sub = 0;
+    /* The menu is leaving the screen: forget what was drawn so a
+     * later paint() can never take the one-row fast path over the
+     * game screen. */
+    gcr_pause_drawn_sub = -1;
+    gcr_pause_drawn_sel = -1;
+    if (gcr_pause_from_battle) {
+        gcr_pause_from_battle = 0;
+        gcr_state = GS_BATTLE;
+        gcr_battle_draw();
+    } else if (gcr_pause_from_cabin || !gcr_crypt_entered) {
+        gcr_state = GS_CABIN;
+        gcr_cabin_sub = 0;
+        gcr_cabin_draw();
+    } else {
+        gcr_state = GS_MAP;
+        gcr_draw_map_full();
+    }
+}
 /* ---- run end ---- */
 static void gcr_summary_draw(int died, int souls, int loot_xp) {
     char buf[72];
@@ -21443,10 +21478,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 else gcr_cabin_main_move(old_sel);
             }
             else if (pressed & KEY_B) {
-                gcr_pause_from_cabin = 1;
-                gcr_state = GS_PAUSE;
-                gcr_pause_sub = 0;
-                gcr_pause_draw();
+                gcr_pause_open(1, 0);
             } else if (pressed & KEY_A) {
                 int sel = gcr_cabin_sel;
                 gcr_snapshot_run(); /* room cursor + run, as left */
@@ -21780,13 +21812,12 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         return 0;
     }
     if (gcr_state == GS_PAUSE) {
+        if (pressed & KEY_START) { gcr_pause_resume(); return 0; }
         if (gcr_pause_sub == 0) {
             if (pressed & KEY_UP) { gcr_pause_sel = (gcr_pause_sel + 9) % 10; gcr_pause_paint(); }
             else if (pressed & KEY_DOWN) { gcr_pause_sel = (gcr_pause_sel + 1) % 10; gcr_pause_paint(); }
-            else if (pressed & KEY_B) {
-                if (gcr_pause_from_cabin || !gcr_crypt_entered) {
-                    gcr_state = GS_CABIN; gcr_cabin_sub = 0; gcr_cabin_draw();
-                } else { gcr_state = GS_MAP; gcr_draw_map_full(); }
+            else if (pressed & (KEY_B | KEY_SELECT)) {
+                gcr_pause_resume();
             }
             else if (pressed & KEY_A) {
                 if (gcr_pause_sel <= 5) {
@@ -21795,24 +21826,22 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 } else if (gcr_pause_sel == 6) {
                     gcr_cabin_sub = 0; /* cabin cursor where it was left */
                     gcr_pause_from_cabin = 1;
+                    gcr_pause_from_battle = 0;
                     gcr_state = GS_CABIN;
                     gcr_cabin_draw();
                 } else if (gcr_pause_sel == 7) {
                     /* SAVE + EXIT: snapshot stays, class stays locked */
+                    gcr_pause_from_battle = 0;
                     gcr_snapshot_run();
                     gcr_state = GS_INTRO;
                     gcr_class_sel = gcr_active_class() >= 0
                                   ? gcr_active_class() : gcr_class_sel;
                     gcr_intro_draw();
                 } else if (gcr_pause_sel == 8) {
+                    gcr_pause_from_battle = 0;
                     gcr_leave_summary(0);
-                } else if (gcr_pause_from_cabin || !gcr_crypt_entered) {
-                    gcr_state = GS_CABIN;
-                    gcr_cabin_sub = 0;
-                    gcr_cabin_draw();
                 } else {
-                    gcr_state = GS_MAP;
-                    gcr_draw_map_full();
+                    gcr_pause_resume();
                 }
             }
             return 0;
@@ -21831,6 +21860,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                        : gcr_items_sel == 3 ? gcr_use_meal(&heal) >= 0
                        : gcr_use_item2(gcr_items_sel - 4, 0);
                 if (ok == 3) {
+                    gcr_pause_from_battle = 0;
                     gcr_toast_set("SMOKE! BACK AT THE CABIN");
                     gcr_state = GS_CABIN;
                     gcr_cabin_sub = 0;
@@ -21922,6 +21952,10 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         return 0;
     }
     if (gcr_state == GS_BATTLE) {
+        if (pressed & (KEY_START | KEY_SELECT)) {
+            gcr_pause_open(0, 1);
+            return 0;
+        }
         if (gb_state == GB_ANIM) {
             if (--gb_anim_t <= 0) {
                 gb_dmg_num = 0;
@@ -22027,10 +22061,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     }
     /* GS_MAP */
     if (pressed & (KEY_START | KEY_SELECT)) {
-        gcr_pause_from_cabin = 0;
-        gcr_pause_sub = 0;
-        gcr_state = GS_PAUSE;
-        gcr_pause_paint();
+        gcr_pause_open(0, 0);
         return 0;
     }
     int dx = 0, dy = 0;
