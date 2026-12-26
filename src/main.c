@@ -8390,7 +8390,7 @@ struct SessionRecords {
     uint32_t crypt_suspend[5];
 };
 static __attribute__((aligned(4))) uint8_t g_crypt_blob[72];
-#define GCR_BLOB2_SIZE 3328
+#define GCR_BLOB2_SIZE 4008  /* +680 for coin vault + chip rack */
 static __attribute__((aligned(4))) uint8_t g_crypt_blob2[GCR_BLOB2_SIZE];
 static __attribute__((aligned(4))) uint8_t save_seen_blob[72];
 static __attribute__((aligned(4))) uint8_t save_seen_blob2[GCR_BLOB2_SIZE];
@@ -9816,6 +9816,272 @@ static int gcr_dice_bag_roll(int luck, int grand) {
         gcr_dice_bag_flags[i] = (uint8_t)flags;
     }
     return n;
+}
+
+/* ========================================================================
+ * COIN VAULT + CHIP RACK  (Gem Crypt collectibles)
+ * ========================================================================
+ * Parallel to the dice vault. Every coin has:
+ *   - face / denomination (US classics, historic, foreign, video-game)
+ *   - material (re-uses the 112 dice materials)
+ *   - variant (20 grades / finishes)
+ *   - size score (same log10(nm)*100 system: microscopic → moon)
+ *   - weight derived from volume × density (same units as dice)
+ * Per face we keep three exemplars (smallest / most average / biggest)
+ * plus a finest material/variant and a total count, exactly like dice.
+ * Poker chips share the same material/variant/size/weight machinery
+ * but use a smaller set of face values and colors.
+ * ======================================================================== */
+#define GCR_COIN_FACES 48
+#define GCR_COIN_VARS  20
+#define GCR_CHIP_FACES 12
+
+/* American + video-game heavy face list. Order is roughly "common → rare flex". */
+static const char *const gcr_coin_face[GCR_COIN_FACES] = {
+    /* US classics */
+    "PENNY", "NICKEL", "DIME", "QUARTER", "HALF DOLLAR",
+    "SILVER DOLLAR", "GOLD DOLLAR", "EAGLE", "DOUBLE EAGLE",
+    "TRADE DOLLAR", "MORGAN DOLLAR", "PEACE DOLLAR",
+    "BUFFALO NICKEL", "MERCURY DIME", "STANDING LIBERTY",
+    "WALKING LIBERTY", "FRANKLIN HALF", "KENNEDY HALF",
+    /* Historic / world */
+    "DENARIUS", "DRACHMA", "SOLIDUS", "DUCAT", "THALER",
+    "PIECE OF EIGHT", "GUINEA", "SOVEREIGN", "YEN", "YUAN",
+    "EURO", "POUND", "KRONER",
+    /* Video game & fictional */
+    "MARIO COIN", "ZELDA RUPEE COIN", "POKEMON COIN",
+    "HEARTHSTONE COIN", "MANA COIN", "THE COIN",
+    "RING COIN", "STAR COIN", "1-UP COIN", "BOWSER COIN",
+    "TRIFORCE COIN", "MASTER BALL COIN", "POKEBALL COIN",
+    "GIL", "ZENNY", "MESO", "BOLT", "PRISMATIC COIN"
+};
+
+/* Standard real-world-ish diameters (log score). Video-game coins get
+ * fun defaults; microscopic / moon rolls still happen on top. */
+static const int16_t gcr_coin_std[GCR_COIN_FACES] = {
+    719, 721, 717, 724, 730,   /* penny..half */
+    738, 715, 740, 745,        /* silver/gold dollar, eagles */
+    738, 738, 738,             /* trade/morgan/peace */
+    721, 717, 724, 730, 730, 730,
+    720, 718, 722, 725, 735,   /* ancient/world */
+    740, 730, 722, 720, 720, 722, 725, 722,
+    730, 725, 720,             /* mario/zelda/poke */
+    728, 720, 720,             /* hearth/mana/the coin */
+    715, 740, 735, 745,        /* ring/star/1up/bowser */
+    750, 720, 720,             /* triforce/master/pokeball */
+    710, 715, 718, 722, 780    /* gil..prismatic */
+};
+
+static const char *const gcr_coin_var_name[GCR_COIN_VARS] = {
+    "", "CIRCULATED", "UNCIRCULATED", "PROOF", "DEEP CAMEO",
+    "MIRROR", "MATTE PROOF", "ERROR", "OFF-CENTER", "DOUBLE DIE",
+    "HOLOGRAPHIC", "PRISMATIC FOIL", "ANCIENT", "CORRODED",
+    "GILDED", "ENCHANTED", "CURSED", "SINGULARITY", "QUANTUM",
+    "LEGENDARY"
+};
+static const uint8_t gcr_coin_var_rank[GCR_COIN_VARS] = {
+    0,1,3,5,6, 5,5,7,6,7, 8,9,8,2, 6,8,8,10,11,12
+};
+static const int8_t gcr_coin_var_dens[GCR_COIN_VARS] = {
+    0,0,1,2,2, 1,1,-2,-1,-1, 0,1,-3,-8, 4,0,-2,20,5,3
+};
+
+/* Poker / casino chips — smaller set, same physics. */
+static const char *const gcr_chip_face[GCR_CHIP_FACES] = {
+    "1 CHIP", "5 CHIP", "10 CHIP", "25 CHIP", "50 CHIP",
+    "100 CHIP", "500 CHIP", "1000 CHIP", "5000 CHIP",
+    "BLACK CHIP", "PLAQUE", "PRISMATIC CHIP"
+};
+static const int16_t gcr_chip_std[GCR_CHIP_FACES] = {
+    740,740,740,740,740, 745,750,755,760, 745,780,790
+};
+
+/* ---- compact save layout inside blob2 ----
+ * We steal a modest block just before the dice vault. Each coin face
+ * stores 1 count byte + 3×3-byte exemplars + 2-byte finest = 12 bytes
+ * (same shape as dice). 48 faces × 12 = 576 bytes. Chips: 12 × 8 = 96.
+ * Total ~680 bytes. We expand GCR_BLOB2_SIZE and shift the later
+ * markers so existing saves still load (new region starts zeroed). */
+#define GCR_B2_COIN   (GCR_B2_DICE - 680)
+#define GCR_B2_CHIP   (GCR_B2_COIN + 576)
+
+static int gcr_coin_ready(void) {
+    return g_crypt_blob2[GCR_B2_COIN] == 'C'
+        && g_crypt_blob2[GCR_B2_COIN + 1] == 'N';
+}
+static void gcr_coin_init(void) {
+    if (gcr_coin_ready()) return;
+    for (int i = 0; i < 680; i++) g_crypt_blob2[GCR_B2_COIN + i] = 0;
+    g_crypt_blob2[GCR_B2_COIN] = 'C';
+    g_crypt_blob2[GCR_B2_COIN + 1] = 'N';
+}
+static int gcr_coin_off(int face) { return GCR_B2_COIN + 2 + face * 12; }
+static int gcr_coin_count(int face) {
+    return gcr_coin_ready() ? g_crypt_blob2[gcr_coin_off(face)] : 0;
+}
+static int gcr_coin_total(void) {
+    if (!gcr_coin_ready()) return 0;
+    int n = 0;
+    for (int i = 0; i < GCR_COIN_FACES; i++) n += gcr_coin_count(i);
+    return n;
+}
+static void gcr_coin_ex(int face, int i, int *score, int *mat, int *var) {
+    *score = 0; *mat = 0; *var = 0;
+    if (!gcr_coin_ready() || !gcr_coin_count(face)) return;
+    int off = gcr_coin_off(face) + 1 + i * 3;
+    uint32_t v = (uint32_t)g_crypt_blob2[off]
+               | ((uint32_t)g_crypt_blob2[off + 1] << 8)
+               | ((uint32_t)g_crypt_blob2[off + 2] << 16);
+    *score = 150 + (int)(v & 1023) * 2;
+    *mat = (int)((v >> 10) & 127) % GCR_DICE_MATS;
+    *var = (int)((v >> 17) & 31) % GCR_COIN_VARS;
+}
+static void gcr_coin_ex_set(int face, int i, int score, int mat, int var) {
+    int off = gcr_coin_off(face) + 1 + i * 3;
+    uint32_t v = (uint32_t)((score - 150) / 2)
+               | ((uint32_t)mat << 10) | ((uint32_t)var << 17);
+    g_crypt_blob2[off] = (uint8_t)v;
+    g_crypt_blob2[off + 1] = (uint8_t)(v >> 8);
+    g_crypt_blob2[off + 2] = (uint8_t)(v >> 16);
+}
+static void gcr_coin_best(int face, int *mat, int *var) {
+    *mat = 0; *var = 0;
+    if (!gcr_coin_ready() || !gcr_coin_count(face)) return;
+    int v = gcr_b2_u16(gcr_coin_off(face) + 10);
+    *mat = (v >> 5) % GCR_DICE_MATS;
+    *var = v & 31;
+}
+static void gcr_coin_fmt_size(char *buf, int cap, int score) {
+    gcr_dice_fmt_size(buf, cap, score); /* identical log units */
+}
+static int gcr_coin_weight_log(int mat, int var, int score) {
+    /* thin disc volume ≈ diameter^2 * thickness; thickness ~ diameter/12
+     * → vol factor roughly -80 vs a cube of same diameter. */
+    return 3 * score - 2100 - 80
+         + gcr_dice_mat_dens[mat] + gcr_coin_var_dens[var];
+}
+static void gcr_coin_fmt_weight(char *buf, int cap, int mat, int var, int score) {
+    static const int16_t thresh[12] = {
+        -9999,-1200,-900,-600,-300,0,300,600,900,2400,2650,3150 };
+    static const int16_t ulog[12] = {
+        -1500,-1200,-900,-600,-300,0,300,600,900,2587,2778,3330 };
+    static const char *const unit[12] = {
+        "AG","FG","PG","UG","MG","G","KG","T","KT","MOON MASS",
+        "EARTH MASS","SUN MASS" };
+    gcr_dice_fmt_log(buf, cap, gcr_coin_weight_log(mat, var, score),
+                     thresh, ulog, unit, 12);
+}
+static void gcr_coin_name(int face, int mat, int var, char *buf, int cap) {
+    buf[0] = 0;
+    if (var > 0) {
+        gcr_cat(buf, cap, gcr_coin_var_name[var]);
+        gcr_cat(buf, cap, " ");
+    }
+    gcr_cat(buf, cap, gcr_dice_mat_name[mat]);
+    gcr_cat(buf, cap, " ");
+    gcr_cat(buf, cap, gcr_coin_face[face]);
+}
+/* flags: 1 new face, 2 smallest, 4 biggest, 8 most average, 16 finest */
+static int gcr_coin_award(int face, int mat, int var, int score) {
+    gcr_coin_init();
+    score = gcr_clamp(score, 150, 1560);
+    int off = gcr_coin_off(face);
+    int have = g_crypt_blob2[off] > 0;
+    int flags = have ? 0 : 1;
+    if (g_crypt_blob2[off] < 255) g_crypt_blob2[off]++;
+    int os, om, ov;
+    gcr_coin_ex(face, 0, &os, &om, &ov);
+    if (!have || score < os) { gcr_coin_ex_set(face, 0, score, mat, var); flags |= 2; }
+    gcr_coin_ex(face, 2, &os, &om, &ov);
+    if (!have || score > os) { gcr_coin_ex_set(face, 2, score, mat, var); flags |= 4; }
+    gcr_coin_ex(face, 1, &os, &om, &ov);
+    int nd = score - gcr_coin_std[face]; if (nd < 0) nd = -nd;
+    int od = os - gcr_coin_std[face]; if (od < 0) od = -od;
+    if (!have || nd < od) { gcr_coin_ex_set(face, 1, score, mat, var); flags |= 8; }
+    int bm, bv;
+    gcr_coin_best(face, &bm, &bv);
+    if (!have || mat > bm
+        || (mat == bm && gcr_coin_var_rank[var] > gcr_coin_var_rank[bv])) {
+        gcr_b2_u16_set(off + 10, (mat << 5) | var);
+        flags |= 16;
+    }
+    return flags;
+}
+static int gcr_coin_roll_size(int face) {
+    int std = gcr_coin_std[face];
+    int r = gcr_rand(1000);
+    int off;
+    if (r < 620) off = gcr_rand(40) - 20;
+    else if (r < 850) off = 40 + gcr_rand(50);
+    else if (r < 950) off = 90 + gcr_rand(80);
+    else if (r < 990) off = 180 + gcr_rand(200);
+    else if (r < 998) return gcr_rand(2) ? 150 + gcr_rand(80) : 1200 + gcr_rand(300);
+    else return gcr_rand(2) ? 1450 + gcr_rand(110) : 150 + gcr_rand(40);
+    if (r >= 700 && gcr_rand(2)) off = -off;
+    return gcr_clamp(std + off, 150, 1560);
+}
+static int gcr_coin_roll_award(int luck, int *face_out, int *mat_out,
+                               int *var_out, int *score_out) {
+    int face = gcr_rand(GCR_COIN_FACES);
+    /* slight bias toward US + video-game faces for an American gamer */
+    if (gcr_rand(100) < 55) face = gcr_rand(18);           /* US block */
+    else if (gcr_rand(100) < 50) face = 31 + gcr_rand(17);  /* game block */
+    int mat = gcr_dice_roll_mat(luck);
+    int var = gcr_rand(GCR_COIN_VARS);
+    if (luck > 40 && gcr_rand(100) < luck / 3) var = 10 + gcr_rand(10); /* better grades */
+    int score = gcr_coin_roll_size(face);
+    *face_out = face; *mat_out = mat; *var_out = var; *score_out = score;
+    return gcr_coin_award(face, mat, var, score);
+}
+
+/* ---- chips (compact) ---- */
+static int gcr_chip_ready(void) {
+    return g_crypt_blob2[GCR_B2_CHIP] == 'C'
+        && g_crypt_blob2[GCR_B2_CHIP + 1] == 'H';
+}
+static void gcr_chip_init(void) {
+    if (gcr_chip_ready()) return;
+    for (int i = 0; i < 96; i++) g_crypt_blob2[GCR_B2_CHIP + i] = 0;
+    g_crypt_blob2[GCR_B2_CHIP] = 'C';
+    g_crypt_blob2[GCR_B2_CHIP + 1] = 'H';
+}
+static int gcr_chip_off(int face) { return GCR_B2_CHIP + 2 + face * 8; }
+static int gcr_chip_count(int face) {
+    return gcr_chip_ready() ? g_crypt_blob2[gcr_chip_off(face)] : 0;
+}
+static void gcr_chip_name(int face, int mat, int var, char *buf, int cap) {
+    buf[0] = 0;
+    if (var > 0 && var < GCR_COIN_VARS) {
+        gcr_cat(buf, cap, gcr_coin_var_name[var]);
+        gcr_cat(buf, cap, " ");
+    }
+    gcr_cat(buf, cap, gcr_dice_mat_name[mat % GCR_DICE_MATS]);
+    gcr_cat(buf, cap, " ");
+    gcr_cat(buf, cap, gcr_chip_face[face]);
+}
+static int gcr_chip_award(int face, int mat, int var, int score) {
+    gcr_chip_init();
+    score = gcr_clamp(score, 150, 1560);
+    int off = gcr_chip_off(face);
+    int have = g_crypt_blob2[off] > 0;
+    int flags = have ? 0 : 1;
+    if (g_crypt_blob2[off] < 255) g_crypt_blob2[off]++;
+    /* store one exemplar (biggest) + finest in the remaining 7 bytes */
+    int prev = gcr_b2_u16(off + 1);
+    int prev_score = 150 + (prev & 1023) * 2;
+    if (!have || score > prev_score) {
+        gcr_b2_u16_set(off + 1, (uint16_t)((score - 150) / 2));
+        flags |= 4;
+    }
+    int prev_mv = gcr_b2_u16(off + 3);
+    int pm = prev_mv >> 5, pv = prev_mv & 31;
+    if (!have || mat > pm
+        || (mat == pm && gcr_coin_var_rank[var] > gcr_coin_var_rank[pv])) {
+        gcr_b2_u16_set(off + 3, (mat << 5) | var);
+        flags |= 16;
+    }
+    (void)score;
+    return flags;
 }
 
 /* ---- cheese cellar: 54 cheese types x 100 materials (the first
@@ -13263,6 +13529,43 @@ static void gcr_skillet_catch(void) {
 }
 static int gcr_roll_collect(int chance) {
     if (gcr_rand(100) >= chance) return 0;
+    /* 30% chance a coin (or chip) drops instead of a classic collectible */
+    if (gcr_rand(100) < 30) {
+        int face, mat, var, score, flags;
+        char buf[96];
+        if (gcr_rand(100) < 18) { /* chip */
+            face = gcr_rand(GCR_CHIP_FACES);
+            mat = gcr_dice_roll_mat(20);
+            var = gcr_rand(GCR_COIN_VARS);
+            score = gcr_clamp(gcr_chip_std[face] + gcr_rand(60) - 30, 150, 1560);
+            flags = gcr_chip_award(face, mat, var, score);
+            buf[0] = 0;
+            gcr_chip_name(face, mat, var, buf, (int)sizeof(buf));
+            gcr_toast_set(buf);
+            /* detail line */
+            buf[0] = 0;
+            gcr_coin_fmt_size(buf, (int)sizeof(buf), score);
+            gcr_cat(buf, (int)sizeof(buf), "  ");
+            gcr_coin_fmt_weight(buf, (int)sizeof(buf), mat, var, score);
+            if (flags & 1) gcr_cat(buf, (int)sizeof(buf), "  NEW");
+            else if (flags & 16) gcr_cat(buf, (int)sizeof(buf), "  FINEST!");
+            gcr_toast_set(buf);
+        } else {
+            flags = gcr_coin_roll_award(25, &face, &mat, &var, &score);
+            buf[0] = 0;
+            gcr_coin_name(face, mat, var, buf, (int)sizeof(buf));
+            gcr_toast_set(buf);
+            buf[0] = 0;
+            gcr_coin_fmt_size(buf, (int)sizeof(buf), score);
+            gcr_cat(buf, (int)sizeof(buf), "  ");
+            gcr_coin_fmt_weight(buf, (int)sizeof(buf), mat, var, score);
+            if (flags & 1) gcr_cat(buf, (int)sizeof(buf), "  NEW FACE");
+            else if (flags & 16) gcr_cat(buf, (int)sizeof(buf), "  FINEST!");
+            else if (flags & 6) gcr_cat(buf, (int)sizeof(buf), "  RECORD!");
+            gcr_toast_set(buf);
+        }
+        return 1;
+    }
     if (gcr_rand(100) < 50) { gcr_skillet_catch(); return 1; }
     int set = gcr_rand(GCR_COLLECT_SETS);
     int idx = gcr_rand(GCR_COLLECT_PER_SET);
@@ -13426,6 +13729,8 @@ static int gcr_roll_tackle(int chance) {
 /* ---- family cabin archive init / heirlooms ---- */
 static void gcr_blob2_init(void) {
     gcr_skillet_init(); /* stamp/migrate even on already-archived saves */
+    gcr_coin_init();
+    gcr_chip_init();
     if (g_crypt_blob2[GCR_B2_HEADER + 12] == 0xE6) return;
     /* migrate old cabin/tackle/egg/fish records into the archive */
     for (int i = 0; i < 104; i++)
@@ -40650,46 +40955,32 @@ static __attribute__((unused)) void draw_slots_wallet_right(void) {
 }
 #define CASINO_OPT_COUNT 6
 static int cas_scroll = 0;
-static void casino_menu_button(int row, const char *lbl, int is_sel) {
-    int w = 176, h = 20, x = (SCREEN_W - w) / 2, y = 30 + row * 23;
-    int n = 0; while (lbl[n]) n++;
-    int ph = (int)(g_coin_anim_frame & 0x7FFFu) + (row << 5);
-    fill_rect(x, y, w, h, is_sel ? RGB15(3,7,14) : RGB15(0,0,0));
-    if (is_sel) draw_crystal_rect_outline(x, y, w, h, ph);
-    else draw_crystal_rect_outline_dim(x, y, w, h, ph);
-    draw_text_5x7(x + (w - (n * 12 - 2)) / 2, y + 3, lbl, 2,
-                  is_sel ? RGB15(31,31,31) : RGB15(25,28,31));
-}
+/* Clean casino list: same quiet big_button language as main / play /
+ * difficulty menus. No scale-2 text, no rainbow crystal frames on the
+ * rows — just black, white outline, readable scale-1 labels. */
 static void draw_casino_menu(int cas_sel) {
-    static const char *opts[CASINO_OPT_COUNT] = { "50/50", "BLACKJACK", "SLOTS", "HOLD EM", "WAR", "SCOUNDREL" };
+    static const char *opts[CASINO_OPT_COUNT] = {
+        "50/50", "BLACKJACK", "SLOTS", "HOLD EM", "WAR", "SCOUNDREL"
+    };
     int sc = big_scroll_for(cas_scroll, cas_sel, CASINO_OPT_COUNT);
     int moved = (sc != cas_scroll);
     cas_scroll = sc;
     int full = !casino_menu_shell_drawn;
-    if (full) casino_begin_hidden(0);
-    else if (moved || casino_menu_prev_sel != cas_sel) casino_begin_hidden(1);
     if (full) {
-        casino_full_clear();
-        draw_text_small_crystal(8, 7, "CASINO", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+        menu_shell_begin(); /* soft: same bezel language as every other menu */
+        draw_text_5x7(8, 12, "CASINO", 1, RGB15(31, 28, 20));
         draw_casino_wallet_right();
         casino_menu_shell_drawn = 1;
+        casino_menu_prev_sel = -1;
     }
-    if (full || casino_menu_prev_sel != cas_sel) {
-        for (int i = sc; i < sc + BIG_VIS; i++)
-            if (full || moved || i == cas_sel || i == casino_menu_prev_sel)
-                casino_menu_button(i - sc, opts[i], i == cas_sel);
-        if (full || moved) {
-            fill_rect(110, 23, 20, 6, RGB15(0,0,0));
-            fill_rect(110, 146, 20, 6, RGB15(0,0,0));
-            for (int i = 0; i < 4; i++) {
-                if (sc > 0) fill_rect(119 - i * 2, 24 + i, 2 + i * 4, 1, RGB15(31,28,8));
-                if (sc + BIG_VIS < CASINO_OPT_COUNT) fill_rect(113 + i * 2, 147 + i, 14 - i * 4, 1, RGB15(31,28,8));
-            }
-        }
-        casino_menu_prev_sel = cas_sel;
+    int y0 = BIG_BTN_Y0_CENTERED(CASINO_OPT_COUNT > BIG_VIS ? BIG_VIS : CASINO_OPT_COUNT);
+    for (int i = sc; i < sc + BIG_VIS && i < CASINO_OPT_COUNT; i++) {
+        if (full || moved || i == cas_sel || i == casino_menu_prev_sel)
+            big_button_y(i - sc, opts[i], i == cas_sel, 0, y0);
     }
-    draw_casino_finish();
-    casino_end_hidden();
+    if (full || moved) big_arrows(sc, CASINO_OPT_COUNT);
+    casino_menu_prev_sel = cas_sel;
+    draw_menu_crystal_finish();
 }
 
 static void draw_coin_sprite(int cx, int cy, int side, int spin_frame) {
