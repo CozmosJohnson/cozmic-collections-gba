@@ -23437,17 +23437,13 @@ static void gcr_berry_paint(void) {
     g_menu_bezel_on_screen = 0;
     gcr_berry_bg_build();
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
-    if (gcr_berry_phase == 1) {
-        gcr_berry_paint_frame(1);
-        return;
-    }
-    /* Present only the static scenery on entry/rebuild. The next game
-     * tick paints the basket, falling loot and season particles directly
-     * on screen. This avoids doing the full mover composition during the
-     * cabin transition and, importantly, leaves float_bg_snapshot as a
-     * clean backdrop for every later erase/restore. */
-    gcr_present();
+    /* Compose the first playable frame into the hidden backbuffer before
+     * presenting it. Showing only the scenery here left the game waiting
+     * on a blank-looking first frame (the basket and starter berry were
+     * not painted until a later tick). A full frame also establishes the
+     * exact backdrop/mover history required by incremental erase/restore. */
     gcr_berry_prev_valid = 0;
+    gcr_berry_paint_frame(1);
 }
 static void gcr_berry_start(void) {
     gcr_cabin_sub = 11;
