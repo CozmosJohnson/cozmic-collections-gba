@@ -46405,52 +46405,2895 @@ static void draw_widget_menu(int sel) {
     widget_menu_drawn_scroll = sc;
 }
 
-/* === WIDGET: GAME CONSOLE (menu of placeholder mode cards) === */
+/* === WIDGET: GAME CONSOLE ================================================
+ * Root: MINI GAMES / MULTIPLAYER / ADVENTURE
+ * Mini: Pong, Asteroids, Joust, Pac-Man, Horizon Rally, Snake, Breakout
+ * Multi: Tank duel (2-4 pass), Hotseat Duel, The Threshold (cosmic board, 2-8)
+ * Adventure: 10-chapter dark fantasy / cosmic-horror text adventure
+ * ========================================================================= */
 static int gc_sel = 0;
 static int gc_drawn_sel = -1;
-static const char *gc_label(int i) {
+static int gc_sub = 0;          /* 0 root menus handled by phase; 1+ submodes */
+static int gc_sub_sel = 0;
+static int gc_prev_keys = 0;
+static uint32_t gc_rng = 0x61C0u;
+
+enum {
+    GCS_ROOT = 0,
+    GCS_MINI_MENU, GCS_MULTI_MENU, GCS_ADV_INTRO,
+    GCS_PONG, GCS_ASTEROIDS, GCS_JOUST, GCS_PAC, GCS_RALLY, GCS_SNAKE, GCS_BREAKOUT,
+    GCS_GUN, GCS_FLAP, GCS_MEMORY, GCS_INVADERS, GCS_FROGGER, GCS_WESTERN,
+    GCS_TANK, GCS_HOTSEAT, GCS_THRESHOLD, GCS_ROULETTE,
+    GCS_ADVENTURE
+};
+
+static const char *gc_root_label(int i) {
     if (i == 0) return "MINI GAMES";
-    if (i == 1) return "2-PLAYERS";
+    if (i == 1) return "MULTIPLAYER";
     return "ADVENTURE";
 }
 static void draw_gc_card(int i, int sel) {
-    big_button(i, gc_label(i), i == sel, 0);
+    big_button(i, gc_root_label(i), i == sel, 0);
 }
 static void draw_game_console_menu(int full) {
-    uint16_t bg = RGB15(0,0,1), gold = RGB15(31,26,6);
     title_star_prev_valid = 0;
     if (bgs_on) bgs_off();
     if (!full && gc_drawn_sel >= 0) {
-        if (gc_drawn_sel != gc_sel) draw_gc_card(gc_drawn_sel, gc_sel);
-        draw_gc_card(gc_sel, gc_sel);
+        if (gc_drawn_sel != gc_sel) draw_gc_card(gc_drawn_sel, 0);
+        draw_gc_card(gc_sel, 1);
         gc_drawn_sel = gc_sel;
         return;
     }
     menu_shell_begin();
-    (void)gold; (void)bg;
     big_title("GAME CONSOLE");
-    for (int i = 0; i < 3; i++) draw_gc_card(i, gc_sel);
+    for (int i = 0; i < 3; i++) draw_gc_card(i, gc_sel == i);
     gc_drawn_sel = gc_sel;
+    draw_menu_crystal_finish();
+}
 
-    draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
+/* ---- shared tiny helpers ---- */
+static uint32_t gc_rand(void) {
+    gc_rng = gc_rng * 1664525u + 1013904223u;
+    return gc_rng;
 }
+static void gc_clear(uint16_t c) {
+    title_star_prev_valid = 0;
+    if (bgs_on) bgs_off();
+    clear_vram_fast(c);
+}
+static void gc_hud(const char *title, const char *hint) {
+    draw_text_small(4, 2, title, 1, RGB15(28, 28, 20));
+    if (hint) draw_text_small(4, 152, hint, 1, RGB15(10, 18, 24));
+}
+static void gc_center(const char *s, int y, uint16_t col) {
+    int n = 0; while (s[n]) n++;
+    draw_text_small((SCREEN_W - n * 5) / 2, y, s, 1, col);
+}
+/* Mana rewards from any console game (mini or multi). Pending is flushed
+ * when returning to a menu so boosters stay funded no matter what you play. */
+static int gc_pending_mana = 0;
+static void gc_award_pending(int amount) {
+    if (amount < 0) amount = 0;
+    if (amount > 500) amount = 500;
+    gc_pending_mana += amount;
+    if (gc_pending_mana > 5000) gc_pending_mana = 5000;
+}
+static void gc_flush_mana(void) {
+    if (gc_pending_mana <= 0) return;
+    uint32_t a = (uint32_t)gc_pending_mana;
+    if (prismatic_mana + a > MANA_MAX_DISPLAY) prismatic_mana = MANA_MAX_DISPLAY;
+    else prismatic_mana += a;
+    gc_pending_mana = 0;
+}
+static void gc_exit_game_to_mini(void) {
+    gc_award_pending(8); /* participation */
+    gc_flush_mana();
+    gc_sub = GCS_MINI_MENU;
+}
+static void gc_exit_game_to_multi(void) {
+    gc_award_pending(10);
+    gc_flush_mana();
+    gc_sub = GCS_MULTI_MENU;
+}
+
+/* ---- sub-menus ---- */
+static const char *const gc_mini_names[] = {
+    "ROCK CANDY PONG", "ASTEROIDS", "JOUST", "PAC-MAN", "HORIZON RALLY", "SNAKE", "BREAKOUT",
+    "STREET SWEEP", "CAVE FLAP", "MEMORY MATCH", "INVADERS", "FROG CROSS", "QUICK DRAW"
+};
+#define GC_MINI_N 13
+static const char *const gc_multi_names[] = {
+    "TANK DUEL (2-4)", "HOTSEAT DUEL (2-4)", "THE THRESHOLD (2-8)",
+    "TABLE ROULETTE (1-4)"
+};
+#define GC_MULTI_N 4
+
+static void draw_gc_list(const char *title, const char *const *names, int n, int sel) {
+    gc_clear(RGB15(0, 0, 2));
+    draw_text_small_crystal((SCREEN_W - 12 * 5) / 2, 6, title, 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
+    int top = sel - 2; if (top < 0) top = 0;
+    if (top > n - 5 && n > 5) top = n - 5;
+    if (top < 0) top = 0;
+    for (int i = 0; i < 5 && top + i < n; i++) {
+        int idx = top + i;
+        int y = 28 + i * 20;
+        uint16_t bg = (idx == sel) ? RGB15(4, 10, 16) : RGB15(1, 3, 6);
+        fill_rect(24, y, 192, 18, bg);
+        draw_crystal_rect_outline_dim(24, y, 192, 18, (int)(g_coin_anim_frame & 0x7FFFu));
+        draw_text_small(32, y + 5, names[idx], 1,
+                        (idx == sel) ? RGB15(31, 28, 12) : RGB15(20, 22, 26));
+    }
+    draw_text_small(4, 152, "A PLAY  B BACK", 1, RGB15(8, 20, 24));
+}
+
+/* ========================================================================
+ * PONG
+ * ====================================================================== */
+static int pong_py, pong_ay, pong_bx, pong_by, pong_bvx, pong_bvy;
+static int pong_ps, pong_as, pong_serve;
+static void pong_reset_ball(int dir) {
+    pong_bx = 120; pong_by = 80;
+    pong_bvx = dir * 2;
+    pong_bvy = (int)(gc_rand() & 1u) ? 1 : -1;
+    pong_serve = 30;
+}
+static void pong_init(void) {
+    gc_sub = GCS_PONG;
+    pong_py = 60; pong_ay = 60; pong_ps = 0; pong_as = 0;
+    pong_reset_ball(1);
+}
+static uint16_t gc_prism_rgb(int t) {
+    /* cycling rock-candy spectrum */
+    int phase = (t / 3) % 96;
+    int r, g, b;
+    if (phase < 16) { r = 31; g = phase * 2; b = 8; }
+    else if (phase < 32) { r = 31 - (phase - 16) * 2; g = 31; b = 8; }
+    else if (phase < 48) { r = 8; g = 31; b = (phase - 32) * 2; }
+    else if (phase < 64) { r = 8; g = 31 - (phase - 48) * 2; b = 31; }
+    else if (phase < 80) { r = (phase - 64) * 2; g = 8; b = 31; }
+    else { r = 31; g = 8; b = 31 - (phase - 80) * 2; }
+    if (r < 0) r = 0; if (g < 0) g = 0; if (b < 0) b = 0;
+    if (r > 31) r = 31; if (g > 31) g = 31; if (b > 31) b = 31;
+    return RGB15(r, g, b);
+}
+static void pong_draw(void) {
+    /* Galactic rock-candy court */
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c = RGB15(2, 0, 6 + (y / 40));
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    /* stars */
+    for (int s = 0; s < 40; s++) {
+        int sx = (s * 57 + 13) % 240, sy = (s * 91 + 7) % 150;
+        VRAM[sy * SCREEN_W + sx] = RGB15(20 + (s & 7), 20 + (s & 5), 28);
+        if ((s & 3) == 0) VRAM[sy * SCREEN_W + sx] = gc_prism_rgb(s * 9 + (int)g_coin_anim_frame);
+    }
+    /* nebula ribbons */
+    for (int y = 30; y < 50; y++)
+        for (int x = 40; x < 200; x += 2)
+            if (((x + y * 3) & 7) == 0)
+                VRAM[y * SCREEN_W + x] = RGB15(10, 4, 16);
+    /* crystal center line */
+    for (int y = 8; y < 152; y += 5) {
+        uint16_t c = gc_prism_rgb(y + (int)g_coin_anim_frame);
+        fill_rect(118, y, 4, 3, c);
+        fill_rect(119, y, 2, 3, RGB15(31, 31, 28));
+    }
+    /* rock-candy paddles with facet highlight */
+    uint16_t pc = gc_prism_rgb((int)g_coin_anim_frame);
+    fill_rect(6, pong_py - 1, 7, 30, RGB15(8, 8, 16));
+    fill_rect(7, pong_py, 5, 28, pc);
+    fill_rect(8, pong_py + 2, 2, 24, RGB15(31, 31, 28));
+    uint16_t ac = gc_prism_rgb((int)g_coin_anim_frame + 40);
+    fill_rect(227, pong_ay - 1, 7, 30, RGB15(16, 8, 4));
+    fill_rect(228, pong_ay, 5, 28, ac);
+    fill_rect(229, pong_ay + 2, 2, 24, RGB15(31, 28, 20));
+    /* candy ball with glow */
+    uint16_t bc = gc_prism_rgb((int)g_coin_anim_frame * 2 + pong_bx);
+    draw_filled_circle(pong_bx, pong_by, 5, dim_rgb15(bc, 1));
+    draw_filled_circle(pong_bx, pong_by, 3, bc);
+    draw_filled_circle(pong_bx - 1, pong_by - 1, 1, RGB15(31, 31, 31));
+    char buf[24];
+    buf[0] = (char)('0' + (pong_ps / 10) % 10); buf[1] = (char)('0' + pong_ps % 10); buf[2] = 0;
+    draw_text_small(40, 4, buf, 1, gc_prism_rgb(10));
+    buf[0] = (char)('0' + (pong_as / 10) % 10); buf[1] = (char)('0' + pong_as % 10); buf[2] = 0;
+    draw_text_small(180, 4, buf, 1, gc_prism_rgb(50));
+    gc_hud("ROCK CANDY PONG", "U/D PADDLE  B QUIT");
+}
+static void pong_tick(uint16_t keys, uint16_t pressed) {
+    (void)pressed;
+    if (keys & KEY_UP) pong_py -= 3;
+    if (keys & KEY_DOWN) pong_py += 3;
+    if (pong_py < 8) pong_py = 8;
+    if (pong_py > 124) pong_py = 124;
+    /* AI */
+    if (pong_ay + 14 < pong_by) pong_ay += 2;
+    if (pong_ay + 14 > pong_by) pong_ay -= 2;
+    if (pong_ay < 8) pong_ay = 8;
+    if (pong_ay > 124) pong_ay = 124;
+    if (pong_serve > 0) { pong_serve--; }
+    else {
+        pong_bx += pong_bvx; pong_by += pong_bvy;
+        if (pong_by < 6 || pong_by > 154) pong_bvy = -pong_bvy;
+        if (pong_bvx < 0 && pong_bx <= 14 && pong_by > pong_py && pong_by < pong_py + 28) {
+            pong_bvx = -pong_bvx; if (pong_bvx < 3) pong_bvx++;
+            pong_bvy += ((pong_by - (pong_py + 14)) / 6);
+        }
+        if (pong_bvx > 0 && pong_bx >= 226 && pong_by > pong_ay && pong_by < pong_ay + 28) {
+            pong_bvx = -pong_bvx; if (pong_bvx > -3) pong_bvx--;
+            pong_bvy += ((pong_by - (pong_ay + 14)) / 6);
+        }
+        if (pong_bx < 0) { pong_as++; pong_reset_ball(1); }
+        if (pong_bx > 240) { pong_ps++; pong_reset_ball(-1); }
+    }
+    pong_draw();
+}
+
+/* ========================================================================
+ * ASTEROIDS (vector-ish)
+ * ====================================================================== */
+#define AST_N 12
+#define AST_SHOT 6
+static int ast_x, ast_y, ast_vx, ast_vy, ast_ang, ast_alive;
+static int ast_sx[AST_SHOT], ast_sy[AST_SHOT], ast_svx[AST_SHOT], ast_svy[AST_SHOT], ast_sl[AST_SHOT];
+static int ast_ax[AST_N], ast_ay[AST_N], ast_avx[AST_N], ast_avy[AST_N], ast_ar[AST_N];
+static int ast_score, ast_lives;
+static int ast_isin(int a) {
+    /* reuse quarter-wave: a 0..255 */
+    static const int8_t t[33] = {
+        0,6,12,19,25,31,37,43,49,54,60,65,71,75,80,84,88,92,95,98,101,103,105,107,109,110,111,112,112,112,112,112,112
+    };
+    a &= 255;
+    int neg = 0;
+    if (a >= 128) { a -= 128; neg = 1; }
+    if (a >= 64) a = 128 - a;
+    int v = t[a >> 1];
+    return neg ? -v : v;
+}
+static void ast_spawn_field(void) {
+    for (int i = 0; i < AST_N; i++) {
+        ast_ax[i] = (int)(gc_rand() % 240);
+        ast_ay[i] = (int)(gc_rand() % 160);
+        ast_avx[i] = (int)(gc_rand() % 5) - 2; if (!ast_avx[i]) ast_avx[i] = 1;
+        ast_avy[i] = (int)(gc_rand() % 5) - 2; if (!ast_avy[i]) ast_avy[i] = 1;
+        ast_ar[i] = 4 + (int)(gc_rand() % 5);
+    }
+}
+static void ast_init(void) {
+    gc_sub = GCS_ASTEROIDS;
+    ast_x = 120; ast_y = 80; ast_vx = 0; ast_vy = 0; ast_ang = 0;
+    ast_alive = 1; ast_score = 0; ast_lives = 3;
+    for (int i = 0; i < AST_SHOT; i++) ast_sl[i] = 0;
+    ast_spawn_field();
+}
+static void ast_draw_ship(void) {
+    int c = ast_isin(ast_ang), s = ast_isin(ast_ang + 64);
+    /* nose */
+    int x0 = ast_x + (c * 6) / 112;
+    int y0 = ast_y + (s * 6) / 112;
+    int x1 = ast_x + (-c * 4 + s * 3) / 112;
+    int y1 = ast_y + (-s * 4 - c * 3) / 112;
+    int x2 = ast_x + (-c * 4 - s * 3) / 112;
+    int y2 = ast_y + (-s * 4 + c * 3) / 112;
+    draw_line_15(x0, y0, x1, y1, RGB15(28, 28, 30));
+    draw_line_15(x1, y1, x2, y2, RGB15(20, 20, 24));
+    draw_line_15(x2, y2, x0, y0, RGB15(28, 28, 30));
+}
+static void asteroids_draw(void) {
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c = RGB15(0, 0, 2 + y / 80);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    for (int s = 0; s < 50; s++) {
+        int sx = (s * 47 + 3) % 240, sy = (s * 73 + 11) % 160;
+        VRAM[sy * SCREEN_W + sx] = RGB15(18, 18, 22);
+    }
+    /* soft nebula */
+    draw_filled_circle(40, 30, 20, RGB15(4, 2, 10));
+    draw_filled_circle(200, 120, 24, RGB15(2, 4, 10));
+    for (int i = 0; i < AST_N; i++) if (ast_ar[i] > 0) {
+        uint16_t col = RGB15(14 + (i & 3) * 2, 12 + (i & 2), 10);
+        uint16_t hi = RGB15(22, 20, 16);
+        for (int a = 0; a < 8; a++) {
+            int a0 = a * 32, a1 = (a + 1) * 32;
+            int x0 = ast_ax[i] + (ast_isin(a0) * ast_ar[i]) / 112;
+            int y0 = ast_ay[i] + (ast_isin(a0 + 64) * ast_ar[i]) / 112;
+            int x1 = ast_ax[i] + (ast_isin(a1) * ast_ar[i]) / 112;
+            int y1 = ast_ay[i] + (ast_isin(a1 + 64) * ast_ar[i]) / 112;
+            draw_line_15(x0, y0, x1, y1, col);
+            if (a & 1) draw_line_15(x0, y0, ast_ax[i], ast_ay[i], RGB15(8, 8, 6));
+        }
+        draw_filled_circle(ast_ax[i], ast_ay[i], 1, hi);
+    }
+    for (int i = 0; i < AST_SHOT; i++) if (ast_sl[i] > 0) {
+        draw_filled_circle(ast_sx[i], ast_sy[i], 2, RGB15(31, 24, 8));
+        fill_rect(ast_sx[i], ast_sy[i], 2, 2, RGB15(31, 31, 20));
+    }
+    if (ast_alive) ast_draw_ship();
+    char buf[20];
+    buf[0]='S'; buf[1]=':';
+    int sc = ast_score; buf[2]=(char)('0'+(sc/100)%10); buf[3]=(char)('0'+(sc/10)%10); buf[4]=(char)('0'+sc%10); buf[5]=0;
+    draw_text_small(4, 4, buf, 1, RGB15(24, 24, 20));
+    draw_text_small(200, 4, "L:", 1, RGB15(24, 24, 20));
+    for (int i = 0; i < ast_lives; i++) fill_rect(214 + i * 6, 5, 4, 4, RGB15(28, 28, 12));
+    gc_hud("ASTEROIDS", "L/R TURN  A THRUST  B QUIT");
+}
+static void asteroids_tick(uint16_t keys, uint16_t pressed) {
+    if (keys & KEY_LEFT) ast_ang = (ast_ang - 4) & 255;
+    if (keys & KEY_RIGHT) ast_ang = (ast_ang + 4) & 255;
+    if (keys & KEY_A) {
+        int c = ast_isin(ast_ang), s = ast_isin(ast_ang + 64);
+        ast_vx += c / 40; ast_vy += s / 40;
+        if (ast_vx > 4) ast_vx = 4; if (ast_vx < -4) ast_vx = -4;
+        if (ast_vy > 4) ast_vy = 4; if (ast_vy < -4) ast_vy = -4;
+    }
+    if (pressed & KEY_SELECT || pressed & KEY_START) {
+        /* fire */
+        for (int i = 0; i < AST_SHOT; i++) if (ast_sl[i] <= 0) {
+            int c = ast_isin(ast_ang), s = ast_isin(ast_ang + 64);
+            ast_sx[i] = ast_x; ast_sy[i] = ast_y;
+            ast_svx[i] = c / 28; ast_svy[i] = s / 28;
+            if (!ast_svx[i] && !ast_svy[i]) ast_svx[i] = 1;
+            ast_sl[i] = 40;
+            break;
+        }
+    }
+    /* Also fire on R for comfort */
+    if (pressed & KEY_R) {
+        for (int i = 0; i < AST_SHOT; i++) if (ast_sl[i] <= 0) {
+            int c = ast_isin(ast_ang), s = ast_isin(ast_ang + 64);
+            ast_sx[i] = ast_x; ast_sy[i] = ast_y;
+            ast_svx[i] = c / 28; ast_svy[i] = s / 28;
+            if (!ast_svx[i] && !ast_svy[i]) ast_svx[i] = 1;
+            ast_sl[i] = 40;
+            break;
+        }
+    }
+    if (ast_alive) {
+        ast_x += ast_vx; ast_y += ast_vy;
+        if (ast_x < 0) ast_x += 240; if (ast_x >= 240) ast_x -= 240;
+        if (ast_y < 0) ast_y += 160; if (ast_y >= 160) ast_y -= 160;
+        /* friction */
+        if ((g_coin_anim_frame & 7) == 0) {
+            if (ast_vx > 0) ast_vx--; else if (ast_vx < 0) ast_vx++;
+            if (ast_vy > 0) ast_vy--; else if (ast_vy < 0) ast_vy++;
+        }
+    }
+    for (int i = 0; i < AST_SHOT; i++) if (ast_sl[i] > 0) {
+        ast_sx[i] += ast_svx[i]; ast_sy[i] += ast_svy[i];
+        if (ast_sx[i] < 0 || ast_sx[i] >= 240 || ast_sy[i] < 0 || ast_sy[i] >= 160) ast_sl[i] = 0;
+        else ast_sl[i]--;
+    }
+    for (int i = 0; i < AST_N; i++) if (ast_ar[i] > 0) {
+        ast_ax[i] += ast_avx[i]; ast_ay[i] += ast_avy[i];
+        if (ast_ax[i] < 0) ast_ax[i] += 240; if (ast_ax[i] >= 240) ast_ax[i] -= 240;
+        if (ast_ay[i] < 0) ast_ay[i] += 160; if (ast_ay[i] >= 160) ast_ay[i] -= 160;
+        /* shot hits */
+        for (int s = 0; s < AST_SHOT; s++) if (ast_sl[s] > 0) {
+            int dx = ast_sx[s] - ast_ax[i], dy = ast_sy[s] - ast_ay[i];
+            if (dx * dx + dy * dy < ast_ar[i] * ast_ar[i]) {
+                ast_sl[s] = 0; ast_score += 6 - ast_ar[i];
+                if (ast_ar[i] > 3) {
+                    ast_ar[i] /= 2;
+                    /* split */
+                    for (int k = 0; k < AST_N; k++) if (ast_ar[k] <= 0) {
+                        ast_ar[k] = ast_ar[i];
+                        ast_ax[k] = ast_ax[i]; ast_ay[k] = ast_ay[i];
+                        ast_avx[k] = -ast_avy[i]; ast_avy[k] = ast_avx[i];
+                        break;
+                    }
+                } else ast_ar[i] = 0;
+            }
+        }
+        if (ast_alive) {
+            int dx = ast_x - ast_ax[i], dy = ast_y - ast_ay[i];
+            if (dx * dx + dy * dy < (ast_ar[i] + 3) * (ast_ar[i] + 3)) {
+                ast_lives--;
+                ast_alive = 0; ast_x = 120; ast_y = 80; ast_vx = 0; ast_vy = 0;
+                if (ast_lives <= 0) { /* soft restart lives */ ast_lives = 3; ast_score = 0; ast_spawn_field(); }
+                else { for (int d = 0; d < 45; d++) { /* brief invuln via frames */ } }
+                ast_alive = 1;
+            }
+        }
+    }
+    /* respawn rocks if cleared */
+    int left = 0; for (int i = 0; i < AST_N; i++) if (ast_ar[i] > 0) left++;
+    if (left == 0) ast_spawn_field();
+    asteroids_draw();
+}
+
+/* ========================================================================
+ * JOUST (simplified platforms + flap)
+ * ====================================================================== */
+static int joust_x, joust_y, joust_vy, joust_dir, joust_score, joust_lives;
+static int joust_ex[3], joust_ey[3], joust_evy[3], joust_edir[3], joust_ealive[3];
+static void joust_init(void) {
+    gc_sub = GCS_JOUST;
+    joust_x = 40; joust_y = 100; joust_vy = 0; joust_dir = 1;
+    joust_score = 0; joust_lives = 3;
+    for (int i = 0; i < 3; i++) {
+        joust_ex[i] = 80 + i * 50; joust_ey[i] = 40 + i * 20;
+        joust_evy[i] = 0; joust_edir[i] = (i & 1) ? 1 : -1; joust_ealive[i] = 1;
+    }
+}
+static void joust_plat(int x, int y, int w) {
+    fill_rect(x, y + 2, w, 5, RGB15(8, 5, 3));
+    fill_rect(x, y, w, 4, RGB15(16, 11, 6));
+    fill_rect(x, y, w, 1, RGB15(26, 18, 8));
+    fill_rect(x, y + 3, w, 1, RGB15(10, 6, 3));
+    for (int i = 4; i < w; i += 8)
+        fill_rect(x + i, y + 1, 2, 2, RGB15(20, 14, 7));
+}
+static int joust_on_plat(int x, int y) {
+    /* platforms */
+    static const int px[5] = { 20, 100, 160, 40, 140 };
+    static const int py[5] = { 130, 130, 130, 90, 70 };
+    static const int pw[5] = { 60, 50, 60, 50, 50 };
+    for (int i = 0; i < 5; i++)
+        if (y + 8 >= py[i] && y + 8 <= py[i] + 5 && x + 6 > px[i] && x < px[i] + pw[i])
+            return py[i] - 8;
+    return -1;
+}
+static void joust_draw(void) {
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c = (y < 60) ? RGB15(6, 2, 12) : RGB15(4, 1, 8);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    /* twin moons */
+    draw_filled_circle(40, 24, 10, RGB15(24, 20, 28));
+    draw_filled_circle(70, 20, 6, RGB15(18, 16, 24));
+    /* far cliffs */
+    fill_rect(0, 100, 40, 60, RGB15(8, 4, 12));
+    fill_rect(200, 90, 40, 70, RGB15(8, 4, 12));
+    joust_plat(20, 130, 60); joust_plat(100, 130, 50); joust_plat(160, 130, 60);
+    joust_plat(40, 90, 50); joust_plat(140, 70, 50);
+    /* player ostrich-ish */
+    fill_rect(joust_x + 2, joust_y + 6, 8, 4, RGB15(20, 12, 4)); /* body */
+    fill_rect(joust_x, joust_y + 2, 12, 6, RGB15(28, 20, 8));
+    fill_rect(joust_x + (joust_dir > 0 ? 10 : -2), joust_y, 5, 5, RGB15(31, 26, 12)); /* head */
+    fill_rect(joust_x + (joust_dir > 0 ? 14 : -4), joust_y + 2, 3, 2, RGB15(28, 8, 4)); /* beak */
+    /* wing flap frame */
+    if ((g_coin_anim_frame / 4) & 1)
+        fill_rect(joust_x + 2, joust_y - 2, 8, 3, RGB15(24, 16, 6));
+    else
+        fill_rect(joust_x + 2, joust_y + 8, 8, 3, RGB15(24, 16, 6));
+    for (int i = 0; i < 3; i++) if (joust_ealive[i]) {
+        fill_rect(joust_ex[i] + 2, joust_ey[i] + 6, 8, 4, RGB15(12, 4, 16));
+        fill_rect(joust_ex[i], joust_ey[i] + 2, 12, 6, RGB15(20, 6, 22));
+        fill_rect(joust_ex[i] + (joust_edir[i] > 0 ? 10 : -2), joust_ey[i], 5, 5, RGB15(28, 10, 28));
+        fill_rect(joust_ex[i] + (joust_edir[i] > 0 ? 14 : -4), joust_ey[i] + 2, 3, 2, RGB15(8, 28, 8));
+    }
+    char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(joust_score/10)%10);buf[3]=(char)('0'+joust_score%10);buf[4]=0;
+    draw_text_small(4, 4, buf, 1, RGB15(28, 24, 12));
+    gc_hud("JOUST", "L/R MOVE  A FLAP  B QUIT");
+}
+static void joust_tick(uint16_t keys, uint16_t pressed) {
+    if (keys & KEY_LEFT) { joust_x -= 2; joust_dir = -1; }
+    if (keys & KEY_RIGHT) { joust_x += 2; joust_dir = 1; }
+    if (pressed & KEY_A) joust_vy = -5;
+    joust_vy++; if (joust_vy > 4) joust_vy = 4;
+    joust_y += joust_vy;
+    if (joust_x < 0) joust_x = 0; if (joust_x > 230) joust_x = 230;
+    int land = joust_on_plat(joust_x, joust_y);
+    if (land >= 0 && joust_vy >= 0) { joust_y = land; joust_vy = 0; }
+    if (joust_y > 150) { joust_lives--; joust_x = 40; joust_y = 100; joust_vy = 0;
+        if (joust_lives <= 0) { joust_lives = 3; joust_score = 0; } }
+    for (int i = 0; i < 3; i++) if (joust_ealive[i]) {
+        joust_ex[i] += joust_edir[i];
+        if (joust_ex[i] < 10 || joust_ex[i] > 220) joust_edir[i] = -joust_edir[i];
+        joust_evy[i]++; if (joust_evy[i] > 3) joust_evy[i] = 3;
+        if ((gc_rand() & 31u) == 0) joust_evy[i] = -4;
+        joust_ey[i] += joust_evy[i];
+        int el = joust_on_plat(joust_ex[i], joust_ey[i]);
+        if (el >= 0 && joust_evy[i] >= 0) { joust_ey[i] = el; joust_evy[i] = 0; }
+        /* collision */
+        int dx = joust_x - joust_ex[i], dy = joust_y - joust_ey[i];
+        if (dx * dx + dy * dy < 80) {
+            if (joust_y < joust_ey[i] - 2) {
+                joust_ealive[i] = 0; joust_score += 5; joust_vy = -3;
+            } else {
+                joust_lives--; joust_x = 40; joust_y = 100; joust_vy = 0;
+                if (joust_lives <= 0) { joust_lives = 3; joust_score = 0; }
+            }
+        }
+    }
+    int alive = 0; for (int i = 0; i < 3; i++) if (joust_ealive[i]) alive++;
+    if (!alive) {
+        for (int i = 0; i < 3; i++) {
+            joust_ealive[i] = 1; joust_ex[i] = 60 + i * 50; joust_ey[i] = 40;
+        }
+    }
+    joust_draw();
+}
+
+/* ========================================================================
+ * PAC-MAN (tiny maze)
+ * ====================================================================== */
+#define PAC_W 19
+#define PAC_H 11
+static const char *pac_maze[PAC_H] = {
+    "###################",
+    "#........#........#",
+    "#.##.###.#.###.##.#",
+    "#.................#",
+    "#.##.#.#####.#.##.#",
+    "#....#...#...#....#",
+    "####.###.#.###.####",
+    "#........#........#",
+    "#.##.###.#.###.##.#",
+    "#.................#",
+    "###################"
+};
+static char pac_dots[PAC_H][PAC_W];
+static int pac_x, pac_y, pac_dx, pac_dy, pac_score, pac_lives;
+static int pac_gx[3], pac_gy[3], pac_gdx[3], pac_gdy[3];
+static int pac_tickc;
+static void pac_init(void) {
+    gc_sub = GCS_PAC;
+    pac_x = 9; pac_y = 5; pac_dx = 0; pac_dy = 0; pac_score = 0; pac_lives = 3; pac_tickc = 0;
+    for (int y = 0; y < PAC_H; y++) for (int x = 0; x < PAC_W; x++)
+        pac_dots[y][x] = (pac_maze[y][x] == '.') ? 1 : 0;
+    pac_gx[0] = 1; pac_gy[0] = 1; pac_gdx[0] = 1; pac_gdy[0] = 0;
+    pac_gx[1] = 17; pac_gy[1] = 1; pac_gdx[1] = -1; pac_gdy[1] = 0;
+    pac_gx[2] = 9; pac_gy[2] = 3; pac_gdx[2] = 0; pac_gdy[2] = 1;
+}
+static int pac_walkable(int x, int y) {
+    if (x < 0 || y < 0 || x >= PAC_W || y >= PAC_H) return 0;
+    return pac_maze[y][x] != '#';
+}
+static void pac_draw(void) {
+    gc_clear(RGB15(0, 0, 0));
+    int ox = 16, oy = 16, cs = 11;
+    for (int y = 0; y < PAC_H; y++) for (int x = 0; x < PAC_W; x++) {
+        int px = ox + x * cs, py = oy + y * cs;
+        if (pac_maze[y][x] == '#') {
+            fill_rect(px, py, cs - 1, cs - 1, RGB15(2, 4, 20));
+            fill_rect(px + 1, py + 1, cs - 3, cs - 3, RGB15(6, 10, 31));
+            fill_rect(px + 1, py + 1, cs - 3, 1, RGB15(12, 16, 31));
+        } else if (pac_dots[y][x]) {
+            draw_filled_circle(px + 5, py + 5, 2, RGB15(31, 26, 12));
+            fill_rect(px + 4, py + 4, 2, 2, RGB15(31, 31, 20));
+        }
+    }
+    int px = ox + pac_x * cs + 2, py = oy + pac_y * cs + 2;
+    draw_filled_circle(px + 3, py + 3, 5, RGB15(31, 28, 4));
+    draw_filled_circle(px + 3, py + 3, 4, RGB15(31, 30, 8));
+    /* mouth wedge */
+    fill_rect(px + (pac_dx >= 0 ? 4 : 0), py + 2, 4, 4, RGB15(0, 0, 0));
+    fill_rect(px + 2, py + 1, 2, 2, RGB15(0, 0, 0)); /* eye */
+    static const uint16_t gcol[3] = { RGB15(31, 8, 8), RGB15(8, 28, 28), RGB15(31, 12, 28) };
+    for (int i = 0; i < 3; i++) {
+        int gx = ox + pac_gx[i] * cs + 2, gy = oy + pac_gy[i] * cs + 2;
+        fill_rect(gx, gy + 2, 8, 6, gcol[i]);
+        draw_filled_circle(gx + 2, gy + 2, 3, gcol[i]);
+        draw_filled_circle(gx + 5, gy + 2, 3, gcol[i]);
+        fill_rect(gx + 1, gy + 3, 2, 2, RGB15(31, 31, 31));
+        fill_rect(gx + 5, gy + 3, 2, 2, RGB15(31, 31, 31));
+        fill_rect(gx + 2, gy + 4, 1, 1, RGB15(0, 0, 0));
+        fill_rect(gx + 6, gy + 4, 1, 1, RGB15(0, 0, 0));
+        /* skirt scallops */
+        fill_rect(gx, gy + 7, 2, 2, gcol[i]);
+        fill_rect(gx + 3, gy + 7, 2, 2, gcol[i]);
+        fill_rect(gx + 6, gy + 7, 2, 2, gcol[i]);
+    }
+    char buf[16]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(pac_score/100)%10);buf[3]=(char)('0'+(pac_score/10)%10);buf[4]=(char)('0'+pac_score%10);buf[5]=0;
+    draw_text_small(4, 2, buf, 1, RGB15(28, 28, 12));
+    gc_hud("PAC-MAN", "D-PAD MOVE  B QUIT");
+}
+static void pac_tick(uint16_t keys, uint16_t pressed) {
+    (void)pressed;
+    if (keys & KEY_LEFT) { pac_dx = -1; pac_dy = 0; }
+    if (keys & KEY_RIGHT) { pac_dx = 1; pac_dy = 0; }
+    if (keys & KEY_UP) { pac_dx = 0; pac_dy = -1; }
+    if (keys & KEY_DOWN) { pac_dx = 0; pac_dy = 1; }
+    pac_tickc++;
+    if ((pac_tickc & 3) == 0) {
+        int nx = pac_x + pac_dx, ny = pac_y + pac_dy;
+        if (pac_walkable(nx, ny)) { pac_x = nx; pac_y = ny; }
+        if (pac_dots[pac_y][pac_x]) { pac_dots[pac_y][pac_x] = 0; pac_score++; }
+        for (int i = 0; i < 3; i++) {
+            int tries = 0;
+            for (;;) {
+                int gx = pac_gx[i] + pac_gdx[i], gy = pac_gy[i] + pac_gdy[i];
+                if (pac_walkable(gx, gy) && (gc_rand() & 3u)) {
+                    pac_gx[i] = gx; pac_gy[i] = gy; break;
+                }
+                int r = (int)(gc_rand() & 3u);
+                pac_gdx[i] = (r == 0) ? -1 : (r == 1) ? 1 : 0;
+                pac_gdy[i] = (r == 2) ? -1 : (r == 3) ? 1 : 0;
+                if (++tries > 6) break;
+            }
+            if (pac_gx[i] == pac_x && pac_gy[i] == pac_y) {
+                pac_lives--; pac_x = 9; pac_y = 5;
+                if (pac_lives <= 0) pac_init();
+            }
+        }
+    }
+    int left = 0; for (int y = 0; y < PAC_H; y++) for (int x = 0; x < PAC_W; x++) if (pac_dots[y][x]) left++;
+    if (!left) pac_init();
+    pac_draw();
+}
+
+/* ========================================================================
+ * HORIZON RALLY (pseudo-3D road toward horizon)
+ * ====================================================================== */
+static int rally_pos, rally_spd, rally_curve, rally_dist, rally_crash;
+static int rally_obs[6], rally_obs_z[6];
+static void rally_init(void) {
+    gc_sub = GCS_RALLY;
+    rally_pos = 0; rally_spd = 2; rally_curve = 0; rally_dist = 0; rally_crash = 0;
+    for (int i = 0; i < 6; i++) {
+        rally_obs_z[i] = 40 + i * 30;
+        rally_obs[i] = (int)(gc_rand() % 3) - 1;
+    }
+}
+static void rally_draw(void) {
+    /* sunset sky */
+    for (int y = 0; y < 70; y++) {
+        int r = 8 + y / 6, g = 6 + y / 10, b = 18 - y / 12; if (b < 6) b = 6;
+        uint16_t c = RGB15(r, g, b);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    draw_filled_circle(190, 28, 12, RGB15(31, 22, 6));
+    draw_filled_circle(190, 28, 8, RGB15(31, 28, 12));
+    /* hills on horizon */
+    for (int x = 0; x < 240; x++) {
+        int h = 62 + ((x * 5) & 7);
+        fill_rect(x, h, 1, 70 - h, RGB15(4, 10, 4));
+    }
+    for (int y = 70; y < SCREEN_H; y++) {
+        int z = y - 70;
+        int road_w = 20 + z * 2;
+        int cx = 120 + (rally_curve * z) / 8 + (rally_pos * z) / 40;
+        for (int x = 0; x < SCREEN_W; x++) {
+            int dx = x - cx;
+            uint16_t c;
+            if (dx > -road_w && dx < road_w) {
+                int edge = (dx < -road_w + 4) || (dx > road_w - 4);
+                if (edge) c = RGB15(28, 28, 26);
+                else {
+                    int stripe = ((z + rally_dist) / 8) & 1;
+                    c = stripe ? RGB15(12, 12, 14) : RGB15(8, 8, 10);
+                    if (dx > -2 && dx < 2) c = RGB15(28, 24, 8); /* center dashes */
+                }
+            } else {
+                int scrub = ((x + z + rally_dist) & 8);
+                c = scrub ? RGB15(6, 14, 4) : RGB15(4, 11, 3);
+            }
+            VRAM[y * SCREEN_W + x] = c;
+        }
+    }
+    for (int i = 0; i < 6; i++) {
+        int z = rally_obs_z[i];
+        if (z < 5 || z > 90) continue;
+        int y = 70 + z;
+        int road_w = 20 + z * 2;
+        int cx = 120 + (rally_curve * z) / 8 + (rally_pos * z) / 40;
+        int ox = cx + rally_obs[i] * (road_w / 2);
+        int s = 2 + z / 10;
+        fill_rect(ox - s, y - s * 2, s * 2, s * 2, RGB15(18, 6, 4));
+        fill_rect(ox - s + 1, y - s * 2 + 1, s * 2 - 2, 2, RGB15(28, 10, 6));
+        fill_rect(ox - s / 2, y - s * 2 - 2, s, 3, RGB15(8, 8, 10)); /* roof */
+    }
+    /* car body with windshield and wheels */
+    fill_rect(108, 142, 24, 10, RGB15(24, 6, 6));
+    fill_rect(110, 140, 20, 6, RGB15(28, 8, 8));
+    fill_rect(112, 136, 16, 6, RGB15(10, 16, 22));
+    fill_rect(114, 137, 12, 4, RGB15(16, 22, 28));
+    fill_rect(106, 148, 6, 4, RGB15(4, 4, 4));
+    fill_rect(128, 148, 6, 4, RGB15(4, 4, 4));
+    char buf[16]; int d = rally_dist / 10;
+    buf[0]='D';buf[1]=':';buf[2]=(char)('0'+(d/100)%10);buf[3]=(char)('0'+(d/10)%10);buf[4]=(char)('0'+d%10);buf[5]=0;
+    draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
+    gc_hud("HORIZON RALLY", "L/R STEER  A GAS  B QUIT");
+}
+static void rally_tick(uint16_t keys, uint16_t pressed) {
+    (void)pressed;
+    if (rally_crash > 0) { rally_crash--; rally_draw(); return; }
+    if (keys & KEY_LEFT) rally_pos -= 2;
+    if (keys & KEY_RIGHT) rally_pos += 2;
+    if (rally_pos < -40) rally_pos = -40;
+    if (rally_pos > 40) rally_pos = 40;
+    if (keys & KEY_A) { if (rally_spd < 6) rally_spd++; }
+    else if (rally_spd > 2) rally_spd--;
+    rally_dist += rally_spd;
+    rally_curve = ast_isin((rally_dist / 2) & 255) / 20;
+    for (int i = 0; i < 6; i++) {
+        rally_obs_z[i] -= rally_spd;
+        if (rally_obs_z[i] < 4) {
+            /* collision check near car */
+            int lane = rally_obs[i];
+            int car_lane = (rally_pos < -12) ? -1 : (rally_pos > 12) ? 1 : 0;
+            if (lane == car_lane) {
+                rally_crash = 40;
+                rally_spd = 2;
+            }
+            rally_obs_z[i] = 80 + (int)(gc_rand() % 40);
+            rally_obs[i] = (int)(gc_rand() % 3) - 1;
+        }
+    }
+    rally_draw();
+}
+
+/* ========================================================================
+ * SNAKE + BREAKOUT (bonus minis)
+ * ====================================================================== */
+#define SN_MAX 64
+static int sn_x[SN_MAX], sn_y[SN_MAX], sn_len, sn_dx, sn_dy, sn_foodx, sn_foody, sn_tickc, sn_score;
+static void snake_init(void) {
+    gc_sub = GCS_SNAKE;
+    sn_len = 4; sn_dx = 1; sn_dy = 0; sn_score = 0; sn_tickc = 0;
+    for (int i = 0; i < sn_len; i++) { sn_x[i] = 10 - i; sn_y[i] = 8; }
+    sn_foodx = 15; sn_foody = 8;
+}
+static void snake_draw(void) {
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c = RGB15(0, 3 + (y > 100 ? 1 : 0), 1);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    /* grass grid */
+    for (int y = 8; y < 152; y += 8)
+        for (int x = 0; x < 240; x += 8)
+            fill_rect(x, y, 7, 7, ((x + y) & 8) ? RGB15(1, 5, 2) : RGB15(0, 4, 1));
+    for (int i = sn_len - 1; i >= 0; i--) {
+        int px = sn_x[i] * 8, py = sn_y[i] * 8;
+        uint16_t c = (i == 0) ? RGB15(14, 30, 10) : RGB15(6 + (i & 3), 18, 4);
+        fill_rect(px, py, 7, 7, c);
+        fill_rect(px + 1, py + 1, 5, 2, RGB15(20, 31, 12));
+        if (i == 0) {
+            fill_rect(px + 2, py + 2, 2, 2, RGB15(0, 0, 0));
+            fill_rect(px + 5, py + 2, 1, 1, RGB15(31, 31, 31));
+        }
+    }
+    int fx = sn_foodx * 8, fy = sn_foody * 8;
+    draw_filled_circle(fx + 3, fy + 3, 4, RGB15(28, 6, 6));
+    draw_filled_circle(fx + 3, fy + 3, 2, RGB15(31, 12, 10));
+    fill_rect(fx + 3, fy, 2, 3, RGB15(6, 18, 4)); /* leaf */
+    gc_hud("SNAKE", "D-PAD  B QUIT");
+}
+static void snake_tick(uint16_t keys, uint16_t pressed) {
+    (void)pressed;
+    if ((keys & KEY_LEFT) && sn_dx != 1) { sn_dx = -1; sn_dy = 0; }
+    if ((keys & KEY_RIGHT) && sn_dx != -1) { sn_dx = 1; sn_dy = 0; }
+    if ((keys & KEY_UP) && sn_dy != 1) { sn_dx = 0; sn_dy = -1; }
+    if ((keys & KEY_DOWN) && sn_dy != -1) { sn_dx = 0; sn_dy = 1; }
+    sn_tickc++;
+    if ((sn_tickc & 7) == 0) {
+        for (int i = sn_len - 1; i > 0; i--) { sn_x[i] = sn_x[i-1]; sn_y[i] = sn_y[i-1]; }
+        sn_x[0] += sn_dx; sn_y[0] += sn_dy;
+        if (sn_x[0] < 0) sn_x[0] = 29; if (sn_x[0] > 29) sn_x[0] = 0;
+        if (sn_y[0] < 1) sn_y[0] = 18; if (sn_y[0] > 18) sn_y[0] = 1;
+        if (sn_x[0] == sn_foodx && sn_y[0] == sn_foody) {
+            if (sn_len < SN_MAX - 1) sn_len++;
+            sn_score++;
+            sn_foodx = (int)(gc_rand() % 30); sn_foody = 1 + (int)(gc_rand() % 18);
+        }
+        for (int i = 1; i < sn_len; i++)
+            if (sn_x[0] == sn_x[i] && sn_y[0] == sn_y[i]) snake_init();
+    }
+    snake_draw();
+}
+
+static int br_px, br_bx, br_by, br_bvx, br_bvy, br_bricks[5][10], br_lives, br_score;
+static void breakout_init(void) {
+    gc_sub = GCS_BREAKOUT;
+    br_px = 100; br_bx = 120; br_by = 120; br_bvx = 2; br_bvy = -2;
+    br_lives = 3; br_score = 0;
+    for (int r = 0; r < 5; r++) for (int c = 0; c < 10; c++) br_bricks[r][c] = 1;
+}
+static void breakout_draw(void) {
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c = RGB15(1, 0, 4 + y / 50);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    for (int r = 0; r < 5; r++) for (int c = 0; c < 10; c++) if (br_bricks[r][c]) {
+        uint16_t col = RGB15(28 - r * 4, 8 + r * 5, 14 + r * 2);
+        int x = 12 + c * 22, y = 16 + r * 10;
+        fill_rect(x, y, 20, 8, col);
+        fill_rect(x, y, 20, 2, RGB15(31, 28, 24));
+        fill_rect(x, y + 6, 20, 2, dim_rgb15(col, 1));
+        fill_rect(x + 1, y + 2, 2, 3, RGB15(31, 31, 28));
+    }
+    fill_rect(br_px - 1, 147, 34, 7, RGB15(8, 8, 12));
+    fill_rect(br_px, 148, 32, 5, RGB15(26, 26, 30));
+    fill_rect(br_px + 2, 148, 28, 2, RGB15(31, 31, 31));
+    draw_filled_circle(br_bx, br_by, 4, RGB15(31, 24, 8));
+    draw_filled_circle(br_bx, br_by, 2, RGB15(31, 31, 20));
+    gc_hud("BREAKOUT", "L/R PADDLE  B QUIT");
+}
+static void breakout_tick(uint16_t keys, uint16_t pressed) {
+    (void)pressed;
+    if (keys & KEY_LEFT) br_px -= 4;
+    if (keys & KEY_RIGHT) br_px += 4;
+    if (br_px < 4) br_px = 4; if (br_px > 204) br_px = 204;
+    br_bx += br_bvx; br_by += br_bvy;
+    if (br_bx < 4 || br_bx > 236) br_bvx = -br_bvx;
+    if (br_by < 8) br_bvy = -br_bvy;
+    if (br_by >= 146 && br_bx >= br_px && br_bx <= br_px + 32) {
+        br_bvy = -br_bvy;
+        br_bvx += (br_bx - (br_px + 16)) / 8;
+        if (br_bvx > 3) br_bvx = 3; if (br_bvx < -3) br_bvx = -3;
+        br_by = 145;
+    }
+    if (br_by > 160) {
+        br_lives--; br_bx = 120; br_by = 120; br_bvx = 2; br_bvy = -2;
+        if (br_lives <= 0) breakout_init();
+    }
+    for (int r = 0; r < 5; r++) for (int c = 0; c < 10; c++) if (br_bricks[r][c]) {
+        int bx0 = 12 + c * 22, by0 = 16 + r * 10;
+        if (br_bx >= bx0 && br_bx <= bx0 + 20 && br_by >= by0 && br_by <= by0 + 8) {
+            br_bricks[r][c] = 0; br_bvy = -br_bvy; br_score++;
+        }
+    }
+    int left = 0; for (int r = 0; r < 5; r++) for (int c = 0; c < 10; c++) if (br_bricks[r][c]) left++;
+    if (!left) breakout_init();
+    breakout_draw();
+}
+
+/* ========================================================================
+ * TANK DUEL — pass-and-play, 2-4 players
+ * ====================================================================== */
+static int tank_n, tank_cur, tank_x[4], tank_y[4], tank_hp[4], tank_dir[4], tank_alive[4];
+static int tank_bx, tank_by, tank_bvx, tank_bvy, tank_bowner, tank_ballive;
+static int tank_pass; /* waiting for next player to press A */
+static const uint16_t tank_col[4] = {
+    RGB15(8, 28, 12), RGB15(28, 8, 8), RGB15(8, 16, 28), RGB15(28, 24, 8)
+};
+static void tank_init(int n) {
+    gc_sub = GCS_TANK;
+    if (n < 2) n = 2; if (n > 4) n = 4;
+    tank_n = n; tank_cur = 0; tank_ballive = 0; tank_pass = 1;
+    static const int ix[4] = { 30, 200, 30, 200 };
+    static const int iy[4] = { 30, 30, 120, 120 };
+    static const int id[4] = { 1, 3, 1, 3 }; /* 0U 1R 2D 3L */
+    for (int i = 0; i < 4; i++) {
+        tank_x[i] = ix[i]; tank_y[i] = iy[i]; tank_dir[i] = id[i];
+        tank_hp[i] = 3; tank_alive[i] = (i < n) ? 1 : 0;
+    }
+}
+static void tank_draw(void) {
+    gc_clear(RGB15(2, 4, 2));
+    /* blocks */
+    fill_rect(100, 60, 40, 40, RGB15(10, 12, 10));
+    fill_rect(60, 20, 20, 20, RGB15(10, 12, 10));
+    fill_rect(160, 120, 20, 20, RGB15(10, 12, 10));
+    for (int i = 0; i < tank_n; i++) if (tank_alive[i]) {
+        fill_rect(tank_x[i], tank_y[i], 12, 12, tank_col[i]);
+        int tx = tank_x[i] + 5, ty = tank_y[i] + 5;
+        if (tank_dir[i] == 0) fill_rect(tx, tank_y[i] - 4, 2, 6, RGB15(20, 20, 20));
+        if (tank_dir[i] == 1) fill_rect(tank_x[i] + 10, ty, 6, 2, RGB15(20, 20, 20));
+        if (tank_dir[i] == 2) fill_rect(tx, tank_y[i] + 10, 2, 6, RGB15(20, 20, 20));
+        if (tank_dir[i] == 3) fill_rect(tank_x[i] - 4, ty, 6, 2, RGB15(20, 20, 20));
+        for (int h = 0; h < tank_hp[i]; h++)
+            fill_rect(tank_x[i] + h * 4, tank_y[i] - 4, 3, 2, RGB15(28, 8, 8));
+    }
+    if (tank_ballive) fill_rect(tank_bx, tank_by, 3, 3, RGB15(31, 28, 8));
+    if (tank_pass) {
+        char msg[28] = "P1 - PASS GB  PRESS A";
+        msg[1] = (char)('1' + tank_cur);
+        gc_center(msg, 72, RGB15(31, 28, 12));
+    }
+    gc_hud("TANK DUEL", "D-PAD MOVE  A FIRE/START  B QUIT");
+}
+static int tank_blocked(int x, int y) {
+    if (x < 2 || y < 10 || x > 226 || y > 146) return 1;
+    if (x + 12 > 100 && x < 140 && y + 12 > 60 && y < 100) return 1;
+    if (x + 12 > 60 && x < 80 && y + 12 > 20 && y < 40) return 1;
+    if (x + 12 > 160 && x < 180 && y + 12 > 120 && y < 140) return 1;
+    return 0;
+}
+static void tank_tick(uint16_t keys, uint16_t pressed) {
+    if (tank_pass) {
+        if (pressed & KEY_A) tank_pass = 0;
+        tank_draw();
+        return;
+    }
+    int i = tank_cur;
+    if (!tank_alive[i]) {
+        tank_cur = (tank_cur + 1) % tank_n;
+        tank_pass = 1;
+        tank_draw();
+        return;
+    }
+    int nx = tank_x[i], ny = tank_y[i];
+    if (pressed & KEY_UP) { ny -= 4; tank_dir[i] = 0; }
+    if (pressed & KEY_DOWN) { ny += 4; tank_dir[i] = 2; }
+    if (pressed & KEY_LEFT) { nx -= 4; tank_dir[i] = 3; }
+    if (pressed & KEY_RIGHT) { nx += 4; tank_dir[i] = 1; }
+    if (!tank_blocked(nx, ny)) { tank_x[i] = nx; tank_y[i] = ny; }
+    if ((pressed & KEY_A) && !tank_ballive) {
+        tank_ballive = 1; tank_bowner = i;
+        tank_bx = tank_x[i] + 5; tank_by = tank_y[i] + 5;
+        tank_bvx = (tank_dir[i] == 1) ? 3 : (tank_dir[i] == 3) ? -3 : 0;
+        tank_bvy = (tank_dir[i] == 2) ? 3 : (tank_dir[i] == 0) ? -3 : 0;
+    }
+    if (tank_ballive) {
+        tank_bx += tank_bvx; tank_by += tank_bvy;
+        if (tank_bx < 0 || tank_bx > 240 || tank_by < 0 || tank_by > 160) tank_ballive = 0;
+        if (tank_blocked(tank_bx - 5, tank_by - 5)) tank_ballive = 0;
+        for (int j = 0; j < tank_n; j++) if (tank_alive[j] && j != tank_bowner) {
+            if (tank_bx > tank_x[j] && tank_bx < tank_x[j] + 12 &&
+                tank_by > tank_y[j] && tank_by < tank_y[j] + 12) {
+                tank_hp[j]--; tank_ballive = 0;
+                if (tank_hp[j] <= 0) tank_alive[j] = 0;
+            }
+        }
+    }
+    /* end turn on SELECT or after fire settles */
+    if (pressed & KEY_SELECT) {
+        tank_cur = (tank_cur + 1) % tank_n;
+        int guard = 0;
+        while (!tank_alive[tank_cur] && guard++ < 4)
+            tank_cur = (tank_cur + 1) % tank_n;
+        tank_pass = 1;
+    }
+    int living = 0, last = 0;
+    for (int j = 0; j < tank_n; j++) if (tank_alive[j]) { living++; last = j; }
+    if (living <= 1) {
+        char win[16] = "P1 WINS!";
+        win[1] = (char)('1' + last);
+        tank_draw();
+        gc_center(win, 80, RGB15(31, 28, 8));
+        return;
+    }
+    tank_draw();
+}
+
+/* ========================================================================
+ * HOTSEAT DUEL — abstract HP brawler, 2-4 pass
+ * ====================================================================== */
+static int hs_n, hs_cur, hs_hp[4], hs_def[4], hs_pass;
+static void hotseat_init(int n) {
+    gc_sub = GCS_HOTSEAT;
+    if (n < 2) n = 2; if (n > 4) n = 4;
+    hs_n = n; hs_cur = 0; hs_pass = 1;
+    for (int i = 0; i < 4; i++) { hs_hp[i] = 20; hs_def[i] = 0; }
+}
+static void hotseat_draw(void) {
+    gc_clear(RGB15(1, 0, 3));
+    gc_center("HOTSEAT DUEL", 12, RGB15(28, 24, 12));
+    for (int i = 0; i < hs_n; i++) {
+        int y = 36 + i * 22;
+        char line[32];
+        line[0] = 'P'; line[1] = (char)('1' + i); line[2] = ' '; line[3] = 'H'; line[4] = 'P'; line[5] = ':';
+        line[6] = (char)('0' + (hs_hp[i] / 10) % 10); line[7] = (char)('0' + hs_hp[i] % 10);
+        line[8] = 0;
+        draw_text_small(40, y, line, 1, (i == hs_cur) ? RGB15(31, 28, 12) : RGB15(16, 16, 20));
+        if (hs_def[i]) draw_text_small(140, y, "GUARD", 1, RGB15(8, 20, 28));
+        fill_rect(40, y + 10, hs_hp[i] * 6, 4, tank_col[i]);
+    }
+    if (hs_pass) {
+        char msg[28] = "P1 - PASS GB  PRESS A";
+        msg[1] = (char)('1' + hs_cur);
+        gc_center(msg, 130, RGB15(31, 28, 12));
+    } else {
+        gc_center("A ATTACK  U GUARD  D HEAL", 130, RGB15(18, 22, 26));
+    }
+    draw_text_small(4, 152, "B QUIT", 1, RGB15(10, 16, 20));
+}
+static void hotseat_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (hs_pass) {
+        if (pressed & KEY_A) hs_pass = 0;
+        hotseat_draw();
+        return;
+    }
+    int acted = 0;
+    if (pressed & KEY_A) {
+        /* attack next living */
+        int t = (hs_cur + 1) % hs_n;
+        int g = 0;
+        while (hs_hp[t] <= 0 && g++ < 4) t = (t + 1) % hs_n;
+        int dmg = 3 + (int)(gc_rand() % 4);
+        if (hs_def[t]) { dmg /= 2; hs_def[t] = 0; }
+        hs_hp[t] -= dmg; if (hs_hp[t] < 0) hs_hp[t] = 0;
+        acted = 1;
+    } else if (pressed & KEY_UP) {
+        hs_def[hs_cur] = 1; acted = 1;
+    } else if (pressed & KEY_DOWN) {
+        hs_hp[hs_cur] += 2; if (hs_hp[hs_cur] > 20) hs_hp[hs_cur] = 20;
+        acted = 1;
+    }
+    if (acted) {
+        int living = 0, last = 0;
+        for (int i = 0; i < hs_n; i++) if (hs_hp[i] > 0) { living++; last = i; }
+        if (living <= 1) {
+            hotseat_draw();
+            char win[16] = "P1 WINS!";
+            win[1] = (char)('1' + last);
+            gc_center(win, 80, RGB15(31, 28, 8));
+            return;
+        }
+        do { hs_cur = (hs_cur + 1) % hs_n; } while (hs_hp[hs_cur] <= 0);
+        hs_pass = 1;
+    }
+    hotseat_draw();
+}
+
+/* ========================================================================
+ * THE THRESHOLD — cosmic horror board game, 2-8 pass-around
+ * ====================================================================== */
+static int th_n, th_cur, th_pos[8], th_sanity[8], th_alive[8], th_pass, th_rift;
+static int th_log_timer;
+static char th_log[28];
+static void th_setlog(const char *s) {
+    int i = 0; while (s[i] && i < 27) { th_log[i] = s[i]; i++; }
+    th_log[i] = 0; th_log_timer = 90;
+}
+static void threshold_init(int n) {
+    gc_sub = GCS_THRESHOLD;
+    if (n < 2) n = 2; if (n > 8) n = 8;
+    th_n = n; th_cur = 0; th_pass = 1; th_rift = 0; th_log_timer = 0;
+    for (int i = 0; i < 8; i++) {
+        th_pos[i] = 0; th_sanity[i] = 6; th_alive[i] = (i < n) ? 1 : 0;
+    }
+    th_setlog("THE RIFT STIRS...");
+}
+static void threshold_draw(void) {
+    gc_clear(RGB15(1, 0, 2));
+    gc_center("THE THRESHOLD", 4, RGB15(24, 12, 28));
+    /* path dots */
+    for (int s = 0; s < 12; s++) {
+        int x = 16 + s * 18, y = 28;
+        fill_rect(x, y, 6, 6, (s < th_rift) ? RGB15(20, 4, 8) : RGB15(8, 8, 12));
+    }
+    for (int i = 0; i < th_n; i++) if (th_alive[i]) {
+        int x = 16 + th_pos[i] * 18 + (i & 1);
+        int y = 40 + (i % 4) * 3;
+        fill_rect(x, y, 4, 4, tank_col[i & 3]);
+    }
+    for (int i = 0; i < th_n; i++) {
+        int y = 56 + i * 10;
+        char line[24];
+        line[0] = 'P'; line[1] = (char)('1' + i);
+        line[2] = ' '; line[3] = (th_alive[i] ? 'S' : 'X');
+        line[4] = ':'; line[5] = (char)('0' + th_sanity[i]);
+        line[6] = ' '; line[7] = '@';
+        line[8] = (char)('0' + th_pos[i] / 10); line[9] = (char)('0' + th_pos[i] % 10);
+        line[10] = 0;
+        draw_text_small(8, y, line, 1, (i == th_cur) ? RGB15(31, 28, 12) : RGB15(14, 14, 18));
+    }
+    if (th_log_timer > 0) gc_center(th_log, 140, RGB15(28, 16, 20));
+    if (th_pass) {
+        char msg[28] = "P1 PASS DEVICE  A";
+        msg[1] = (char)('1' + th_cur);
+        gc_center(msg, 152, RGB15(20, 24, 28));
+    } else {
+        draw_text_small(4, 152, "A ADVANCE  U SEAL  D REST  B QUIT", 1, RGB15(12, 16, 20));
+    }
+}
+static void threshold_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (th_log_timer > 0) th_log_timer--;
+    if (th_pass) {
+        if (pressed & KEY_A) th_pass = 0;
+        threshold_draw();
+        return;
+    }
+    int acted = 0;
+    if (pressed & KEY_A) {
+        int roll = 1 + (int)(gc_rand() % 3);
+        th_pos[th_cur] += roll;
+        if (th_pos[th_cur] > 11) th_pos[th_cur] = 11;
+        int ev = (int)(gc_rand() % 5);
+        if (ev == 0) { th_sanity[th_cur]--; th_setlog("WHISPERS... -1 SAN"); }
+        else if (ev == 1) { th_setlog("A COLD WIND PASSES"); }
+        else if (ev == 2) { th_rift++; th_setlog("THE RIFT GROWS"); }
+        else if (ev == 3) { th_sanity[th_cur]++; if (th_sanity[th_cur] > 6) th_sanity[th_cur] = 6; th_setlog("A CHARM HOLDS"); }
+        else { th_setlog("FOOTSTEPS BEHIND YOU"); }
+        acted = 1;
+    } else if (pressed & KEY_UP) {
+        if (th_rift > 0 && th_sanity[th_cur] > 1) {
+            th_rift--; th_sanity[th_cur]--;
+            th_setlog("YOU SEAL A FISSURE");
+        } else th_setlog("NOTHING TO SEAL");
+        acted = 1;
+    } else if (pressed & KEY_DOWN) {
+        th_sanity[th_cur]++; if (th_sanity[th_cur] > 6) th_sanity[th_cur] = 6;
+        th_setlog("YOU STEADY YOUR MIND");
+        acted = 1;
+    }
+    if (th_sanity[th_cur] <= 0) {
+        th_alive[th_cur] = 0;
+        th_setlog("LOST TO THE VOID");
+    }
+    if (acted) {
+        /* win: someone reaches 11 with rift low, or last alive */
+        if (th_pos[th_cur] >= 11 && th_rift < 4 && th_alive[th_cur]) {
+            threshold_draw();
+            gc_center("YOU CLOSE THE THRESHOLD", 80, RGB15(20, 28, 12));
+            return;
+        }
+        if (th_rift >= 12) {
+            threshold_draw();
+            gc_center("THE RIFT CONSUMES ALL", 80, RGB15(28, 8, 8));
+            return;
+        }
+        int living = 0;
+        for (int i = 0; i < th_n; i++) if (th_alive[i]) living++;
+        if (living <= 0) {
+            threshold_draw();
+            gc_center("NONE REMAIN", 80, RGB15(28, 8, 8));
+            return;
+        }
+        do { th_cur = (th_cur + 1) % th_n; } while (!th_alive[th_cur]);
+        th_pass = 1;
+    }
+    threshold_draw();
+}
+
+/* ========================================================================
+ * STREET SWEEP — fake light-gun arcade (D-pad aim + A shoot)
+ * Criminals pop up; civilians too. Score for crooks, penalty for civs.
+ * ====================================================================== */
+#define SG_SLOTS 6
+static int sg_score, sg_lives, sg_timer, sg_wave;
+static int sg_x[SG_SLOTS], sg_y[SG_SLOTS], sg_ttl[SG_SLOTS], sg_kind[SG_SLOTS]; /* 0 empty 1 crook 2 civ */
+static int sg_aim, sg_cooldown;
+static void street_init(void) {
+    gc_sub = GCS_GUN;
+    sg_score = 0; sg_lives = 3; sg_timer = 0; sg_wave = 1; sg_aim = 2; sg_cooldown = 0;
+    for (int i = 0; i < SG_SLOTS; i++) { sg_ttl[i] = 0; sg_kind[i] = 0;
+        sg_x[i] = 20 + i * 36; sg_y[i] = 50 + (i & 1) * 30; }
+}
+static void street_spawn(void) {
+    for (int i = 0; i < SG_SLOTS; i++) if (sg_ttl[i] <= 0) {
+        sg_ttl[i] = 40 + (int)umod_u32(gc_rand(), 30u) - sg_wave * 2;
+        if (sg_ttl[i] < 20) sg_ttl[i] = 20;
+        sg_kind[i] = ((gc_rand() % 100u) < (55u + (uint32_t)sg_wave)) ? 1 : 2;
+        return;
+    }
+}
+static void street_draw_person(int x, int y, int crook) {
+    /* Detailed 16x22 figure in a window */
+    uint16_t coat = crook ? RGB15(18, 4, 4) : RGB15(6, 14, 20);
+    uint16_t coat2 = crook ? RGB15(12, 2, 2) : RGB15(4, 10, 16);
+    uint16_t skin = RGB15(28, 20, 14);
+    uint16_t hair = crook ? RGB15(6, 4, 2) : RGB15(22, 18, 8);
+    /* body */
+    fill_rect(x + 7, y + 12, 14, 18, coat);
+    fill_rect(x + 7, y + 12, 3, 18, coat2);
+    /* shoulders */
+    fill_rect(x + 5, y + 11, 18, 5, coat);
+    /* head */
+    fill_rect(x + 10, y + 5, 8, 8, skin);
+    fill_rect(x + 10, y + 4, 8, 3, hair);
+    /* eyes */
+    fill_rect(x + 11, y + 8, 2, 2, RGB15(4, 4, 6));
+    fill_rect(x + 15, y + 8, 2, 2, RGB15(4, 4, 6));
+    if (crook) {
+        /* mask / bandana */
+        fill_rect(x + 9, y + 9, 10, 3, RGB15(4, 4, 6));
+        /* gun */
+        fill_rect(x + 4, y + 16, 8, 3, RGB15(14, 14, 12));
+        fill_rect(x + 2, y + 16, 3, 3, RGB15(20, 18, 10));
+        fill_rect(x + 3, y + 15, 2, 2, RGB15(31, 28, 8)); /* glint */
+    } else {
+        /* civilian hands up / bag */
+        fill_rect(x + 4, y + 14, 4, 4, skin);
+        fill_rect(x + 20, y + 14, 4, 4, skin);
+        fill_rect(x + 19, y + 18, 6, 8, RGB15(16, 10, 4)); /* bag */
+    }
+}
+static void street_draw(void) {
+    /* Night city alley: gradient sky, neon, wet street */
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c;
+        if (y < 28) c = RGB15(2, 2, 8);
+        else if (y < 48) c = RGB15(4, 3, 10);
+        else if (y < 100) c = RGB15(5, 4, 6);
+        else if (y < 130) c = RGB15(6, 5, 5);
+        else c = RGB15(4, 4, 6);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    /* Moon */
+    draw_filled_circle(210, 18, 10, RGB15(24, 24, 28));
+    draw_filled_circle(213, 16, 8, RGB15(2, 2, 8)); /* crescent cut */
+    /* Distant neon signs */
+    fill_rect(8, 12, 36, 8, RGB15(28, 6, 14));
+    fill_rect(10, 14, 32, 4, RGB15(31, 10, 18));
+    fill_rect(180, 22, 28, 6, RGB15(6, 20, 28));
+    fill_rect(182, 23, 24, 4, RGB15(10, 28, 31));
+    /* Building faces behind windows */
+    fill_rect(0, 48, 240, 80, RGB15(8, 7, 9));
+    for (int bx = 0; bx < 240; bx += 40) {
+        fill_rect(bx, 48, 2, 80, RGB15(4, 3, 5)); /* pilasters */
+        fill_rect(bx + 4, 52, 32, 3, RGB15(12, 10, 8)); /* cornice */
+    }
+    /* Wet street reflections */
+    for (int y = 130; y < 150; y++)
+        for (int x = 0; x < SCREEN_W; x += 3)
+            if (((x + y) & 7) == 0) VRAM[y * SCREEN_W + x] = RGB15(8, 10, 16);
+    fill_rect(0, 150, 240, 10, RGB15(3, 3, 5));
+
+    for (int i = 0; i < SG_SLOTS; i++) {
+        int x = sg_x[i], y = sg_y[i];
+        /* Brick sill */
+        fill_rect(x - 2, y + 34, 32, 5, RGB15(14, 8, 6));
+        fill_rect(x - 2, y + 34, 32, 1, RGB15(20, 12, 8));
+        /* Window frame wood */
+        fill_rect(x - 1, y - 1, 30, 36, RGB15(10, 6, 3));
+        fill_rect(x, y, 28, 34, RGB15(2, 3, 6)); /* glass dark */
+        /* Cross muntins */
+        fill_rect(x + 13, y, 2, 34, RGB15(12, 8, 4));
+        fill_rect(x, y + 16, 28, 2, RGB15(12, 8, 4));
+        /* Curtain edges */
+        fill_rect(x + 1, y + 1, 3, 32, RGB15(8, 4, 10));
+        fill_rect(x + 24, y + 1, 3, 32, RGB15(8, 4, 10));
+        if (sg_ttl[i] > 0 && sg_kind[i]) {
+            street_draw_person(x, y, sg_kind[i] == 1);
+            /* lit interior glow */
+            fill_rect(x + 1, y + 30, 26, 3, RGB15(16, 12, 6));
+        } else {
+            /* empty dark glass with faint reflection */
+            fill_rect(x + 4, y + 6, 8, 4, RGB15(6, 8, 12));
+        }
+        if (i == sg_aim) {
+            int cx = x + 14, cy = y + 17;
+            /* Thick arcade crosshair */
+            fill_rect(cx - 10, cy - 1, 7, 3, RGB15(31, 28, 6));
+            fill_rect(cx + 4, cy - 1, 7, 3, RGB15(31, 28, 6));
+            fill_rect(cx - 1, cy - 10, 3, 7, RGB15(31, 28, 6));
+            fill_rect(cx - 1, cy + 4, 3, 7, RGB15(31, 28, 6));
+            draw_filled_circle(cx, cy, 3, RGB15(31, 12, 4));
+            draw_filled_circle(cx, cy, 1, RGB15(31, 31, 20));
+        }
+    }
+    /* HUD plate */
+    fill_rect(2, 1, 70, 12, RGB15(2, 2, 4));
+    char buf[24];
+    buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(sg_score/100)%10);buf[3]=(char)('0'+(sg_score/10)%10);buf[4]=(char)('0'+sg_score%10);buf[5]=0;
+    draw_text_small(4, 2, buf, 1, RGB15(28, 28, 12));
+    draw_text_small(160, 2, "LIVES", 1, RGB15(20, 20, 18));
+    for (int i = 0; i < sg_lives; i++) {
+        fill_rect(200 + i * 10, 2, 8, 8, RGB15(28, 6, 6));
+        fill_rect(201 + i * 10, 3, 6, 6, RGB15(31, 12, 10));
+    }
+    gc_hud("STREET SWEEP", "L/R AIM  A SHOOT  B QUIT");
+}
+static void street_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (pressed & KEY_LEFT) { sg_aim--; if (sg_aim < 0) sg_aim = SG_SLOTS - 1; }
+    if (pressed & KEY_RIGHT) { sg_aim++; if (sg_aim >= SG_SLOTS) sg_aim = 0; }
+    if (sg_cooldown > 0) sg_cooldown--;
+    if ((pressed & KEY_A) && sg_cooldown == 0) {
+        sg_cooldown = 8;
+        if (sg_ttl[sg_aim] > 0 && sg_kind[sg_aim]) {
+            if (sg_kind[sg_aim] == 1) {
+                sg_score += 5 + sg_wave;
+                gc_award_pending(1);
+                sg_ttl[sg_aim] = 0; sg_kind[sg_aim] = 0;
+            } else {
+                sg_lives--;
+                sg_ttl[sg_aim] = 0; sg_kind[sg_aim] = 0;
+                if (sg_lives <= 0) {
+                    gc_award_pending(sg_score / 2);
+                    street_init();
+                }
+            }
+        }
+    }
+    sg_timer++;
+    for (int i = 0; i < SG_SLOTS; i++) if (sg_ttl[i] > 0) {
+        sg_ttl[i]--;
+        if (sg_ttl[i] <= 0 && sg_kind[i] == 1) {
+            /* crook escaped */
+            sg_lives--;
+            sg_kind[i] = 0;
+            if (sg_lives <= 0) { gc_award_pending(sg_score / 2); street_init(); }
+        }
+    }
+    if ((sg_timer % (50 - (sg_wave > 8 ? 8 : sg_wave) * 3)) == 0) street_spawn();
+    if (sg_score > 0 && sg_score % 40 == 0 && (sg_timer & 15) == 0) sg_wave++;
+    street_draw();
+}
+
+/* ========================================================================
+ * CAVE FLAP — flap through gaps
+ * ====================================================================== */
+static int fl_y, fl_vy, fl_score, fl_alive, fl_frame;
+static int fl_px[3], fl_gap[3];
+static void flap_init(void) {
+    gc_sub = GCS_FLAP;
+    fl_y = 80; fl_vy = 0; fl_score = 0; fl_alive = 1; fl_frame = 0;
+    for (int i = 0; i < 3; i++) { fl_px[i] = 120 + i * 80; fl_gap[i] = 30 + (int)umod_u32(gc_rand(), 60u); }
+}
+static void flap_draw(void) {
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c = RGB15(4, 8 + y / 30, 14);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    /* cave ceiling drips */
+    for (int x = 0; x < 240; x += 20)
+        fill_rect(x + 5, 0, 4, 8 + (x & 7), RGB15(6, 8, 10));
+    for (int i = 0; i < 3; i++) {
+        int gap = fl_gap[i], top = gap, bot = gap + 40;
+        fill_rect(fl_px[i], 0, 20, top, RGB15(6, 12, 5));
+        fill_rect(fl_px[i] + 2, 0, 16, top, RGB15(10, 18, 7));
+        fill_rect(fl_px[i], bot, 20, 160 - bot, RGB15(6, 12, 5));
+        fill_rect(fl_px[i] + 2, bot, 16, 160 - bot, RGB15(10, 18, 7));
+        fill_rect(fl_px[i], top - 5, 20, 5, RGB15(14, 22, 8));
+        fill_rect(fl_px[i], bot, 20, 5, RGB15(14, 22, 8));
+        /* crystal accents on pillars */
+        fill_rect(fl_px[i] + 8, top / 2, 3, 4, RGB15(16, 28, 28));
+    }
+    /* bird */
+    fill_rect(40, fl_y + 3, 14, 8, RGB15(28, 22, 6));
+    fill_rect(42, fl_y, 10, 6, RGB15(31, 26, 10));
+    fill_rect(52, fl_y + 2, 5, 4, RGB15(28, 12, 4));
+    fill_rect(44, fl_y + 2, 2, 2, RGB15(0, 0, 0));
+    if ((g_coin_anim_frame / 3) & 1) fill_rect(42, fl_y - 3, 8, 4, RGB15(24, 18, 6));
+    else fill_rect(42, fl_y + 9, 8, 4, RGB15(24, 18, 6));
+    char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(fl_score/10)%10);buf[3]=(char)('0'+fl_score%10);buf[4]=0;
+    draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
+    if (!fl_alive) gc_center("CRASH - A RETRY", 80, RGB15(31, 20, 8));
+    gc_hud("CAVE FLAP", "A FLAP  B QUIT");
+}
+static void flap_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (!fl_alive) {
+        if (pressed & KEY_A) { gc_award_pending(fl_score * 2); flap_init(); }
+        flap_draw(); return;
+    }
+    if (pressed & KEY_A) fl_vy = -5;
+    fl_vy++; if (fl_vy > 4) fl_vy = 4;
+    fl_y += fl_vy;
+    if (fl_y < 0 || fl_y > 150) { fl_alive = 0; gc_award_pending(fl_score * 2); }
+    for (int i = 0; i < 3; i++) {
+        fl_px[i] -= 2;
+        if (fl_px[i] < -20) {
+            fl_px[i] = 240; fl_gap[i] = 20 + (int)umod_u32(gc_rand(), 70u);
+            fl_score++; gc_award_pending(1);
+        }
+        /* collision */
+        if (fl_px[i] < 52 && fl_px[i] + 18 > 40) {
+            int gap = fl_gap[i];
+            if (fl_y < gap || fl_y + 10 > gap + 40) { fl_alive = 0; gc_award_pending(fl_score * 2); }
+        }
+    }
+    flap_draw();
+}
+
+/* ========================================================================
+ * MEMORY MATCH — 4x4 card pairs
+ * ====================================================================== */
+static int mem_grid[16], mem_flip[16], mem_matched[16];
+static int mem_first, mem_second, mem_lock, mem_score, mem_moves;
+static void memory_init(void) {
+    gc_sub = GCS_MEMORY;
+    int vals[16];
+    for (int i = 0; i < 8; i++) { vals[i * 2] = i; vals[i * 2 + 1] = i; }
+    for (int i = 15; i > 0; i--) {
+        int j = (int)umod_u32(gc_rand(), (uint32_t)(i + 1));
+        int t = vals[i]; vals[i] = vals[j]; vals[j] = t;
+    }
+    for (int i = 0; i < 16; i++) { mem_grid[i] = vals[i]; mem_flip[i] = 0; mem_matched[i] = 0; }
+    mem_first = -1; mem_second = -1; mem_lock = 0; mem_score = 0; mem_moves = 0;
+}
+static __attribute__((unused)) void memory_draw(void) {
+    gc_clear(RGB15(1, 2, 6));
+    static const uint16_t cols[8] = {
+        RGB15(28, 8, 8), RGB15(8, 28, 8), RGB15(8, 12, 28), RGB15(28, 28, 8),
+        RGB15(28, 8, 28), RGB15(8, 28, 28), RGB15(28, 16, 8), RGB15(20, 20, 24)
+    };
+    for (int i = 0; i < 16; i++) {
+        int r = i / 4, c = i % 4;
+        int x = 36 + c * 44, y = 20 + r * 32;
+        if (mem_matched[i] || mem_flip[i]) {
+            fill_rect(x, y, 38, 28, cols[mem_grid[i]]);
+            char ch[2] = { (char)('A' + mem_grid[i]), 0 };
+            draw_text_small(x + 14, y + 10, ch, 1, RGB15(0, 0, 0));
+        } else {
+            fill_rect(x, y, 38, 28, RGB15(6, 10, 18));
+            draw_crystal_rect_outline_dim(x, y, 38, 28, (int)(g_coin_anim_frame & 0x7FFFu));
+        }
+        if (i == mem_score) { /* reuse mem_score as cursor? no - separate */ }
+    }
+    /* cursor uses mem_moves high bits? use static cursor via mem_first wait - store cursor in mem_lock high? */
+    /* draw cursor from gc: use fl_frame style - mem_moves is moves, use separate: peek pending */
+    gc_hud("MEMORY MATCH", "D-PAD  A FLIP  B QUIT");
+}
+/* cursor stored in rr_sel? better own */
+static int mem_cur;
+static void memory_draw2(void) {
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c = RGB15(2, 2, 8);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    static const uint16_t cols[8] = {
+        RGB15(28, 8, 8), RGB15(8, 28, 8), RGB15(8, 12, 28), RGB15(28, 28, 8),
+        RGB15(28, 8, 28), RGB15(8, 28, 28), RGB15(28, 16, 8), RGB15(20, 20, 24)
+    };
+    for (int i = 0; i < 16; i++) {
+        int r = i / 4, c = i % 4;
+        int x = 36 + c * 44, y = 18 + r * 32;
+        if (mem_matched[i] || mem_flip[i]) {
+            fill_rect(x, y, 38, 28, dim_rgb15(cols[mem_grid[i]], 1));
+            fill_rect(x + 2, y + 2, 34, 24, cols[mem_grid[i]]);
+            fill_rect(x + 2, y + 2, 34, 3, RGB15(31, 31, 28));
+            char ch[2] = { (char)('A' + mem_grid[i]), 0 };
+            draw_text_small(x + 14, y + 10, ch, 1, RGB15(0, 0, 0));
+        } else {
+            fill_rect(x, y, 38, 28, RGB15(4, 6, 14));
+            fill_rect(x + 2, y + 2, 34, 24, RGB15(8, 12, 22));
+            fill_rect(x + 10, y + 8, 18, 12, RGB15(6, 10, 18));
+            fill_rect(x + 14, y + 12, 10, 4, RGB15(12, 16, 28)); /* card back motif */
+        }
+        if (i == mem_cur) draw_crystal_rect_outline_dim(x - 1, y - 1, 40, 30, (int)(g_coin_anim_frame & 0x7FFFu));
+    }
+    char buf[16]; buf[0]='M';buf[1]=':';buf[2]=(char)('0'+(mem_moves/10)%10);buf[3]=(char)('0'+mem_moves%10);buf[4]=0;
+    draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
+    int left = 0; for (int i = 0; i < 16; i++) if (!mem_matched[i]) left++;
+    if (!left) gc_center("CLEAR!", 80, RGB15(28, 28, 12));
+    gc_hud("MEMORY MATCH", "D-PAD  A FLIP  B QUIT");
+}
+static void memory_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (mem_lock > 0) {
+        mem_lock--;
+        if (mem_lock == 0 && mem_first >= 0 && mem_second >= 0) {
+            if (mem_grid[mem_first] != mem_grid[mem_second]) {
+                mem_flip[mem_first] = 0; mem_flip[mem_second] = 0;
+            } else {
+                mem_matched[mem_first] = 1; mem_matched[mem_second] = 1;
+                gc_award_pending(3);
+            }
+            mem_first = -1; mem_second = -1;
+            int left = 0; for (int i = 0; i < 16; i++) if (!mem_matched[i]) left++;
+            if (!left) { gc_award_pending(20); memory_init(); }
+        }
+        memory_draw2(); return;
+    }
+    if (pressed & KEY_LEFT) { mem_cur--; if (mem_cur < 0) mem_cur = 15; }
+    if (pressed & KEY_RIGHT) { mem_cur++; if (mem_cur > 15) mem_cur = 0; }
+    if (pressed & KEY_UP) { mem_cur -= 4; if (mem_cur < 0) mem_cur += 16; }
+    if (pressed & KEY_DOWN) { mem_cur += 4; if (mem_cur > 15) mem_cur -= 16; }
+    if (pressed & KEY_A) {
+        if (!mem_matched[mem_cur] && !mem_flip[mem_cur]) {
+            mem_flip[mem_cur] = 1;
+            if (mem_first < 0) mem_first = mem_cur;
+            else if (mem_second < 0 && mem_cur != mem_first) {
+                mem_second = mem_cur; mem_moves++; mem_lock = 35;
+            }
+        }
+    }
+    memory_draw2();
+}
+static void memory_init_full(void) { memory_init(); mem_cur = 0; }
+
+/* ========================================================================
+ * INVADERS — lite space invaders
+ * ====================================================================== */
+#define INV_R 3
+#define INV_C 6
+static int inv_x[INV_R * INV_C], inv_y[INV_R * INV_C], inv_alive[INV_R * INV_C];
+static int inv_px, inv_dir, inv_step, inv_score, inv_lives;
+static int inv_bx, inv_by, inv_bon;
+static int inv_ex, inv_ey, inv_eon;
+static void invaders_init(void) {
+    gc_sub = GCS_INVADERS;
+    inv_px = 112; inv_dir = 1; inv_step = 0; inv_score = 0; inv_lives = 3;
+    inv_bon = 0; inv_eon = 0;
+    for (int r = 0; r < INV_R; r++) for (int c = 0; c < INV_C; c++) {
+        int i = r * INV_C + c;
+        inv_x[i] = 30 + c * 28; inv_y[i] = 20 + r * 16; inv_alive[i] = 1;
+    }
+}
+static void invaders_draw(void) {
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c = RGB15(0, 0, 3);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    for (int s = 0; s < 30; s++) {
+        int sx = (s * 59) % 240, sy = (s * 37) % 140;
+        VRAM[sy * SCREEN_W + sx] = RGB15(16, 16, 20);
+    }
+    for (int i = 0; i < INV_R * INV_C; i++) if (inv_alive[i]) {
+        int x = inv_x[i], y = inv_y[i];
+        uint16_t body = (i / INV_C == 0) ? RGB15(12, 28, 14) : (i / INV_C == 1) ? RGB15(10, 24, 20) : RGB15(8, 20, 12);
+        fill_rect(x + 2, y + 3, 10, 6, body);
+        fill_rect(x, y + 4, 14, 4, body);
+        fill_rect(x + 1, y + 1, 4, 4, body);
+        fill_rect(x + 9, y + 1, 4, 4, body);
+        fill_rect(x + 3, y + 4, 2, 2, RGB15(31, 31, 8));
+        fill_rect(x + 9, y + 4, 2, 2, RGB15(31, 31, 8));
+        fill_rect(x + 2, y + 9, 3, 2, body);
+        fill_rect(x + 9, y + 9, 3, 2, body);
+    }
+    fill_rect(inv_px, 147, 18, 6, RGB15(16, 16, 24));
+    fill_rect(inv_px + 2, 145, 14, 5, RGB15(22, 22, 30));
+    fill_rect(inv_px + 7, 140, 4, 8, RGB15(28, 28, 12));
+    fill_rect(inv_px, 151, 4, 3, RGB15(8, 8, 10));
+    fill_rect(inv_px + 14, 151, 4, 3, RGB15(8, 8, 10));
+    if (inv_bon) {
+        fill_rect(inv_bx, inv_by, 2, 8, RGB15(31, 28, 8));
+        fill_rect(inv_bx - 1, inv_by, 4, 2, RGB15(31, 31, 20));
+    }
+    if (inv_eon) fill_rect(inv_ex, inv_ey, 2, 8, RGB15(31, 8, 8));
+    char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(inv_score/10)%10);buf[3]=(char)('0'+inv_score%10);buf[4]=0;
+    draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
+    gc_hud("INVADERS", "L/R MOVE  A FIRE  B QUIT");
+}
+static void invaders_tick(uint16_t keys, uint16_t pressed) {
+    if (keys & KEY_LEFT) inv_px -= 3;
+    if (keys & KEY_RIGHT) inv_px += 3;
+    if (inv_px < 4) inv_px = 4; if (inv_px > 220) inv_px = 220;
+    if ((pressed & KEY_A) && !inv_bon) { inv_bon = 1; inv_bx = inv_px + 7; inv_by = 140; }
+    if (inv_bon) {
+        inv_by -= 4;
+        if (inv_by < 0) inv_bon = 0;
+        for (int i = 0; i < INV_R * INV_C; i++) if (inv_alive[i]) {
+            if (inv_bx > inv_x[i] && inv_bx < inv_x[i] + 14 && inv_by > inv_y[i] && inv_by < inv_y[i] + 10) {
+                inv_alive[i] = 0; inv_bon = 0; inv_score += 2; gc_award_pending(2);
+            }
+        }
+    }
+    inv_step++;
+    if ((inv_step % 20) == 0) {
+        int hit_edge = 0;
+        for (int i = 0; i < INV_R * INV_C; i++) if (inv_alive[i]) {
+            inv_x[i] += inv_dir * 4;
+            if (inv_x[i] < 4 || inv_x[i] > 222) hit_edge = 1;
+        }
+        if (hit_edge) {
+            inv_dir = -inv_dir;
+            for (int i = 0; i < INV_R * INV_C; i++) if (inv_alive[i]) inv_y[i] += 8;
+        }
+        /* enemy shot */
+        if (!inv_eon && (gc_rand() & 3u) == 0) {
+            for (int i = INV_R * INV_C - 1; i >= 0; i--) if (inv_alive[i]) {
+                inv_eon = 1; inv_ex = inv_x[i] + 6; inv_ey = inv_y[i] + 10; break;
+            }
+        }
+    }
+    if (inv_eon) {
+        inv_ey += 3;
+        if (inv_ey > 160) inv_eon = 0;
+        if (inv_ex > inv_px && inv_ex < inv_px + 16 && inv_ey > 141 && inv_ey < 153) {
+            inv_eon = 0; inv_lives--;
+            if (inv_lives <= 0) { gc_award_pending(inv_score); invaders_init(); }
+        }
+    }
+    int left = 0; for (int i = 0; i < INV_R * INV_C; i++) if (inv_alive[i]) left++;
+    if (!left) { gc_award_pending(15); invaders_init(); }
+    for (int i = 0; i < INV_R * INV_C; i++) if (inv_alive[i] && inv_y[i] > 130) {
+        gc_award_pending(inv_score); invaders_init(); break;
+    }
+    invaders_draw();
+}
+
+/* ========================================================================
+ * FROG CROSS — cross the road / river
+ * ====================================================================== */
+static int fr_x, fr_y, fr_score, fr_lives, fr_frame;
+static int fr_car_x[4], fr_car_dir[4], fr_log_x[3];
+static void frog_init(void) {
+    gc_sub = GCS_FROGGER;
+    fr_x = 112; fr_y = 148; fr_score = 0; fr_lives = 3; fr_frame = 0;
+    for (int i = 0; i < 4; i++) { fr_car_x[i] = (int)umod_u32(gc_rand(), 240u); fr_car_dir[i] = (i & 1) ? 1 : -1; }
+    for (int i = 0; i < 3; i++) fr_log_x[i] = (int)umod_u32(gc_rand(), 200u);
+}
+static void frog_draw(void) {
+    for (int y = 0; y < SCREEN_H; y++) {
+        uint16_t c;
+        if (y < 24) c = RGB15(6, 16, 6);
+        else if (y < 70) c = RGB15(3, 8, 18);
+        else if (y < 90) c = RGB15(8, 14, 6);
+        else if (y < 140) c = RGB15(6, 6, 6);
+        else c = RGB15(6, 14, 6);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    /* lily pads in goal */
+    for (int x = 20; x < 220; x += 40) {
+        draw_filled_circle(x, 14, 6, RGB15(8, 20, 6));
+        draw_filled_circle(x, 14, 3, RGB15(12, 24, 8));
+    }
+    /* water shimmer */
+    for (int y = 28; y < 68; y += 4)
+        for (int x = 0; x < 240; x += 6)
+            if (((x + y + fr_frame) & 8) == 0) VRAM[y * SCREEN_W + x] = RGB15(6, 14, 24);
+    for (int i = 0; i < 3; i++) {
+        int y = 30 + i * 14;
+        fill_rect(fr_log_x[i], y, 42, 10, RGB15(12, 7, 3));
+        fill_rect(fr_log_x[i] + 2, y + 1, 38, 3, RGB15(18, 10, 4));
+        fill_rect(fr_log_x[i] + 4, y + 6, 34, 2, RGB15(8, 4, 2));
+    }
+    for (int i = 0; i < 4; i++) {
+        int y = 95 + i * 11;
+        uint16_t col = (i & 1) ? RGB15(28, 8, 8) : RGB15(8, 12, 28);
+        fill_rect(fr_car_x[i], y + 2, 24, 7, col);
+        fill_rect(fr_car_x[i] + 2, y, 20, 5, col);
+        fill_rect(fr_car_x[i] + 4, y + 1, 8, 3, RGB15(16, 20, 24));
+        fill_rect(fr_car_x[i], y + 7, 4, 3, RGB15(4, 4, 4));
+        fill_rect(fr_car_x[i] + 20, y + 7, 4, 3, RGB15(4, 4, 4));
+    }
+    /* frog */
+    fill_rect(fr_x + 2, fr_y + 4, 10, 6, RGB15(6, 22, 6));
+    fill_rect(fr_x, fr_y + 2, 14, 6, RGB15(8, 28, 8));
+    fill_rect(fr_x + 3, fr_y, 4, 4, RGB15(10, 30, 10));
+    fill_rect(fr_x + 9, fr_y, 4, 4, RGB15(10, 30, 10));
+    fill_rect(fr_x + 4, fr_y + 1, 2, 2, RGB15(31, 31, 8));
+    fill_rect(fr_x + 10, fr_y + 1, 2, 2, RGB15(31, 31, 8));
+    char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(fr_score/10)%10);buf[3]=(char)('0'+fr_score%10);buf[4]=0;
+    draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
+    gc_hud("FROG CROSS", "D-PAD HOP  B QUIT");
+}
+static void frog_die(void) {
+    fr_lives--; fr_x = 112; fr_y = 148;
+    if (fr_lives <= 0) { gc_award_pending(fr_score * 3); frog_init(); }
+}
+static void frog_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (pressed & KEY_LEFT) fr_x -= 12;
+    if (pressed & KEY_RIGHT) fr_x += 12;
+    if (pressed & KEY_UP) fr_y -= 12;
+    if (pressed & KEY_DOWN) fr_y += 12;
+    if (fr_x < 0) fr_x = 0; if (fr_x > 228) fr_x = 228;
+    if (fr_y < 4) fr_y = 4; if (fr_y > 150) fr_y = 150;
+    fr_frame++;
+    for (int i = 0; i < 4; i++) {
+        fr_car_x[i] += fr_car_dir[i] * (2 + (i & 1));
+        if (fr_car_x[i] < -30) fr_car_x[i] = 240;
+        if (fr_car_x[i] > 240) fr_car_x[i] = -30;
+        int y = 95 + i * 11;
+        if (fr_y + 10 > y && fr_y < y + 9 && fr_x + 12 > fr_car_x[i] && fr_x < fr_car_x[i] + 22)
+            frog_die();
+    }
+    for (int i = 0; i < 3; i++) {
+        fr_log_x[i] += (i & 1) ? 1 : -1;
+        if (fr_log_x[i] < -40) fr_log_x[i] = 240;
+        if (fr_log_x[i] > 240) fr_log_x[i] = -40;
+    }
+    /* water check */
+    if (fr_y >= 24 && fr_y < 70) {
+        int on = 0;
+        for (int i = 0; i < 3; i++) {
+            int y = 30 + i * 14;
+            if (fr_y + 10 > y && fr_y < y + 10 && fr_x + 12 > fr_log_x[i] && fr_x < fr_log_x[i] + 40) {
+                on = 1; fr_x += (i & 1) ? 1 : -1;
+            }
+        }
+        if (!on) frog_die();
+    }
+    if (fr_y < 24) {
+        fr_score++; gc_award_pending(5);
+        fr_x = 112; fr_y = 148;
+    }
+    frog_draw();
+}
+
+
+/* ========================================================================
+ * QUICK DRAW — Western tournament. Fishing-style center bar; hit the
+ * sweet spot when the needle sweeps. Black-hat gunmen keep walking out;
+ * each win tightens the window and speeds the needle until you miss.
+ * ====================================================================== */
+enum { WD_WALK = 0, WD_STARE, WD_DRAW, WD_RESULT, WD_DEAD };
+static int wd_phase, wd_score, wd_best, wd_timer, wd_wave;
+static int wd_pos8, wd_dir, wd_speed8; /* needle 0..199*8 */
+static int wd_zone; /* half-width of perfect zone, shrinks with wave */
+static int wd_result; /* 0 miss 1 ok 2 perfect */
+static int wd_opp_x; /* walk-in anim */
+static int wd_flash;
+
+static void western_init(void) {
+    gc_sub = GCS_WESTERN;
+    wd_phase = WD_WALK; wd_score = 0; wd_timer = 0; wd_wave = 0;
+    wd_pos8 = 0; wd_dir = 1; wd_speed8 = 28;
+    wd_zone = 14; /* perfect half-width around 100 */
+    wd_result = 0; wd_opp_x = -40; wd_flash = 0;
+}
+static void western_next_wave(void) {
+    wd_wave++;
+    wd_phase = WD_WALK;
+    wd_opp_x = -40;
+    wd_timer = 0;
+    wd_pos8 = (int)umod_u32(gc_rand(), 200u) * 8;
+    wd_dir = (gc_rand() & 1u) ? 1 : -1;
+    /* Faster needle, tighter zone */
+    wd_speed8 = 28 + wd_wave * 3;
+    if (wd_speed8 > 72) wd_speed8 = 72;
+    wd_zone = 14 - wd_wave / 2;
+    if (wd_zone < 3) wd_zone = 3;
+}
+static void western_draw_bar(void) {
+    int pos = wd_pos8 >> 3;
+    if (pos < 0) pos = 0; if (pos > 199) pos = 199;
+    int cx = 20 + pos;
+    int z0 = 100 - wd_zone, z1 = 100 + wd_zone;
+    if (z0 < 0) z0 = 0; if (z1 > 199) z1 = 199;
+    /* Brass plate with rivets — fishing-meter lineage, westernized */
+    fill_rect(16, 126, 208, 24, RGB15(8, 4, 2));
+    fill_rect(18, 128, 204, 20, RGB15(18, 12, 5));
+    fill_rect(19, 129, 202, 18, RGB15(24, 16, 7));
+    fill_rect(19, 129, 202, 2, RGB15(31, 24, 10));
+    fill_rect(19, 145, 202, 1, RGB15(12, 7, 3));
+    draw_filled_circle(22, 138, 2, RGB15(28, 20, 8));
+    draw_filled_circle(218, 138, 2, RGB15(28, 20, 8));
+    /* Track */
+    fill_rect(20, 133, 200, 11, RGB15(6, 4, 2));
+    int g0 = z0 - 12; if (g0 < 0) g0 = 0;
+    int g1 = z1 + 12; if (g1 > 199) g1 = 199;
+    fill_rect(20 + g0, 133, g1 - g0, 11, RGB15(16, 12, 4));
+    fill_rect(20 + z0, 133, z1 - z0, 11, RGB15(12, 26, 8));
+    fill_rect(20 + z0, 133, z1 - z0, 2, RGB15(20, 31, 12));
+    fill_rect(119, 133, 2, 11, RGB15(31, 28, 8));
+    for (int p = 0; p < 200; p += 20)
+        fill_rect(20 + p, 133, 1, 2, RGB15(4, 3, 2));
+    /* Needle with shadow */
+    fill_rect(cx + 1, 131, 3, 15, RGB15(2, 1, 1));
+    fill_rect(cx - 1, 130, 3, 16, RGB15(31, 31, 28));
+    fill_rect(cx, 130, 1, 16, RGB15(31, 18, 4));
+    fill_rect(cx - 2, 130, 5, 2, RGB15(31, 24, 6));
+    fill_rect(cx - 2, 144, 5, 2, RGB15(31, 24, 6));
+}
+static void western_draw_cactus(int x, int y) {
+    fill_rect(x + 4, y, 6, 28, RGB15(6, 14, 4));
+    fill_rect(x + 5, y, 4, 28, RGB15(10, 20, 6));
+    fill_rect(x, y + 8, 5, 4, RGB15(6, 14, 4));
+    fill_rect(x + 10, y + 12, 5, 4, RGB15(6, 14, 4));
+    fill_rect(x, y + 4, 3, 8, RGB15(8, 16, 5));
+    fill_rect(x + 12, y + 8, 3, 8, RGB15(8, 16, 5));
+}
+static void western_draw_scene(void) {
+    /* Heat-haze desert sky gradient */
+    for (int y = 0; y < SCREEN_H; y++) {
+        int t = y;
+        uint16_t c;
+        if (t < 40) c = RGB15(22 - t / 8, 14 - t / 12, 6);
+        else if (t < 85) c = RGB15(24, 16, 6);
+        else if (t < 110) c = RGB15(18, 12, 5);
+        else c = RGB15(14, 9, 4);
+        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
+    }
+    /* Blazing sun with corona */
+    draw_filled_circle(198, 26, 16, RGB15(31, 22, 4));
+    draw_filled_circle(198, 26, 12, RGB15(31, 26, 8));
+    draw_filled_circle(198, 26, 7, RGB15(31, 30, 18));
+    /* Mesa / hills */
+    for (int x = 0; x < 240; x++) {
+        int h = 78 + ((x * 3) & 7) - ((x / 5) & 3);
+        fill_rect(x, h, 1, 110 - h, RGB15(16, 10, 4));
+        if ((x & 3) == 0) fill_rect(x, h, 1, 1, RGB15(20, 12, 5));
+    }
+    western_draw_cactus(100, 88);
+    western_draw_cactus(130, 92);
+    western_draw_cactus(220, 90);
+
+    /* Saloon building — detailed */
+    fill_rect(6, 48, 88, 64, RGB15(12, 7, 3)); /* wall */
+    fill_rect(8, 50, 84, 60, RGB15(14, 8, 4));
+    /* wood plank lines */
+    for (int yy = 52; yy < 108; yy += 5)
+        fill_rect(8, yy, 84, 1, RGB15(10, 6, 2));
+    /* false front */
+    fill_rect(4, 40, 92, 12, RGB15(16, 9, 4));
+    fill_rect(6, 42, 88, 8, RGB15(18, 10, 4));
+    fill_rect(10, 44, 80, 5, RGB15(22, 14, 6)); /* sign board */
+    draw_text_small(22, 44, "SALOON", 1, RGB15(28, 22, 10));
+    /* balcony rail */
+    fill_rect(10, 58, 80, 2, RGB15(8, 5, 2));
+    for (int px = 14; px < 88; px += 10)
+        fill_rect(px, 52, 2, 8, RGB15(8, 5, 2));
+    /* windows with panes */
+    for (int wi = 0; wi < 2; wi++) {
+        int wx = 14 + wi * 36;
+        fill_rect(wx, 64, 18, 14, RGB15(6, 4, 2));
+        fill_rect(wx + 2, 66, 14, 10, RGB15(8, 14, 18));
+        fill_rect(wx + 8, 66, 2, 10, RGB15(6, 4, 2));
+        fill_rect(wx + 2, 70, 14, 1, RGB15(6, 4, 2));
+        /* warm lamp glow in glass */
+        fill_rect(wx + 4, 68, 3, 3, RGB15(28, 22, 8));
+    }
+    /* swinging doors */
+    fill_rect(40, 82, 20, 28, RGB15(8, 5, 2));
+    fill_rect(42, 84, 7, 24, RGB15(12, 7, 3));
+    fill_rect(51, 84, 7, 24, RGB15(12, 7, 3));
+    fill_rect(48, 84, 2, 24, RGB15(4, 2, 1)); /* gap */
+    /* porch posts + roof shadow */
+    fill_rect(8, 48, 4, 64, RGB15(8, 5, 2));
+    fill_rect(88, 48, 4, 64, RGB15(8, 5, 2));
+    fill_rect(6, 48, 92, 3, RGB15(6, 3, 1));
+    /* hitching rail */
+    fill_rect(12, 108, 76, 3, RGB15(10, 6, 2));
+    fill_rect(16, 105, 2, 8, RGB15(8, 5, 2));
+    fill_rect(80, 105, 2, 8, RGB15(8, 5, 2));
+
+    /* Boardwalk / street */
+    fill_rect(0, 112, 240, 16, RGB15(16, 11, 5));
+    for (int x = 0; x < 240; x += 12)
+        fill_rect(x, 112, 10, 14, RGB15(18, 12, 6));
+    for (int x = 0; x < 240; x += 12)
+        fill_rect(x, 112, 10, 1, RGB15(22, 14, 7));
+    /* dust path */
+    fill_rect(100, 120, 140, 8, RGB15(20, 14, 7));
+
+    /* Opponent gunman — detailed black hat figure */
+    int ox = wd_opp_x, oy = 68;
+    if (wd_phase != WD_DEAD || (wd_timer & 2)) {
+        /* shadow */
+        fill_rect(ox + 2, oy + 44, 20, 3, RGB15(10, 7, 3));
+        /* boots */
+        fill_rect(ox + 4, oy + 38, 7, 7, RGB15(4, 3, 2));
+        fill_rect(ox + 13, oy + 38, 7, 7, RGB15(4, 3, 2));
+        fill_rect(ox + 4, oy + 42, 8, 3, RGB15(6, 4, 2));
+        fill_rect(ox + 13, oy + 42, 8, 3, RGB15(6, 4, 2));
+        /* legs */
+        fill_rect(ox + 6, oy + 24, 6, 16, RGB15(3, 3, 4));
+        fill_rect(ox + 13, oy + 24, 6, 16, RGB15(2, 2, 3));
+        /* duster coat */
+        fill_rect(ox + 3, oy + 12, 18, 18, RGB15(3, 3, 5));
+        fill_rect(ox + 3, oy + 12, 4, 18, RGB15(5, 5, 7));
+        fill_rect(ox + 5, oy + 14, 2, 14, RGB15(20, 18, 12)); /* shirt slit */
+        /* arms */
+        if (wd_phase == WD_DRAW || (wd_phase == WD_RESULT && wd_result == 0)) {
+            /* aiming */
+            fill_rect(ox + 18, oy + 16, 14, 5, RGB15(3, 3, 5));
+            fill_rect(ox + 30, oy + 15, 12, 4, RGB15(16, 16, 14)); /* barrel */
+            fill_rect(ox + 40, oy + 14, 3, 3, RGB15(28, 28, 20));
+        } else if (wd_phase == WD_RESULT && wd_result > 0) {
+            /* hit — recoiling / falling tilt via offset */
+            fill_rect(ox + 16, oy + 20, 8, 5, RGB15(3, 3, 5));
+        } else {
+            fill_rect(ox + 18, oy + 16, 5, 12, RGB15(3, 3, 5));
+            fill_rect(ox + 1, oy + 16, 5, 12, RGB15(3, 3, 5));
+        }
+        /* head */
+        fill_rect(ox + 8, oy + 4, 10, 10, RGB15(20, 14, 10));
+        fill_rect(ox + 10, oy + 7, 2, 2, RGB15(4, 3, 2));
+        fill_rect(ox + 14, oy + 7, 2, 2, RGB15(4, 3, 2));
+        /* stubble */
+        fill_rect(ox + 9, oy + 11, 8, 2, RGB15(12, 8, 6));
+        /* black hat */
+        fill_rect(ox + 4, oy + 2, 18, 3, RGB15(2, 2, 2)); /* brim */
+        fill_rect(ox + 7, oy - 6, 12, 9, RGB15(2, 2, 3)); /* crown */
+        fill_rect(ox + 8, oy - 5, 10, 2, RGB15(6, 6, 7)); /* band */
+    }
+    if (wd_phase == WD_RESULT && wd_result > 0) {
+        draw_filled_circle(ox + 22, oy + 10, 7, RGB15(18, 16, 12));
+        draw_filled_circle(ox + 28, oy + 4, 5, RGB15(14, 12, 10));
+        draw_filled_circle(ox + 18, oy + 6, 4, RGB15(22, 20, 16));
+    }
+    if (wd_flash > 0) {
+        draw_filled_circle(36, 96, 8, RGB15(31, 26, 8));
+        draw_filled_circle(36, 96, 5, RGB15(31, 31, 20));
+        draw_filled_circle(36, 96, 2, RGB15(31, 31, 31));
+        /* smoke trail */
+        draw_filled_circle(48, 90, 4, RGB15(16, 14, 12));
+        draw_filled_circle(58, 86, 3, RGB15(12, 10, 9));
+    }
+    /* Player holster / hand at bottom-left */
+    fill_rect(4, 98, 28, 18, RGB15(10, 6, 3));
+    fill_rect(8, 94, 8, 10, RGB15(18, 14, 10)); /* hand */
+    fill_rect(14, 92, 16, 5, RGB15(14, 14, 12)); /* gun body */
+    fill_rect(28, 93, 10, 3, RGB15(18, 18, 16)); /* barrel */
+
+    western_draw_bar();
+
+    char buf[24];
+    buf[0]='K';buf[1]='O';buf[2]=':';
+    buf[3]=(char)('0'+(wd_score/100)%10);
+    buf[4]=(char)('0'+(wd_score/10)%10);
+    buf[5]=(char)('0'+wd_score%10);
+    buf[6]=0;
+    fill_rect(2, 1, 56, 12, RGB15(6, 3, 1));
+    draw_text_small(4, 2, buf, 1, RGB15(28, 24, 12));
+    buf[0]='B';buf[1]='E';buf[2]='S';buf[3]='T';buf[4]=':';
+    buf[5]=(char)('0'+(wd_best/100)%10);
+    buf[6]=(char)('0'+(wd_best/10)%10);
+    buf[7]=(char)('0'+wd_best%10);
+    buf[8]=0;
+    fill_rect(158, 1, 78, 12, RGB15(6, 3, 1));
+    draw_text_small(160, 2, buf, 1, RGB15(20, 18, 12));
+
+    if (wd_phase == WD_STARE)
+        gc_center("WAIT FOR IT...", 56, RGB15(28, 24, 16));
+    else if (wd_phase == WD_DRAW)
+        gc_center("DRAW!", 56, RGB15(31, 28, 8));
+    else if (wd_phase == WD_RESULT) {
+        if (wd_result == 2) gc_center("PERFECT!", 56, RGB15(28, 31, 12));
+        else if (wd_result == 1) gc_center("GOT HIM", 56, RGB15(24, 24, 12));
+        else gc_center("TOO SLOW", 56, RGB15(31, 12, 8));
+    } else if (wd_phase == WD_DEAD) {
+        gc_center("YOU'RE DEAD", 50, RGB15(31, 8, 6));
+        gc_center("A RETRY  B QUIT", 62, RGB15(18, 16, 12));
+    }
+
+    gc_hud("QUICK DRAW", "A DRAW  B QUIT");
+}
+static void western_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (wd_flash > 0) wd_flash--;
+
+    if (wd_phase == WD_DEAD) {
+        if (pressed & KEY_A) {
+            gc_award_pending(wd_score * 2 + 5);
+            western_init();
+        }
+        western_draw_scene();
+        return;
+    }
+
+    if (wd_phase == WD_WALK) {
+        wd_opp_x += 3;
+        if (wd_opp_x >= 150) {
+            wd_opp_x = 150;
+            wd_phase = WD_STARE;
+            wd_timer = 25 + (int)umod_u32(gc_rand(), 40u);
+        }
+        western_draw_scene();
+        return;
+    }
+
+    if (wd_phase == WD_STARE) {
+        wd_timer--;
+        if (wd_timer <= 0) {
+            wd_phase = WD_DRAW;
+            wd_timer = 0;
+            /* randomize start side so you can't memorize */
+            wd_pos8 = (gc_rand() & 1u) ? 0 : 199 * 8;
+            wd_dir = (wd_pos8 == 0) ? 1 : -1;
+        }
+        western_draw_scene();
+        return;
+    }
+
+    if (wd_phase == WD_DRAW) {
+        /* sweep needle */
+        wd_pos8 += wd_dir * wd_speed8;
+        if (wd_pos8 >= 199 * 8) { wd_pos8 = 199 * 8; wd_dir = -1; }
+        if (wd_pos8 <= 0) { wd_pos8 = 0; wd_dir = 1; }
+
+        if (pressed & KEY_A) {
+            int pos = wd_pos8 >> 3;
+            int dist = pos - 100; if (dist < 0) dist = -dist;
+            wd_flash = 8;
+            if (dist <= wd_zone / 2 + 1) {
+                wd_result = 2; /* perfect */
+                wd_score += 3;
+                gc_award_pending(3);
+            } else if (dist <= wd_zone + 6) {
+                wd_result = 1; /* good */
+                wd_score += 1;
+                gc_award_pending(1);
+            } else {
+                wd_result = 0; /* miss */
+            }
+            if (wd_score > wd_best) wd_best = wd_score;
+            wd_phase = WD_RESULT;
+            wd_timer = 40;
+            if (wd_result == 0) {
+                /* bad guy shot you */
+                wd_timer = 50;
+            }
+        }
+        /* if you wait too long through many sweeps, opponent draws first */
+        wd_timer++;
+        int limit = 90 - wd_wave * 3;
+        if (limit < 35) limit = 35;
+        if (wd_timer > limit) {
+            wd_result = 0;
+            wd_phase = WD_RESULT;
+            wd_timer = 50;
+        }
+        western_draw_scene();
+        return;
+    }
+
+    if (wd_phase == WD_RESULT) {
+        wd_timer--;
+        if (wd_result == 0 && wd_timer < 30) {
+            /* opponent still standing, you fall */
+        }
+        if (wd_timer <= 0) {
+            if (wd_result == 0) {
+                wd_phase = WD_DEAD;
+                gc_award_pending(wd_score * 2 + 5);
+            } else {
+                western_next_wave();
+            }
+        }
+        western_draw_scene();
+        return;
+    }
+
+    western_draw_scene();
+}
+
+
+/* ========================================================================
+ * TABLE ROULETTE — Buckshot-style Russian roulette
+ * First-person table: revolver or shotgun, live/blank shells, items,
+ * aim at self or opponent. Single-player vs 3 AI, or 2-4 pass-and-play.
+ * ====================================================================== */
+enum {
+    RR_GUN = 0, RR_TURN, RR_ITEM, RR_AIM, RR_FIRE, RR_PASS, RR_END
+};
+#define RR_MAXP 4
+#define RR_MAXSHELL 8
+#define RR_MAXITEM 6
+/* items: 0 cig (+1 hp), 1 beer (rack/eject shell), 2 glass (peek), 3 cuffs (skip), 4 invert next */
+static int rr_phase, rr_gun; /* 0 revolver 1 shotgun */
+static int rr_n, rr_cur, rr_hp[RR_MAXP], rr_alive[RR_MAXP], rr_ai[RR_MAXP];
+static int rr_shell[RR_MAXSHELL], rr_shell_n, rr_shell_i; /* 1=live 0=blank */
+static int rr_inv[RR_MAXP][RR_MAXITEM], rr_invn[RR_MAXP];
+static int rr_invert, rr_skip_next, rr_peek, rr_timer, rr_msg_t;
+static int rr_aim_target; /* -1 self, else player index */
+static int rr_last_live; /* result of last shot */
+static char rr_msg[32];
+static int rr_sel; /* menu cursor */
+
+static void rr_setmsg(const char *s) {
+    int i = 0; while (s[i] && i < 31) { rr_msg[i] = s[i]; i++; }
+    rr_msg[i] = 0; rr_msg_t = 70;
+}
+static void rr_load_shells(void) {
+    rr_shell_i = 0;
+    if (rr_gun == 0) {
+        /* Revolver: 6 chambers, 1 live, rest blank. Spin = shuffle. */
+        rr_shell_n = 6;
+        for (int i = 0; i < 6; i++) rr_shell[i] = 0;
+        rr_shell[umod_u32(gc_rand(), 6u)] = 1;
+        /* Fisher-Yates light */
+        for (int i = 5; i > 0; i--) {
+            int j = (int)umod_u32(gc_rand(), (uint32_t)(i + 1));
+            int t = rr_shell[i]; rr_shell[i] = rr_shell[j]; rr_shell[j] = t;
+        }
+        rr_setmsg("REVOLVER LOADED - 1 LIVE");
+    } else {
+        /* Shotgun: 2-8 shells, ~half live */
+        rr_shell_n = 2 + (int)umod_u32(gc_rand(), 5u);
+        int lives = 1 + (int)umod_u32(gc_rand(), (uint32_t)(rr_shell_n / 2 + 1));
+        if (lives > rr_shell_n - 1) lives = rr_shell_n - 1;
+        for (int i = 0; i < rr_shell_n; i++) rr_shell[i] = (i < lives) ? 1 : 0;
+        for (int i = rr_shell_n - 1; i > 0; i--) {
+            int j = (int)umod_u32(gc_rand(), (uint32_t)(i + 1));
+            int t = rr_shell[i]; rr_shell[i] = rr_shell[j]; rr_shell[j] = t;
+        }
+        rr_setmsg("SHOTGUN LOADED");
+    }
+    rr_invert = 0; rr_peek = -1;
+}
+static void rr_give_items(int p, int n) {
+    for (int k = 0; k < n && rr_invn[p] < RR_MAXITEM; k++) {
+        rr_inv[p][rr_invn[p]++] = (int)umod_u32(gc_rand(), 5u);
+    }
+}
+static void rr_next_player(void) {
+    int guard = 0;
+    do {
+        rr_cur = (rr_cur + 1) % rr_n;
+        if (rr_skip_next) { rr_skip_next = 0; continue; }
+        guard++;
+    } while (!rr_alive[rr_cur] && guard < 8);
+}
+static int rr_living(void) {
+    int c = 0; for (int i = 0; i < rr_n; i++) if (rr_alive[i]) c++;
+    return c;
+}
+static void rr_init(int n, int with_ai) {
+    gc_sub = GCS_ROULETTE;
+    if (n < 1) n = 1; if (n > RR_MAXP) n = RR_MAXP;
+    /* single-player: 1 human + 3 AI always when with_ai or n==1 */
+    if (with_ai || n == 1) {
+        rr_n = 4;
+        rr_ai[0] = 0;
+        for (int i = 1; i < 4; i++) rr_ai[i] = 1;
+    } else {
+        rr_n = n;
+        for (int i = 0; i < RR_MAXP; i++) rr_ai[i] = 0;
+    }
+    for (int i = 0; i < RR_MAXP; i++) {
+        rr_hp[i] = 3; rr_alive[i] = (i < rr_n) ? 1 : 0; rr_invn[i] = 0;
+    }
+    rr_cur = 0; rr_phase = RR_GUN; rr_gun = 0; rr_sel = 0;
+    rr_timer = 0; rr_invert = 0; rr_skip_next = 0; rr_peek = -1;
+    rr_aim_target = -1; rr_msg_t = 0;
+    rr_setmsg("CHOOSE YOUR GUN");
+}
+static void rr_draw_table(void) {
+    /* Smoky back-room: wallpaper, wainscot, first-person felt table */
+    for (int y = 0; y < SCREEN_H; y++) {
+        for (int x = 0; x < SCREEN_W; x++) {
+            uint16_t c;
+            if (y < 22) c = RGB15(5, 3, 2);
+            else if (y < 48) {
+                /* damask-ish wallpaper */
+                int p = ((x / 6) + (y / 4)) & 1;
+                c = p ? RGB15(8, 4, 3) : RGB15(6, 3, 2);
+            } else if (y < 58) c = RGB15(12, 7, 3); /* chair rail */
+            else {
+                int cy = 108, cx = 120;
+                int dy = y - cy, dx = x - cx;
+                int e = (dx * dx) / 3 + (dy * dy);
+                if (e < 2600) {
+                    /* felt with subtle nap */
+                    int nap = ((x ^ y) & 4) ? 1 : 0;
+                    c = RGB15(2 + nap, 12 + nap, 4);
+                } else if (e < 3200) {
+                    c = RGB15(14, 8, 3); /* wood rim */
+                } else if (e < 3600) {
+                    c = RGB15(10, 6, 2);
+                } else {
+                    c = RGB15(4, 2, 2); /* floor shadow */
+                }
+            }
+            VRAM[y * SCREEN_W + x] = c;
+        }
+    }
+    /* Table diamond / suit marks on felt */
+    for (int i = 0; i < 5; i++) {
+        int fx = 60 + i * 30, fy = 100;
+        fill_rect(fx, fy, 2, 2, RGB15(4, 16, 6));
+    }
+    /* Wood rim highlight arc (approximate with bars) */
+    fill_rect(40, 70, 160, 3, RGB15(18, 10, 4));
+    fill_rect(30, 78, 8, 40, RGB15(16, 9, 3));
+    fill_rect(202, 78, 8, 40, RGB15(16, 9, 3));
+    /* Brass corner studs */
+    draw_filled_circle(36, 76, 2, RGB15(28, 20, 8));
+    draw_filled_circle(204, 76, 2, RGB15(28, 20, 8));
+    draw_filled_circle(50, 130, 2, RGB15(28, 20, 8));
+    draw_filled_circle(190, 130, 2, RGB15(28, 20, 8));
+
+    /* Hanging lamp with glow */
+    fill_rect(114, 4, 12, 3, RGB15(8, 6, 4)); /* ceiling mount */
+    fill_rect(118, 7, 4, 8, RGB15(16, 12, 6));
+    draw_filled_circle(120, 20, 14, RGB15(28, 20, 6));
+    draw_filled_circle(120, 20, 10, RGB15(31, 26, 10));
+    draw_filled_circle(120, 20, 5, RGB15(31, 30, 18));
+    /* lamp light pool on table */
+    for (int y = 80; y < 120; y++)
+        for (int x = 90; x < 150; x++) {
+            int dx = x - 120, dy = y - 100;
+            if (dx * dx + dy * dy < 500) {
+                uint16_t o = VRAM[y * SCREEN_W + x];
+                /* mild brighten by pushing toward warm */
+                VRAM[y * SCREEN_W + x] = o; /* keep; glow via lamp is enough */
+            }
+        }
+    /* Smoke wisps */
+    draw_filled_circle(70, 30, 3, RGB15(10, 8, 7));
+    draw_filled_circle(75, 24, 2, RGB15(8, 6, 6));
+    draw_filled_circle(170, 28, 3, RGB15(10, 8, 7));
+
+    /* Ashtray + chips on table */
+    draw_filled_circle(70, 115, 5, RGB15(12, 12, 14));
+    draw_filled_circle(70, 115, 3, RGB15(6, 6, 6));
+    fill_rect(160, 112, 8, 3, RGB15(28, 8, 8));
+    fill_rect(170, 110, 8, 3, RGB15(8, 8, 28));
+    fill_rect(165, 116, 8, 3, RGB15(28, 28, 8));
+}
+static void rr_draw_gun_icon(int gun, int x, int y, int lit) {
+    uint16_t body = lit ? RGB15(20, 20, 18) : RGB15(9, 9, 9);
+    uint16_t metal = lit ? RGB15(26, 26, 24) : RGB15(13, 13, 13);
+    uint16_t grip = lit ? RGB15(12, 7, 3) : RGB15(6, 4, 2);
+    uint16_t hi = lit ? RGB15(31, 31, 28) : RGB15(16, 16, 14);
+    if (gun == 0) {
+        /* Revolver side view */
+        fill_rect(x + 2, y + 6, 22, 7, body);          /* frame */
+        fill_rect(x + 18, y + 4, 16, 5, metal);         /* barrel */
+        fill_rect(x + 30, y + 5, 4, 3, hi);             /* muzzle highlight */
+        /* cylinder */
+        draw_filled_circle(x + 12, y + 8, 7, metal);
+        draw_filled_circle(x + 12, y + 8, 5, body);
+        draw_filled_circle(x + 12, y + 8, 2, RGB15(4, 4, 4));
+        /* chamber dots */
+        if (lit) {
+            fill_rect(x + 10, y + 4, 2, 2, RGB15(8, 8, 8));
+            fill_rect(x + 14, y + 4, 2, 2, RGB15(8, 8, 8));
+            fill_rect(x + 10, y + 11, 2, 2, RGB15(8, 8, 8));
+        }
+        /* grip */
+        fill_rect(x - 2, y + 8, 8, 12, grip);
+        fill_rect(x - 1, y + 9, 5, 10, lit ? RGB15(16, 10, 5) : RGB15(8, 5, 3));
+        fill_rect(x, y + 10, 2, 8, lit ? RGB15(22, 14, 6) : RGB15(10, 6, 3));
+        /* hammer */
+        fill_rect(x + 6, y + 2, 4, 4, metal);
+        fill_rect(x + 7, y + 1, 3, 2, hi);
+        /* trigger guard */
+        fill_rect(x + 4, y + 12, 8, 2, metal);
+        fill_rect(x + 6, y + 13, 2, 3, metal);
+    } else {
+        /* Shotgun */
+        fill_rect(x, y + 7, 36, 6, body);
+        fill_rect(x + 1, y + 6, 34, 2, hi);
+        fill_rect(x + 28, y + 5, 20, 4, metal);         /* barrel long */
+        fill_rect(x + 44, y + 5, 3, 4, hi);              /* muzzle */
+        fill_rect(x + 12, y + 4, 10, 4, RGB15(6, 6, 6)); /* pump */
+        fill_rect(x + 13, y + 5, 8, 2, lit ? RGB15(14, 14, 12) : RGB15(8, 8, 8));
+        /* stock */
+        fill_rect(x - 8, y + 6, 12, 10, grip);
+        fill_rect(x - 6, y + 8, 8, 10, lit ? RGB15(14, 8, 4) : RGB15(7, 4, 2));
+        fill_rect(x - 10, y + 12, 8, 6, grip);
+        /* trigger */
+        fill_rect(x + 6, y + 12, 6, 2, metal);
+        fill_rect(x + 8, y + 13, 2, 3, metal);
+    }
+}
+static void rr_draw_shells_hud(void) {
+    int known = rr_shell_n - rr_shell_i;
+    fill_rect(2, 136, 150, 16, RGB15(4, 3, 2));
+    draw_text_small(4, 140, "SHELLS", 1, RGB15(22, 20, 14));
+    for (int i = rr_shell_i; i < rr_shell_n; i++) {
+        int x = 48 + (i - rr_shell_i) * 12;
+        /* shell casing */
+        fill_rect(x, 138, 9, 12, RGB15(16, 12, 4));
+        fill_rect(x + 1, 139, 7, 10, RGB15(22, 16, 6));
+        fill_rect(x + 2, 138, 5, 2, RGB15(28, 22, 10)); /* rim */
+        if (i == rr_shell_i && rr_peek == 1) {
+            fill_rect(x + 2, 142, 5, 6, rr_shell[i] ? RGB15(28, 6, 4) : RGB15(24, 24, 22));
+        } else {
+            fill_rect(x + 2, 142, 5, 6, RGB15(8, 8, 6));
+        }
+    }
+    char b[12]; b[0] = (char)('0' + known); b[1] = 0;
+    draw_text_small(48 + known * 12 + 4, 140, b, 1, RGB15(18, 16, 12));
+}
+static const char *rr_item_name(int id) {
+    if (id == 0) return "CIG";
+    if (id == 1) return "BEER";
+    if (id == 2) return "GLASS";
+    if (id == 3) return "CUFFS";
+    return "INVERT";
+}
+static void rr_draw(void) {
+    rr_draw_table();
+    /* player seats around table as nameplates */
+    for (int i = 0; i < rr_n; i++) {
+        int x = 20 + i * 55;
+        uint16_t c = rr_alive[i] ? tank_col[i & 3] : RGB15(6, 6, 6);
+        fill_rect(x, 30, 48, 14, RGB15(4, 3, 2));
+        char nm[8]; nm[0] = rr_ai[i] ? 'C' : 'P'; nm[1] = (char)('1' + i); nm[2] = 0;
+        if (rr_ai[i]) { nm[0] = 'A'; nm[1] = 'I'; nm[2] = (char)('1' + i); nm[3] = 0; }
+        draw_text_small(x + 2, 32, nm, 1, c);
+        if (rr_alive[i]) {
+            for (int h = 0; h < rr_hp[i]; h++)
+                fill_rect(x + 2 + h * 8, 40, 6, 3, RGB15(28, 6, 6));
+        }
+        if (i == rr_cur && rr_phase != RR_GUN && rr_phase != RR_END)
+            draw_crystal_rect_outline_dim(x - 1, 29, 50, 16, (int)(g_coin_anim_frame & 0x7FFFu));
+    }
+
+    if (rr_phase == RR_GUN) {
+        gc_center("TABLE ROULETTE", 55, RGB15(28, 24, 12));
+        gc_center("CHOOSE GUN", 70, RGB15(20, 20, 18));
+        rr_draw_gun_icon(0, 40, 90, rr_sel == 0);
+        rr_draw_gun_icon(1, 140, 90, rr_sel == 1);
+        draw_text_small(42, 120, "REVOLVER", 1, rr_sel == 0 ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
+        draw_text_small(148, 120, "SHOTGUN", 1, rr_sel == 1 ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
+        draw_text_small(4, 152, "L/R SELECT  A LOCK IN  B QUIT", 1, RGB15(10, 14, 16));
+    } else if (rr_phase == RR_END) {
+        int winner = 0;
+        for (int i = 0; i < rr_n; i++) if (rr_alive[i]) winner = i;
+        char w[20];
+        if (rr_ai[winner]) { w[0]='A';w[1]='I';w[2]=(char)('1'+winner); w[3]=' '; w[4]='W';w[5]='I';w[6]='N';w[7]='S';w[8]=0; }
+        else { w[0]='P';w[1]=(char)('1'+winner); w[2]=' '; w[3]='W';w[4]='I';w[5]='N';w[6]='S';w[7]=0; }
+        gc_center(w, 80, RGB15(31, 28, 10));
+        gc_center("A AGAIN  B EXIT", 100, RGB15(16, 16, 18));
+    } else if (rr_phase == RR_PASS) {
+        char msg[28] = "P1 - PASS GB  PRESS A";
+        msg[1] = (char)('1' + rr_cur);
+        gc_center(msg, 80, RGB15(31, 28, 12));
+        rr_draw_gun_icon(rr_gun, 90, 100, 1);
+    } else if (rr_phase == RR_FIRE) {
+        rr_draw_gun_icon(rr_gun, 90, 70, 1);
+        if (rr_timer > 20) {
+            if (rr_last_live)
+                gc_center("!!! BANG !!!", 100, RGB15(31, 8, 4));
+            else
+                gc_center("...click...", 100, RGB15(18, 22, 18));
+        } else {
+            gc_center("FIRING...", 100, RGB15(28, 24, 12));
+        }
+    } else {
+        /* TURN / ITEM / AIM */
+        rr_draw_gun_icon(rr_gun, 96, 58, 1);
+        rr_draw_shells_hud();
+        if (rr_invert) draw_text_small(180, 140, "INVERT", 1, RGB15(28, 12, 28));
+        if (rr_msg_t > 0) gc_center(rr_msg, 52, RGB15(28, 20, 12));
+
+        if (rr_phase == RR_AIM) {
+            gc_center("AIM", 110, RGB15(28, 28, 20));
+            draw_text_small(30, 122, "SELF", 1, rr_sel == 0 ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
+            /* list living opponents */
+            int slot = 1;
+            for (int i = 0; i < rr_n; i++) if (rr_alive[i] && i != rr_cur) {
+                char nm[6]; nm[0]=rr_ai[i]?'A':'P'; nm[1]=(char)('1'+i); nm[2]=0;
+                if (rr_ai[i]) { nm[0]='A';nm[1]='I';nm[2]=(char)('1'+i);nm[3]=0; }
+                draw_text_small(70 + slot * 40, 122, nm, 1, rr_sel == slot ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
+                slot++;
+            }
+            draw_text_small(4, 152, "L/R AIM  A FIRE  B BACK", 1, RGB15(10, 14, 16));
+        } else if (rr_phase == RR_ITEM) {
+            gc_center("USE ITEM", 110, RGB15(28, 28, 20));
+            int n = rr_invn[rr_cur];
+            if (n == 0) gc_center("NO ITEMS", 124, RGB15(16, 12, 12));
+            else {
+                for (int i = 0; i < n; i++) {
+                    draw_text_small(20 + i * 36, 124, rr_item_name(rr_inv[rr_cur][i]), 1,
+                                    rr_sel == i ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
+                }
+            }
+            draw_text_small(4, 152, "L/R  A USE  B BACK", 1, RGB15(10, 14, 16));
+        } else {
+            /* RR_TURN */
+            char turn[20];
+            if (rr_ai[rr_cur]) { turn[0]='A';turn[1]='I';turn[2]=(char)('1'+rr_cur); turn[3]=' '; turn[4]='T';turn[5]='U';turn[6]='R';turn[7]='N';turn[8]=0; }
+            else { turn[0]='P';turn[1]=(char)('1'+rr_cur); turn[2]=' '; turn[3]='T';turn[4]='U';turn[5]='R';turn[6]='N';turn[7]=0; }
+            gc_center(turn, 110, RGB15(31, 28, 12));
+            draw_text_small(20, 124, "AIM", 1, rr_sel == 0 ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
+            draw_text_small(70, 124, "ITEM", 1, rr_sel == 1 ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
+            draw_text_small(4, 152, "L/R  A CHOOSE  B QUIT", 1, RGB15(10, 14, 16));
+            /* show own items */
+            for (int i = 0; i < rr_invn[rr_cur]; i++)
+                draw_text_small(160 + (i % 3) * 26, 124 + (i / 3) * 10, rr_item_name(rr_inv[rr_cur][i]), 1, RGB15(12, 16, 18));
+        }
+    }
+}
+static void rr_use_item(int idx) {
+    if (idx < 0 || idx >= rr_invn[rr_cur]) return;
+    int id = rr_inv[rr_cur][idx];
+    for (int i = idx; i < rr_invn[rr_cur] - 1; i++) rr_inv[rr_cur][i] = rr_inv[rr_cur][i + 1];
+    rr_invn[rr_cur]--;
+    if (id == 0) {
+        rr_hp[rr_cur]++; if (rr_hp[rr_cur] > 4) rr_hp[rr_cur] = 4;
+        rr_setmsg("CIG +1 CHARGE");
+    } else if (id == 1) {
+        if (rr_shell_i < rr_shell_n) {
+            int was = rr_shell[rr_shell_i++];
+            rr_setmsg(was ? "RACKED A LIVE" : "RACKED A BLANK");
+            if (rr_shell_i >= rr_shell_n) rr_load_shells();
+        }
+    } else if (id == 2) {
+        rr_peek = 1;
+        rr_setmsg(rr_shell[rr_shell_i] ? "NEXT IS LIVE" : "NEXT IS BLANK");
+    } else if (id == 3) {
+        rr_skip_next = 1;
+        rr_setmsg("NEXT PLAYER CUFFED");
+    } else {
+        rr_invert = 1;
+        rr_setmsg("POLARITY INVERTED");
+    }
+}
+static void rr_do_fire(void) {
+    if (rr_shell_i >= rr_shell_n) rr_load_shells();
+    int live = rr_shell[rr_shell_i++];
+    if (rr_invert) { live = !live; rr_invert = 0; }
+    rr_peek = -1;
+    rr_last_live = live;
+    rr_phase = RR_FIRE;
+    rr_timer = 45;
+    int victim = (rr_aim_target < 0) ? rr_cur : rr_aim_target;
+    if (live) {
+        rr_hp[victim]--;
+        if (rr_hp[victim] <= 0) {
+            rr_alive[victim] = 0;
+            rr_setmsg("DOWN");
+        } else rr_setmsg("HIT");
+    } else {
+        rr_setmsg("BLANK");
+        /* firing blank at self often grants an item (buckshot-ish) */
+        if (rr_aim_target < 0 && rr_invn[rr_cur] < RR_MAXITEM)
+            rr_inv[rr_cur][rr_invn[rr_cur]++] = (int)umod_u32(gc_rand(), 5u);
+    }
+    if (rr_shell_i >= rr_shell_n) {
+        /* reload between rounds + items */
+        for (int i = 0; i < rr_n; i++) if (rr_alive[i]) rr_give_items(i, 1 + (int)(gc_rand() & 1u));
+        rr_load_shells();
+    }
+}
+static void rr_ai_turn(void) {
+    /* Simple AI: peek if has glass and unknown; heal if low; else aim */
+    if (rr_invn[rr_cur] > 0 && rr_hp[rr_cur] <= 1) {
+        for (int i = 0; i < rr_invn[rr_cur]; i++) if (rr_inv[rr_cur][i] == 0) { rr_use_item(i); break; }
+    }
+    if (rr_peek < 0) {
+        for (int i = 0; i < rr_invn[rr_cur]; i++) if (rr_inv[rr_cur][i] == 2) { rr_use_item(i); break; }
+    }
+    int know_live = (rr_peek == 1 && rr_shell[rr_shell_i]);
+    int know_blank = (rr_peek == 1 && !rr_shell[rr_shell_i]);
+    if (know_blank || (!know_live && (gc_rand() & 1u))) {
+        rr_aim_target = -1; /* self */
+    } else {
+        /* shoot a living opponent */
+        int tries = 0;
+        do {
+            rr_aim_target = (int)umod_u32(gc_rand(), (uint32_t)rr_n);
+            tries++;
+        } while ((!rr_alive[rr_aim_target] || rr_aim_target == rr_cur) && tries < 12);
+        if (!rr_alive[rr_aim_target] || rr_aim_target == rr_cur) rr_aim_target = -1;
+    }
+    rr_do_fire();
+}
+static void rr_after_fire(void) {
+    if (rr_living() <= 1) { rr_phase = RR_END; return; }
+    /* if blank at self, same player continues (buckshot rule-ish); else next */
+    int again = (!rr_last_live && rr_aim_target < 0);
+    if (!again) {
+        rr_next_player();
+        if (!rr_ai[rr_cur] && rr_n > 1 && !rr_ai[0]) {
+            /* pass-and-play only when multiple humans */
+            int humans = 0;
+            for (int i = 0; i < rr_n; i++) if (!rr_ai[i] && rr_alive[i]) humans++;
+            if (humans > 1) { rr_phase = RR_PASS; return; }
+        }
+    }
+    rr_phase = RR_TURN; rr_sel = 0;
+}
+static void roulette_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (rr_msg_t > 0) rr_msg_t--;
+    if (rr_phase == RR_GUN) {
+        if (pressed & KEY_LEFT || pressed & KEY_RIGHT) rr_sel ^= 1;
+        if (pressed & KEY_A) {
+            rr_gun = rr_sel;
+            rr_load_shells();
+            for (int i = 0; i < rr_n; i++) if (rr_alive[i]) rr_give_items(i, 2);
+            rr_phase = RR_TURN; rr_sel = 0;
+            rr_setmsg(rr_gun ? "SHOTGUN ON THE TABLE" : "REVOLVER ON THE TABLE");
+        }
+        rr_draw();
+        return;
+    }
+    if (rr_phase == RR_END) {
+        if (pressed & KEY_A) {
+            int humans = 0; for (int i = 0; i < rr_n; i++) if (!rr_ai[i]) humans++;
+            rr_init(humans ? humans : 1, rr_ai[1]);
+        }
+        rr_draw();
+        return;
+    }
+    if (rr_phase == RR_PASS) {
+        if (pressed & KEY_A) { rr_phase = RR_TURN; rr_sel = 0; }
+        rr_draw();
+        return;
+    }
+    if (rr_phase == RR_FIRE) {
+        rr_timer--;
+        if (rr_timer <= 0) rr_after_fire();
+        rr_draw();
+        return;
+    }
+    /* AI takes turn automatically */
+    if (rr_ai[rr_cur] && rr_phase == RR_TURN && rr_alive[rr_cur]) {
+        rr_timer++;
+        if (rr_timer > 25) { rr_timer = 0; rr_ai_turn(); }
+        rr_draw();
+        return;
+    }
+    if (rr_phase == RR_TURN) {
+        if (pressed & KEY_LEFT || pressed & KEY_RIGHT) rr_sel ^= 1;
+        if (pressed & KEY_A) {
+            if (rr_sel == 0) {
+                rr_phase = RR_AIM; rr_sel = 0; rr_aim_target = -1;
+            } else {
+                rr_phase = RR_ITEM; rr_sel = 0;
+            }
+        }
+    } else if (rr_phase == RR_ITEM) {
+        int n = rr_invn[rr_cur];
+        if (n > 0) {
+            if (pressed & KEY_LEFT) { rr_sel--; if (rr_sel < 0) rr_sel = n - 1; }
+            if (pressed & KEY_RIGHT) { rr_sel++; if (rr_sel >= n) rr_sel = 0; }
+            if (pressed & KEY_A) { rr_use_item(rr_sel); rr_phase = RR_TURN; rr_sel = 0; }
+        }
+        if (pressed & KEY_B) { rr_phase = RR_TURN; rr_sel = 0; }
+    } else if (rr_phase == RR_AIM) {
+        int opts = 1; /* self */
+        int map[5]; map[0] = -1;
+        for (int i = 0; i < rr_n; i++) if (rr_alive[i] && i != rr_cur) map[opts++] = i;
+        if (pressed & KEY_LEFT) { rr_sel--; if (rr_sel < 0) rr_sel = opts - 1; }
+        if (pressed & KEY_RIGHT) { rr_sel++; if (rr_sel >= opts) rr_sel = 0; }
+        if (pressed & KEY_A) { rr_aim_target = map[rr_sel]; rr_do_fire(); }
+        if (pressed & KEY_B) { rr_phase = RR_TURN; rr_sel = 0; }
+    }
+    rr_draw();
+}
+
+
+/* ========================================================================
+ * ADVENTURE — 10-chapter dark fantasy / cosmic horror text adventure
+ * ====================================================================== */
+struct AdvNode {
+    const char *text;
+    const char *c1, *c2, *c3;
+    int8_t n1, n2, n3; /* next node index, -1 lose, -2 win, -3 stay with msg */
+};
+/* Compact story: node indices 0..N. Chapters flow via narrative. */
+static const struct AdvNode adv_nodes[] = {
+    /* 0 Ch1 wake */
+    {"YOU WAKE BENEATH A BLACK SUN. ASH FALLS UPWARD. A ROAD OF BONES LEADS NORTH. A WELL WHISPERS YOUR TRUE NAME.",
+     "TAKE THE ROAD", "PEER INTO THE WELL", "SIT AND LISTEN", 1, 2, 3},
+    /* 1 road */
+    {"CROWS WITH TOO MANY EYES WATCH YOU. A KNIGHT OF RUST BLOCKS THE PATH. HIS SHADOW MOVES WRONG.",
+     "CHALLENGE HIM", "SPEAK HIS SHADOW'S NAME", "SLIP PAST IN THE ASH", 4, 5, 6},
+    /* 2 well */
+    {"THE WELL SHOWS A CITY THAT HAS NOT YET BEEN BUILT, AND YOU ALREADY DYING THERE. SOMETHING IN THE WATER SMILES.",
+     "DRINK", "SPIT", "WALK AWAY", 7, 1, 1},
+    /* 3 listen */
+    {"THE ASH SINGS. YOU LEARN THE FIRST OF SEVEN SILENCES. IT COSTS A MEMORY OF YOUR MOTHER'S FACE.",
+     "ACCEPT THE SILENCE", "CLAP YOUR HANDS TO BREAK IT", "NORTH, QUICKLY", 8, 1, 1},
+    /* 4 fight knight */
+    {"STEEL RINGS. YOU CUT THE RUST AND FIND NO MAN INSIDE—ONLY A KNOT OF WORMS WEARING ARMOR. THEY REMEMBER YOU.",
+     "BURN THEM", "ASK WHAT THEY REMEMBER", "RUN", 9, 10, 6},
+    /* 5 name shadow */
+    {"THE SHADOW BOWS. 'THREE DOORS REMAIN,' IT SAYS. 'ONE LEADS TO THE THRONE. ONE TO THE MOUTH. ONE TO HOME.'",
+     "THRONE", "MOUTH", "HOME", 11, 12, 13},
+    /* 6 slip past */
+    {"YOU PASS. BEHIND YOU THE KNIGHT FACES THE WRONG WAY FOREVER. AHEAD: A VILLAGE OF LOCKED DOORS AND LIT WINDOWS.",
+     "KNOCK", "LISTEN AT WINDOWS", "STEAL FOOD AND GO", 14, 15, 16},
+    /* 7 drink */
+    {"THE WATER IS STARS. YOU SWALLOW A CONSTELLATION. FOR A MOMENT YOU UNDERSTAND THE PLOT OF THE WORLD. THEN YOU FORGET, LEAVING ONLY DREAD.",
+     "CONTINUE NORTH", "DIG YOURSELF A GRAVE", "CALL OUT TO THE BLACK SUN", 1, -1, 17},
+    /* 8 silence */
+    {"ARMED WITH SILENCE YOU WALK. BEASTS DO NOT HEAR YOU. MEN DO NOT SEE YOU. AT THE EDGE OF A CLIFF, A DOOR STANDS ALONE.",
+     "OPEN THE DOOR", "WALK AROUND IT", "KNOCK", 18, 19, 18},
+    /* 9 burn worms */
+    {"FLAME TAKES THEM. IN THE SMOKE A MAP APPEARS: TEN CHAPTERS, YOU REALIZE YOU ARE IN THE SECOND.",
+     "FOLLOW THE MAP", "BURN THE MAP", "EAT THE ASH", 20, 21, 20},
+    /* 10 ask worms */
+    {"'YOU LEFT US IN THE WELL,' THEY CHORUS. 'YOU WILL LEAVE US AT THE THRONE.' THEY PART. A STAIRWAY DOWN.",
+     "DESCEND", "REFUSE", "TAKE ONE WORM AS GUIDE", 22, 6, 22},
+    /* 11 throne path */
+    {"A HALL OF MIRRORS. EACH REFLECTION IS A VERSION OF YOU THAT CHOSE DIFFERENTLY. ONE REFLECTION MOUTHS 'TURN BACK.'",
+     "SMASH THE MIRRORS", "FOLLOW THE WARNING", "BOW TO YOURSELF", 23, 6, 24},
+    /* 12 mouth path */
+    {"THE GROUND BECOMES A TONGUE. TASTE OF COPPER AND LITURGY. TEETH ON THE HORIZON CLOSE A FINGER'S WIDTH.",
+     "RUN TOWARD THE TEETH", "LIE FLAT AND PLAY DEAD", "SPEAK THE FIRST SILENCE", 25, 26, 27},
+    /* 13 home path — false */
+    {"HOME IS A COTTAGE WITH YOUR NAME ON THE GATE. INSIDE, YOUR FAMILY HAS TOO MANY JOINTS. THEY HAVE BEEN WAITING.",
+     "EMBRACE THEM", "SET THE COTTAGE ALIGHT", "ASK WHO THEY REALLY ARE", -1, 28, 29},
+    /* 14 knock village */
+    {"A WOMAN OPENS. HER EYES ARE COIN-SLOTS. 'RENT IS ONE SECRET,' SHE SAYS. THE HOUSE BEHIND HER BREATHES.",
+     "GIVE A SECRET", "LIE", "LEAVE", 30, 31, 16},
+    /* 15 listen windows */
+    {"INSIDE, VILLAGERS CHANT YOUR NAME BACKWARD. A CHILD SEES YOU AND PRESSES A NOTE TO THE GLASS: DON'T TRUST THE MAP.",
+     "TRUST THE CHILD", "TRUST THE MAP ANYWAY", "BREAK THE WINDOW", 32, 20, 33},
+    /* 16 steal food */
+    {"BREAD THAT BLEEDS. YOU EAT ANYWAY. STRENGTH RETURNS. FAR OFF, A BELL TOLLS ONCE FOR YOU.",
+     "TOWARD THE BELL", "AWAY FROM THE BELL", "INTO THE FOREST", 34, 20, 35},
+    /* 17 call sun */
+    {"THE BLACK SUN TURNS. IT IS AN EYE. IT BLINKS. WHEN IT OPENS AGAIN YOU ARE ELSEWHERE—CHAPTER FOUR.",
+     "TAKE STOCK", "PRAY", "LAUGH", 20, 20, 20},
+    /* 18 door open */
+    {"BEYOND THE DOOR: A LIBRARY OF BOOKS BOUND IN FACES. ONE BOOK IS STILL BEING WRITTEN. THE QUILL IS A FINGER.",
+     "READ YOUR PAGE", "SNAP THE QUILL", "SHELVE YOURSELF", 36, 37, 38},
+    /* 19 around door */
+    {"BEHIND THE DOOR IS NOTHING. THE DOOR WAS THE DESTINATION. YOU HAVE WASTED A DAY. NIGHT HERE HAS TEETH.",
+     "MAKE CAMP", "PRESS ON IN DARK", "RETURN TO THE DOOR", 39, 35, 18},
+    /* 20 Ch4 crossroads */
+    {"CHAPTER FOUR. THREE PATHS: THE CATHEDRAL OF FLIES, THE SEA OF GLASS, THE STAIR THAT ONLY GOES DOWN.",
+     "CATHEDRAL", "SEA OF GLASS", "THE STAIR", 40, 41, 22},
+    /* 21 burn map */
+    {"THE MAP SCREAMS AS IT BURNS. ASH FORMS NEW WORDS: THE THRONE WAS NEVER EMPTY.",
+     "CONTINUE", "GIVE UP", "EAT ASH AGAIN", 20, -1, 20},
+    /* 22 stair */
+    {"STEPS CARVED FROM FOSSILIZED GODS. EACH FOOTFALL A BLASPHEMY. AT THE BOTTOM, A DOOR OF SLEEPING FLESH.",
+     "KNOCK", "CUT IT OPEN", "WHISPER THE SILENCE", 42, 43, 44},
+    /* 23 smash mirrors */
+    {"GLASS AND BLOOD. THE REFLECTIONS CRAWL OUT. YOU FIGHT YOURSELVES. ONLY ONE OF YOU CAN LEAVE.",
+     "KILL THE COWARDS", "KILL THE BRAVE", "KILL THE ONE THAT LOOKS HAPPY", 45, 45, 46},
+    /* 24 bow */
+    {"YOUR REFLECTION CROWNS YOU WITH THORNS OF LIGHT. 'CHAPTER SIX,' IT SAYS, AND PUSHES YOU THROUGH.",
+     "ACCEPT", "RESIST", "THANK IT", 47, 23, 47},
+    /* 25 teeth */
+    {"YOU ENTER THE MOUTH. IT IS A TEMPLE. THE ALTAR IS A CRADLE. SOMETHING IN IT IS ALMOST BORN.",
+     "ROCK THE CRADLE", "SMOTHER IT", "FLEE", 48, 49, 12},
+    /* 26 play dead */
+    {"THE TONGUE ROLLS YOU TOWARD A MOLAR. YOU ARE LODGED. YEARS PASS IN AN HOUR. YOU LEARN THE SECOND SILENCE.",
+     "ESCAPE WITH SILENCE", "LET YOURSELF BE SWALLOWED", "PRAY TO THE TOOTH", 27, -1, 27},
+    /* 27 silence in mouth */
+    {"THE MOUTH STILLS. YOU WALK OUT BETWEEN TEETH LIKE GATES. BEFORE YOU: THE CATHEDRAL OF FLIES.",
+     "ENTER", "CIRCLE IT", "BURN IT", 40, 50, 51},
+    /* 28 burn cottage */
+    {"THEY HOWL IN FREQUENCIES THAT CRACK STONE. YOU RUN WITH THE SMELL OF COOKING IN YOUR HAIR. THE BELL TOLLS TWICE.",
+     "TO THE BELL", "INTO THE TREES", "BACK TO THE WELL", 34, 35, 2},
+    /* 29 ask family */
+    {"'WE ARE WHAT HOME BECOMES WHEN YOU STAY TOO LONG ON THE ROAD,' THEY SAY. 'STAY.'",
+     "STAY", "LEAVE FOREVER", "INVITE THEM ALONG", -1, 16, 52},
+    /* 30 give secret */
+    {"YOU TELL HER THE NAME YOU HEARD IN THE WELL. SHE WRITES IT ON HER WALL. THE HOUSE EXHALES. YOU MAY REST.",
+     "SLEEP", "ASK ABOUT THE BELL", "LEAVE AT DAWN", 53, 34, 16},
+    /* 31 lie */
+    {"SHE KNOWS. COIN-SLOT EYES FLARE. THE HOUSE BITES. YOU LOSE A FINGER AND YOUR PATIENCE.",
+     "FIGHT", "FLEE", "OFFER A REAL SECRET", -1, 16, 30},
+    /* 32 trust child */
+    {"THE NOTE CONTINUES ON THE BACK: THE THRONE IS A MOUTH. THE MAP IS BAIT. FIND THE SEVENTH SILENCE.",
+     "SEEK SILENCES", "IGNORE AND GO TO CATHEDRAL", "FIND THE CHILD", 54, 40, 55},
+    /* 33 break window */
+    {"GLASS CUTS. THE CHANT STUTTERS. VILLAGERS TURN AS ONE. YOU SHOULD NOT HAVE DONE THAT.",
+     "RUN", "FIGHT", "USE A SILENCE", 16, -1, 56},
+    /* 34 bell */
+    {"A CHURCH WITH NO ROOF. THE BELL IS A LUNG. EACH TOLL EXHALES SPORES THAT SPELL WARNINGS IN THE AIR.",
+     "RING IT YOURSELF", "CLIMB INTO THE BELL", "DESTROY THE BELL", 57, 58, 59},
+    /* 35 forest */
+    {"TREES LIKE RIBS. A HEART BEATS SOMEWHERE DEEP. YOU ARE IN THE CHEST OF SOMETHING THAT HAS NOT NOTICED YOU YET.",
+     "FOLLOW THE BEAT", "CUT A RIB", "HOLD YOUR BREATH AND LEAVE", 60, 61, 20},
+    /* 36 read page */
+    {"YOUR PAGE SAYS: IN CHAPTER TEN YOU WILL CHOOSE TO DIE OR TO RULE. YOU HAVE BEEN HERE BEFORE.",
+     "BELIEVE IT", "TEAR THE PAGE", "WRITE A NEW ENDING", 62, 37, 63},
+    /* 37 snap quill */
+    {"THE FINGER SCREAMS. BOOKS SLAM SHUT. A LIBRARIAN MADE OF DUST ASKS FOR YOUR LIBRARY CARD.",
+     "INVENT A CARD", "APOLOGIZE", "BURN THE DUST", 64, 18, 51},
+    /* 38 shelve yourself */
+    {"YOU SLIDE BETWEEN VOLUMES. TIME IS A DEWEY DECIMAL. YOU SKIP TO CHAPTER SEVEN.",
+     "AWAKE", "READ NEIGHBORS", "STAY SHELVED", 47, 47, -1},
+    /* 39 camp */
+    {"NIGHT-TEETH CIRCLE. YOUR FIRE IS A SMALL HERESY. SOMETHING LARGE SNIFFS, SNORTS, MOVES ON.",
+     "SLEEP", "KEEP WATCH", "FOLLOW THE LARGE THING", 20, 20, 60},
+    /* 40 cathedral */
+    {"FLIES FORM STAINED GLASS. THE SERMON IS BUZZING. AT THE ALTAR: A RELIC—THE THIRD SILENCE, CASED IN AMBER.",
+     "TAKE THE RELIC", "JOIN THE CONGREGATION", "RELEASE THE FLIES", 65, 66, 67},
+    /* 41 sea of glass */
+    {"A FROZEN OCEAN OF MIRRORS. BENEATH, SHAPES SWIM. ONE SHAPE HAS YOUR FACE AND A CROWN.",
+     "SHATTER THE ICE", "DIVE", "WALK TO THE FAR SHORE", 68, 69, 70},
+    /* 42 knock flesh door */
+    {"IT OPENS. A POLITE VOID. 'CHAPTER EIGHT,' SAYS NOTHING AT ALL.",
+     "ENTER", "DECLINE", "LEAVE AN OFFERING", 71, 22, 71},
+    /* 43 cut flesh door */
+    {"BLOOD LIKE OIL. THE DOOR SHRIEKS. ALARMS IN A LANGUAGE OF PRESSURE. GUARDS OF BONE STIR.",
+     "FIGHT", "FLEE UP THE STAIR", "SPEAK SILENCE", 72, 22, 44},
+    /* 44 whisper silence */
+    {"THE DOOR SLEEPS DEEPER. YOU SLIP THROUGH INTO A THRONE ROOM LIT BY A DYING STAR.",
+     "APPROACH THE THRONE", "HIDE", "CALL OUT", 73, 74, 73},
+    /* 45 kill reflections */
+    {"YOU WIN. YOU ARE LESS THAN YOU WERE. THE HALL POINTS TO A STAIR UP—CHAPTER SEVEN.",
+     "ASCEND", "MOURN", "COUNT YOUR WOUNDS", 47, 47, 47},
+    /* 46 kill happy one */
+    {"THE HAPPY REFLECTION LAUGHS AS IT DIES. 'THAT WAS THE ONLY WAY OUT THAT DID NOT HURT.' TOO LATE.",
+     "ASCEND ANYWAY", "SIT IN THE GLASS", "END IT", 47, -1, -1},
+    /* 47 Ch7 */
+    {"CHAPTER SEVEN. YOU HAVE SEVEN SILENCES OR FEWER. THE SKY IS A SCAB. A CITY OF LANTERNS FLOATS UPSIDE DOWN.",
+     "ENTER THE CITY", "HAIL IT", "WAIT FOR IT TO FALL", 75, 76, 77},
+    /* 48 rock cradle */
+    {"A GODLING OPENS EYES LIKE WELLS. IT LOVES YOU. LOVE, HERE, IS A KIND OF HUNGER.",
+     "FEED IT A SILENCE", "FEED IT YOUR NAME", "LEAVE IT", 78, 79, -1},
+    /* 49 smother */
+    {"IT DIES WITHOUT SOUND. THE TEMPLE COLLAPSES INTO A SINGLE BLACK SEED. YOU POCKET IT.",
+     "PLANT THE SEED", "CRUSH IT", "KEEP IT FOR THE THRONE", 80, 20, 73},
+    /* 50 circle cathedral */
+    {"BEHIND THE CATHEDRAL: A GRAVEYARD OF BELLS. ONE BELL HAS YOUR VOICE.",
+     "RING YOUR VOICE", "BURY THE BELL", "TO THE FRONT DOOR", 57, 59, 40},
+    /* 51 burn it */
+    {"FIRE LOVES FLIES. THE CATHEDRAL BECOMES A SECOND BLACK SUN. THE MAP WAS RIGHT ABOUT THE SMOKE.",
+     "WALK INTO SMOKE", "FLEE TO SEA", "FLEE TO STAIR", 17, 41, 22},
+    /* 52 invite family */
+    {"THEY FOLLOW. AT NIGHT THEY EAT YOUR WATCHES AND YOUR SHOELACES. BY DAWN ONLY YOU REMAIN. THEY LEFT A NOTE: THANK YOU.",
+     "CONTINUE ALONE", "WAIT FOR THEM", "BURN THE NOTE", 20, -1, 20},
+    /* 53 sleep in house */
+    {"YOU DREAM CHAPTERS EIGHT THROUGH TEN IN A SINGLE NIGHT. YOU WAKE KNOWING THE ENDING AND WISHING YOU DID NOT.",
+     "CHANGE THE ENDING", "ACCEPT IT", "FORGET ON PURPOSE", 63, 81, 20},
+    /* 54 seek silences */
+    {"YOU COLLECT THEM LIKE TEETH: WELL, ASH, TOOTH, AMBER, BELL, MIRROR, THRONE. THE SEVENTH WAITS ON THE SEAT.",
+     "TO THE THRONE", "ONE MORE DETOUR", "COUNT AGAIN", 73, 40, 73},
+    /* 55 find child */
+    {"THE CHILD IS AN OLD MAN WEARING A YOUNG FACE. 'I WROTE THE NOTE IN YOUR FUTURE,' HE SAYS. 'THANK YOU FOR LISTENING.'",
+     "ASK ABOUT THE ENDING", "GIVE HIM A SILENCE", "LEAVE", 81, 82, 20},
+    /* 56 silence on villagers */
+    {"THE CHANT DIES. THEY FALL LIKE PUPPETS. YOU FEEL THE SILENCE THIN. IT WILL NOT WORK TWICE.",
+     "SEARCH HOUSES", "GO TO BELL", "GO TO FOREST", 16, 34, 35},
+    /* 57 ring bell */
+    {"THE TOLL OPENS A HOLE IN THE SKY. THROUGH IT: THE UPSIDE-DOWN CITY. A LADDER OF LIGHT DESCENDS.",
+     "CLIMB", "CUT THE LADDER", "WAIT", 75, 59, 75},
+    /* 58 climb into bell */
+    {"INSIDE, A SECOND CLAPPER—A HUMAN HEART STILL BEATING. IF YOU STOP IT, THE WARNINGS END. IF YOU DON'T, THEY MULTIPLY.",
+     "STOP THE HEART", "LEAVE IT", "REPLACE IT WITH YOURS", 59, 34, -1},
+    /* 59 destroy bell */
+    {"BRONZE AND SPLEEN. THE SPORES SPELL ONE LAST WORD: THRESHOLD.",
+     "NORTH", "TO THE STAIR", "TO THE SEA", 20, 22, 41},
+    /* 60 follow heartbeat */
+    {"THE HEART IS A PALACE. ON ITS THRONE A PULSE SITS WEARING A CROWN OF VEINS. IT OFFERS YOU A BEAT.",
+     "TAKE THE BEAT", "REFUSE", "CUT THE PULSE", 83, 35, 84},
+    /* 61 cut rib */
+    {"THE FOREST SCREAMS. TREES LEAN IN. YOU RUN WITH A SPLINTER OF GOD IN YOUR PALM. IT POINTS TO THE THRONE.",
+     "FOLLOW THE SPLINTER", "DROP IT", "DRIVE IT INTO YOUR CHEST", 73, 35, -1},
+    /* 62 believe page */
+    {"KNOWING THE END IS A KIND OF CHAIN. YOU WALK FASTER TO MEET IT. CHAPTER NINE OPENS EARLY.",
+     "ENTER CH9", "RESIST", "SKIP TO TEN", 85, 47, 90},
+    /* 63 write ending */
+    {"THE QUILL—ANOTHER FINGER—WRITES WHAT YOU DICTATE. REALITY CREAKS. YOU MAY CHOOSE A KINDER LAST PAGE.",
+     "WRITE VICTORY", "WRITE ESCAPE", "WRITE NOTHING", 86, 87, 81},
+    /* 64 invent card */
+    {"THE DUST LIBRARIAN ACCEPTS YOUR FAKE. 'OVERDUE,' IT NOTES, AND STAMPS YOUR FOREHEAD WITH A DUE DATE: CHAPTER TEN.",
+     "CONTINUE", "RUB OFF THE STAMP", "ASK FOR EXTENSION", 47, 47, 47},
+    /* 65 take relic */
+    {"AMBER WARMTH. THE THIRD SILENCE SETTLES IN YOUR LUNGS. FLIES PART. A PATH TO THE SEA OF GLASS.",
+     "TO THE SEA", "TO THE STAIR", "TO THE CITY", 41, 22, 75},
+    /* 66 join congregation */
+    {"YOU BUZZ. YOU FORGET YOUR HANDS. SOMEONE ELSE WEARING YOUR FACE LEAVES THE CATHEDRAL.",
+     "RECLAIM YOURSELF", "LET THEM GO", "FOLLOW THEM", 40, -1, 47},
+    /* 67 release flies */
+    {"THEY STRIP THE CATHEDRAL TO BONE. BENEATH THE ALTAR: STAIRS. ALWAYS STAIRS.",
+     "DESCEND", "STAY", "TO THE SEA", 22, 40, 41},
+    /* 68 shatter glass sea */
+    {"THE OCEAN SCREAMS IN A THOUSAND REFLECTIONS. THE CROWNED YOU SINKS, REACHING. YOU MAY TAKE THE CROWN AS IT DROWNS.",
+     "TAKE CROWN", "LET IT SINK", "DIVE AFTER IT", 88, 70, 69},
+    /* 69 dive */
+    {"UNDER GLASS: A WORLD WHERE YOU ALREADY RULED AND LOST. THE RUINS TEACH THE FOURTH SILENCE.",
+     "SURFACE", "STAY IN THE RUIN", "SEARCH FOR YOUR CORPSE", 70, -1, 89},
+    /* 70 far shore */
+    {"ON THE SHORE, A GATE OF VERTEBRAE. BEYOND: THE THRONE ROOM'S BACK DOOR.",
+     "ENTER", "CAMP", "TURN BACK", 73, 39, 41},
+    /* 71 enter void */
+    {"CHAPTER EIGHT. NOTHING PRESSES CLOSE. YOU HOLD ONTO YOUR NAME WITH BOTH HANDS.",
+     "SPEAK YOUR NAME", "SPEND A SILENCE", "WALK WITHOUT DIRECTION", 90, 90, 90},
+    /* 72 fight bone guards */
+    {"YOU BREAK THEM. THEY REFORM. YOU BREAK THEM AGAIN. EVENTUALLY THEY STAY BROKEN. YOU ARE LATE FOR THE THRONE.",
+     "HURRY", "REST", "LOOT THE BONES", 73, 39, 73},
+    /* 73 throne room */
+    {"THE THRONE IS EMPTY AND OCCUPIED. A SHAPE LIKE A HOLE IN ROBES. IT PATS THE ARMREST. CHAPTER NINE SITS DOWN WITH YOU.",
+     "SIT", "STAND", "OFFER THE SEVENTH SILENCE", 91, 92, 93},
+    /* 74 hide in throne room */
+    {"YOU WATCH THE HOLE-IN-ROBES EAT A PROCESSION OF YOUR ALTERNATE SELVES. IT SAVES YOU FOR LAST.",
+     "REVEAL YOURSELF", "FLEE", "USE EVERY SILENCE AT ONCE", 73, 47, 93},
+    /* 75 enter city */
+    {"LANTERNS BURN COLD. STREETS ARE CEILINGS. CITIZENS WALK ON NOTHING AND NOD AS YOU PASS. THEY KNOW THE ENDING.",
+     "ASK THE ENDING", "FIND THE PALACE", "BLOW OUT LANTERNS", 81, 94, 95},
+    /* 76 hail city */
+    {"THE CITY TILTS TOWARD YOU IN ACKNOWLEDGMENT. A LADDER FALLS. SO DOES A BODY THAT LOOKS LIKE TOMORROW-YOU.",
+     "CLIMB", "SEARCH THE BODY", "IGNORE BOTH", 75, 89, 47},
+    /* 77 wait for fall */
+    {"IT FALLS. ASH AND BELLS AND TEETH. YOU DIG OUT THE THRONE FROM THE WRECKAGE. IT WAS ALWAYS ON THE GROUND.",
+     "SIT", "LEAVE IT", "BURY IT", 91, 20, 93},
+    /* 78 feed silence to godling */
+    {"IT GROWS. IT WEARS YOUR SILENCE AS SKIN. 'PARENT,' IT SAYS, AND OPENS A DOOR TO CHAPTER TEN.",
+     "ENTER", "REFUSE", "ASK IT TO COME", 90, 48, 96},
+    /* 79 feed name */
+    {"IT WEARS YOUR NAME. YOU ARE NOBODY. NOBODY WALKS INTO THE NEXT CHAPTER WITHOUT EFFORT.",
+     "CONTINUE AS NOBODY", "STEAL A NAME FROM A REFLECTION", "END", 90, 23, -1},
+    /* 80 plant seed */
+    {"A TREE OF NIGHT GROWS IN AN HOUR. ITS FRUIT ARE DOORS. ONE DOOR IS LABELLED HOME. ONE IS LABELLED TRUTH.",
+     "HOME", "TRUTH", "CUT THE TREE DOWN", 13, 81, 51},
+    /* 81 accept/know ending */
+    {"THE ENDING IS THIS: YOU REACH THE THRONE. YOU SIT OR YOU DO NOT. EITHER WAY THE BLACK SUN BLINKS.",
+     "TO THE THRONE", "DELAY", "REWRITE AGAIN", 73, 47, 63},
+    /* 82 give silence to child */
+    {"HE TUCKS IT BEHIND HIS EAR. 'I WILL SPEND THIS IN YOUR PAST,' HE SAYS, AND VANISHES. YOU FEEL SLIGHTLY SAFER.",
+     "TO THE THRONE", "TO THE CITY", "REST", 73, 75, 39},
+    /* 83 take beat */
+    {"YOUR CHEST HOLDS TWO RHYTHMS. THE SECOND ONE KNOWS THE WAY TO THE THRONE WITHOUT MAPS.",
+     "FOLLOW IT", "QUIET IT", "SHARE IT WITH THE GODLING", 73, 60, 78},
+    /* 84 cut pulse */
+    {"THE PALACE FLATTENS INTO A ROAD OF MEAT. AT THE END: THE THRONE, ALWAYS THE THRONE.",
+     "WALK", "CRAWL", "RUN", 73, 73, 73},
+    /* 85 Ch9 early */
+    {"CHAPTER NINE. OMENS FALL LIKE HAIL. YOUR CHOICES HAVE THINNED TO TWO: CROWN OR COFFIN.",
+     "CROWN", "COFFIN", "A THIRD THING", 88, 97, 63},
+    /* 86 write victory */
+    {"ON THE PAGE, YOU WIN. IN THE WORLD, YOU BLEED. CLOSE ENOUGH. THE THRONE IS WITHIN REACH.",
+     "CLAIM IT", "REFUSE THE WIN", "BURN THE PAGE", 91, 92, 51},
+    /* 87 write escape */
+    {"YOU STEP OUT OF THE STORY INTO A GRAY PLACE BETWEEN CHAPTERS. SAFETY. EMPTINESS. THE BLACK SUN CANNOT FIND YOU.",
+     "STAY", "RETURN", "CALL THE SUN ANYWAY", -2, 47, 17},
+    /* 88 take crown */
+    {"HEAVY. IT WHISPERS LAWS. LAW ONE: THERE IS ALWAYS A THRESHOLD. LAW TWO: YOU ARE IT NOW.",
+     "WEAR IT TO THE THRONE", "CAST IT AWAY", "BREAK IT", 91, 70, 93},
+    /* 89 search corpse */
+    {"TOMORROW-YOU CARRIED A NOTE: THE SEVENTH SILENCE IS SAYING NOTHING WHEN THE THRONE ASKS.",
+     "REMEMBER THAT", "FORGET IT", "EAT THE NOTE", 93, 73, 93},
+    /* 90 Ch10 */
+    {"CHAPTER TEN. THE BLACK SUN IS OVERHEAD AND UNDERFOOT. THE THRONE FACES YOU. THE WELL, THE ROAD, THE MOUTH WERE ALL THIS ROOM.",
+     "SIT AND RULE", "SIT AND DIE", "TURN AWAY FOREVER", 98, 99, 100},
+    /* 91 sit throne */
+    {"THE HOLE-IN-ROBES SETTLES OVER YOUR SHOULDERS LIKE A CLOAK. THE CITY RIGHTS ITSELF. THE RIFT IN FAR PLACES NARROWS.",
+     "ISSUE A DECREE", "SLEEP", "LOOK FOR THE CHILD", 98, 98, 98},
+    /* 92 stand */
+    {"YOU REFUSE THE SEAT. THE HOLE-IN-ROBES NODS, ALMOST PROUD. 'THEN WALK,' IT SAYS, AND OPENS A DOOR TO MORNING.",
+     "WALK INTO MORNING", "LOOK BACK", "TAKE A SILENCE AS SOUVENIR", -2, 91, -2},
+    /* 93 seventh silence */
+    {"YOU SAY NOTHING. THE THRONE ASKS AGAIN. YOU SAY NOTHING. THE BLACK SUN CLOSES. WHEN IT OPENS, THE ROOM IS ONLY A ROOM.",
+     "LEAVE", "SIT ANYWAY", "LAUGH QUIETLY", -2, 91, -2},
+    /* 94 palace in city */
+    {"UPSIDE-DOWN THRONES. YOU MEET YOURSELF RULING THE INVERSE WORLD. THEY OFFER A TRADE: YOUR ENDING FOR THEIRS.",
+     "TRADE", "REFUSE", "KILL THEM", 100, 75, 98},
+    /* 95 blow lanterns */
+    {"DARKNESS IN A CITY THAT SHOULD NOT HAVE IT. CITIZENS SCREAM IN RELIEF. YOU HAVE GIVEN THEM NIGHT.",
+     "TO THE PALACE", "LEAVE THE CITY", "LIGHT ONE LANTERN", 94, 47, 75},
+    /* 96 bring godling */
+    {"IT HOLDS YOUR HAND WITH TOO MANY FINGERS. AT THE THRONE IT CRAWLS INTO THE SEAT AND BECOMES THE HOLE-IN-ROBES.",
+     "BOW", "FIGHT", "SIT BESIDE IT", 98, -1, 98},
+    /* 97 coffin */
+    {"A COFFIN WITH YOUR MEASUREMENTS. INSIDE: PILLOW, MAP, AND A NOTE—'REST IS ALSO A KIND OF WINNING.'",
+     "LIE DOWN", "CLOSE IT EMPTY", "CARRY IT TO THE THRONE", -2, 90, 91},
+    /* 98 win rule */
+    {"YOU RULE. THE BLACK SUN IS YOUR EYE. ASH FALLS UP ON COMMAND. THE STORY ENDS WITH YOUR NAME IN THE MOUTH OF THE WORLD.",
+     "END", "END", "END", -2, -2, -2},
+    /* 99 win die */
+    {"YOU SIT AND LET THE HOLE TAKE YOU. IT IS WARM. IT IS FINAL. SOMEWHERE, A CHILD STOPS WRITING.",
+     "END", "END", "END", -2, -2, -2},
+    /* 100 turn away */
+    {"YOU LEAVE THE ROOM. THE ROAD OF BONES IS JUST A ROAD. THE WELL IS JUST A WELL. YOU DO NOT LOOK DOWN. YOU WALK UNTIL THE PAGE RUNS OUT.",
+     "END", "END", "END", -2, -2, -2},
+};
+#define ADV_NODE_N (int)(sizeof(adv_nodes) / sizeof(adv_nodes[0]))
+static int adv_node, adv_choice, adv_ended; /* ended: 0 play, 1 lose, 2 win */
+static void adv_init(void) {
+    gc_sub = GCS_ADVENTURE;
+    adv_node = 0; adv_choice = 0; adv_ended = 0;
+}
+static void adv_wrap_draw(const char *s, int x, int y, int maxw, uint16_t col) {
+    /* maxw in characters approx 5px each */
+    char line[40];
+    int li = 0, cx = x, cy = y;
+    for (int i = 0; s[i]; i++) {
+        if (s[i] == ' ' && li > maxw - 8) {
+            line[li] = 0; draw_text_small(cx, cy, line, 1, col);
+            cy += 10; li = 0;
+        } else {
+            line[li++] = s[i];
+            if (li >= maxw) {
+                line[li] = 0; draw_text_small(cx, cy, line, 1, col);
+                cy += 10; li = 0;
+            }
+        }
+    }
+    if (li) { line[li] = 0; draw_text_small(cx, cy, line, 1, col); }
+}
+static void adventure_draw(void) {
+    gc_clear(RGB15(0, 0, 1));
+    if (adv_ended == 1) {
+        gc_center("YOU ARE LOST TO THE STORY", 60, RGB15(28, 8, 8));
+        gc_center("B EXIT  A RESTART", 90, RGB15(16, 16, 20));
+        return;
+    }
+    if (adv_ended == 2) {
+        gc_center("THE STORY RELEASES YOU", 60, RGB15(12, 28, 14));
+        gc_center("B EXIT  A RESTART", 90, RGB15(16, 16, 20));
+        return;
+    }
+    const struct AdvNode *n = &adv_nodes[adv_node];
+    draw_text_small(4, 2, "ADVENTURE", 1, RGB15(24, 16, 28));
+    adv_wrap_draw(n->text, 6, 14, 36, RGB15(22, 22, 26));
+    /* choices */
+    int cy = 100;
+    const char *opts[3] = { n->c1, n->c2, n->c3 };
+    for (int i = 0; i < 3; i++) {
+        uint16_t col = (i == adv_choice) ? RGB15(31, 28, 12) : RGB15(14, 16, 20);
+        char prefix[4] = "1. ";
+        prefix[0] = (char)('1' + i);
+        draw_text_small(8, cy, prefix, 1, col);
+        draw_text_small(24, cy, opts[i], 1, col);
+        cy += 12;
+    }
+    draw_text_small(4, 152, "U/D SELECT  A CONFIRM  B EXIT", 1, RGB15(8, 14, 18));
+}
+static void adventure_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (adv_ended) {
+        if (pressed & KEY_A) adv_init();
+        adventure_draw();
+        return;
+    }
+    if (pressed & KEY_UP) { adv_choice--; if (adv_choice < 0) adv_choice = 2; }
+    if (pressed & KEY_DOWN) { adv_choice++; if (adv_choice > 2) adv_choice = 0; }
+    if (pressed & KEY_A) {
+        const struct AdvNode *n = &adv_nodes[adv_node];
+        int next = (adv_choice == 0) ? n->n1 : (adv_choice == 1) ? n->n2 : n->n3;
+        if (next == -1) adv_ended = 1;
+        else if (next == -2) adv_ended = 2;
+        else if (next >= 0 && next < ADV_NODE_N) { adv_node = next; adv_choice = 0; }
+    }
+    adventure_draw();
+}
+
+/* ---- player-count picker for multi ---- */
+static int gc_pick_n = 2;
+static int gc_pick_mode = 0; /* 0 none, 1 tank, 2 hotseat, 3 threshold */
+static void draw_gc_pick(void) {
+    gc_clear(RGB15(0, 0, 2));
+    gc_center("PLAYERS", 40, RGB15(28, 28, 20));
+    char buf[8]; buf[0] = (char)('0' + gc_pick_n); buf[1] = 0;
+    gc_center(buf, 70, RGB15(31, 28, 12));
+    gc_center("L/R CHANGE  A START  B BACK", 120, RGB15(12, 16, 20));
+}
+
+/* Legacy placeholder stub kept for any stray calls */
 static void draw_game_console_placeholder(void) {
-    uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31), gold = RGB15(31,26,6);
-    const char *label = gc_label(gc_sel);
-    int len = 0; while (label[len]) len++;
-    menu_shell_begin();
-    (void)gold; (void)bg;
-    draw_text_small_crystal((SCREEN_W - 12 * 5) / 2, 19, "GAME CONSOLE", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
-    /* The placeholder menu card this button leads to. */
-    fill_rect(50, 38, 140, 84, RGB15(1, 3, 6));
-    (void)cyan;
-    draw_crystal_rect_outline_dim(50, 38, 140, 84, (int)(g_coin_anim_frame & 0x7FFFu));
-    draw_text_small((SCREEN_W - (len * 10 - 2)) / 2, 57, label, 2, RGB15(31,31,24));
-    draw_text_small((SCREEN_W - 16 * 5) / 2, 83, "PLACEHOLDER MENU", 1, gold);
-    draw_text_small((SCREEN_W - 11 * 5) / 2, 97, "COMING SOON", 1, RGB15(18,22,28));
-    draw_text_small((SCREEN_W - 6 * 5) / 2, 139, "B BACK", 1, cyan);
-    gc_drawn_sel = -1;
+    draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel);
 }
+
+
 static __attribute__((unused)) void draw_widget_stub(const char *title) {
     uint16_t bg = RGB15(0,0,1), cyan = RGB15(4,30,31);
     title_star_prev_valid = 0;
@@ -51290,18 +54133,139 @@ reset_duel:
                 vsync(); draw_widget_menu(widget_menu_sel);
             } else if (pressed & (KEY_A | KEY_START)) {
                 duel_phase = PHASE_WIDGET_GC_PLACEHOLDER;
+                gc_sub = (gc_sel == 0) ? GCS_MINI_MENU : (gc_sel == 1) ? GCS_MULTI_MENU : GCS_ADV_INTRO;
+                gc_sub_sel = 0;
+                gc_pick_mode = 0;
                 prev_keys = ~REG_KEYINPUT;
-                vsync(); draw_game_console_placeholder();
+                vsync();
+                if (gc_sub == GCS_MINI_MENU) draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel);
+                else if (gc_sub == GCS_MULTI_MENU) draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel);
+                else { adv_init(); adventure_draw(); }
             } else vsync();
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_GC_PLACEHOLDER) {
-            if (pressed & KEY_B) {
-                duel_phase = PHASE_WIDGET_GAMECONSOLE;
-                gc_drawn_sel = -1;
-                prev_keys = ~REG_KEYINPUT;
-                vsync(); draw_game_console_menu(1);
-            } else vsync();
+            /* Unified game-console runtime: menus + all minigames + multi + adventure. */
+            if (gc_pick_mode) {
+                if (pressed & KEY_LEFT) {
+                    int mn = (gc_pick_mode == 4) ? 1 : 2;
+                    int mx = (gc_pick_mode == 3) ? 8 : 4;
+                    if (gc_pick_n > mn) gc_pick_n--;
+                    vsync(); draw_gc_pick();
+                } else if (pressed & KEY_RIGHT) {
+                    int mx = (gc_pick_mode == 3) ? 8 : 4;
+                    if (gc_pick_n < mx) gc_pick_n++;
+                    vsync(); draw_gc_pick();
+                } else if (pressed & KEY_B) {
+                    gc_pick_mode = 0; gc_sub = GCS_MULTI_MENU;
+                    prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel);
+                } else if (pressed & (KEY_A | KEY_START)) {
+                    int n = gc_pick_n; int mode = gc_pick_mode; gc_pick_mode = 0;
+                    prev_keys = ~REG_KEYINPUT;
+                    if (mode == 1) tank_init(n);
+                    else if (mode == 2) hotseat_init(n);
+                    else if (mode == 3) threshold_init(n);
+                    else rr_init(n, n <= 1); /* 1 player => vs 3 AI */
+                    vsync();
+                } else vsync();
+            } else if (gc_sub == GCS_MINI_MENU) {
+                if (pressed & KEY_UP) { gc_sub_sel = (gc_sub_sel + GC_MINI_N - 1) % GC_MINI_N; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else if (pressed & KEY_DOWN) { gc_sub_sel = (gc_sub_sel + 1) % GC_MINI_N; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else if (pressed & KEY_B) {
+                    duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
+                    prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
+                } else if (pressed & (KEY_A | KEY_START)) {
+                    prev_keys = ~REG_KEYINPUT;
+                    if (gc_sub_sel == 0) pong_init();
+                    else if (gc_sub_sel == 1) ast_init();
+                    else if (gc_sub_sel == 2) joust_init();
+                    else if (gc_sub_sel == 3) pac_init();
+                    else if (gc_sub_sel == 4) rally_init();
+                    else if (gc_sub_sel == 5) snake_init();
+                    else if (gc_sub_sel == 6) breakout_init();
+                    else if (gc_sub_sel == 7) street_init();
+                    else if (gc_sub_sel == 8) flap_init();
+                    else if (gc_sub_sel == 9) memory_init_full();
+                    else if (gc_sub_sel == 10) invaders_init();
+                    else if (gc_sub_sel == 11) frog_init();
+                    else western_init();
+                    vsync();
+                } else vsync();
+            } else if (gc_sub == GCS_MULTI_MENU) {
+                if (pressed & KEY_UP) { gc_sub_sel = (gc_sub_sel + GC_MULTI_N - 1) % GC_MULTI_N; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else if (pressed & KEY_DOWN) { gc_sub_sel = (gc_sub_sel + 1) % GC_MULTI_N; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else if (pressed & KEY_B) {
+                    duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
+                    prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
+                } else if (pressed & (KEY_A | KEY_START)) {
+                    gc_pick_mode = gc_sub_sel + 1;
+                    if (gc_pick_mode == 3) gc_pick_n = 4;
+                    else if (gc_pick_mode == 4) gc_pick_n = 1;
+                    else gc_pick_n = 2;
+                    prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_pick();
+                } else vsync();
+            } else if (gc_sub == GCS_PONG) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); pong_tick(keys, pressed); }
+            } else if (gc_sub == GCS_ASTEROIDS) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); asteroids_tick(keys, pressed); }
+            } else if (gc_sub == GCS_JOUST) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); joust_tick(keys, pressed); }
+            } else if (gc_sub == GCS_PAC) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); pac_tick(keys, pressed); }
+            } else if (gc_sub == GCS_RALLY) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); rally_tick(keys, pressed); }
+            } else if (gc_sub == GCS_SNAKE) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); snake_tick(keys, pressed); }
+            } else if (gc_sub == GCS_BREAKOUT) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); breakout_tick(keys, pressed); }
+            } else if (gc_sub == GCS_GUN) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); street_tick(keys, pressed); }
+            } else if (gc_sub == GCS_FLAP) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); flap_tick(keys, pressed); }
+            } else if (gc_sub == GCS_MEMORY) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); memory_tick(keys, pressed); }
+            } else if (gc_sub == GCS_INVADERS) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); invaders_tick(keys, pressed); }
+            } else if (gc_sub == GCS_FROGGER) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); frog_tick(keys, pressed); }
+            } else if (gc_sub == GCS_WESTERN) {
+                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                else { vsync(); western_tick(keys, pressed); }
+            } else if (gc_sub == GCS_TANK) {
+                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else { vsync(); tank_tick(keys, pressed); }
+            } else if (gc_sub == GCS_HOTSEAT) {
+                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else { vsync(); hotseat_tick(keys, pressed); }
+            } else if (gc_sub == GCS_THRESHOLD) {
+                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else { vsync(); threshold_tick(keys, pressed); }
+            } else if (gc_sub == GCS_ROULETTE) {
+                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else { vsync(); roulette_tick(keys, pressed); }
+            } else if (gc_sub == GCS_ADVENTURE || gc_sub == GCS_ADV_INTRO) {
+                if (pressed & KEY_B) {
+                    duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
+                    prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
+                } else { vsync(); adventure_tick(keys, pressed); }
+            } else {
+                if (pressed & KEY_B) {
+                    duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1;
+                    prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
+                } else vsync();
+            }
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
