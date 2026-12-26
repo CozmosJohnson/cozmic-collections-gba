@@ -8398,7 +8398,8 @@ static __attribute__((aligned(4))) uint8_t g_crypt_blob2[GCR_BLOB2_SIZE];
  * collectible families. Cutting 25 deck slots to 2 freed ~4 KB of
  * SRAM, which is what pays for this. Layout lives with the vault
  * engine below (GCR_B3_*). */
-#define GCR_BLOB3_SIZE 2432
+#define GCR_BLOB3_SIZE_V8 2432 /* v8 saves: vault archive before the digital coin section */
+#define GCR_BLOB3_SIZE 2624    /* v9: + digital coin section (52 records) */
 static __attribute__((aligned(4))) uint8_t g_crypt_blob3[GCR_BLOB3_SIZE];
 static __attribute__((aligned(4))) uint8_t save_seen_blob[72];
 static __attribute__((aligned(4))) uint8_t save_seen_blob2[GCR_BLOB2_SIZE];
@@ -8661,6 +8662,9 @@ static void records_draw_page(int page) {
 #define SAVE_BODY_SIZE  (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
                          SAVE_DECK_PACKED_BYTES + SAVE_INV_PACKED_BYTES + 72 + \
                          GCR_BLOB2_SIZE + GCR_BLOB3_SIZE)
+#define SAVE_BODY_SIZE_V8 (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
+                         SAVE_DECK_PACKED_BYTES + SAVE_INV_PACKED_BYTES + 72 + \
+                         GCR_BLOB2_SIZE + GCR_BLOB3_SIZE_V8)
 #define SAVE_BODY_SIZE_V7 (8 + SAVE_REC_BYTES + SAVE_DECK_SLOTS_OLD + \
                          SAVE_DECK_PACKED_BYTES_OLD + SAVE_INV_PACKED_BYTES + 72 + GCR_BLOB2_SIZE)
 #define SAVE_BODY_SIZE_V6 (8 + SAVE_REC_BYTES + SAVE_DECK_SLOTS_OLD + \
@@ -8672,7 +8676,7 @@ static void records_draw_page(int page) {
 #define SAVE_BODY_SIZE_V3 (8 + SAVE_REC_BYTES_OLD + SAVE_DECK_SLOTS_OLD + \
                          SAVE_DECK_SLOTS_OLD * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V6)
 #define SAVE_MAGIC      0x56535A43u /* "CZSV" */
-#define SAVE_VERSION    8u /* v8: two deck slots, vault archive appended */
+#define SAVE_VERSION    9u /* v9: vault archive grew for the digital coins; v8: two deck slots, vault archive appended */
 #define SAVE_CATALOG_SIZE_V1 11001 /* before Cozmic Heart */
 #define SAVE_BODY_SIZE_V1 (8 + SAVE_REC_BYTES_OLD + SAVE_DECK_SLOTS_OLD + \
                            SAVE_DECK_SLOTS_OLD * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V1)
@@ -8810,6 +8814,7 @@ static int save_bank_valid(int bank, uint32_t *seq_out, uint32_t *ver_out) {
     if (save_peek32(base) != SAVE_MAGIC) return 0;
     ver = save_peek32(base + 4);
     if (ver == SAVE_VERSION) body_size = SAVE_BODY_SIZE;
+    else if (ver == 8u) body_size = SAVE_BODY_SIZE_V8;
     else if (ver == 7u) body_size = SAVE_BODY_SIZE_V7;
     else if (ver == 6u) body_size = SAVE_BODY_SIZE_V6;
     else if (ver == 5u) body_size = SAVE_BODY_SIZE_V5;
@@ -8910,8 +8915,10 @@ static void save_load(void) {
             p += 72;
             for (int i = 0; i < GCR_BLOB2_SIZE; i++) g_crypt_blob2[i] = p[i];
             p += GCR_BLOB2_SIZE;
-            if (loaded_ver >= 8u)
-                for (int i = 0; i < GCR_BLOB3_SIZE; i++) g_crypt_blob3[i] = p[i];
+            if (loaded_ver >= 8u) {
+                int b3 = loaded_ver >= 9u ? GCR_BLOB3_SIZE : GCR_BLOB3_SIZE_V8;
+                for (int i = 0; i < b3; i++) g_crypt_blob3[i] = p[i];
+            }
         }
     } else {
         for (int s = 0; s < saved_slots; s++) {
@@ -9886,6 +9893,11 @@ static int gcr_dice_bag_roll(int luck, int grand) {
 #define GCR_VAULT_FAMS 14
 #define GCR_VAULT_TYPES 16
 #define GCR_VAULT_KINDS (GCR_VAULT_TYPES * GCR_DICE_MATS * GCR_DICE_VARS)
+/* Digital coins (faces 48..99) live in their own section after the
+ * families, so every older record keeps its exact place. */
+#define GCR_B3_COIN2 (GCR_B3_FAM + GCR_VAULT_FAMS * GCR_B3_FAM_STRIDE)
+_Static_assert(GCR_B3_COIN2 == 2244, "digital coin section moved");
+_Static_assert(GCR_B3_COIN2 + 16 + 52 * 7 <= GCR_BLOB3_SIZE, "vault archive too small");
 static uint32_t gcr_b3_u32(int off) {
     return (uint32_t)g_crypt_blob3[off] | ((uint32_t)g_crypt_blob3[off + 1] << 8)
          | ((uint32_t)g_crypt_blob3[off + 2] << 16) | ((uint32_t)g_crypt_blob3[off + 3] << 24);
@@ -10329,30 +10341,236 @@ static void gcr_vault_draw(int fam, int cx, int cy, int r, int type,
                                         cx + u / 2, cy - u / 2, dk);
     }
 }
+/* ---- coin art -------------------------------------------------------
+ * Every coin face has its own hand-drawn 7x7 emblem (the table below).
+ * Small coins show it 1:1; big ones scale it up and give it a relief
+ * shadow. The body is a beveled disc: lit rim, dark groove, domed
+ * field, so it reads as a struck coin instead of flat circles. ---- */
+static const char *const gcr_coin_glyph[100] = {
+    /* PENNY */ "...##.." "..####." "..###.." "..##..." "...#..." ".#####." ".#####.",
+    /* NICKEL */ "...#..." "..###.." ".#####." ".#####." ".#.#.#." ".#.#.#." "#######",
+    /* DIME */ "...#..." "..###.." "..###.." "...#..." "..###.." "...#..." "...#...",
+    /* QUARTER */ "#.....#" "##.#.##" ".#####." "..###.." "..###.." "...#..." "..#.#..",
+    /* HALF DOLLAR */ "...#..." "..###.." ".#####." ".#####." ".#####." "#######" "...#...",
+    /* SILVER DOLLAR */ "...#..." "...#..." "#######" ".#####." "..###.." ".##.##." ".#...#.",
+    /* GOLD DOLLAR */ "#..#..#" ".#.#.#." "..###.." "###.###" "..###.." ".#.#.#." "#..#..#",
+    /* EAGLE */ "...#..." "#.###.#" "#######" ".#####." "..###.." "..###.." "..#.#..",
+    /* DOUBLE EAGLE */ ".#...#." ".##.##." "#######" ".#####." "..###.." "..###.." "..#.#..",
+    /* TRADE DOLLAR */ "...#..." "..###.." ".#####." "...#..." "#######" ".#####." "..###..",
+    /* MORGAN */ "..###.." ".#####." ".####.." ".###..." ".##.#.." "..###.." ".#####.",
+    /* PEACE */ "#..#..#" ".#.#.#." "..###.." ".#####." "#######" "......." "#######",
+    /* BUFFALO */ ".##...." "####.##" "#######" "#######" "#######" ".#...#." ".#...#.",
+    /* MERCURY */ "##.###." ".#.####" "##.###." "...##.." "...#..." "..###.." ".#####.",
+    /* STANDING LIBERTY */ "..##..." "..##..." ".####.." ".#####." ".#.###." "..####." "..#.#..",
+    /* WALKING LIBERTY */ "...#.#." "..##.#." "...##.." "..###.." ".#.#..." ".#..#.." "#...#..",
+    /* FRANKLIN */ "...#..." "..###.." ".##.##." ".#.#.#." ".##.##." "#######" "...#...",
+    /* KENNEDY */ "#######" "#######" ".#####." ".#####." "..###.." "..###.." "...#...",
+    /* DENARIUS */ ".#####." "#.....#" "#..#..#" "#.###.#" "#..#..#" "#.....#" ".#####.",
+    /* DRACHMA */ "#.....#" "###.###" "#.#.#.#" "#..#..#" ".#####." ".#####." "..#.#..",
+    /* SOLIDUS */ "...#..." "...#..." ".#####." "...#..." "...#..." "...#..." "...#...",
+    /* DUCAT */ "#..#..#" "##.#.##" "#######" "#######" "#.#.#.#" "#######" ".......",
+    /* THALER */ "#.#.#.#" "#######" ".#####." ".#.#.#." ".#####." ".##.##." ".##.##.",
+    /* PIECE OF EIGHT */ "......." "#######" ".#...#." ".#...#." ".#...#." ".#...#." "#######",
+    /* GUINEA */ "..####." ".#####." "#######" "#.#####" "#.#####" "#..#.#." "...#.#.",
+    /* SOVEREIGN */ "...#..." "...#..." "...#..." "...#..." ".#####." "...#..." "..###..",
+    /* YEN */ "#.....#" ".#...#." "..#.#.." ".#####." "...#..." ".#####." "...#...",
+    /* YUAN */ ".#####." "#######" "##...##" "##...##" "##...##" "#######" ".#####.",
+    /* EURO */ "..###.." ".#...#." "###...." ".#....." "###...." ".#...#." "..###..",
+    /* POUND */ "..###.." ".#...#." ".#....." "#####.." ".#....." ".#....." "#######",
+    /* KRONER */ ".#...#." ".#..#.." ".#.#..." ".##...." ".#.#..." ".#..#.." ".#...#.",
+    /* MARIO COIN */ "..###.." ".#####." ".##.##." ".##.##." ".##.##." ".#####." "..###..",
+    /* RUPEE */ "...#..." "..###.." ".#####." ".#####." ".#####." "..###.." "...#...",
+    /* POKEMON */ "...###." "..###.." ".###..." ".#####." "...##.." "..##..." "..#....",
+    /* HEARTHSTONE */ ".#####." "#......" "#.####." "#.#..#." "#.#.##." "#......" ".#####.",
+    /* MANA */ "...#..." "..###.." ".#####." "#######" ".#####." "..###.." "...#...",
+    /* THE COIN */ "...#..." "...#..." "..###.." "#######" "..###.." "...#..." "...#...",
+    /* RING */ "..###.." ".#...#." "#.....#" "#.....#" "#.....#" ".#...#." "..###..",
+    /* STAR */ "...#..." "..###.." "#######" ".#####." ".#####." ".##.##." ".#...#.",
+    /* 1-UP */ "..###.." ".#####." "##.#.##" "#######" "..#.#.." "..###.." "..###..",
+    /* BOWSER */ "#.#.#.#" "#######" "##.#.##" "#######" "##.#.##" ".#####." "..###..",
+    /* TRIFORCE */ "...#..." "..###.." ".#...#." ".#####." "#######" "##...##" "#.....#",
+    /* MASTER BALL */ "..###.." ".#.#.#." "#######" "###.###" "#.....#" ".#...#." "..###..",
+    /* POKEBALL */ "..###.." ".#...#." "#.....#" "###.###" "#.....#" ".#...#." "..###..",
+    /* GIL */ "..###.." ".##.##." ".#####." ".##.##." ".#####." ".##.##." "..###..",
+    /* ZENNY */ ".#####." "....#.." "...#..." "..#...." ".#....." ".#....." ".#####.",
+    /* MESO */ "#..#..#" ".#####." "#######" ".#####." "..###.." "...#..." "...#...",
+    /* BOLT */ ".#####." "#######" "###.###" "##...##" "###.###" "#######" ".#####.",
+    /* BITCOIN */ "..#.#.." ".#####." ".#...#." ".#####." ".#...#." ".#####." "..#.#..",
+    /* ETHEREUM */ "...#..." "..###.." ".#####." "......." ".#####." "..###.." "...#...",
+    /* DOGECOIN */ ".####.." ".#...#." "###..#." ".#...#." "###..#." ".#...#." ".####..",
+    /* LITECOIN */ ".#....." ".#....." ".#.#..." ".##...." ".#....." ".#....." ".#####.",
+    /* XRP */ "#.....#" ".#...#." "..#.#.." "...#..." "..#.#.." ".#...#." "#.....#",
+    /* CARDANO */ "...#..." ".#.#.#." "..###.." "#.###.#" "..###.." ".#.#.#." "...#...",
+    /* SOLANA */ "..#####" "..#####" "......." ".#####." "......." "#####.." "#####..",
+    /* POLKADOT */ "..###.." ".#####." ".#####." "..###.." "......." ".#...#." "...#...",
+    /* MONERO */ "#.....#" "##...##" "#.#.#.#" "#..#..#" "#.....#" "#.....#" "#.....#",
+    /* STELLAR */ "..#.#.." "...#..." ".#####." "#.###.#" ".#####." "...#..." "..#.#..",
+    /* TETHER */ "#######" "...#..." ".#####." "...#..." "...#..." "...#..." "...#...",
+    /* USD COIN */ "..###.." ".#.#.#." ".#.#..." "..###.." "...#.#." ".#.#.#." "..###..",
+    /* BNB */ "...#..." "..#.#.." ".#.#.#." "#.#.#.#" ".#.#.#." "..#.#.." "...#...",
+    /* CHAINLINK */ "..###.." ".#...#." "#.....#" "#..#..#" "#.....#" ".#...#." "..###..",
+    /* UNISWAP */ "#.....#" "#.....#" "#.....#" "#.....#" "#.....#" ".#...#." "..###..",
+    /* AVALANCHE */ "...#..." "..###.." "..#.#.." ".##.##." ".#...#." "##...##" "#.....#",
+    /* POLYGON */ "..###.." ".#...#." ".#.#.#." ".#.#.#." ".#.#.#." ".#...#." "..###..",
+    /* TRON */ "#######" ".#...#." "..#.#.." "..#.#.." "...#..." "...#..." "...#...",
+    /* SHIBA INU */ "#.....#" "##...##" "#######" "#.#.#.#" "#######" ".##.##." "..###..",
+    /* DASH */ "..####." "..#...#" "###...#" "..#...#" "###...#" "..#...#" "..####.",
+    /* ZCASH */ ".#####." "....#.." "...##.." "..#.#.." ".#..#.." ".#####." "...#...",
+    /* BITCOIN CASH */ ".#.#..." ".####.." ".#...#." ".####.." ".#...#." ".####.." ".#.#...",
+    /* EOS */ ".#####." ".#....." ".#....." ".####.." ".#....." ".#....." ".#####.",
+    /* NEO */ "#.....#" "##....#" "#.#...#" "#..#..#" "#...#.#" "#....##" "#.....#",
+    /* IOTA */ ".#####." "...#..." "...#..." "...#..." "...#..." "...#..." ".#####.",
+    /* TEZOS */ ".#####." "...#..." "...#..." "..##..." ".#.#..." ".#.#..." "..###..",
+    /* COSMOS */ "..#.#.." ".#...#." "#..#..#" "...#..." "#..#..#" ".#...#." "..#.#..",
+    /* ALGORAND */ "...#..." "..#.#.." "..#.#.." ".#...#." ".#####." "#.....#" "#.....#",
+    /* FILECOIN */ ".#####." ".#....." ".#....." ".####.." ".#....." ".#....." ".#.....",
+    /* VECHAIN */ "#.....#" "#.....#" ".#...#." ".#...#." "..#.#.." "..#.#.." "...#...",
+    /* HEDERA */ "#.....#" "#.....#" "#######" "......." "#######" "#.....#" "#.....#",
+    /* NEAR */ ".#...#." ".##..#." ".#.#.#." ".#..##." ".#...#." "......." "..###..",
+    /* APECOIN */ "..###.." ".#####." "##.#.##" "#######" ".#.#.#." ".#####." "..###..",
+    /* PEPE */ ".##.##." "#.#.#.#" "#######" "#######" ".#####." "..###.." ".......",
+    /* FLOKI */ "#.....#" "#.....#" "##...##" ".#####." ".#####." ".#.#.#." "..###..",
+    /* DAI */ "...#..." "..#.#.." ".#...#." "#..#..#" ".#...#." "..#.#.." "...#...",
+    /* AAVE */ "..###.." ".#####." "##.#.##" "#######" "#######" "#######" "#.#.#.#",
+    /* MAKER */ ".#...#." "##.#.##" "#.###.#" "#..#..#" "#.....#" "#.....#" "#.....#",
+    /* COMPOUND */ "..####." ".#....." "#......" "#......" "#......" ".#....." "..####.",
+    /* SUSHI */ ".#####." "#.....#" "#.###.#" "#.#.#.#" "#.###.#" "#.....#" ".#####.",
+    /* PANCAKESWAP */ ".#...#." ".#...#." ".#...#." ".#####." "##.#.##" ".#####." "..###..",
+    /* CURVE */ "#......" "#......" ".#....." "..##..." "....###" "......." "#######",
+    /* THE GRAPH */ "..####." ".#....." "#......" "#..###." "#....#." ".#...#." "..####.",
+    /* DECENTRALAND */ "#######" "#.#.#.#" "#######" "#.#.#.#" "#######" "#.#.#.#" "#######",
+    /* SANDBOX */ "...#..." "..#.#.." ".#...#." ".##.##." ".#.#.#." ".#.#.#." "..###..",
+    /* AXIE */ "#.....#" "##.#.##" ".#####." "##.#.##" ".#####." "..###.." "...#...",
+    /* FANTOM */ "..###.." ".#...#." ".##.##." ".#...#." ".##.##." ".#...#." "..###..",
+    /* ARBITRUM */ "..###.." ".#...#." "#..#..#" "#.#.#.#" "#.###.#" ".#...#." "..###..",
+    /* OPTIMISM */ "..###.." ".#####." "##...##" "##.#.##" "##...##" ".#####." "..###..",
+    /* LIDO */ "...#..." "...#..." "..###.." ".#####." "#######" "#######" ".#####.",
+    /* SATOSHI */ "......." "......." "...#..." "..###.." "...#..." "......." ".......",
+    /* GENESIS BLOCK */ "#######" "#.....#" "#..#..#" "#.##..#" "#..#..#" "#.....#" "#######",
+};
+static void gcr_coin_px(int x, int y, uint16_t c) { fill_rect(x, y, 1, 1, c); }
 static void gcr_coin_draw(int cx, int cy, int r, int face, uint16_t base,
                           int own, int var) {
-    uint16_t hi = gcr_shade(base, 5, 4), dk = gcr_shade(base, 1, 2);
+    const uint16_t white = RGB15(31, 31, 31);
     int u = r < 3 ? 3 : r;
+    int big = u >= 9;
+    int rw = big ? 3 : 2;               /* rim width */
+    int ri = u - rw;                    /* inner rim radius */
+    int fr = big ? ri - 1 : ri;         /* field radius */
+    int v = own ? var : 0;
+    uint16_t field = base, rimc = base, ink, shadow = 0;
+    int lum = (base & 31) * 3 + ((base >> 5) & 31) * 6 + ((base >> 10) & 31);
+    int light_base = lum >= 150;   /* light fields get dark engraved art */
+    if (v == 17) { field = RGB15(2, 2, 5); rimc = RGB15(10, 6, 20); }
+    else if (v == 16) field = gcr_mix(base, RGB15(8, 0, 10), 1, 2);
+    else if (v == 14) rimc = RGB15(31, 24, 6);
+    uint16_t out_c = gcr_shade(rimc, 1, 3);
+    uint16_t rim_hi = gcr_mix(rimc, white, 1, 1);
+    uint16_t rim_lo = gcr_shade(rimc, 2, 3);
+    uint16_t groove = gcr_shade(field, 1, 2);
+    uint16_t fld_hi = gcr_mix(field, white, 4, 1);
+    uint16_t fld_lo = gcr_shade(field, 7, 8);
+    /* ink for the emblem */
+    if (!own) { ink = gcr_shade(base, 3, 4); }
+    else if (v == 17) { ink = RGB15(20, 24, 31); shadow = RGB15(4, 6, 14); }
+    else if (v == 16) { ink = RGB15(28, 8, 14); shadow = RGB15(6, 0, 4); }
+    else if (light_base) { ink = gcr_shade(field, 2, 5); shadow = gcr_mix(field, white, 1, 2); }
+    else { ink = gcr_mix(field, white, 3, 2); shadow = gcr_shade(field, 1, 3); }
+
     if (own && var == 10)
         draw_filled_circle(cx, cy, u + 3, gcr_mix(base, RGB15(4, 4, 8), 1, 3));
-    draw_filled_circle(cx, cy, u, dk);
-    draw_filled_circle(cx, cy, u - 1, base);
-    if (u >= 6) {
-        draw_filled_circle(cx, cy, u - 3, hi);
-        draw_filled_circle(cx, cy, u - 4, base);
+    if (!big) draw_filled_circle(cx, cy, u, out_c);
+    else for (int dy = 1 - u; dy <= u - 1; dy++) {   /* outline, no pole ticks */
+        int hw = gcr_art_isqrt(u * u - dy * dy);
+        if (hw > u - 1) hw = u - 1;
+        fill_rect(cx - hw, cy + dy, hw * 2 + 1, 1, out_c);
     }
-    if (u >= 7) {
-        if (face % 4 == 0) gcr_art_diamond(cx, cy, u / 2 + 2, u / 2 + 2, hi);
-        else if (face % 4 == 1) {
-            draw_line_15(cx, cy - u / 3, cx, cy + u / 3, hi);
-            draw_line_15(cx - u / 3, cy, cx + u / 3, cy, hi);
-            draw_line_15(cx - u / 4, cy - u / 4, cx + u / 4, cy + u / 4, hi);
-            draw_line_15(cx + u / 4, cy - u / 4, cx - u / 4, cy + u / 4, hi);
-        } else if (face % 4 == 2) draw_filled_circle(cx, cy, u / 4 + 1, hi);
-        else fill_rect(cx - u / 4, cy - u / 4, u / 2, u / 2, hi);
+
+    /* beveled rim: lit top-left, shaded bottom-right */
+    {
+        int uo = u - 1;
+        for (int dy = -uo; dy <= uo; dy++) {
+            int o = gcr_art_isqrt(uo * uo - dy * dy);
+            int in = (dy > -ri && dy < ri) ? gcr_art_isqrt(ri * ri - dy * dy) : -1;
+            for (int side = 0; side < 2; side++) {
+                int x0, x1;
+                if (in < 0) { if (side) break; x0 = -o; x1 = o; }
+                else if (!side) { x0 = -o; x1 = -in - 1; }
+                else { x0 = in + 1; x1 = o; }
+                for (int dx = x0; dx <= x1; dx++) {
+                    int t = dx + dy;
+                    uint16_t c = t < -(u >> 1) ? rim_hi : t > (u >> 1) ? rim_lo : rimc;
+                    if (v == 11) {   /* prismatic foil rim */
+                        static const uint16_t rb[6] = {
+                            RGB15(31, 8, 10), RGB15(31, 24, 6), RGB15(10, 29, 10),
+                            RGB15(8, 26, 31), RGB15(14, 12, 31), RGB15(29, 10, 29) };
+                        c = rb[((dx + dy + 64) >> 1) % 6];
+                    } else if (big && ((dx ^ dy) & 1) && t > -(u >> 1)) {
+                        c = gcr_mix(c, rim_lo, 1, 3);   /* milled edge */
+                    }
+                    gcr_coin_px(cx + dx, cy + dy, c);
+                }
+            }
+        }
     }
-    if (own && r >= 6) gcr_vault_glint(cx - u / 3, cy - u / 2, r,
-                                       RGB15(31, 31, 31));
+    /* groove + domed field */
+    if (big) draw_filled_circle(cx, cy, ri, groove);
+    draw_filled_circle(cx, cy, fr, field);
+    if (big) {
+        int L = fr - (fr >> 2);
+        for (int dy = -fr; dy <= fr; dy++) {
+            int h = gcr_art_isqrt(fr * fr - dy * dy);
+            int a = -dy - L;               /* light crescent: dx <= a */
+            int b = -dy + L;               /* shade crescent: dx >= b */
+            if (a >= -h) fill_rect(cx - h, cy + dy, (a > h ? h : a) + h + 1, 1, fld_hi);
+            if (b <= h) fill_rect(cx + (b < -h ? -h : b), cy + dy,
+                                  h - (b < -h ? -h : b) + 1, 1, fld_lo);
+        }
+    }
+    if (own && v == 13) {               /* corroded: green bloom */
+        for (int dy = -fr; dy <= fr; dy++)
+            for (int dx = -fr; dx <= fr; dx++)
+                if (dx * dx + dy * dy < fr * fr
+                    && ((dx * 7 + dy * 13 + 99) & 15) == 0)
+                    gcr_coin_px(cx + dx, cy + dy, RGB15(8, 20, 14));
+    }
+    /* emblem */
+    {
+        const char *gl = gcr_coin_glyph[face % 100];
+        int s = (fr * 2) / 7;
+        if (s < 1) s = 1;
+        int ox = cx - (7 * s) / 2, oy = cy - (7 * s) / 2;
+        for (int pass = (own && s >= 2) ? 0 : 1; pass < 2; pass++) {
+            for (int gy = 0; gy < 7; gy++)
+                for (int gx = 0; gx < 7; gx++) {
+                    if (gl[gy * 7 + gx] != '#') continue;
+                    int mx = gx * s + (s >> 1) - (7 * s) / 2;   /* cell centre */
+                    int my = gy * s + (s >> 1) - (7 * s) / 2;
+                    if (mx * mx + my * my > (fr + 1) * (fr + 1)) continue;
+                    if (own && v == 12 && ((gx * 5 + gy * 3 + face) % 7) == 0) continue; /* worn */
+                    int x = ox + gx * s, y = oy + gy * s;
+                    if (pass == 0) fill_rect(x + 1, y + 1, s, s, shadow);
+                    else {
+                        fill_rect(x, y, s, s, ink);
+                    }
+                }
+        }
+    }
+    if (own && big && (v == 3 || v == 4 || v == 5 || v == 6)) {
+        int k = (fr * 2) / 3;           /* proof/mirror gloss band over the art */
+        for (int dy = -fr; dy <= fr; dy++) {
+            int h = gcr_art_isqrt(fr * fr - dy * dy);
+            int sx = -dy - k;
+            if (sx - 1 >= -h + 1 && sx <= h - 1) fill_rect(cx + sx - 1, cy + dy, 2, 1, white);
+        }
+    }
+    if (own && big) {                   /* rim glint */
+        fill_rect(cx - u + 4, cy - u + 5, 2, 2, white);
+        gcr_coin_px(cx - u + 3, cy - u + 6, white);
+        gcr_coin_px(cx - u + 6, cy - u + 4, white);
+    } else if (own && r >= 6) {
+        gcr_vault_glint(cx - u / 3, cy - u / 2, r, white);
+    }
 }
 static void gcr_chip_draw(int cx, int cy, int r, int face, uint16_t base,
                           int own, int var) {
@@ -10385,7 +10603,9 @@ static void gcr_chip_draw(int cx, int cy, int r, int face, uint16_t base,
  * material/variant, and smallest / typical / biggest sizes. The old
  * 24-byte compact storage in blob2 is migrated in on first touch.
  * ======================================================================== */
-#define GCR_COIN_FACES 48
+#define GCR_COIN_FACES_OLD 48  /* classic + game coins, section 'CN' */
+#define GCR_COIN_FACES_NEW 52  /* digital coins, section 'C2' */
+#define GCR_COIN_FACES 100
 #define GCR_COIN_VARS  20
 #define GCR_CHIP_FACES 12
 
@@ -10402,14 +10622,69 @@ static const char *const gcr_coin_face[GCR_COIN_FACES] = {
     "HEARTHSTONE COIN", "MANA COIN", "THE COIN",
     "RING COIN", "STAR COIN", "1-UP COIN", "BOWSER COIN",
     "TRIFORCE COIN", "MASTER BALL COIN", "POKEBALL COIN",
-    "GIL", "ZENNY", "MESO", "BOLT"
+    "GIL", "ZENNY", "MESO", "BOLT",
+    /* digital currencies */
+    "BITCOIN",
+    "ETHEREUM",
+    "DOGECOIN",
+    "LITECOIN",
+    "XRP",
+    "CARDANO",
+    "SOLANA",
+    "POLKADOT",
+    "MONERO",
+    "STELLAR",
+    "TETHER",
+    "USD COIN",
+    "BNB",
+    "CHAINLINK",
+    "UNISWAP",
+    "AVALANCHE",
+    "POLYGON",
+    "TRON",
+    "SHIBA INU",
+    "DASH",
+    "ZCASH",
+    "BITCOIN CASH",
+    "EOS",
+    "NEO",
+    "IOTA",
+    "TEZOS",
+    "COSMOS",
+    "ALGORAND",
+    "FILECOIN",
+    "VECHAIN",
+    "HEDERA",
+    "NEAR",
+    "APECOIN",
+    "PEPE",
+    "FLOKI",
+    "DAI",
+    "AAVE",
+    "MAKER",
+    "COMPOUND",
+    "SUSHI",
+    "PANCAKESWAP",
+    "CURVE",
+    "THE GRAPH",
+    "DECENTRALAND",
+    "SANDBOX",
+    "AXIE",
+    "FANTOM",
+    "ARBITRUM",
+    "OPTIMISM",
+    "LIDO",
+    "SATOSHI",
+    "GENESIS BLOCK"
 };
 static const int16_t gcr_coin_std[GCR_COIN_FACES] = {
     719,721,717,724,730, 738,715,740,745, 738,738,738,
     721,717,724,730,730,730, 720,718,722,725,735,
     740,730,722,720,720, 722,725,722,
     730,725,720, 728,720,720, 715,740,735,745,
-    750,720,720, 710,715,718,722
+    750,720,720, 710,715,718,722,
+    /* digital: real-ish diameters, 600 + 100 * log10(mm) */
+    760,751,758,748,745,748,745,748,741,745,754,754,751,748,741,745,741,738,754,738,741,751,734,738,730,734,745,740,745,734,738,734,758,751,748,741,738,738,734,741,745,740,738,745,745,748,730,745,740,738,718,770
 };
 static const char *const gcr_coin_var_name[GCR_COIN_VARS] = {
     "", "CIRCULATED", "UNCIRCULATED", "PROOF", "DEEP CAMEO",
@@ -10434,10 +10709,13 @@ static const int16_t gcr_chip_std[GCR_CHIP_FACES] = {
 };
 
 #define GCR_COIN_KINDS (GCR_COIN_FACES * GCR_DICE_MATS * GCR_COIN_VARS)
+#define GCR_COIN_KINDS_OLD (GCR_COIN_FACES_OLD * GCR_DICE_MATS * GCR_COIN_VARS)
+#define GCR_COIN_KINDS_NEW (GCR_COIN_FACES_NEW * GCR_DICE_MATS * GCR_COIN_VARS)
 #define GCR_CHIP_KINDS (GCR_CHIP_FACES * GCR_DICE_MATS * GCR_COIN_VARS)
 /* old compact home, read once for migration */
 #define GCR_B2_COIN_OLD (GCR_B2_DICE - 24)
 static void gcr_coin_init(void) {
+    gcr_vsec_init(GCR_B3_COIN2, 'C', '2', GCR_COIN_FACES_NEW); /* no-op once ready */
     /* Coin and chip records have independent headers. Do not let an
      * already-initialized coin section skip initialization of the chip
      * section; a first chip drop must never read stale packed records. */
@@ -10445,14 +10723,14 @@ static void gcr_coin_init(void) {
         gcr_vsec_init(GCR_B3_CHIP, 'C', 'H', GCR_CHIP_FACES);
         return;
     }
-    gcr_vsec_init(GCR_B3_COIN, 'C', 'N', GCR_COIN_FACES);
+    gcr_vsec_init(GCR_B3_COIN, 'C', 'N', GCR_COIN_FACES_OLD);
     gcr_vsec_init(GCR_B3_CHIP, 'C', 'H', GCR_CHIP_FACES);
     if (g_crypt_blob2[GCR_B2_COIN_OLD] != 'C'
         || g_crypt_blob2[GCR_B2_COIN_OLD + 1] != 'N') return;
     /* migrate: owned faces/chips become count 1 at standard size,
      * finest taken from the old showcases where they match */
     int kinds = 0;
-    for (int f = 0; f < GCR_COIN_FACES; f++) {
+    for (int f = 0; f < GCR_COIN_FACES_OLD; f++) {
         if (!((g_crypt_blob2[GCR_B2_COIN_OLD + 2 + (f >> 3)] >> (f & 7)) & 1))
             continue;
         int mat = 0, var = 0, score = gcr_coin_std[f];
@@ -10460,7 +10738,7 @@ static void gcr_coin_init(void) {
             int off = GCR_B2_COIN_OLD + 10 + i * 3;
             uint32_t v = g_crypt_blob2[off] | (g_crypt_blob2[off + 1] << 8)
                        | ((uint32_t)g_crypt_blob2[off + 2] << 16);
-            if ((int)(v & 63) % GCR_COIN_FACES == f) {
+            if ((int)(v & 63) % GCR_COIN_FACES_OLD == f) {
                 mat = (int)((v >> 6) & 63) % GCR_DICE_MATS;
                 var = (int)((v >> 12) & 31) % GCR_COIN_VARS;
                 score = 150 + (int)((v >> 17) & 1023);
@@ -10491,28 +10769,41 @@ static void gcr_coin_init(void) {
     gcr_b3_u32_set(GCR_B3_CHIP + 2, (uint32_t)ck);
     gcr_b3_u32_set(GCR_B3_CHIP + 6, (uint32_t)ck);
 }
+/* face 0..47 live in section CN, 48..99 (digital) in section C2 */
+static int gcr_coin_sec(int face, int *idx) {
+    face %= GCR_COIN_FACES;
+    if (face < 0) face = 0;
+    if (face < GCR_COIN_FACES_OLD) { *idx = face; return GCR_B3_COIN; }
+    *idx = face - GCR_COIN_FACES_OLD;
+    return GCR_B3_COIN2;
+}
 static int gcr_coin_count(int face) {
+    int idx, off;
     gcr_coin_init();
-    return gcr_vsec_count(GCR_B3_COIN, face % GCR_COIN_FACES);
+    off = gcr_coin_sec(face, &idx);
+    return gcr_vsec_count(off, idx);
 }
 static __attribute__((unused)) int gcr_coin_owned(int face) { return gcr_coin_count(face) > 0; }
-static int gcr_coin_total(void) {
+/* the three totals below are per page: 0 = classic + game coins, 1 = digital */
+static int gcr_coin_total(int digital) {
     gcr_coin_init();
-    return gcr_vsec_total(GCR_B3_COIN);
+    return gcr_vsec_total(digital ? GCR_B3_COIN2 : GCR_B3_COIN);
 }
-static int gcr_coin_kinds(void) {
+static int gcr_coin_kinds(int digital) {
     gcr_coin_init();
-    return gcr_vsec_kinds(GCR_B3_COIN);
+    return gcr_vsec_kinds(digital ? GCR_B3_COIN2 : GCR_B3_COIN);
 }
-static int gcr_coin_faces_owned(void) {
+static int gcr_coin_faces_owned(int digital) {
     gcr_coin_init();
-    return gcr_vsec_types_owned(GCR_B3_COIN, GCR_COIN_FACES);
+    return digital ? gcr_vsec_types_owned(GCR_B3_COIN2, GCR_COIN_FACES_NEW)
+                   : gcr_vsec_types_owned(GCR_B3_COIN, GCR_COIN_FACES_OLD);
 }
 static void gcr_coin_get(int face, int *count, int *mat, int *var,
                          int *small, int *avg, int *big) {
+    int idx, off;
     gcr_coin_init();
-    gcr_vrec_get(GCR_B3_COIN, face % GCR_COIN_FACES,
-                 count, mat, var, small, avg, big);
+    off = gcr_coin_sec(face, &idx);
+    gcr_vrec_get(off, idx, count, mat, var, small, avg, big);
 }
 static __attribute__((unused)) void gcr_coin_fmt_size(char *buf, int cap, int score) {
     gcr_dice_fmt_size(buf, cap, score);
@@ -10546,9 +10837,11 @@ static void gcr_coin_name(int face, int mat, int var, char *buf, int cap) {
 static int gcr_coin_award(int face, int mat, int var, int score) {
     gcr_coin_init();
     face %= GCR_COIN_FACES; mat %= GCR_DICE_MATS; var %= GCR_COIN_VARS;
-    return gcr_vsec_award(GCR_B3_COIN, GCR_COIN_KINDS, face, mat, var,
-                          score, gcr_coin_std[face], gcr_coin_var_rank,
-                          GCR_COIN_VARS);
+    int idx, off = gcr_coin_sec(face, &idx);
+    return gcr_vsec_award(off, off == GCR_B3_COIN ? GCR_COIN_KINDS_OLD
+                                                  : GCR_COIN_KINDS_NEW,
+                          idx, mat, var, score, gcr_coin_std[face],
+                          gcr_coin_var_rank, GCR_COIN_VARS);
 }
 static int gcr_coin_roll_size(int face) {
     int std = gcr_coin_std[face % GCR_COIN_FACES];
@@ -10564,9 +10857,13 @@ static int gcr_coin_roll_size(int face) {
 }
 static int gcr_coin_roll_award(int luck, int *face_out, int *mat_out,
                                int *var_out, int *score_out) {
-    int face = gcr_rand(GCR_COIN_FACES);
-    if (gcr_rand(100) < 55) face = gcr_rand(18);
-    else if (gcr_rand(100) < 50) face = 31 + gcr_rand(17);
+    int face, pick = gcr_rand(100);
+    if (pick < 24) {                    /* digital: the first 14 are the big names */
+        face = gcr_rand(100) < 50 ? 48 + gcr_rand(14)
+                                  : 48 + gcr_rand(GCR_COIN_FACES_NEW);
+    } else if (pick < 62) face = gcr_rand(18);
+    else if (pick < 80) face = 31 + gcr_rand(17);
+    else face = gcr_rand(GCR_COIN_FACES_OLD);
     int mat = gcr_dice_roll_mat(luck);
     int var = gcr_rand(GCR_COIN_VARS);
     if (luck > 40 && gcr_rand(100) < luck / 3) var = 10 + gcr_rand(10);
@@ -21010,16 +21307,18 @@ static void gcr_cabin_cheese_paint(void) {
 static int gcr_vault_fam = 14, gcr_vault_sel = 0, gcr_coin_page = 0;
 static int gcr_vault_room_count(void) {
     if (gcr_vault_fam < 14) return GCR_VAULT_TYPES;
-    return gcr_coin_page ? GCR_CHIP_FACES : GCR_COIN_FACES;
+    if (gcr_coin_page == 1) return GCR_CHIP_FACES;
+    return gcr_coin_page == 2 ? GCR_COIN_FACES_NEW : GCR_COIN_FACES_OLD;
 }
 static void gcr_vault_room_get(int i, int *count, int *mat, int *var,
                                int *small, int *avg, int *big) {
     if (gcr_vault_fam < 14)
         gcr_vault_get(gcr_vault_fam, i, count, mat, var, small, avg, big);
-    else if (gcr_coin_page)
+    else if (gcr_coin_page == 1)
         gcr_chip_get(i, count, mat, var, small, avg, big);
     else
-        gcr_coin_get(i, count, mat, var, small, avg, big);
+        gcr_coin_get(i + (gcr_coin_page == 2 ? GCR_COIN_FACES_OLD : 0),
+                     count, mat, var, small, avg, big);
 }
 static uint16_t gcr_vault_room_accent(void) {
     return gcr_vault_fam < 14 ? gcr_vault_accent[gcr_vault_fam]
@@ -21033,10 +21332,11 @@ static void gcr_vault_room_icon(int i, int cx, int cy, int r,
         : RGB15(16, 17, 22);
     if (gcr_vault_fam < 14)
         gcr_vault_draw(gcr_vault_fam, cx, cy, r, i, base, count > 0, var);
-    else if (gcr_coin_page)
+    else if (gcr_coin_page == 1)
         gcr_chip_draw(cx, cy, r, i, base, count > 0, var);
     else
-        gcr_coin_draw(cx, cy, r, i, base, count > 0, var);
+        gcr_coin_draw(cx, cy, r, i + (gcr_coin_page == 2 ? GCR_COIN_FACES_OLD : 0),
+                      base, count > 0, var);
 }
 static void gcr_cabin_vault_detail(void) {
     char buf[96];
@@ -21051,10 +21351,11 @@ static void gcr_cabin_vault_detail(void) {
                 gcr_vault_type[gcr_vault_fam][i]);
         gcr_cat(buf, (int)sizeof(buf), " ");
         gcr_cat(buf, (int)sizeof(buf), gcr_vault_sing[gcr_vault_fam]);
-    } else if (gcr_coin_page) {
+    } else if (gcr_coin_page == 1) {
         gcr_cat(buf, (int)sizeof(buf), gcr_chip_face[i]);
     } else {
-        gcr_cat(buf, (int)sizeof(buf), gcr_coin_face[i]);
+        gcr_cat(buf, (int)sizeof(buf),
+                gcr_coin_face[i + (gcr_coin_page == 2 ? GCR_COIN_FACES_OLD : 0)]);
     }
     if (count > 0) {
         gcr_cat(buf, (int)sizeof(buf), "  x");
@@ -21065,8 +21366,9 @@ static void gcr_cabin_vault_detail(void) {
     if (!count) {
         const char *flavor = gcr_vault_fam < 14
             ? gcr_vault_flavor[gcr_vault_fam]
-            : gcr_coin_page ? "NOT FOUND YET. THE TABLE KEEPS IT."
-                            : "NOT FOUND YET. IT GLINTS SOMEWHERE.";
+            : gcr_coin_page == 1 ? "NOT FOUND YET. THE TABLE KEEPS IT."
+            : gcr_coin_page == 2 ? "NOT FOUND YET. STILL BEING MINED."
+                                 : "NOT FOUND YET. IT GLINTS SOMEWHERE.";
         draw_text_small_fit(54, 124, flavor, 178, RGB15(20, 22, 28));
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "112 MATERIALS X ");
@@ -21077,13 +21379,14 @@ static void gcr_cabin_vault_detail(void) {
         buf[0] = '\0';
         gcr_cat_int(buf, (int)sizeof(buf),
                     gcr_vault_fam < 14 ? GCR_VAULT_KINDS
-                    : gcr_coin_page ? GCR_CHIP_KINDS : GCR_COIN_KINDS);
+                    : gcr_coin_page == 1 ? GCR_CHIP_KINDS
+                    : gcr_coin_page == 2 ? GCR_COIN_KINDS_NEW : GCR_COIN_KINDS_OLD);
         gcr_cat(buf, (int)sizeof(buf), " KINDS IN ALL. GO FISH.");
         draw_text_small_fit(54, 142, buf, 178, RGB15(20, 24, 26));
         return;
     }
     int vol = gcr_vault_fam < 14 ? gcr_vault_vol[gcr_vault_fam]
-              : gcr_coin_page ? -90 : -80;
+              : gcr_coin_page == 1 ? -90 : -80;
     if (gcr_vault_fam >= 14)
         vol += gcr_coin_var_dens[var] - gcr_dice_var_dens[var % GCR_DICE_VARS];
     buf[0] = '\0';
@@ -21133,9 +21436,12 @@ static void gcr_cabin_vault_paint(void) {
         if (fam < 14) {          /* 8 x 2 tall niches */
             cx = 22 + (i % 8) * 28; cy = 50 + (i / 8) * 38;
             nw = 26; nh = 34; ir = 10;
-        } else if (gcr_coin_page) { /* 6 x 2 chip niches */
+        } else if (gcr_coin_page == 1) { /* 6 x 2 chip niches */
             cx = 28 + (i % 6) * 37; cy = 52 + (i / 6) * 38;
             nw = 34; nh = 34; ir = 11;
+        } else if (gcr_coin_page == 2) { /* 9 x 6 digital coin niches */
+            cx = 17 + (i % 9) * 26; cy = 38 + (i / 9) * 12;
+            nw = 24; nh = 11; ir = 5;
         } else {                 /* 8 x 6 coin niches */
             cx = 22 + (i % 8) * 28; cy = 38 + (i / 8) * 12;
             nw = 26; nh = 11; ir = 5;
@@ -21165,7 +21471,7 @@ static void gcr_cabin_vault_paint(void) {
                 gcr_cat(buf, (int)sizeof(buf), "x");
                 gcr_cat_int(buf, (int)sizeof(buf), count);
             } else gcr_cat(buf, (int)sizeof(buf), "?");
-            draw_text_small_fit(cx + 1, cy - 3, buf, 12,
+            draw_text_small_fit(cx + (gcr_coin_page == 2 ? 0 : 1), cy - 3, buf, 12,
                                 count > 0 ? RGB15(28, 26, 20)
                                           : RGB15(16, 18, 24));
         }
@@ -21184,7 +21490,7 @@ static void gcr_cabin_vault_paint(void) {
         gcr_cat(buf, (int)sizeof(buf), "/16  ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_vault_kinds(fam));
         gcr_cat(buf, (int)sizeof(buf), " KINDS");
-    } else if (gcr_coin_page) {
+    } else if (gcr_coin_page == 1) {
         gcr_cat(buf, (int)sizeof(buf), "CHIP RACK  ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_chip_total());
         gcr_cat(buf, (int)sizeof(buf), " CHIPS  ");
@@ -21193,20 +21499,23 @@ static void gcr_cabin_vault_paint(void) {
         gcr_cat_int(buf, (int)sizeof(buf), gcr_chip_kinds());
         gcr_cat(buf, (int)sizeof(buf), " KINDS");
     } else {
-        gcr_cat(buf, (int)sizeof(buf), "COIN VAULT  ");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_coin_total());
+        int dg = gcr_coin_page == 2;
+        gcr_cat(buf, (int)sizeof(buf), dg ? "DIGITAL VAULT  " : "COIN VAULT  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_coin_total(dg));
         gcr_cat(buf, (int)sizeof(buf), " COINS  ");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_coin_faces_owned());
-        gcr_cat(buf, (int)sizeof(buf), "/48  ");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_coin_kinds());
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_coin_faces_owned(dg));
+        gcr_cat(buf, (int)sizeof(buf), dg ? "/52  " : "/48  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_coin_kinds(dg));
         gcr_cat(buf, (int)sizeof(buf), " KINDS");
     }
     gcr_text_c_fit(120, 6, buf, 224, RGB15(31, 26, 8));
     gcr_text_c_fit(120, 16,
                    fam < 14 ? "D-PAD BROWSE  L/R VAULT  A ADMIRE  SEL BACK"
-                   : gcr_coin_page
-                       ? "D-PAD BROWSE  SELECT COINS  A STACK  SEL BACK"
-                       : "D-PAD BROWSE  SELECT CHIPS  A FLIP  SEL BACK",
+                   : gcr_coin_page == 1
+                       ? "D-PAD BROWSE  B COINS  A STACK  SEL BACK"
+                   : gcr_coin_page == 2
+                       ? "D-PAD BROWSE  B CHIPS  A CHECK  SEL BACK"
+                       : "D-PAD BROWSE  B DIGITAL  A FLIP  SEL BACK",
                    224, RGB15(22, 28, 30));
     gcr_cabin_vault_detail();
     if (gcr_toast_t > 0) gcr_toast_panel(30);
@@ -22469,7 +22778,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             if (moved) gcr_cabin_cheese_move(old_cheese_sel);
         } else if (gcr_cabin_sub == 14) {
             int n = gcr_vault_room_count();
-            int cols = gcr_vault_fam < 14 ? 8 : gcr_coin_page ? 6 : 8;
+            int cols = gcr_vault_fam < 14 ? 8 : gcr_coin_page == 1 ? 6
+                     : gcr_coin_page == 2 ? 9 : 8;
             if (pressed & (KEY_L | KEY_R)) {
                 /* walk coin vault, then the fourteen families */
                 int idx = gcr_vault_fam == 14 ? 0 : gcr_vault_fam + 1;
@@ -22481,7 +22791,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     gcr_vault_sel = gcr_vault_room_count() - 1;
                 gcr_cabin_vault_paint();
             } else if ((pressed & KEY_B) && gcr_vault_fam == 14) {
-                gcr_coin_page ^= 1;
+                gcr_coin_page = gcr_coin_page == 0 ? 2 : gcr_coin_page == 2 ? 1 : 0;
                 gcr_vault_sel = 0;
                 gcr_cabin_vault_paint();
             } else if (pressed & KEY_LEFT) {
@@ -22503,8 +22813,10 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 if (!count) gcr_toast_set("EMPTY NICHE. GO FISH.");
                 else if (gcr_vault_fam < 14)
                     gcr_toast_set(gcr_vault_quip[gcr_vault_fam]);
-                else if (gcr_coin_page)
+                else if (gcr_coin_page == 1)
                     gcr_toast_set("IT STACKS WITH A SATISFYING CLICK.");
+                else if (gcr_coin_page == 2)
+                    gcr_toast_set("MINED, NOT MINTED. STILL SHINY.");
                 else
                     gcr_toast_set(gcr_rand(2) ? "HEADS." : "TAILS.");
                 gcr_cabin_vault_paint();
