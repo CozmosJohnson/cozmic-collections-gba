@@ -7134,7 +7134,7 @@ static const char *const k_special_prismatic_names[SPECIAL_PRISMATIC_COUNT] = {
 static const int8_t k_special_prismatic_atk[SPECIAL_PRISMATIC_COUNT] = { 7, 8, 8, 7, 7, 10, 8, 9, 9 };
 static const int8_t k_special_prismatic_hp[SPECIAL_PRISMATIC_COUNT]  = { 12, 9, 9, 10, 10, 12, 10, 7, 10 };
 static const uint8_t k_special_prismatic_cost[SPECIAL_PRISMATIC_COUNT] = { 8, 8, 8, 8, 8, 10, 9, 8, 9 };
-#define DECK_SLOT_COUNT   25
+#define DECK_SLOT_COUNT   2   /* two deck spots: starter + one custom */
 
 /* ========================================================================
  * BOOSTER PACK RARITY SYSTEM
@@ -7331,13 +7331,13 @@ struct CardDef {
 };
 
 
-/* 10 save slots: each holds up to DECK_SIZE catalog indices (1..CARD_CATALOG_SIZE-1) */
+/* 2 deck spots: each holds up to DECK_SIZE catalog indices (1..CARD_CATALOG_SIZE-1) */
 EWRAM_BSS static uint16_t deck_slots[DECK_SLOT_COUNT][DECK_SIZE];
 EWRAM_BSS static uint8_t deck_counts[DECK_SLOT_COUNT];
 static int active_deck_slot = 0;   /* which slot is used when a duel starts */
 static int deck_slots_inited = 0;
 static __attribute__((unused)) int gallery_idx = 0;
-static int deck_view_slot = 0;     /* slot currently being edited (0..24) */
+static int deck_view_slot = 0;     /* slot currently being edited (0..1) */
 static int deck_focus_pane = 0;    /* 0 = deck list, 1 = unlocked card list */
 static int deck_list_cursor = 0;   /* row in the deck list (one row per unique card) */
 static int deck_pool_cursor = 0;   /* row in the unlocked card list */
@@ -7381,6 +7381,9 @@ static void init_deck_slots(void) {
         deck_slots[0][i] = k_starter_indices[i];
     }
     deck_counts[0] = STARTER_DECK_SIZE;
+    for (int i = 0; i < STARTER_DECK_SIZE; i++)
+        deck_slots[1][i] = k_starter_indices[i];
+    deck_counts[1] = STARTER_DECK_SIZE;
     active_deck_slot = 0;
     deck_view_slot = 0;
     deck_slots_inited = 1;
@@ -8303,7 +8306,7 @@ static __attribute__((unused)) void draw_card_gallery_screen(int idx) {
     draw_two_digits_small(98, 89, c.atk, RGB15(31,24,6));
     draw_stat_icon(126, 88, 2, 1);
     draw_two_digits_small(138, 89, c.hp, RGB15(31,24,6));
-    draw_text_small(20, 133, "L/R CARD  U/D +10  B BACK", 1, RGB15(18,22,31));
+    draw_text_small(20, 133, "L/R CARD  U/D +10  SEL BACK", 1, RGB15(18,22,31));
 }
 
 /* Card collection / discovery: a card is revealed only once it is
@@ -8390,10 +8393,17 @@ struct SessionRecords {
     uint32_t crypt_suspend[5];
 };
 static __attribute__((aligned(4))) uint8_t g_crypt_blob[72];
-#define GCR_BLOB2_SIZE 4008  /* +680 for coin vault + chip rack */
+#define GCR_BLOB2_SIZE 3328
 static __attribute__((aligned(4))) uint8_t g_crypt_blob2[GCR_BLOB2_SIZE];
+/* Vault archive: coin vault, chip rack and the fourteen gemstone
+ * collectible families. Cutting 25 deck slots to 2 freed ~4 KB of
+ * SRAM, which is what pays for this. Layout lives with the vault
+ * engine below (GCR_B3_*). */
+#define GCR_BLOB3_SIZE 2432
+static __attribute__((aligned(4))) uint8_t g_crypt_blob3[GCR_BLOB3_SIZE];
 static __attribute__((aligned(4))) uint8_t save_seen_blob[72];
 static __attribute__((aligned(4))) uint8_t save_seen_blob2[GCR_BLOB2_SIZE];
+static __attribute__((aligned(4))) uint8_t save_seen_blob3[GCR_BLOB3_SIZE];
 static struct SessionRecords g_records;
 static int g_records_cur_turns = 0;
 static uint32_t g_records_cur_turn_face = 0;
@@ -8644,24 +8654,29 @@ static void records_draw_page(int page) {
 #define SAVE_REC_BYTES  272  /* v6: records struct is 260 bytes */
 #define SAVE_REC_BYTES_OLD 256  /* v1-v5 records block */
 #define SAVE_DECK_PACKED_BYTES ((DECK_SLOT_COUNT * DECK_SIZE * 14 + 7) / 8)
+#define SAVE_DECK_SLOTS_OLD 25 /* v1-v7 saves carry 25 deck slots */
+#define SAVE_DECK_PACKED_BYTES_OLD ((SAVE_DECK_SLOTS_OLD * DECK_SIZE * 14 + 7) / 8)
 #define SAVE_INV_PACKED_BYTES  ((CARD_CATALOG_SIZE * 6 + 7) / 8)
 #define SAVE_CATALOG_SIZE_V6 11002 /* v2-v6 catalog size before nine additions */
 #define SAVE_INV_PACKED_BYTES_V6 ((SAVE_CATALOG_SIZE_V6 * 6 + 7) / 8)
 #define SAVE_BODY_SIZE  (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
-                         SAVE_DECK_PACKED_BYTES + SAVE_INV_PACKED_BYTES + 72 + GCR_BLOB2_SIZE)
-#define SAVE_BODY_SIZE_V6 (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
-                         SAVE_DECK_PACKED_BYTES + SAVE_INV_PACKED_BYTES_V6 + 72 + GCR_BLOB2_SIZE)
-#define SAVE_BODY_SIZE_V5 (8 + SAVE_REC_BYTES_OLD + DECK_SLOT_COUNT + \
-                         SAVE_DECK_PACKED_BYTES + SAVE_INV_PACKED_BYTES_V6 + 72 + GCR_BLOB2_SIZE)
-#define SAVE_BODY_SIZE_V4 (8 + SAVE_REC_BYTES_OLD + DECK_SLOT_COUNT + \
-                         DECK_SLOT_COUNT * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V6 + 72)
-#define SAVE_BODY_SIZE_V3 (8 + SAVE_REC_BYTES_OLD + DECK_SLOT_COUNT + \
-                         DECK_SLOT_COUNT * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V6)
+                         SAVE_DECK_PACKED_BYTES + SAVE_INV_PACKED_BYTES + 72 + \
+                         GCR_BLOB2_SIZE + GCR_BLOB3_SIZE)
+#define SAVE_BODY_SIZE_V7 (8 + SAVE_REC_BYTES + SAVE_DECK_SLOTS_OLD + \
+                         SAVE_DECK_PACKED_BYTES_OLD + SAVE_INV_PACKED_BYTES + 72 + GCR_BLOB2_SIZE)
+#define SAVE_BODY_SIZE_V6 (8 + SAVE_REC_BYTES + SAVE_DECK_SLOTS_OLD + \
+                         SAVE_DECK_PACKED_BYTES_OLD + SAVE_INV_PACKED_BYTES_V6 + 72 + GCR_BLOB2_SIZE)
+#define SAVE_BODY_SIZE_V5 (8 + SAVE_REC_BYTES_OLD + SAVE_DECK_SLOTS_OLD + \
+                         SAVE_DECK_PACKED_BYTES_OLD + SAVE_INV_PACKED_BYTES_V6 + 72 + GCR_BLOB2_SIZE)
+#define SAVE_BODY_SIZE_V4 (8 + SAVE_REC_BYTES_OLD + SAVE_DECK_SLOTS_OLD + \
+                         SAVE_DECK_SLOTS_OLD * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V6 + 72)
+#define SAVE_BODY_SIZE_V3 (8 + SAVE_REC_BYTES_OLD + SAVE_DECK_SLOTS_OLD + \
+                         SAVE_DECK_SLOTS_OLD * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V6)
 #define SAVE_MAGIC      0x56535A43u /* "CZSV" */
-#define SAVE_VERSION    7u /* v7: appended nine signature prismatic cards */
+#define SAVE_VERSION    8u /* v8: two deck slots, vault archive appended */
 #define SAVE_CATALOG_SIZE_V1 11001 /* before Cozmic Heart */
-#define SAVE_BODY_SIZE_V1 (8 + SAVE_REC_BYTES_OLD + DECK_SLOT_COUNT + \
-                           DECK_SLOT_COUNT * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V1)
+#define SAVE_BODY_SIZE_V1 (8 + SAVE_REC_BYTES_OLD + SAVE_DECK_SLOTS_OLD + \
+                           SAVE_DECK_SLOTS_OLD * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V1)
 #define SAVE_HASH_INIT  2166136261u
 #define SAVE_HASH_MUL   16777619u
 
@@ -8704,6 +8719,7 @@ static void save_remember(void) {
     save_seen_active = active_deck_slot;
     for (int i = 0; i < 72; i++) save_seen_blob[i] = g_crypt_blob[i];
     for (int i = 0; i < GCR_BLOB2_SIZE; i++) save_seen_blob2[i] = g_crypt_blob2[i];
+    for (int i = 0; i < GCR_BLOB3_SIZE; i++) save_seen_blob3[i] = g_crypt_blob3[i];
 }
 static int save_words_differ(const void *a, const void *b,
                              unsigned int bytes) {
@@ -8723,6 +8739,8 @@ static int save_has_changes(void) {
     if (save_words_differ(g_crypt_blob, save_seen_blob, 72u)) return 1;
     if (save_words_differ(g_crypt_blob2, save_seen_blob2,
                           (unsigned int)GCR_BLOB2_SIZE)) return 1;
+    if (save_words_differ(g_crypt_blob3, save_seen_blob3,
+                          (unsigned int)GCR_BLOB3_SIZE)) return 1;
     return 0;
 }
 static uint32_t save_bitbuf;
@@ -8774,6 +8792,7 @@ static void save_write(void) {
      * stamp at each day/season change (see gcr_weather_tick). */
     gcr_clock_save();
     for (int i = 0; i < GCR_BLOB2_SIZE; i++) save_put8(g_crypt_blob2[i]);
+    for (int i = 0; i < GCR_BLOB3_SIZE; i++) save_put8(g_crypt_blob3[i]);
     save_poke32(base + 4, SAVE_VERSION);
     save_poke32(base + 8, seq);
     save_poke32(base + 12, save_whash ^ seq);
@@ -8794,6 +8813,7 @@ static int save_bank_valid(int bank, uint32_t *seq_out, uint32_t *ver_out) {
     if (save_peek32(base) != SAVE_MAGIC) return 0;
     ver = save_peek32(base + 4);
     if (ver == SAVE_VERSION) body_size = SAVE_BODY_SIZE;
+    else if (ver == 7u) body_size = SAVE_BODY_SIZE_V7;
     else if (ver == 6u) body_size = SAVE_BODY_SIZE_V6;
     else if (ver == 5u) body_size = SAVE_BODY_SIZE_V5;
     else if (ver == 4u) body_size = SAVE_BODY_SIZE_V4;
@@ -8814,6 +8834,7 @@ static void save_fresh_state(void) {
     memset(&g_records, 0, sizeof(g_records));
     memset(g_crypt_blob, 0, sizeof(g_crypt_blob));
     memset(g_crypt_blob2, 0, sizeof(g_crypt_blob2));
+    memset(g_crypt_blob3, 0, sizeof(g_crypt_blob3));
     deck_slots_inited = 0;
     init_deck_slots();
     card_inventory_inited = 0;
@@ -8851,10 +8872,11 @@ static void save_load(void) {
         p += rec_bytes;
     }
     const volatile uint8_t *counts = p;
-    p += DECK_SLOT_COUNT;
+    int saved_slots = loaded_ver >= 8u ? DECK_SLOT_COUNT : SAVE_DECK_SLOTS_OLD;
+    p += saved_slots;
     if (loaded_ver >= 5u) {
         int bitpos = 0;
-        for (int s = 0; s < DECK_SLOT_COUNT; s++) {
+        for (int s = 0; s < saved_slots; s++) {
             int n = counts[s], kept = 0;
             if (n > DECK_SIZE) n = DECK_SIZE;
             for (int i = 0; i < DECK_SIZE; i++) {
@@ -8864,13 +8886,16 @@ static void save_load(void) {
                     if ((p[bp >> 3] >> (bp & 7)) & 1) id |= (1 << b);
                 }
                 bitpos += 14;
-                if (i < n && id >= 1 && id < CARD_CATALOG_SIZE)
+                if (s < DECK_SLOT_COUNT && i < n && id >= 1 && id < CARD_CATALOG_SIZE)
                     deck_slots[s][kept++] = (uint16_t)id;
             }
-            deck_counts[s] = (uint8_t)kept;
-            while (kept < DECK_SIZE) deck_slots[s][kept++] = 0;
+            if (s < DECK_SLOT_COUNT) {
+                deck_counts[s] = (uint8_t)kept;
+                while (kept < DECK_SIZE) deck_slots[s][kept++] = 0;
+            }
         }
-        p += SAVE_DECK_PACKED_BYTES;
+        p += loaded_ver >= 8u ? SAVE_DECK_PACKED_BYTES
+                              : SAVE_DECK_PACKED_BYTES_OLD;
         {
             int bitpos2 = 0;
             int saved_catalog_size = (loaded_ver >= 7u) ? CARD_CATALOG_SIZE : SAVE_CATALOG_SIZE_V6;
@@ -8887,18 +8912,23 @@ static void save_load(void) {
             for (int i = 0; i < 72; i++) g_crypt_blob[i] = p[i];
             p += 72;
             for (int i = 0; i < GCR_BLOB2_SIZE; i++) g_crypt_blob2[i] = p[i];
+            p += GCR_BLOB2_SIZE;
+            if (loaded_ver >= 8u)
+                for (int i = 0; i < GCR_BLOB3_SIZE; i++) g_crypt_blob3[i] = p[i];
         }
     } else {
-        for (int s = 0; s < DECK_SLOT_COUNT; s++) {
+        for (int s = 0; s < saved_slots; s++) {
             int n = counts[s], kept = 0;
             if (n > DECK_SIZE) n = DECK_SIZE;
             for (int i = 0; i < DECK_SIZE; i++) {
                 int id = p[0] | (p[1] << 8);
                 p += 2;
-                if (i < n && id >= 1 && id < CARD_CATALOG_SIZE) deck_slots[s][kept++] = (uint16_t)id;
+                if (s < DECK_SLOT_COUNT && i < n && id >= 1 && id < CARD_CATALOG_SIZE) deck_slots[s][kept++] = (uint16_t)id;
             }
-            deck_counts[s] = (uint8_t)kept;
-            while (kept < DECK_SIZE) deck_slots[s][kept++] = 0;
+            if (s < DECK_SLOT_COUNT) {
+                deck_counts[s] = (uint8_t)kept;
+                while (kept < DECK_SIZE) deck_slots[s][kept++] = 0;
+            }
         }
         {
             int inv_count = (loaded_ver == 1u) ? SAVE_CATALOG_SIZE_V1
@@ -9818,60 +9848,543 @@ static int gcr_dice_bag_roll(int luck, int grand) {
     return n;
 }
 
+
 /* ========================================================================
- * COIN VAULT + CHIP RACK  (Gem Crypt collectibles)
+ * GEMSTONE VAULTS: coins, chips and fourteen collectible families
  * ========================================================================
- * Parallel to the dice vault. Every coin has:
- *   - face / denomination (US classics, historic, foreign, video-game)
- *   - material (re-uses the 112 dice materials)
- *   - variant (20 grades / finishes)
- *   - size score (same log10(nm)*100 system: microscopic → moon)
- *   - weight derived from volume × density (same units as dice)
- * Per face we keep three exemplars (smallest / most average / biggest)
- * plus a finest material/variant and a total count, exactly like dice.
- * Poker chips share the same material/variant/size/weight machinery
- * but use a smaller set of face values and colors.
+ * One record system for everything shiny. Each section of the vault
+ * archive (blob3) is a 16-byte header (magic, total finds, kinds
+ * estimate) plus one 7-byte record per type:
+ *   count8 | finest mat7 | finest var5 | smallest10 | typical10 | biggest10
+ * Scores are the dice log size, stored (score-150)/2. Materials and
+ * variants are the dice tables, so every family is gemstone flavored
+ * for free: 112 materials x 16 variants x 16 types = 28672 kinds per
+ * family. Kinds use the coupon-collector estimate like the eggs. */
+#define GCR_B3_COIN 0
+#define GCR_B3_CHIP 352
+#define GCR_B3_FAM 452
+#define GCR_B3_FAM_STRIDE 128
+#define GCR_VAULT_FAMS 14
+#define GCR_VAULT_TYPES 16
+#define GCR_VAULT_KINDS (GCR_VAULT_TYPES * GCR_DICE_MATS * GCR_DICE_VARS)
+static uint32_t gcr_b3_u32(int off) {
+    return (uint32_t)g_crypt_blob3[off] | ((uint32_t)g_crypt_blob3[off + 1] << 8)
+         | ((uint32_t)g_crypt_blob3[off + 2] << 16) | ((uint32_t)g_crypt_blob3[off + 3] << 24);
+}
+static void gcr_b3_u32_set(int off, uint32_t v) {
+    for (int i = 0; i < 4; i++) g_crypt_blob3[off + i] = (uint8_t)(v >> (i * 8));
+}
+static int gcr_vsec_ready(int off, char c0, char c1) {
+    return g_crypt_blob3[off] == (uint8_t)c0 && g_crypt_blob3[off + 1] == (uint8_t)c1;
+}
+static void gcr_vsec_init(int off, char c0, char c1, int types) {
+    if (gcr_vsec_ready(off, c0, c1)) return;
+    for (int i = 0; i < 16 + types * 7; i++) g_crypt_blob3[off + i] = 0;
+    g_crypt_blob3[off] = (uint8_t)c0;
+    g_crypt_blob3[off + 1] = (uint8_t)c1;
+}
+static void gcr_vrec_get(int off, int type, int *count, int *mat, int *var,
+                         int *small, int *avg, int *big) {
+    const uint8_t *p = &g_crypt_blob3[off + 16 + type * 7];
+    uint64_t v = 0;
+    for (int i = 6; i >= 0; i--) v = (v << 8) | p[i];
+    *count = (int)(v & 255);
+    *mat = (int)((v >> 8) & 127) % GCR_DICE_MATS;
+    *var = (int)((v >> 15) & 31);
+    *small = 150 + (int)((v >> 20) & 1023) * 2;
+    *avg = 150 + (int)((v >> 30) & 1023) * 2;
+    *big = 150 + (int)((v >> 40) & 1023) * 2;
+}
+static void gcr_vrec_set(int off, int type, int count, int mat, int var,
+                         int small, int avg, int big) {
+    uint64_t v = (uint64_t)(count > 255 ? 255 : count)
+        | ((uint64_t)(mat & 127) << 8) | ((uint64_t)(var & 31) << 15)
+        | ((uint64_t)gcr_clamp((small - 150) / 2, 0, 1023) << 20)
+        | ((uint64_t)gcr_clamp((avg - 150) / 2, 0, 1023) << 30)
+        | ((uint64_t)gcr_clamp((big - 150) / 2, 0, 1023) << 40);
+    uint8_t *p = &g_crypt_blob3[off + 16 + type * 7];
+    for (int i = 0; i < 7; i++) { p[i] = (uint8_t)v; v >>= 8; }
+}
+static int gcr_vsec_count(int off, int type) {
+    int c, m, v, a, b, d;
+    gcr_vrec_get(off, type, &c, &m, &v, &a, &b, &d);
+    return c;
+}
+static int gcr_vsec_total(int off) { return (int)gcr_b3_u32(off + 2); }
+static int gcr_vsec_kinds(int off) { return (int)gcr_b3_u32(off + 6); }
+static int gcr_vsec_types_owned(int off, int types) {
+    int n = 0;
+    for (int i = 0; i < types; i++) if (gcr_vsec_count(off, i)) n++;
+    return n;
+}
+/* flags: 1 new type, 2 smallest, 4 biggest, 8 most typical, 16 finest */
+static int gcr_vsec_award(int off, int kinds_total, int type, int mat,
+                          int var, int score, int std,
+                          const uint8_t *rank) {
+    int count, bm, bv, small, avg, big;
+    gcr_vrec_get(off, type, &count, &bm, &bv, &small, &avg, &big);
+    int have = count > 0, flags = have ? 0 : 1;
+    score = gcr_clamp(score, 150, 1560);
+    if (!have || score < small) { small = score; flags |= 2; }
+    if (!have || score > big) { big = score; flags |= 4; }
+    int nd = score - std; if (nd < 0) nd = -nd;
+    int od = avg - std; if (od < 0) od = -od;
+    if (!have || nd < od) { avg = score; flags |= 8; }
+    if (!have || mat > bm || (mat == bm && rank[var] > rank[bv])) {
+        bm = mat; bv = var; flags |= 16;
+    }
+    gcr_vrec_set(off, type, count + 1, bm, bv, small, avg, big);
+    gcr_b3_u32_set(off + 2, gcr_b3_u32(off + 2) + 1);
+    int kinds = gcr_vsec_kinds(off);
+    if (kinds < kinds_total && gcr_rand(kinds_total) >= kinds)
+        gcr_b3_u32_set(off + 6, (uint32_t)(kinds + 1));
+    return flags;
+}
+static int gcr_vault_roll_size(int std) {
+    int r = gcr_rand(1000), off;
+    if (r < 620) off = gcr_rand(31) - 15;
+    else if (r < 820) off = 16 + gcr_rand(35);
+    else if (r < 930) off = 51 + gcr_rand(70);
+    else if (r < 975) off = 121 + gcr_rand(130);
+    else if (r < 993) off = 251 + gcr_rand(200);
+    else if (r < 999) return gcr_rand(2) ? 150 + gcr_rand(150)
+                                         : 1100 + gcr_rand(400);
+    else return gcr_rand(2) ? 1450 + gcr_rand(111) : 150 + gcr_rand(60);
+    if (r >= 620 && gcr_rand(2)) off = -off;
+    return gcr_clamp(std + off, 150, 1560);
+}
+static void gcr_vault_fmt_weight(char *buf, int cap, int vol, int mat,
+                                 int var, int score) {
+    static const int16_t thresh[12] = {
+        -9999,-1200,-900,-600,-300,0,300,600,900,2400,2650,3150 };
+    static const int16_t ulog[12] = {
+        -1500,-1200,-900,-600,-300,0,300,600,900,2587,2778,3330 };
+    static const char *const unit[12] = {
+        "AG","FG","PG","UG","MG","G","KG","T","KT","MOON MASS",
+        "EARTH MASS","SUN MASS" };
+    int log = 3 * score - 2100 + vol + gcr_dice_mat_dens[mat % GCR_DICE_MATS]
+            + gcr_dice_var_dens[var % GCR_DICE_VARS];
+    gcr_dice_fmt_log(buf, cap, log, thresh, ulog, unit, 12);
+}
+static uint16_t gcr_vault_col(int mat, int var) {
+    uint16_t c = gcr_dice_mat_col[mat % GCR_DICE_MATS];
+    if (mat == 95) c = gcr_palette[(gcr_frame / 8) % 12]; /* prismatic */
+    if (var == 14) c = gcr_mix(c, RGB15(16, 13, 8), 2, 1); /* ancient */
+    if (var == 3) c = gcr_mix(c, RGB15(28, 30, 31), 2, 1); /* frosted */
+    return c;
+}
+/* ---- the fourteen families ---- */
+static const char *const gcr_vault_room[GCR_VAULT_FAMS] = {
+    "MARBLE HALL","KEY VAULT","SPOON DRAWER","FORK DRAWER","KNIFE BLOCK",
+    "TEAPOT SHELF","MUG RACK","BOTTLE CELLAR","MUSHROOM GROTTO",
+    "FEATHER LOFT","WATCH CASE","RING BOX","NECKLACE STAND","MONEY CLIP TIN"
+};
+static const char *const gcr_vault_sing[GCR_VAULT_FAMS] = {
+    "MARBLE","KEY","SPOON","FORK","KNIFE","TEAPOT","MUG","BOTTLE",
+    "MUSHROOM","FEATHER","POCKET WATCH","RING","NECKLACE","MONEY CLIP"
+};
+static const char *const gcr_vault_plural[GCR_VAULT_FAMS] = {
+    "MARBLES","KEYS","SPOONS","FORKS","KNIVES","TEAPOTS","MUGS","BOTTLES",
+    "MUSHROOMS","FEATHERS","POCKET WATCHES","RINGS","NECKLACES","MONEY CLIPS"
+};
+static const int16_t gcr_vault_std[GCR_VAULT_FAMS] = {
+    720,778,811,810,830,830,790,830,770,800,760,730,845,760
+};
+static const int8_t gcr_vault_vol[GCR_VAULT_FAMS] = {
+    -28,-160,-150,-160,-170,-60,-70,-80,-90,-220,-110,-140,-180,-150
+};
+static const uint16_t gcr_vault_accent[GCR_VAULT_FAMS] = {
+    RGB15(10,24,31),RGB15(31,25,6),RGB15(27,28,31),RGB15(24,26,31),
+    RGB15(29,30,31),RGB15(28,12,20),RGB15(31,18,6),RGB15(8,26,14),
+    RGB15(28,10,10),RGB15(24,22,31),RGB15(31,24,8),RGB15(31,16,24),
+    RGB15(16,28,28),RGB15(18,30,12)
+};
+static const char *const gcr_vault_type[GCR_VAULT_FAMS][GCR_VAULT_TYPES] = {
+    { "CATSEYE","SWIRL","CLEARIE","TIGER","GALAXY","ONYX","PEARL","RAINBOW",
+      "SHOOTER","BUMBLEBEE","PEEWEE","BOULDER","METEOR","COMET","ECLIPSE","WORLD" },
+    { "SKELETON","HOUSE","PADLOCK","WIND-UP","TREASURE","DUNGEON","CLOCK",
+      "MUSIC BOX","GATE","VAULT","SECRET","MASTER","CRYSTAL","MOON","SUN","WORLD" },
+    { "TEA","TABLE","SOUP","DESSERT","COFFEE","SALT","HONEY","SUGAR",
+      "SERVING","ICED TEA","BAR","TASTING","CAVIAR","EGG","MOON","STAR" },
+    { "DINNER","SALAD","DESSERT","CAKE","OYSTER","CRAB","PICKLE","OLIVE",
+      "FONDUE","BBQ","HYBRID","TRIDENT","PITCH","MOON","STAR","WORLD" },
+    { "BUTTER","STEAK","BREAD","CHEESE","PARING","CHEF","CARVING","FILET",
+      "BONING","POCKET","THROWING","DAGGER","CRYSTAL","MOON","STAR","WORLD" },
+    { "ROUND","SQUARE","HEXAGON","CAST IRON","GLASS","KYUSU","TETSUBIN",
+      "YIXING","MOROCCAN","WHISTLING","TEA FOR ONE","STACKING","MOON","STAR",
+      "EGG","WORLD" },
+    { "COFFEE","TEA","STEIN","ESPRESSO","CAMP","TRAVEL","TANKARD","GOBLET",
+      "CHALICE","SOUP","NOODLE","FROTHY","MOON","STAR","EGG","WORLD" },
+    { "WINE","BEER","SODA","MILK","POTION","PERFUME","INK","SHIP",
+      "GENIE","MESSAGE","ELIXIR","TONIC","MOON","STAR","CRYSTAL","WORLD" },
+    { "BUTTON","PORTOBELLO","SHIITAKE","CHANTERELLE","MOREL","ENOKI","OYSTER",
+      "MAITAKE","PORCINI","TRUFFLE","FLY AGARIC","GLOWCAP","MOONCAP","STAR CAP",
+      "CRYSTAL CAP","WORLD CAP" },
+    { "DOWN","FLIGHT","TAIL","PLUME","QUILL","PEACOCK","OWL","RAVEN",
+      "PHOENIX","ANGEL","DRAGON","MOON","STAR","CRYSTAL","RAINBOW","WORLD" },
+    { "OPEN FACE","HUNTER","HALF HUNTER","DOUBLE HUNTER","RAILROAD",
+      "MOONPHASE","CHRONOGRAPH","TOURBILLON","SKELETON","MINUTE REPEATER",
+      "STOP","COMPASS","MOON","STAR","CRYSTAL","WORLD" },
+    { "BAND","SOLITAIRE","ETERNITY","CLADDAGH","SIGNET","PUZZLE","MOOD",
+      "POISON","CLUSTER","HALO","THREE STONE","TENSION","MOON","STAR",
+      "CRYSTAL","WORLD" },
+    { "CHAIN","PENDANT","LOCKET","CHOKER","PEARL STRAND","TORC","AMULET",
+      "TALISMAN","COLLAR","LARIAT","MALA","ROSARY","MOON","STAR","CRYSTAL",
+      "WORLD" },
+    { "SPRING","HINGE","MAGNETIC","SLIDE","BILLFOLD","DOUBLE","MINIMALIST",
+      "ENGRAVED","MONOGRAM","LUCKY","VAULT","MOON","STAR","CRYSTAL",
+      "PRISMATIC","WORLD" }
+};
+static const char *const gcr_vault_flavor[GCR_VAULT_FAMS] = {
+    "NOT FOUND YET. THE LAKE KEEPS LOSING THEM.",
+    "NOT FOUND YET. SOMETHING IS LOCKED.",
+    "NOT FOUND YET. THE DRAWER RATTLES.",
+    "NOT FOUND YET. STICK A FORK IN IT.",
+    "NOT FOUND YET. MIND THE EDGE.",
+    "NOT FOUND YET. IT WHISTLES SOMEWHERE.",
+    "NOT FOUND YET. GRANDPA DRANK FROM IT.",
+    "NOT FOUND YET. A MESSAGE, MAYBE.",
+    "NOT FOUND YET. IT GROWS IN THE DARK.",
+    "NOT FOUND YET. SOMETHING FLEW OVER.",
+    "NOT FOUND YET. IT TICKS IN THE WALLS.",
+    "NOT FOUND YET. ONE RING, SOMEWHERE.",
+    "NOT FOUND YET. IT CLINKS WHEN YOU FISH.",
+    "NOT FOUND YET. THE BILLS ARE LOOSE."
+};
+static const char *const gcr_vault_quip[GCR_VAULT_FAMS] = {
+    "IT ROLLS IN A PERFECT CIRCLE.",
+    "IT UNLOCKS NOTHING HERE. YET.",
+    "PERFECTLY BALANCED ON YOUR NOSE.",
+    "IT HUMS WHEN YOU TAP IT.",
+    "STILL SHARP. SOMEHOW.",
+    "IT POURS NOTHING, BEAUTIFULLY.",
+    "EMPTY. A TRAGEDY.",
+    "SOMETHING SLOSHES INSIDE.",
+    "DO NOT LICK THE MUSHROOM.",
+    "IT TICKLES THE AIR ITSELF.",
+    "TICK. TOCK. TICK. MOON.",
+    "IT FITS. IT ALWAYS FITS.",
+    "IT CLINKS LIKE SMALL BELLS.",
+    "IT SNAPS SHUT WITH CONFIDENCE."
+};
+static int gcr_vault_off(int fam) {
+    return GCR_B3_FAM + (fam % GCR_VAULT_FAMS) * GCR_B3_FAM_STRIDE;
+}
+static void gcr_vault_init(int fam) {
+    gcr_vsec_init(gcr_vault_off(fam), 'V', (char)('A' + fam), GCR_VAULT_TYPES);
+}
+static int gcr_vault_count(int fam, int type) {
+    gcr_vault_init(fam);
+    return gcr_vsec_count(gcr_vault_off(fam), type % GCR_VAULT_TYPES);
+}
+static int gcr_vault_total(int fam) {
+    gcr_vault_init(fam);
+    return gcr_vsec_total(gcr_vault_off(fam));
+}
+static int gcr_vault_kinds(int fam) {
+    gcr_vault_init(fam);
+    return gcr_vsec_kinds(gcr_vault_off(fam));
+}
+static int gcr_vault_types_owned(int fam) {
+    gcr_vault_init(fam);
+    return gcr_vsec_types_owned(gcr_vault_off(fam), GCR_VAULT_TYPES);
+}
+static void gcr_vault_get(int fam, int type, int *count, int *mat, int *var,
+                          int *small, int *avg, int *big) {
+    gcr_vault_init(fam);
+    gcr_vrec_get(gcr_vault_off(fam), type % GCR_VAULT_TYPES,
+                 count, mat, var, small, avg, big);
+}
+static void gcr_vault_name(int fam, int type, int mat, int var,
+                           char *buf, int cap) {
+    buf[0] = '\0';
+    if (var) { gcr_cat(buf, cap, gcr_dice_var_name[var % GCR_DICE_VARS]);
+               gcr_cat(buf, cap, " "); }
+    gcr_cat(buf, cap, gcr_dice_mat_name[mat % GCR_DICE_MATS]);
+    gcr_cat(buf, cap, " ");
+    gcr_cat(buf, cap, gcr_vault_type[fam % GCR_VAULT_FAMS][type % GCR_VAULT_TYPES]);
+    gcr_cat(buf, cap, " ");
+    gcr_cat(buf, cap, gcr_vault_sing[fam % GCR_VAULT_FAMS]);
+}
+static int gcr_vault_roll_award(int fam, int luck, int *type_out,
+                                int *mat_out, int *var_out, int *score_out) {
+    fam %= GCR_VAULT_FAMS;
+    gcr_vault_init(fam);
+    int type = gcr_rand(GCR_VAULT_TYPES);
+    if (gcr_rand(100) < 55) type = gcr_rand(10);
+    int mat = gcr_dice_roll_mat(luck);
+    int var = gcr_dice_roll_var();
+    int score = gcr_vault_roll_size(gcr_vault_std[fam]);
+    *type_out = type; *mat_out = mat; *var_out = var; *score_out = score;
+    return gcr_vsec_award(gcr_vault_off(fam), GCR_VAULT_KINDS, type, mat,
+                          var, score, gcr_vault_std[fam], gcr_dice_var_rank);
+}
+static int gcr_vault_roll_family(void) {
+    static const uint8_t w[GCR_VAULT_FAMS] = {
+        16,10,12,12,10,7,10,9,9,9,5,5,5,6 };
+    int r = gcr_rand(125);
+    for (int i = 0; i < GCR_VAULT_FAMS; i++) {
+        r -= w[i];
+        if (r < 0) return i;
+    }
+    return 0;
+}
+/* one toast: name, size, weight, and the record it just set */
+static void gcr_vault_toast(const char *name, int vol, int mat, int var,
+                            int score, int flags, const char *new_tag) {
+    char buf[96];
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), name);
+    gcr_cat(buf, (int)sizeof(buf), "  ");
+    gcr_dice_fmt_size(buf, (int)sizeof(buf), score);
+    gcr_cat(buf, (int)sizeof(buf), "  ");
+    gcr_vault_fmt_weight(buf, (int)sizeof(buf), vol, mat, var, score);
+    if (flags & 1) gcr_cat(buf, (int)sizeof(buf), new_tag);
+    else if (flags & 16) gcr_cat(buf, (int)sizeof(buf), "  FINEST!");
+    else if (flags & 6) gcr_cat(buf, (int)sizeof(buf), "  RECORD!");
+    gcr_toast_set(buf);
+}
+
+
+/* ---- vault icons: one readable silhouette per family, scaled by r.
+ * Owned pieces wear their finest material; missing ones are grey. ---- */
+static void gcr_vault_glint(int x, int y, int r, uint16_t col) {
+    fill_rect(x, y, r >= 10 ? 2 : 1, r >= 10 ? 2 : 1, col);
+}
+static void gcr_vault_draw(int fam, int cx, int cy, int r, int type,
+                           uint16_t base, int own, int var) {
+    uint16_t hi = gcr_shade(base, 5, 4), dk = gcr_shade(base, 1, 2);
+    uint16_t ink = gcr_shade(base, 1, 4), lite = RGB15(31, 31, 31);
+    int u = r < 4 ? 4 : r;
+    if (own && var == 10) /* glowing halo */
+        draw_filled_circle(cx, cy, u + 3, gcr_mix(base, RGB15(4, 4, 8), 1, 3));
+    switch (fam % GCR_VAULT_FAMS) {
+    case 0: /* marble */
+        draw_filled_circle(cx, cy, u, dk);
+        draw_filled_circle(cx, cy, u - 1, base);
+        if (type % 3 == 1) { /* banded */
+            gcr_ellipse(cx, cy, u - 1, u / 3 + 1, hi);
+            gcr_ellipse(cx, cy, u - 2, u / 3, base);
+        } else if (type % 3 == 2) { /* catseye */
+            fill_rect(cx - 1, cy - u + 2, 2, u * 2 - 3, hi);
+        } else { /* swirl */
+            draw_line_15(cx - u + 2, cy + u / 2, cx + u - 2, cy - u / 2, hi);
+            draw_line_15(cx - u + 3, cy + u / 2 + 2, cx + u - 3, cy - u / 2 + 2, dk);
+        }
+        break;
+    case 1: /* key: bow, shaft, teeth */
+        draw_filled_circle(cx - u / 3, cy - u / 2, u / 2 + 1, dk);
+        draw_filled_circle(cx - u / 3, cy - u / 2, u / 2, base);
+        draw_filled_circle(cx - u / 3, cy - u / 2, u / 4 + 1, ink);
+        gcr_art_stroke(cx - u / 4, cy - u / 4, cx + u / 2, cy + u - 1,
+                       u >= 10 ? 2 : 1, base);
+        fill_rect(cx + u / 4, cy + u / 2, u / 3 + 1, 2, base);
+        fill_rect(cx + u / 2 - 1, cy + u - 3, u / 3 + 1, 2, base);
+        break;
+    case 2: /* spoon */
+        gcr_ellipse(cx, cy - u / 2, u / 2 + 1, u * 2 / 3, dk);
+        gcr_ellipse(cx, cy - u / 2, u / 2, u * 2 / 3 - 1, base);
+        gcr_ellipse(cx, cy - u / 2, u / 3, u / 2, hi);
+        fill_rect(cx - 1, cy, 2, u, base);
+        fill_rect(cx - 1, cy, 1, u, hi);
+        break;
+    case 3: /* fork */
+        for (int i = -1; i <= 1; i++)
+            fill_rect(cx + i * (u / 3 + 1) - 1, cy - u, 2, u, base);
+        fill_rect(cx - u / 2 - 1, cy - 2, u + 3, 3, base);
+        fill_rect(cx - 1, cy, 2, u, base);
+        fill_rect(cx - 1, cy, 1, u, hi);
+        break;
+    case 4: { /* knife */
+        int8_t blade[10] = { 0,0, 0,0, 0,0, 0,0, 0,0 };
+        blade[0] = (int8_t)(-u / 3); blade[1] = (int8_t)u / 4;
+        blade[2] = (int8_t)(-u / 3); blade[3] = (int8_t)(-u / 2);
+        blade[4] = (int8_t)(u / 2);  blade[5] = (int8_t)(-u);
+        blade[6] = (int8_t)(u / 3);  blade[7] = (int8_t)(-u / 4);
+        blade[8] = (int8_t)(u / 3);  blade[9] = (int8_t)u / 4;
+        gcr_art_poly(cx, cy, blade, 5, base);
+        draw_line_15(cx, cy - u + 3, cx, cy + u / 4, hi);
+        fill_rect(cx - u / 2, cy + u / 4, u + 1, 2, dk);
+        fill_rect(cx - 2, cy + u / 4 + 2, 4, u * 2 / 3, ink);
+        fill_rect(cx - 2, cy + u / 4 + 2, 1, u * 2 / 3, base);
+        break; }
+    case 5: /* teapot */
+        gcr_art_stroke(cx - u + 1, cy + u / 3, cx - u / 2, cy - u / 3,
+                       u >= 10 ? 2 : 1, dk); /* spout */
+        draw_filled_circle(cx + u - 2, cy, u / 2, dk); /* handle */
+        draw_filled_circle(cx + u - 2, cy, u / 3, ink);
+        gcr_ellipse(cx, cy + u / 4, u - 1, u * 2 / 3, base);
+        gcr_ellipse(cx - u / 4, cy, u / 2, u / 3, hi);
+        fill_rect(cx - u / 2, cy - u / 2, u + 1, 2, dk); /* lid */
+        draw_filled_circle(cx, cy - u / 2 - 2, 2, hi);
+        break;
+    case 6: /* mug */
+        draw_filled_circle(cx + u - 1, cy, u / 2 + 1, dk);
+        draw_filled_circle(cx + u - 1, cy, u / 3, ink);
+        fill_rect(cx - u + 2, cy - u + 3, u * 3 / 2, u * 2 - 3, base);
+        fill_rect(cx - u + 2, cy - u + 3, u * 3 / 2, 2, hi);
+        fill_rect(cx - u + 4, cy - u + 6, 2, u * 2 - 8, hi);
+        draw_filled_circle(cx - u / 3, cy - u + 2, u / 3, lite);
+        draw_filled_circle(cx + u / 4, cy - u + 1, u / 4 + 1, lite);
+        break;
+    case 7: /* bottle */
+        fill_rect(cx - 2, cy - u, 4, 3, dk); /* cork */
+        fill_rect(cx - 2, cy - u + 3, 4, u / 2, base); /* neck */
+        gcr_ellipse(cx, cy - u / 4, u / 2 + 1, u / 3 + 1, base);
+        fill_rect(cx - u / 2, cy - u / 4, u + 1, u + u / 4, base);
+        fill_rect(cx - u / 2 + 2, cy, u - 3, u / 2, hi); /* label */
+        fill_rect(cx - u / 2 + 1, cy - u / 4, 2, u, hi);
+        break;
+    case 8: { /* mushroom: stem, then cap rows so no background shows */
+        fill_rect(cx - u / 4, cy - 1, u / 2 + 1, u + 1, hi); /* stem */
+        fill_rect(cx - u / 4, cy - 1, 2, u + 1, lite);
+        int ry = u * 2 / 3 > 1 ? u * 2 / 3 : 1;
+        for (int dy = -ry; dy <= 0; dy++) {
+            int half = u * gcr_art_isqrt(ry * ry - dy * dy) / ry;
+            gcr_span(cx - half, cy + dy, half * 2 + 1,
+                     dy < -ry / 2 ? hi : base);
+        }
+        fill_rect(cx - u, cy + 1, u * 2 + 1, 1, dk); /* cap rim */
+        draw_filled_circle(cx - u / 2, cy - u / 2, 2, lite);
+        draw_filled_circle(cx + u / 3, cy - u * 2 / 3, 2, lite);
+        draw_filled_circle(cx + u / 2, cy - u / 3, 1, lite);
+        break; }
+    case 9: /* feather */
+        for (int i = 0; i < 6; i++) {
+            int t = i * u / 3;
+            int len = u - i * u / 8;
+            draw_line_15(cx - u + t, cy + u - t, cx - u + t + len / 2,
+                         cy + u - t - len, i & 1 ? hi : base);
+            draw_line_15(cx - u + t, cy + u - t, cx - u + t - len / 3,
+                         cy + u - t - len / 2, base);
+        }
+        draw_line_15(cx - u, cy + u, cx + u, cy - u, dk);
+        break;
+    case 10: /* pocket watch */
+        draw_filled_circle(cx, cy - u - 1, u / 4 + 1, dk); /* bow */
+        draw_filled_circle(cx, cy - u - 1, u / 6 + 1, ink);
+        fill_rect(cx - 2, cy - u + 1, 4, 3, base); /* crown */
+        draw_filled_circle(cx, cy + 1, u - 1, dk);
+        draw_filled_circle(cx, cy + 1, u - 2, base);
+        draw_filled_circle(cx, cy + 1, u - 4 > 1 ? u - 4 : 1, lite);
+        draw_line_15(cx, cy + 1, cx, cy - u / 2, ink);
+        draw_line_15(cx, cy + 1, cx + u / 3, cy + u / 3, ink);
+        break;
+    case 11: /* ring */
+        draw_filled_circle(cx, cy + u / 4, u * 2 / 3, dk);
+        draw_filled_circle(cx, cy + u / 4, u * 2 / 3 - 1, base);
+        draw_filled_circle(cx, cy + u / 4, u / 3 + 1, ink);
+        gcr_art_diamond(cx, cy - u / 2, u, u, hi);
+        break;
+    case 12: /* necklace */
+        for (int i = 0; i <= 8; i++) {
+            int t = i - 4;
+            int x = cx + t * u / 4;
+            int y = cy - u + (16 - t * t) * u / 16;
+            draw_filled_circle(x, y, u >= 10 ? 2 : 1, i & 1 ? hi : base);
+        }
+        gcr_art_diamond(cx, cy + u / 3, u * 2 / 3, u, base);
+        break;
+    default: /* money clip */
+        fill_rect(cx - u / 2, cy - u, u + 1, u / 2, lite); /* bills */
+        fill_rect(cx - u / 2 + 2, cy - u + 2, u - 3, 1, RGB15(10, 24, 12));
+        gcr_art_rrect(cx - u + 2, cy - u / 2, u * 2 - 3, u + u / 2, 3, dk);
+        gcr_art_rrect(cx - u + 3, cy - u / 2 + 1, u * 2 - 5, u + u / 2 - 2, 3, base);
+        gcr_art_rrect(cx - u + 6, cy - u / 2 + 4, u * 2 - 11, u + u / 2 - 8, 2, ink);
+        gcr_art_diamond(cx, cy + u / 4, u / 2 + 2, u / 2 + 2, hi);
+        break;
+    }
+    if (own && r >= 6) {
+        if (var == 11) { /* starflecked */
+            gcr_vault_glint(cx + u / 2, cy - u / 2, r, lite);
+            gcr_vault_glint(cx - u / 2 - 1, cy + u / 3, r, lite);
+        } else if (var == 15) gcr_vault_glint(cx - u / 3, cy - u / 2, r, lite);
+        else if (var == 5) draw_line_15(cx - u / 2, cy + u / 2,
+                                        cx + u / 2, cy - u / 2, dk);
+    }
+}
+static void gcr_coin_draw(int cx, int cy, int r, int face, uint16_t base,
+                          int own, int var) {
+    uint16_t hi = gcr_shade(base, 5, 4), dk = gcr_shade(base, 1, 2);
+    int u = r < 3 ? 3 : r;
+    if (own && var == 10)
+        draw_filled_circle(cx, cy, u + 3, gcr_mix(base, RGB15(4, 4, 8), 1, 3));
+    draw_filled_circle(cx, cy, u, dk);
+    draw_filled_circle(cx, cy, u - 1, base);
+    if (u >= 6) {
+        draw_filled_circle(cx, cy, u - 3, hi);
+        draw_filled_circle(cx, cy, u - 4, base);
+    }
+    if (u >= 7) {
+        if (face % 4 == 0) gcr_art_diamond(cx, cy, u / 2 + 2, u / 2 + 2, hi);
+        else if (face % 4 == 1) {
+            draw_line_15(cx, cy - u / 3, cx, cy + u / 3, hi);
+            draw_line_15(cx - u / 3, cy, cx + u / 3, cy, hi);
+            draw_line_15(cx - u / 4, cy - u / 4, cx + u / 4, cy + u / 4, hi);
+            draw_line_15(cx + u / 4, cy - u / 4, cx - u / 4, cy + u / 4, hi);
+        } else if (face % 4 == 2) draw_filled_circle(cx, cy, u / 4 + 1, hi);
+        else fill_rect(cx - u / 4, cy - u / 4, u / 2, u / 2, hi);
+    }
+    if (own && r >= 6) gcr_vault_glint(cx - u / 3, cy - u / 2, r,
+                                       RGB15(31, 31, 31));
+}
+static void gcr_chip_draw(int cx, int cy, int r, int face, uint16_t base,
+                          int own, int var) {
+    uint16_t hi = gcr_shade(base, 5, 4), dk = gcr_shade(base, 1, 2);
+    int u = r < 3 ? 3 : r;
+    if (own && var == 10)
+        draw_filled_circle(cx, cy, u + 3, gcr_mix(base, RGB15(4, 4, 8), 1, 3));
+    draw_filled_circle(cx, cy, u, dk);
+    draw_filled_circle(cx, cy, u - 1, base);
+    /* edge spots */
+    fill_rect(cx - 1, cy - u + 1, 3, 3, RGB15(31, 31, 31));
+    fill_rect(cx - 1, cy + u - 3, 3, 3, RGB15(31, 31, 31));
+    fill_rect(cx - u + 1, cy - 1, 3, 3, RGB15(31, 31, 31));
+    fill_rect(cx + u - 3, cy - 1, 3, 3, RGB15(31, 31, 31));
+    if (u >= 7) {
+        draw_filled_circle(cx, cy, u - 4, hi);
+        draw_filled_circle(cx, cy, u - 5, base);
+        if (face % 3 == 0) gcr_art_diamond(cx, cy, u / 2, u / 2, hi);
+        else if (face % 3 == 1) draw_filled_circle(cx, cy, u / 5 + 1, hi);
+        else fill_rect(cx - u / 5, cy - 1, u * 2 / 5, 2, hi);
+    }
+    if (own && r >= 6) gcr_vault_glint(cx - u / 3, cy - u / 2, r,
+                                       RGB15(31, 31, 31));
+}
+
+/* ========================================================================
+ * COIN VAULT + CHIP RACK
+ * ========================================================================
+ * Full records now, same as every other vault: per face, count, finest
+ * material/variant, and smallest / typical / biggest sizes. The old
+ * 24-byte compact storage in blob2 is migrated in on first touch.
  * ======================================================================== */
 #define GCR_COIN_FACES 48
 #define GCR_COIN_VARS  20
 #define GCR_CHIP_FACES 12
 
-/* American + video-game heavy face list. Order is roughly "common → rare flex". */
 static const char *const gcr_coin_face[GCR_COIN_FACES] = {
-    /* US classics */
     "PENNY", "NICKEL", "DIME", "QUARTER", "HALF DOLLAR",
     "SILVER DOLLAR", "GOLD DOLLAR", "EAGLE", "DOUBLE EAGLE",
     "TRADE DOLLAR", "MORGAN DOLLAR", "PEACE DOLLAR",
     "BUFFALO NICKEL", "MERCURY DIME", "STANDING LIBERTY",
     "WALKING LIBERTY", "FRANKLIN HALF", "KENNEDY HALF",
-    /* Historic / world */
     "DENARIUS", "DRACHMA", "SOLIDUS", "DUCAT", "THALER",
     "PIECE OF EIGHT", "GUINEA", "SOVEREIGN", "YEN", "YUAN",
     "EURO", "POUND", "KRONER",
-    /* Video game & fictional */
     "MARIO COIN", "ZELDA RUPEE COIN", "POKEMON COIN",
     "HEARTHSTONE COIN", "MANA COIN", "THE COIN",
     "RING COIN", "STAR COIN", "1-UP COIN", "BOWSER COIN",
     "TRIFORCE COIN", "MASTER BALL COIN", "POKEBALL COIN",
-    "GIL", "ZENNY", "MESO", "BOLT", "PRISMATIC COIN"
+    "GIL", "ZENNY", "MESO", "BOLT"
 };
-
-/* Standard real-world-ish diameters (log score). Video-game coins get
- * fun defaults; microscopic / moon rolls still happen on top. */
 static const int16_t gcr_coin_std[GCR_COIN_FACES] = {
-    719, 721, 717, 724, 730,   /* penny..half */
-    738, 715, 740, 745,        /* silver/gold dollar, eagles */
-    738, 738, 738,             /* trade/morgan/peace */
-    721, 717, 724, 730, 730, 730,
-    720, 718, 722, 725, 735,   /* ancient/world */
-    740, 730, 722, 720, 720, 722, 725, 722,
-    730, 725, 720,             /* mario/zelda/poke */
-    728, 720, 720,             /* hearth/mana/the coin */
-    715, 740, 735, 745,        /* ring/star/1up/bowser */
-    750, 720, 720,             /* triforce/master/pokeball */
-    710, 715, 718, 722, 780    /* gil..prismatic */
+    719,721,717,724,730, 738,715,740,745, 738,738,738,
+    721,717,724,730,730,730, 720,718,722,725,735,
+    740,730,722,720,720, 722,725,722,
+    730,725,720, 728,720,720, 715,740,735,745,
+    750,720,720, 710,715,718,722
 };
-
 static const char *const gcr_coin_var_name[GCR_COIN_VARS] = {
     "", "CIRCULATED", "UNCIRCULATED", "PROOF", "DEEP CAMEO",
     "MIRROR", "MATTE PROOF", "ERROR", "OFF-CENTER", "DOUBLE DIE",
@@ -9885,8 +10398,6 @@ static const uint8_t gcr_coin_var_rank[GCR_COIN_VARS] = {
 static const int8_t gcr_coin_var_dens[GCR_COIN_VARS] = {
     0,0,1,2,2, 1,1,-2,-1,-1, 0,1,-3,-8, 4,0,-2,20,5,3
 };
-
-/* Poker / casino chips — smaller set, same physics. */
 static const char *const gcr_chip_face[GCR_CHIP_FACES] = {
     "1 CHIP", "5 CHIP", "10 CHIP", "25 CHIP", "50 CHIP",
     "100 CHIP", "500 CHIP", "1000 CHIP", "5000 CHIP",
@@ -9896,69 +10407,87 @@ static const int16_t gcr_chip_std[GCR_CHIP_FACES] = {
     740,740,740,740,740, 745,750,755,760, 745,780,790
 };
 
-/* ---- compact save layout inside blob2 ----
- * We steal a modest block just before the dice vault. Each coin face
- * stores 1 count byte + 3×3-byte exemplars + 2-byte finest = 12 bytes
- * (same shape as dice). 48 faces × 12 = 576 bytes. Chips: 12 × 8 = 96.
- * Total ~680 bytes. We expand GCR_BLOB2_SIZE and shift the later
- * markers so existing saves still load (new region starts zeroed). */
-#define GCR_B2_COIN   (GCR_B2_DICE - 680)
-#define GCR_B2_CHIP   (GCR_B2_COIN + 576)
-
-static int gcr_coin_ready(void) {
-    return g_crypt_blob2[GCR_B2_COIN] == 'C'
-        && g_crypt_blob2[GCR_B2_COIN + 1] == 'N';
-}
+#define GCR_COIN_KINDS (GCR_COIN_FACES * GCR_DICE_MATS * GCR_COIN_VARS)
+#define GCR_CHIP_KINDS (GCR_CHIP_FACES * GCR_DICE_MATS * GCR_COIN_VARS)
+/* old compact home, read once for migration */
+#define GCR_B2_COIN_OLD (GCR_B2_DICE - 24)
 static void gcr_coin_init(void) {
-    if (gcr_coin_ready()) return;
-    for (int i = 0; i < 680; i++) g_crypt_blob2[GCR_B2_COIN + i] = 0;
-    g_crypt_blob2[GCR_B2_COIN] = 'C';
-    g_crypt_blob2[GCR_B2_COIN + 1] = 'N';
+    if (gcr_vsec_ready(GCR_B3_COIN, 'C', 'N')) return;
+    gcr_vsec_init(GCR_B3_COIN, 'C', 'N', GCR_COIN_FACES);
+    gcr_vsec_init(GCR_B3_CHIP, 'C', 'H', GCR_CHIP_FACES);
+    if (g_crypt_blob2[GCR_B2_COIN_OLD] != 'C'
+        || g_crypt_blob2[GCR_B2_COIN_OLD + 1] != 'N') return;
+    /* migrate: owned faces/chips become count 1 at standard size,
+     * finest taken from the old showcases where they match */
+    int kinds = 0;
+    for (int f = 0; f < GCR_COIN_FACES; f++) {
+        if (!((g_crypt_blob2[GCR_B2_COIN_OLD + 2 + (f >> 3)] >> (f & 7)) & 1))
+            continue;
+        int mat = 0, var = 0, score = gcr_coin_std[f];
+        for (int i = 0; i < 3; i++) {
+            int off = GCR_B2_COIN_OLD + 10 + i * 3;
+            uint32_t v = g_crypt_blob2[off] | (g_crypt_blob2[off + 1] << 8)
+                       | ((uint32_t)g_crypt_blob2[off + 2] << 16);
+            if ((int)(v & 63) % GCR_COIN_FACES == f) {
+                mat = (int)((v >> 6) & 63) % GCR_DICE_MATS;
+                var = (int)((v >> 12) & 31) % GCR_COIN_VARS;
+                score = 150 + (int)((v >> 17) & 1023);
+            }
+        }
+        gcr_vrec_set(GCR_B3_COIN, f, 1, mat, var, score, score, score);
+        kinds++;
+    }
+    int finds = g_crypt_blob2[GCR_B2_COIN_OLD + 8]
+              | (g_crypt_blob2[GCR_B2_COIN_OLD + 9] << 8);
+    gcr_b3_u32_set(GCR_B3_COIN + 2, (uint32_t)finds);
+    gcr_b3_u32_set(GCR_B3_COIN + 6, (uint32_t)kinds);
+    int ck = 0;
+    int prev = g_crypt_blob2[GCR_B2_COIN_OLD + 22]
+             | (g_crypt_blob2[GCR_B2_COIN_OLD + 23] << 8);
+    for (int f = 0; f < GCR_CHIP_FACES; f++) {
+        if (!((g_crypt_blob2[GCR_B2_COIN_OLD + 20 + (f >> 3)] >> (f & 7)) & 1))
+            continue;
+        int mat = 0, var = 0;
+        if ((prev & 15) % GCR_CHIP_FACES == f) {
+            mat = (prev >> 4) & 63;
+            var = (prev >> 10) & 15;
+        }
+        gcr_vrec_set(GCR_B3_CHIP, f, 1, mat, var,
+                     gcr_chip_std[f], gcr_chip_std[f], gcr_chip_std[f]);
+        ck++;
+    }
+    gcr_b3_u32_set(GCR_B3_CHIP + 2, (uint32_t)ck);
+    gcr_b3_u32_set(GCR_B3_CHIP + 6, (uint32_t)ck);
 }
-static int gcr_coin_off(int face) { return GCR_B2_COIN + 2 + face * 12; }
 static int gcr_coin_count(int face) {
-    return gcr_coin_ready() ? g_crypt_blob2[gcr_coin_off(face)] : 0;
+    gcr_coin_init();
+    return gcr_vsec_count(GCR_B3_COIN, face % GCR_COIN_FACES);
 }
+static int gcr_coin_owned(int face) { return gcr_coin_count(face) > 0; }
 static int gcr_coin_total(void) {
-    if (!gcr_coin_ready()) return 0;
-    int n = 0;
-    for (int i = 0; i < GCR_COIN_FACES; i++) n += gcr_coin_count(i);
-    return n;
+    gcr_coin_init();
+    return gcr_vsec_total(GCR_B3_COIN);
 }
-static void gcr_coin_ex(int face, int i, int *score, int *mat, int *var) {
-    *score = 0; *mat = 0; *var = 0;
-    if (!gcr_coin_ready() || !gcr_coin_count(face)) return;
-    int off = gcr_coin_off(face) + 1 + i * 3;
-    uint32_t v = (uint32_t)g_crypt_blob2[off]
-               | ((uint32_t)g_crypt_blob2[off + 1] << 8)
-               | ((uint32_t)g_crypt_blob2[off + 2] << 16);
-    *score = 150 + (int)(v & 1023) * 2;
-    *mat = (int)((v >> 10) & 127) % GCR_DICE_MATS;
-    *var = (int)((v >> 17) & 31) % GCR_COIN_VARS;
+static int gcr_coin_kinds(void) {
+    gcr_coin_init();
+    return gcr_vsec_kinds(GCR_B3_COIN);
 }
-static void gcr_coin_ex_set(int face, int i, int score, int mat, int var) {
-    int off = gcr_coin_off(face) + 1 + i * 3;
-    uint32_t v = (uint32_t)((score - 150) / 2)
-               | ((uint32_t)mat << 10) | ((uint32_t)var << 17);
-    g_crypt_blob2[off] = (uint8_t)v;
-    g_crypt_blob2[off + 1] = (uint8_t)(v >> 8);
-    g_crypt_blob2[off + 2] = (uint8_t)(v >> 16);
+static int gcr_coin_faces_owned(void) {
+    gcr_coin_init();
+    return gcr_vsec_types_owned(GCR_B3_COIN, GCR_COIN_FACES);
 }
-static void gcr_coin_best(int face, int *mat, int *var) {
-    *mat = 0; *var = 0;
-    if (!gcr_coin_ready() || !gcr_coin_count(face)) return;
-    int v = gcr_b2_u16(gcr_coin_off(face) + 10);
-    *mat = (v >> 5) % GCR_DICE_MATS;
-    *var = v & 31;
+static void gcr_coin_get(int face, int *count, int *mat, int *var,
+                         int *small, int *avg, int *big) {
+    gcr_coin_init();
+    gcr_vrec_get(GCR_B3_COIN, face % GCR_COIN_FACES,
+                 count, mat, var, small, avg, big);
 }
 static void gcr_coin_fmt_size(char *buf, int cap, int score) {
-    gcr_dice_fmt_size(buf, cap, score); /* identical log units */
+    gcr_dice_fmt_size(buf, cap, score);
 }
 static int gcr_coin_weight_log(int mat, int var, int score) {
-    /* thin disc volume ≈ diameter^2 * thickness; thickness ~ diameter/12
-     * → vol factor roughly -80 vs a cube of same diameter. */
-    return 3 * score - 2100 - 80
-         + gcr_dice_mat_dens[mat] + gcr_coin_var_dens[var];
+    return 3 * score - 2100 - 80 + gcr_dice_mat_dens[mat % GCR_DICE_MATS]
+         + gcr_coin_var_dens[var % GCR_COIN_VARS];
 }
 static void gcr_coin_fmt_weight(char *buf, int cap, int mat, int var, int score) {
     static const int16_t thresh[12] = {
@@ -9973,44 +10502,24 @@ static void gcr_coin_fmt_weight(char *buf, int cap, int mat, int var, int score)
 }
 static void gcr_coin_name(int face, int mat, int var, char *buf, int cap) {
     buf[0] = 0;
-    if (var > 0) {
+    if (var > 0 && var < GCR_COIN_VARS) {
         gcr_cat(buf, cap, gcr_coin_var_name[var]);
         gcr_cat(buf, cap, " ");
     }
-    gcr_cat(buf, cap, gcr_dice_mat_name[mat]);
+    gcr_cat(buf, cap, gcr_dice_mat_name[mat % GCR_DICE_MATS]);
     gcr_cat(buf, cap, " ");
-    gcr_cat(buf, cap, gcr_coin_face[face]);
+    gcr_cat(buf, cap, gcr_coin_face[face % GCR_COIN_FACES]);
 }
-/* flags: 1 new face, 2 smallest, 4 biggest, 8 most average, 16 finest */
+/* flags: 1 new face, 2 smallest, 4 biggest, 8 typical, 16 finest */
 static int gcr_coin_award(int face, int mat, int var, int score) {
     gcr_coin_init();
-    score = gcr_clamp(score, 150, 1560);
-    int off = gcr_coin_off(face);
-    int have = g_crypt_blob2[off] > 0;
-    int flags = have ? 0 : 1;
-    if (g_crypt_blob2[off] < 255) g_crypt_blob2[off]++;
-    int os, om, ov;
-    gcr_coin_ex(face, 0, &os, &om, &ov);
-    if (!have || score < os) { gcr_coin_ex_set(face, 0, score, mat, var); flags |= 2; }
-    gcr_coin_ex(face, 2, &os, &om, &ov);
-    if (!have || score > os) { gcr_coin_ex_set(face, 2, score, mat, var); flags |= 4; }
-    gcr_coin_ex(face, 1, &os, &om, &ov);
-    int nd = score - gcr_coin_std[face]; if (nd < 0) nd = -nd;
-    int od = os - gcr_coin_std[face]; if (od < 0) od = -od;
-    if (!have || nd < od) { gcr_coin_ex_set(face, 1, score, mat, var); flags |= 8; }
-    int bm, bv;
-    gcr_coin_best(face, &bm, &bv);
-    if (!have || mat > bm
-        || (mat == bm && gcr_coin_var_rank[var] > gcr_coin_var_rank[bv])) {
-        gcr_b2_u16_set(off + 10, (mat << 5) | var);
-        flags |= 16;
-    }
-    return flags;
+    face %= GCR_COIN_FACES; mat %= GCR_DICE_MATS; var %= GCR_COIN_VARS;
+    return gcr_vsec_award(GCR_B3_COIN, GCR_COIN_KINDS, face, mat, var,
+                          score, gcr_coin_std[face], gcr_coin_var_rank);
 }
 static int gcr_coin_roll_size(int face) {
-    int std = gcr_coin_std[face];
-    int r = gcr_rand(1000);
-    int off;
+    int std = gcr_coin_std[face % GCR_COIN_FACES];
+    int r = gcr_rand(1000), off;
     if (r < 620) off = gcr_rand(40) - 20;
     else if (r < 850) off = 40 + gcr_rand(50);
     else if (r < 950) off = 90 + gcr_rand(80);
@@ -10023,31 +10532,39 @@ static int gcr_coin_roll_size(int face) {
 static int gcr_coin_roll_award(int luck, int *face_out, int *mat_out,
                                int *var_out, int *score_out) {
     int face = gcr_rand(GCR_COIN_FACES);
-    /* slight bias toward US + video-game faces for an American gamer */
-    if (gcr_rand(100) < 55) face = gcr_rand(18);           /* US block */
-    else if (gcr_rand(100) < 50) face = 31 + gcr_rand(17);  /* game block */
+    if (gcr_rand(100) < 55) face = gcr_rand(18);
+    else if (gcr_rand(100) < 50) face = 31 + gcr_rand(17);
     int mat = gcr_dice_roll_mat(luck);
     int var = gcr_rand(GCR_COIN_VARS);
-    if (luck > 40 && gcr_rand(100) < luck / 3) var = 10 + gcr_rand(10); /* better grades */
+    if (luck > 40 && gcr_rand(100) < luck / 3) var = 10 + gcr_rand(10);
     int score = gcr_coin_roll_size(face);
     *face_out = face; *mat_out = mat; *var_out = var; *score_out = score;
     return gcr_coin_award(face, mat, var, score);
 }
 
-/* ---- chips (compact) ---- */
-static int gcr_chip_ready(void) {
-    return g_crypt_blob2[GCR_B2_CHIP] == 'C'
-        && g_crypt_blob2[GCR_B2_CHIP + 1] == 'H';
-}
-static void gcr_chip_init(void) {
-    if (gcr_chip_ready()) return;
-    for (int i = 0; i < 96; i++) g_crypt_blob2[GCR_B2_CHIP + i] = 0;
-    g_crypt_blob2[GCR_B2_CHIP] = 'C';
-    g_crypt_blob2[GCR_B2_CHIP + 1] = 'H';
-}
-static int gcr_chip_off(int face) { return GCR_B2_CHIP + 2 + face * 8; }
+/* chips: same full records, own section of the vault archive */
 static int gcr_chip_count(int face) {
-    return gcr_chip_ready() ? g_crypt_blob2[gcr_chip_off(face)] : 0;
+    gcr_coin_init();
+    return gcr_vsec_count(GCR_B3_CHIP, face % GCR_CHIP_FACES);
+}
+static int gcr_chip_owned(int face) { return gcr_chip_count(face) > 0; }
+static int gcr_chip_total(void) {
+    gcr_coin_init();
+    return gcr_vsec_total(GCR_B3_CHIP);
+}
+static int gcr_chip_kinds(void) {
+    gcr_coin_init();
+    return gcr_vsec_kinds(GCR_B3_CHIP);
+}
+static int gcr_chip_faces_owned(void) {
+    gcr_coin_init();
+    return gcr_vsec_types_owned(GCR_B3_CHIP, GCR_CHIP_FACES);
+}
+static void gcr_chip_get(int face, int *count, int *mat, int *var,
+                         int *small, int *avg, int *big) {
+    gcr_coin_init();
+    gcr_vrec_get(GCR_B3_CHIP, face % GCR_CHIP_FACES,
+                 count, mat, var, small, avg, big);
 }
 static void gcr_chip_name(int face, int mat, int var, char *buf, int cap) {
     buf[0] = 0;
@@ -10057,34 +10574,27 @@ static void gcr_chip_name(int face, int mat, int var, char *buf, int cap) {
     }
     gcr_cat(buf, cap, gcr_dice_mat_name[mat % GCR_DICE_MATS]);
     gcr_cat(buf, cap, " ");
-    gcr_cat(buf, cap, gcr_chip_face[face]);
+    gcr_cat(buf, cap, gcr_chip_face[face % GCR_CHIP_FACES]);
 }
 static int gcr_chip_award(int face, int mat, int var, int score) {
-    gcr_chip_init();
-    score = gcr_clamp(score, 150, 1560);
-    int off = gcr_chip_off(face);
-    int have = g_crypt_blob2[off] > 0;
-    int flags = have ? 0 : 1;
-    if (g_crypt_blob2[off] < 255) g_crypt_blob2[off]++;
-    /* store one exemplar (biggest) + finest in the remaining 7 bytes */
-    int prev = gcr_b2_u16(off + 1);
-    int prev_score = 150 + (prev & 1023) * 2;
-    if (!have || score > prev_score) {
-        gcr_b2_u16_set(off + 1, (uint16_t)((score - 150) / 2));
-        flags |= 4;
-    }
-    int prev_mv = gcr_b2_u16(off + 3);
-    int pm = prev_mv >> 5, pv = prev_mv & 31;
-    if (!have || mat > pm
-        || (mat == pm && gcr_coin_var_rank[var] > gcr_coin_var_rank[pv])) {
-        gcr_b2_u16_set(off + 3, (mat << 5) | var);
-        flags |= 16;
-    }
-    (void)score;
-    return flags;
+    gcr_coin_init();
+    face %= GCR_CHIP_FACES; mat %= GCR_DICE_MATS; var %= GCR_COIN_VARS;
+    return gcr_vsec_award(GCR_B3_CHIP, GCR_CHIP_KINDS, face, mat, var,
+                          score, gcr_chip_std[face], gcr_coin_var_rank);
+}
+static int gcr_chip_roll_award(int luck, int *face_out, int *mat_out,
+                               int *var_out, int *score_out) {
+    int face = gcr_rand(GCR_CHIP_FACES);
+    if (gcr_rand(100) < 60) face = gcr_rand(6);
+    int mat = gcr_dice_roll_mat(luck);
+    int var = gcr_rand(GCR_COIN_VARS);
+    if (luck > 40 && gcr_rand(100) < luck / 3) var = 10 + gcr_rand(10);
+    int score = gcr_vault_roll_size(gcr_chip_std[face]);
+    *face_out = face; *mat_out = mat; *var_out = var; *score_out = score;
+    return gcr_chip_award(face, mat, var, score);
 }
 
-/* ---- cheese cellar: 54 cheese types x 100 materials (the first
+/* ---- cheese cellar: 54 cheese types/* ---- cheese cellar: 54 cheese types x 100 materials (the first
  * hundred dice materials, same colours and densities) x 18
  * variants. Size is the dice log score (log10 diameter in nm
  * x100): 150 is microscopic, 1554 one moon across, and the roll
@@ -13527,49 +14037,46 @@ static void gcr_skillet_catch(void) {
     if (rec) gcr_cat(m, (int)sizeof(m), " NEW");
     gcr_toast_set(m);
 }
+/* One collectible drop: coins/chips, the fourteen gemstone vault
+ * families, skillets, or a classic set piece. A classic piece you
+ * already own becomes a vault find instead of a dud, and every find
+ * gets ONE toast carrying name, size and weight together. */
+static int gcr_roll_vault_drop(int luck) {
+    int fam = gcr_vault_roll_family();
+    int type, mat, var, score;
+    int flags = gcr_vault_roll_award(fam, luck, &type, &mat, &var, &score);
+    char name[64];
+    gcr_vault_name(fam, type, mat, var, name, (int)sizeof(name));
+    gcr_vault_toast(name, gcr_vault_vol[fam], mat, var, score, flags,
+                    "  NEW TYPE!");
+    return 1;
+}
 static int gcr_roll_collect(int chance) {
     if (gcr_rand(100) >= chance) return 0;
-    /* 30% chance a coin (or chip) drops instead of a classic collectible */
-    if (gcr_rand(100) < 30) {
+    int r = gcr_rand(100);
+    if (r < 18) { /* coin or chip */
         int face, mat, var, score, flags;
-        char buf[96];
-        if (gcr_rand(100) < 18) { /* chip */
-            face = gcr_rand(GCR_CHIP_FACES);
-            mat = gcr_dice_roll_mat(20);
-            var = gcr_rand(GCR_COIN_VARS);
-            score = gcr_clamp(gcr_chip_std[face] + gcr_rand(60) - 30, 150, 1560);
-            flags = gcr_chip_award(face, mat, var, score);
-            buf[0] = 0;
-            gcr_chip_name(face, mat, var, buf, (int)sizeof(buf));
-            gcr_toast_set(buf);
-            /* detail line */
-            buf[0] = 0;
-            gcr_coin_fmt_size(buf, (int)sizeof(buf), score);
-            gcr_cat(buf, (int)sizeof(buf), "  ");
-            gcr_coin_fmt_weight(buf, (int)sizeof(buf), mat, var, score);
-            if (flags & 1) gcr_cat(buf, (int)sizeof(buf), "  NEW");
-            else if (flags & 16) gcr_cat(buf, (int)sizeof(buf), "  FINEST!");
-            gcr_toast_set(buf);
+        char name[64];
+        if (gcr_rand(100) < 18) {
+            flags = gcr_chip_roll_award(chance, &face, &mat, &var, &score);
+            gcr_chip_name(face, mat, var, name, (int)sizeof(name));
+            gcr_vault_toast(name, -90 + gcr_coin_var_dens[var]
+                            - gcr_dice_var_dens[var % GCR_DICE_VARS],
+                            mat, var, score, flags, "  NEW CHIP!");
         } else {
-            flags = gcr_coin_roll_award(25, &face, &mat, &var, &score);
-            buf[0] = 0;
-            gcr_coin_name(face, mat, var, buf, (int)sizeof(buf));
-            gcr_toast_set(buf);
-            buf[0] = 0;
-            gcr_coin_fmt_size(buf, (int)sizeof(buf), score);
-            gcr_cat(buf, (int)sizeof(buf), "  ");
-            gcr_coin_fmt_weight(buf, (int)sizeof(buf), mat, var, score);
-            if (flags & 1) gcr_cat(buf, (int)sizeof(buf), "  NEW FACE");
-            else if (flags & 16) gcr_cat(buf, (int)sizeof(buf), "  FINEST!");
-            else if (flags & 6) gcr_cat(buf, (int)sizeof(buf), "  RECORD!");
-            gcr_toast_set(buf);
+            flags = gcr_coin_roll_award(chance, &face, &mat, &var, &score);
+            gcr_coin_name(face, mat, var, name, (int)sizeof(name));
+            gcr_vault_toast(name, -80 + gcr_coin_var_dens[var]
+                            - gcr_dice_var_dens[var % GCR_DICE_VARS],
+                            mat, var, score, flags, "  NEW FACE!");
         }
         return 1;
     }
-    if (gcr_rand(100) < 50) { gcr_skillet_catch(); return 1; }
+    if (r < 60) return gcr_roll_vault_drop(chance);
+    if (r < 78) { gcr_skillet_catch(); return 1; }
     int set = gcr_rand(GCR_COLLECT_SETS);
     int idx = gcr_rand(GCR_COLLECT_PER_SET);
-    if (gcr_collect_owned(set, idx)) return 0;
+    if (gcr_collect_owned(set, idx)) return gcr_roll_vault_drop(chance);
     gcr_collect_give(set, idx);
     char buf[56], nm[36];
     gcr_collect_name(set, idx, nm, (int)sizeof(nm));
@@ -13729,8 +14236,7 @@ static int gcr_roll_tackle(int chance) {
 /* ---- family cabin archive init / heirlooms ---- */
 static void gcr_blob2_init(void) {
     gcr_skillet_init(); /* stamp/migrate even on already-archived saves */
-    gcr_coin_init();
-    gcr_chip_init();
+    gcr_coin_init(); /* also stamps/migrates the chip rack */
     if (g_crypt_blob2[GCR_B2_HEADER + 12] == 0xE6) return;
     /* migrate old cabin/tackle/egg/fish records into the archive */
     for (int i = 0; i < 104; i++)
@@ -14435,11 +14941,11 @@ static void gcr_intro_footer_draw(int page) {
     gcr_cat(buf, (int)sizeof(buf), "PAGE ");
     gcr_cat_int(buf, (int)sizeof(buf), page + 1);
     if (gcr_active_class() >= 0)
-        gcr_cat(buf, (int)sizeof(buf), "/6  A: RETURN TO CABIN  B: BACK");
+        gcr_cat(buf, (int)sizeof(buf), "/6  A: RETURN TO CABIN  SEL: BACK");
     else if (g_records.crypt_suspend[0] & 1u)
-        gcr_cat(buf, (int)sizeof(buf), "/6 START:CONT A:ENTER B:BACK");
+        gcr_cat(buf, (int)sizeof(buf), "/6 START:CONT A:ENTER SEL:BACK");
     else
-        gcr_cat(buf, (int)sizeof(buf), "/6  A: ENTER  L/R: PAGE  B: BACK");
+        gcr_cat(buf, (int)sizeof(buf), "/6  A: ENTER  L/R: PAGE  SEL: BACK");
     gcr_text_c_fit(120, 146, buf, 228, RGB15(18, 22, 28));
 }
 
@@ -14542,7 +15048,7 @@ static void gcr_menu_unpack(void) {
     gcr_trophy_pos = gcr_b2_u16(GCR_B2_HEADER + 28);
     gcr_museum_sel = gcr_b2_u16(GCR_B2_HEADER + 30);
     gcr_cabin_sel = (h[58] & 15) | ((h[63] >> 3) & 16);
-    if (gcr_cabin_sel > 16) gcr_cabin_sel = 16;
+    if (gcr_cabin_sel > 31) gcr_cabin_sel = 31;
     gcr_collect_set_sel = (h[58] >> 4) & 3;
     gcr_upgrade_sel = (h[58] >> 6) & 3;
     if (gcr_upgrade_sel > 2) gcr_upgrade_sel = 2;
@@ -16677,14 +17183,14 @@ static void gcr_popup_draw(void) {
     gcr_panel(24, 40, 192, 72);
     gcr_text_c(120, 48, title, RGB15(31, 26, 10));
     gcr_text_c_wrap2(120, 64, body, 176, RGB15(28, 28, 26));
-    gcr_text_c(120, 100, "A / B  CONTINUE", RGB15(20, 24, 28));
+    gcr_text_c(120, 100, "A / SEL  CONTINUE", RGB15(20, 24, 28));
     gcr_present();
 }
 /* returns 1 if popup ate the input (caller should skip other handling) */
 static int gcr_popup_handle(uint16_t pressed) {
     if (!gcr_popup_kind) return 0;
     if (gcr_popup_lock > 0) { gcr_popup_lock--; return 1; }
-    if (pressed & (KEY_A | KEY_B | KEY_START)) {
+    if (pressed & (KEY_A | KEY_SELECT | KEY_START)) {
         gcr_popup_kind = 0;
         gcr_popup_drawn = 0;
         /* force a clean redraw of whatever screen we are on */
@@ -17178,14 +17684,14 @@ static void gcr_fish_draw(void) {
             gcr_text_c(120, 114,
                        n > 6 ? (gcr_catch_extra[0]
                                     ? "UP/DN SCROLL  A/B: EGGS"
-                                    : "UP/DN SCROLL  A/B: BACK")
+                                    : "UP/DN SCROLL  A/SEL: BACK")
                              : (gcr_catch_extra[0] ? "A/B: EGGS"
                                                    : "A/B: BACK TO FISHING"),
                        RGB15(31, 26, 8));
         } else if (gcr_catch_bag) {
             int n = gcr_loot_rows_draw(47, 11, 6);
             gcr_text_c(120, 114,
-                       n > 6 ? "UP/DN SCROLL  A/B: BACK"
+                       n > 6 ? "UP/DN SCROLL  A/SEL: BACK"
                              : "A/B: BACK TO FISHING",
                        RGB15(31, 26, 8));
         } else {
@@ -17197,7 +17703,7 @@ static void gcr_fish_draw(void) {
             gcr_art_egg(120, 56, 12, RGB15(24, 10, 31));
             n = gcr_loot_rows_draw(74, 10, 4);
             gcr_text_c(120, 114,
-                       n > 4 ? "UP/DN SCROLL  A/B: BACK"
+                       n > 4 ? "UP/DN SCROLL  A/SEL: BACK"
                              : "A/B: BACK TO FISHING",
                        RGB15(31, 26, 8));
         }
@@ -17556,7 +18062,7 @@ static void gcr_case_header(void) {
     b[0] = '\0';
     gcr_cat(b, (int)sizeof(b), "< ");
     gcr_cat(b, (int)sizeof(b), gcr_skillet_name[k]);
-    gcr_cat(b, (int)sizeof(b), " SKILLETS >   B BACK");
+    gcr_cat(b, (int)sizeof(b), " SKILLETS >   SEL BACK");
     gcr_text_c_fit(120, 7, b, 220, RGB15(31, 28, 16));
 }
 static void gcr_case_panels(void) {
@@ -17611,7 +18117,7 @@ static void gcr_cook_header(void) {
     gcr_cat_int(buf, (int)sizeof(buf), gcr_fish_total());
     gcr_cat(buf, (int)sizeof(buf), "  PAGE ");
     gcr_cat_int(buf, (int)sizeof(buf), gcr_cook_sel / 8 + 1);
-    gcr_cat(buf, (int)sizeof(buf), "/13  SELECT: CASE");
+    gcr_cat(buf, (int)sizeof(buf), "/13  B: CASE");
     gcr_text_c_fit(120, 17, buf, 224, RGB15(22, 26, 28));
 }
 static void gcr_cook_row(int idx) {
@@ -17915,7 +18421,7 @@ static void gcr_pause_draw2(int full) {
         gcr_panel(4, 122, 232, 34);
         gcr_text_c_fit(120, 126, gcr_node_desc[gcr_talent_branch][gcr_talent_node], 224, RGB15(31, 28, 20));
         gcr_text_c_fit(120, 136, "A: INVEST (PAST 7 = ASCENSION)", 224, RGB15(20, 26, 28));
-        gcr_text_c_fit(120, 146, "SELECT: RESPEC   B: BACK", 224, RGB15(16, 20, 26));
+        gcr_text_c_fit(120, 146, "B: RESPEC   SEL: BACK", 224, RGB15(16, 20, 26));
     } else if (gcr_pause_sub == 4) {
         gcr_text_c(120, 31, "OVERDRIVE TYPE (L/R)", RGB15(31, 26, 8));
         int page = gcr_od_sel_type / 10;
@@ -17935,7 +18441,7 @@ static void gcr_pause_draw2(int full) {
         gcr_panel(30, 115, 180, 16);
         gcr_text_c_fit(120, 120, gcr_od_trigger[gcr_od_sel_trigger], 172, RGB15(31, 30, 24));
         gcr_text_c(120, 138, "R IN BATTLE: MANUAL OD", RGB15(16, 20, 26));
-        gcr_text_c(120, 148, "B: BACK", RGB15(16, 20, 26));
+        gcr_text_c(120, 148, "SEL: BACK", RGB15(16, 20, 26));
     } else if (gcr_pause_sub == 5) {
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "PETS ");
@@ -17967,7 +18473,7 @@ static void gcr_pause_draw2(int full) {
                 draw_text_fit(34, y + 2, "???", 136, RGB15(12, 14, 20));
             }
         }
-        gcr_text_c(120, 146, "A: SET ACTIVE   B: BACK", RGB15(16, 20, 26));
+        gcr_text_c(120, 146, "A: SET ACTIVE   SEL: BACK", RGB15(16, 20, 26));
     } else if (gcr_pause_sub == 6) {
         static const char *const opts[4] = {
             "SELL ALL LOOT FOR XP", "CRYSTALS -> MANA (PACKS)",
@@ -18092,7 +18598,7 @@ static void gcr_summary_draw(int died, int souls, int loot_xp) {
         gcr_cat(gb, (int)sizeof(gb), " ARRIVES AT THE CABIN");
         gcr_text_c_fit(120, 112, gb, 180, RGB15(24, 28, 24));
     }
-    gcr_text_c(120, 126, "A: NEXT GRANDKID   B: LEAVE", RGB15(20, 26, 28));
+    gcr_text_c(120, 126, "A: NEXT GRANDKID   SEL: LEAVE", RGB15(20, 26, 28));
     gcr_present();
 }
 static int gcr_pending_died = 0;
@@ -18814,31 +19320,36 @@ static void gcr_heirloom_paint(void) { gcr_heirloom_pick_draw2(0); }
  * blinked every pixel. These repaint only what changed, over the same
  * background colour, so nothing flashes. Full gcr_cabin_draw is now
  * only for entering a room. */
-static const char *const gcr_cabin_rooms[17] = {
+static const char *const gcr_cabin_rooms[32] = {
     "BASEMENT DOOR", "HEIRLOOM CHEST", "FAMILY ANVIL", "HEIRLOOM MUSEUM",
     "TROPHY WALL", "LURE WALL", "ROD RACK", "COLLECTIONS",
     "EGG ROOM", "PRIVATE DOCK", "TOURNAMENT", "HUGE KITCHEN",
     "UPGRADES", "RETIRE / PASS ON", "MAGIC BERRY BUSH", "DICE ROOM",
-    "CHEESE CELLAR"
+    "CHEESE CELLAR", "COIN VAULT", "MARBLE HALL", "KEY VAULT",
+    "SPOON DRAWER", "FORK DRAWER", "KNIFE BLOCK", "TEAPOT SHELF",
+    "MUG RACK", "BOTTLE CELLAR", "MUSHROOM GROTTO", "FEATHER LOFT",
+    "WATCH CASE", "RING BOX", "NECKLACE STAND", "MONEY CLIP TIN"
 };
 /* Roomy pages instead of cramped buttons. Page 1: the
  * doing-stuff (basement, egg room, dock, tournament, berry
  * bush, kitchen, upgrades, collections) so it is the page you
- * land on. Page 2: the displays plus dice room and the new
- * cheese cellar. Page 3: retire / pass on, still the very
- * last button in the cabin. Room ids stay put so saved
- * cursors still land on the room they left. */
-static const int8_t gcr_cabin_order[17] = {
+ * land on. Page 2: the displays plus dice room and cheese
+ * cellar. Pages 3-4: the coin vault and the fourteen gemstone
+ * vault families, with retire / pass on still the very last
+ * button in the cabin. Room ids stay put so saved cursors
+ * still land on the room they left. */
+static const int8_t gcr_cabin_order[32] = {
     0, 8, 9, 10, 14, 11, 12, 7,
     1, 2, 3, 4, 5, 6, 15, 16,
-    13
+    17, 18, 19, 20, 21, 22, 23, 24,
+    25, 26, 27, 28, 29, 30, 31, 13
 };
 static int gcr_cabin_slot_of(int room) {
-    for (int i = 0; i < 17; i++) if (gcr_cabin_order[i] == room) return i;
+    for (int i = 0; i < 32; i++) if (gcr_cabin_order[i] == room) return i;
     return 0;
 }
 static int gcr_cabin_page_count(int page) {
-    int n = 17 - page * 8;
+    int n = 32 - page * 8;
     return n > 8 ? 8 : n;
 }
 static int gcr_cabin_page_of(int room) { return gcr_cabin_slot_of(room) / 8; }
@@ -18910,6 +19421,10 @@ static void gcr_room_icon(int i, int cx, int cy) {
         draw_filled_circle(cx - 3, cy - 3, 1, RGB15(10, 8, 14));
         draw_filled_circle(cx, cy, 1, RGB15(28, 10, 16));
         draw_filled_circle(cx + 3, cy + 3, 1, RGB15(10, 8, 14));
+    } else if (i == 17) { /* coin */
+        gcr_coin_draw(cx, cy, 7, 3, RGB15(31, 24, 8), 1, 0);
+    } else if (i >= 18) { /* vault family glyph */
+        gcr_vault_draw(i - 18, cx, cy, 7, 0, gcr_vault_accent[i - 18], 1, 0);
     } else { /* cheese wedge */
         static const int8_t wedge[6] = { -7,5, 7,5, 7,-6 };
         gcr_art_poly(cx, cy, wedge, 3, RGB15(31, 24, 10));
@@ -18922,7 +19437,6 @@ static void gcr_cabin_room_button(int i) {
     int slot = gcr_cabin_slot_of(i);
     int pos = slot % 8;
     int x = 8 + (pos % 2) * 114;
-    if (slot >= 16) x = 65; /* retire alone on page 3, centred */
     /* Four tall rows under the title line, footer strip below.
      * Buttons went from 11px tall to 17px: no more squinting. */
     int y = 68 + (pos / 2) * 20;
@@ -19004,12 +19518,13 @@ static void gcr_cabin_page_flip(void) {
             gcr_cabin_room_button(gcr_cabin_order[page * 8 + i]);
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf),
-                page == 2 ? "PAGE 3/3 - RETIRE - L/R FLIP"
-                : page ? "PAGE 2/3 - DISPLAYS - L/R FLIP"
-                       : "PAGE 1/3 - DO STUFF - L/R FLIP");
+                page == 3 ? "PAGE 4/4 - VAULTS - L/R FLIP"
+                : page == 2 ? "PAGE 3/4 - VAULTS - L/R FLIP"
+                : page ? "PAGE 2/4 - DISPLAYS - L/R FLIP"
+                       : "PAGE 1/4 - DO STUFF - L/R FLIP");
         gcr_text_c_fit(120, 150, buf, 232, RGB15(24, 22, 16));
-        for (int i = 0; i < 3; i++)
-            draw_filled_circle(112 + i * 8, 157, 2,
+        for (int i = 0; i < 4; i++)
+            draw_filled_circle(108 + i * 8, 157, 2,
                                i == page ? RGB15(31, 26, 8)
                                          : RGB15(12, 10, 8));
     }
@@ -19080,7 +19595,7 @@ static void gcr_cabin_rod_header(void) {
     gcr_cat_int(buf, (int)sizeof(buf), gcr_rod_count());
     gcr_cat(buf, (int)sizeof(buf), "/36");
     gcr_text_c(120, 8, buf, RGB15(31, 26, 8));
-    gcr_text_c_fit(120, 18, "A EQUIP/BUY  SELECT+START ENCHANT", 224, RGB15(22, 28, 30));
+    gcr_text_c_fit(120, 18, "A EQUIP/BUY  B+START ENCHANT", 224, RGB15(22, 28, 30));
 }
 static void gcr_cabin_rod_big(void) {
     {
@@ -19538,7 +20053,7 @@ static void gcr_cabin_dice_paint(void) {
     gcr_cat_int(buf, (int)sizeof(buf), gcr_dice_bags());
     gcr_cat(buf, (int)sizeof(buf), " BAGS");
     gcr_text_c_fit(120, 6, buf, 224, RGB15(31, 26, 8));
-    gcr_text_c_fit(120, 16, "D-PAD BROWSE  A ROLL IT  B BACK", 224,
+    gcr_text_c_fit(120, 16, "D-PAD BROWSE  A ROLL IT  SEL BACK", 224,
                    RGB15(22, 28, 30));
     gcr_cabin_dice_detail();
     if (gcr_toast_t > 0) gcr_toast_panel(30);
@@ -19657,9 +20172,219 @@ static void gcr_cabin_cheese_paint(void) {
     gcr_cat_int(buf, (int)sizeof(buf), gcr_cheese_kinds());
     gcr_cat(buf, (int)sizeof(buf), " KINDS");
     gcr_text_c_fit(120, 6, buf, 224, RGB15(31, 26, 8));
-    gcr_text_c_fit(120, 16, "D-PAD BROWSE  L/R JUMP  A NIBBLE  B BACK",
+    gcr_text_c_fit(120, 16, "D-PAD BROWSE  L/R JUMP  A NIBBLE  SEL BACK",
                    224, RGB15(22, 28, 30));
     gcr_cabin_cheese_detail();
+    if (gcr_toast_t > 0) gcr_toast_panel(30);
+    gcr_present();
+}
+
+
+/* ---- vault rooms: coin vault (coins + chip rack) and the fourteen
+ * gemstone families. fam 14 is the coin vault; 0..13 are families.
+ * Every type gets a niche whether found or not, like the dice. ---- */
+static int gcr_vault_fam = 14, gcr_vault_sel = 0, gcr_coin_page = 0;
+static int gcr_vault_room_count(void) {
+    if (gcr_vault_fam < 14) return GCR_VAULT_TYPES;
+    return gcr_coin_page ? GCR_CHIP_FACES : GCR_COIN_FACES;
+}
+static void gcr_vault_room_get(int i, int *count, int *mat, int *var,
+                               int *small, int *avg, int *big) {
+    if (gcr_vault_fam < 14)
+        gcr_vault_get(gcr_vault_fam, i, count, mat, var, small, avg, big);
+    else if (gcr_coin_page)
+        gcr_chip_get(i, count, mat, var, small, avg, big);
+    else
+        gcr_coin_get(i, count, mat, var, small, avg, big);
+}
+static uint16_t gcr_vault_room_accent(void) {
+    return gcr_vault_fam < 14 ? gcr_vault_accent[gcr_vault_fam]
+                              : RGB15(31, 24, 8);
+}
+static void gcr_vault_room_icon(int i, int cx, int cy, int r,
+                                int count, int mat, int var) {
+    uint16_t base = count > 0
+        ? (gcr_vault_fam < 14 ? gcr_vault_col(mat, var)
+                              : gcr_dice_mat_col[mat % GCR_DICE_MATS])
+        : RGB15(16, 17, 22);
+    if (gcr_vault_fam < 14)
+        gcr_vault_draw(gcr_vault_fam, cx, cy, r, i, base, count > 0, var);
+    else if (gcr_coin_page)
+        gcr_chip_draw(cx, cy, r, i, base, count > 0, var);
+    else
+        gcr_coin_draw(cx, cy, r, i, base, count > 0, var);
+}
+static void gcr_cabin_vault_detail(void) {
+    char buf[96];
+    int i = gcr_vault_sel;
+    int count, mat, var, small, avg, big;
+    gcr_vault_room_get(i, &count, &mat, &var, &small, &avg, &big);
+    gcr_panel(4, 110, 232, 48);
+    gcr_vault_room_icon(i, 30, 134, 15, count, mat, var);
+    buf[0] = '\0';
+    if (gcr_vault_fam < 14) {
+        gcr_cat(buf, (int)sizeof(buf),
+                gcr_vault_type[gcr_vault_fam][i]);
+        gcr_cat(buf, (int)sizeof(buf), " ");
+        gcr_cat(buf, (int)sizeof(buf), gcr_vault_sing[gcr_vault_fam]);
+    } else if (gcr_coin_page) {
+        gcr_cat(buf, (int)sizeof(buf), gcr_chip_face[i]);
+    } else {
+        gcr_cat(buf, (int)sizeof(buf), gcr_coin_face[i]);
+    }
+    if (count > 0) {
+        gcr_cat(buf, (int)sizeof(buf), "  x");
+        gcr_cat_int(buf, (int)sizeof(buf), count);
+        if (count >= 255) gcr_cat(buf, (int)sizeof(buf), "+");
+    }
+    draw_text_fit(54, 113, buf, 178, RGB15(31, 30, 24));
+    if (!count) {
+        const char *flavor = gcr_vault_fam < 14
+            ? gcr_vault_flavor[gcr_vault_fam]
+            : gcr_coin_page ? "NOT FOUND YET. THE TABLE KEEPS IT."
+                            : "NOT FOUND YET. IT GLINTS SOMEWHERE.";
+        draw_text_small_fit(54, 124, flavor, 178, RGB15(20, 22, 28));
+        buf[0] = '\0';
+        gcr_cat(buf, (int)sizeof(buf), "112 MATERIALS X ");
+        gcr_cat_int(buf, (int)sizeof(buf),
+                    gcr_vault_fam < 14 ? GCR_DICE_VARS : GCR_COIN_VARS);
+        gcr_cat(buf, (int)sizeof(buf), " VARIANTS AWAIT");
+        draw_text_small_fit(54, 133, buf, 178, RGB15(28, 24, 16));
+        buf[0] = '\0';
+        gcr_cat_int(buf, (int)sizeof(buf),
+                    gcr_vault_fam < 14 ? GCR_VAULT_KINDS
+                    : gcr_coin_page ? GCR_CHIP_KINDS : GCR_COIN_KINDS);
+        gcr_cat(buf, (int)sizeof(buf), " KINDS IN ALL. GO FISH.");
+        draw_text_small_fit(54, 142, buf, 178, RGB15(20, 24, 26));
+        return;
+    }
+    int vol = gcr_vault_fam < 14 ? gcr_vault_vol[gcr_vault_fam]
+              : gcr_coin_page ? -90 : -80;
+    if (gcr_vault_fam >= 14)
+        vol += gcr_coin_var_dens[var] - gcr_dice_var_dens[var % GCR_DICE_VARS];
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "FINEST: ");
+    if (var) {
+        gcr_cat(buf, (int)sizeof(buf),
+                gcr_vault_fam < 14 ? gcr_dice_var_name[var]
+                                   : gcr_coin_var_name[var]);
+        gcr_cat(buf, (int)sizeof(buf), " ");
+    }
+    gcr_cat(buf, (int)sizeof(buf), gcr_dice_mat_name[mat]);
+    draw_text_small_fit(54, 122, buf, 178, RGB15(31, 24, 28));
+    const char *tag[3] = { "SMALLEST ", "TYPICAL  ", "BIGGEST  " };
+    int score[3] = { small, avg, big };
+    for (int k = 0; k < 3; k++) {
+        buf[0] = '\0';
+        gcr_cat(buf, (int)sizeof(buf), tag[k]);
+        gcr_dice_fmt_size(buf, (int)sizeof(buf), score[k]);
+        gcr_cat(buf, (int)sizeof(buf), "  ");
+        gcr_vault_fmt_weight(buf, (int)sizeof(buf), vol, mat, var, score[k]);
+        if (score[k] > 1554)
+            gcr_cat(buf, (int)sizeof(buf), " - BIGGER THAN A MOON");
+        draw_text_small_fit(54, 131 + k * 9, buf, 178, RGB15(28, 26, 20));
+    }
+}
+static void gcr_cabin_vault_paint(void) {
+    char buf[96];
+    int fam = gcr_vault_fam;
+    int n = gcr_vault_room_count();
+    if (gcr_vault_sel >= n) gcr_vault_sel = n - 1;
+    if (gcr_vault_sel < 0) gcr_vault_sel = 0;
+    g_vofs = (uint32_t)float_bg_snapshot - 0x06000000u;
+    /* stone walls, tinted by the room accent */
+    fill_rect(0, 0, SCREEN_W, SCREEN_H, RGB15(8, 8, 11));
+    for (int y = 28; y < 110; y += 12) {
+        fill_rect(0, y, SCREEN_W, 1, RGB15(5, 5, 8));
+        for (int x = (y * 7) % 24; x < SCREEN_W; x += 24)
+            fill_rect(x, y, 1, 12, RGB15(5, 5, 8));
+    }
+    gcr_art_torch(10, 36);
+    gcr_art_torch(230, 36);
+    uint16_t accent = gcr_vault_room_accent();
+    for (int i = 0; i < n; i++) {
+        int count, mat, var, small, avg, big;
+        gcr_vault_room_get(i, &count, &mat, &var, &small, &avg, &big);
+        int cx, cy, nw, nh, ir;
+        if (fam < 14) {          /* 8 x 2 tall niches */
+            cx = 22 + (i % 8) * 28; cy = 50 + (i / 8) * 38;
+            nw = 26; nh = 34; ir = 10;
+        } else if (gcr_coin_page) { /* 6 x 2 chip niches */
+            cx = 28 + (i % 6) * 37; cy = 52 + (i / 6) * 38;
+            nw = 34; nh = 34; ir = 11;
+        } else {                 /* 8 x 6 coin niches */
+            cx = 22 + (i % 8) * 28; cy = 38 + (i / 8) * 12;
+            nw = 26; nh = 11; ir = 5;
+        }
+        fill_rect(cx - nw / 2, cy - nh / 2, nw, nh, RGB15(4, 4, 7));
+        if (count > 0)
+            draw_filled_circle(cx, cy - (nh > 20 ? 4 : 0), ir + 2,
+                               gcr_mix(accent, RGB15(4, 4, 7), 1, 3));
+        draw_rect_outline(cx - nw / 2, cy - nh / 2, nw, nh,
+                          i == gcr_vault_sel ? RGB15(31, 26, 8)
+                                             : RGB15(18, 17, 22));
+        if (nh > 20) {
+            fill_rect(cx - nw / 2 - 1, cy + nh / 2, nw + 2, 2,
+                      RGB15(14, 10, 6)); /* shelf */
+            gcr_vault_room_icon(i, cx, cy - 4, ir, count, mat, var);
+            buf[0] = '\0';
+            if (count > 0) {
+                gcr_cat(buf, (int)sizeof(buf), "x");
+                gcr_cat_int(buf, (int)sizeof(buf), count);
+            } else gcr_cat(buf, (int)sizeof(buf), "?");
+            gcr_text_c(cx, cy + 9, buf,
+                       count > 0 ? RGB15(28, 26, 20) : RGB15(16, 18, 24));
+        } else {
+            gcr_vault_room_icon(i, cx - 7, cy, ir, count, mat, var);
+            buf[0] = '\0';
+            if (count > 0) {
+                gcr_cat(buf, (int)sizeof(buf), "x");
+                gcr_cat_int(buf, (int)sizeof(buf), count);
+            } else gcr_cat(buf, (int)sizeof(buf), "?");
+            draw_text_small_fit(cx + 1, cy - 3, buf, 12,
+                                count > 0 ? RGB15(28, 26, 20)
+                                          : RGB15(16, 18, 24));
+        }
+    }
+    /* header */
+    gcr_panel(4, 2, 232, 24);
+    buf[0] = '\0';
+    if (fam < 14) {
+        gcr_cat(buf, (int)sizeof(buf), gcr_vault_room[fam]);
+        gcr_cat(buf, (int)sizeof(buf), "  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_vault_total(fam));
+        gcr_cat(buf, (int)sizeof(buf), " ");
+        gcr_cat(buf, (int)sizeof(buf), gcr_vault_plural[fam]);
+        gcr_cat(buf, (int)sizeof(buf), "  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_vault_types_owned(fam));
+        gcr_cat(buf, (int)sizeof(buf), "/16  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_vault_kinds(fam));
+        gcr_cat(buf, (int)sizeof(buf), " KINDS");
+    } else if (gcr_coin_page) {
+        gcr_cat(buf, (int)sizeof(buf), "CHIP RACK  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_chip_total());
+        gcr_cat(buf, (int)sizeof(buf), " CHIPS  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_chip_faces_owned());
+        gcr_cat(buf, (int)sizeof(buf), "/12  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_chip_kinds());
+        gcr_cat(buf, (int)sizeof(buf), " KINDS");
+    } else {
+        gcr_cat(buf, (int)sizeof(buf), "COIN VAULT  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_coin_total());
+        gcr_cat(buf, (int)sizeof(buf), " COINS  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_coin_faces_owned());
+        gcr_cat(buf, (int)sizeof(buf), "/48  ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_coin_kinds());
+        gcr_cat(buf, (int)sizeof(buf), " KINDS");
+    }
+    gcr_text_c_fit(120, 6, buf, 224, RGB15(31, 26, 8));
+    gcr_text_c_fit(120, 16,
+                   fam < 14 ? "D-PAD BROWSE  L/R VAULT  A ADMIRE  SEL BACK"
+                   : gcr_coin_page
+                       ? "D-PAD BROWSE  SELECT COINS  A STACK  SEL BACK"
+                       : "D-PAD BROWSE  SELECT CHIPS  A FLIP  SEL BACK",
+                   224, RGB15(22, 28, 30));
+    gcr_cabin_vault_detail();
     if (gcr_toast_t > 0) gcr_toast_panel(30);
     gcr_present();
 }
@@ -19715,7 +20440,7 @@ static void gcr_cabin_museum_paint(void) {
         gcr_cat(buf, (int)sizeof(buf), " B");
         gcr_cat_int(buf, (int)sizeof(buf), g.bonus);
         gcr_text_c_fit(120, 134, buf, 228, RGB15(28, 24, 16));
-        gcr_text_c(120, 146, "L/R: WALK THE TABLES   B: BACK", RGB15(24, 28, 24));
+        gcr_text_c(120, 146, "L/R: WALK THE TABLES   SEL: BACK", RGB15(24, 28, 24));
     }
     if (gcr_toast_t > 0) gcr_toast_panel(30);
     gcr_present();
@@ -19811,7 +20536,7 @@ static void gcr_cabin_trophy_paint(void) {
                         gcr_fish_seen(idx) ? gcr_palette[(i * 2 + 1) % 12]
                                            : RGB15(12, 12, 18));
     }
-    gcr_text_c_fit(120, 149, "L/R BROWSE  U/D JUMP  B BACK", 228, RGB15(24, 28, 24));
+    gcr_text_c_fit(120, 149, "L/R BROWSE  U/D JUMP  SEL BACK", 228, RGB15(24, 28, 24));
     if (gcr_toast_t > 0) gcr_toast_panel(30);
     gcr_present();
 }
@@ -21964,7 +22689,7 @@ static void gcr_berry_finish(void) {
 static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
     if (gcr_berry_phase == 2) {
         if (gcr_berry_review_lock > 0) gcr_berry_review_lock--;
-        else if (pressed & KEY_B) {
+        else if (pressed & KEY_SELECT) {
             gcr_berry_phase = 1;
             gcr_berry_paint();
         } else if (pressed & (KEY_A | KEY_RIGHT | KEY_START)) {
@@ -21985,14 +22710,14 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
     }
     if (gcr_berry_phase == 1) {
         if (pressed & KEY_A) gcr_berry_start();
-        else if (pressed & KEY_B) {
+        else if (pressed & KEY_SELECT) {
             gcr_cabin_sub = 0; /* cursor stays on the berry bush */
             gcr_snapshot_run();
             gcr_cabin_draw();
         }
         return;
     }
-    if (pressed & KEY_B) { gcr_berry_finish(); return; }
+    if (pressed & KEY_SELECT) { gcr_berry_finish(); return; }
     if (--gcr_berry_t <= 0) { gcr_berry_finish(); return; }
     if (gcr_berry_shake_cd > 0) gcr_berry_shake_cd--;
     /* basket: held D-pad, with momentum so overshooting is real */
@@ -22100,6 +22825,7 @@ static void gcr_cabin_draw(void) {
     if (gcr_cabin_sub == 11) { gcr_berry_paint(); return; }
     if (gcr_cabin_sub == 12) { gcr_cabin_dice_paint(); return; }
     if (gcr_cabin_sub == 13) { gcr_cabin_cheese_paint(); return; }
+    if (gcr_cabin_sub == 14) { gcr_cabin_vault_paint(); return; }
     gcr_backbuffer_begin();
     if (gcr_cabin_sub == 0) {
         /* ========== FAMILY CABIN — HOME SCREEN ========== */
@@ -22273,12 +22999,13 @@ static void gcr_cabin_draw(void) {
                 gcr_cabin_room_button(gcr_cabin_order[page * 8 + i]);
             buf[0] = '\0';
             gcr_cat(buf, (int)sizeof(buf),
-                    page == 2 ? "PAGE 3/3 - RETIRE - L/R FLIP"
-                    : page ? "PAGE 2/3 - DISPLAYS - L/R FLIP"
-                           : "PAGE 1/3 - DO STUFF - L/R FLIP");
+                    page == 3 ? "PAGE 4/4 - VAULTS - L/R FLIP"
+                    : page == 2 ? "PAGE 3/4 - VAULTS - L/R FLIP"
+                    : page ? "PAGE 2/4 - DISPLAYS - L/R FLIP"
+                           : "PAGE 1/4 - DO STUFF - L/R FLIP");
             gcr_text_c_fit(120, 150, buf, 232, RGB15(24, 22, 16));
-            for (int i = 0; i < 3; i++)
-                draw_filled_circle(112 + i * 8, 157, 2,
+            for (int i = 0; i < 4; i++)
+                draw_filled_circle(108 + i * 8, 157, 2,
                                    i == page ? RGB15(31, 26, 8)
                                              : RGB15(12, 10, 8));
         }
@@ -22324,7 +23051,7 @@ static void gcr_cabin_draw(void) {
             draw_text_fit(24, 98 + i * 8, buf, 192,
                           gcr_fish_seen(idx) ? RGB15(31, 28, 20) : RGB15(14, 16, 22));
         }
-        gcr_text_c(120, 148, "B: BACK", RGB15(24, 28, 24));
+        gcr_text_c(120, 148, "SEL: BACK", RGB15(24, 28, 24));
     } else if (gcr_cabin_sub == 4) {
         int set = gcr_collect_set_sel;
         buf[0] = '\0';
@@ -22393,7 +23120,7 @@ static void gcr_cabin_draw(void) {
             }
             draw_text_5x7(208 - gcr_text_w(buf), y + 14, buf, 1, RGB15(28, 24, 16));
         }
-        gcr_text_c(120, 146, "A: UPGRADE   B: BACK", RGB15(24, 28, 24));
+        gcr_text_c(120, 146, "A: UPGRADE   SEL: BACK", RGB15(24, 28, 24));
     } else if (gcr_cabin_sub == 6) {
         /* EGG ROOM: the pile. Rows and width grow with every egg found,
            so bringing back 25 more visibly swells the mound. */
@@ -22446,7 +23173,7 @@ static void gcr_cabin_draw(void) {
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "BIGGEST EGG: ");
         gcr_cat(buf, (int)sizeof(buf), sizes[gcr_egg_biggest()]);
-        gcr_cat(buf, (int)sizeof(buf), "   B: BACK");
+        gcr_cat(buf, (int)sizeof(buf), "   SEL: BACK");
         gcr_text_c_fit(120, 146, buf, 228, RGB15(24, 26, 28));
     } else if (gcr_cabin_sub == 7) {
         gcr_text_c(120, 8, "HEIRLOOM CHEST", RGB15(31, 26, 8));
@@ -22462,7 +23189,7 @@ static void gcr_cabin_draw(void) {
                     : "LEFT BY GENERATION ");
             if (gcr_chest_generation() > 0) gcr_cat_int(buf, (int)sizeof(buf), gcr_chest_generation());
             gcr_text_c_fit(120, 120, buf, 228, RGB15(24, 28, 24));
-            gcr_text_c(120, 138, "A: TAKE IT   B: BACK", RGB15(31, 26, 8));
+            gcr_text_c(120, 138, "A: TAKE IT   SEL: BACK", RGB15(31, 26, 8));
         } else if (gcr_chest_flag() >= 2) {
             char hn[56]; gcr_heirloom_name(hn, (int)sizeof(hn));
             gcr_text_c_fit(120, 108, hn, 228, RGB15(31, 30, 24));
@@ -22494,11 +23221,11 @@ static void gcr_cabin_draw(void) {
             gcr_cat_int(buf, (int)sizeof(buf), (int)g_records.crypt_xp_bank);
             gcr_text_c_fit(120, 132, buf, 228, RGB15(28, 24, 16));
             gcr_text_c_fit(120, 144, gcr_chest_flag() >= 3 ? "IT WOKE. IT IS PRISMATIC. A TABLE WAS BUILT."
-                    : "A +100 XP   R +1000   SELECT: ALL", 228, RGB15(24, 28, 24));
+                    : "A +100 XP   R +1000   B: ALL", 228, RGB15(24, 28, 24));
         } else {
             gcr_text_c_fit(120, 38, gcr_chest_flag() == 1 ? "TAKE THE HEIRLOOM FROM THE CHEST FIRST"
                     : "NO HEIRLOOM YET. RETIRE AND PASS ONE ON.", 228, RGB15(24, 28, 24));
-            gcr_text_c(120, 132, "B: BACK", RGB15(24, 28, 24));
+            gcr_text_c(120, 132, "SEL: BACK", RGB15(24, 28, 24));
         }
     } else if (gcr_cabin_sub == 9) {
         gcr_text_c(120, 8, "HEIRLOOM MUSEUM", RGB15(31, 24, 28));
@@ -22549,7 +23276,7 @@ static void gcr_cabin_draw(void) {
             gcr_cat(buf, (int)sizeof(buf), " B");
             gcr_cat_int(buf, (int)sizeof(buf), g.bonus);
             gcr_text_c_fit(120, 134, buf, 228, RGB15(28, 24, 16));
-            gcr_text_c(120, 146, "L/R: WALK THE TABLES   B: BACK", RGB15(24, 28, 24));
+            gcr_text_c(120, 146, "L/R: WALK THE TABLES   SEL: BACK", RGB15(24, 28, 24));
         }
     } else if (gcr_cabin_sub == 10) {
         gcr_text_c(120, 8, "FISHING TOURNAMENT", RGB15(20, 28, 31));
@@ -22567,7 +23294,7 @@ static void gcr_cabin_draw(void) {
         gcr_text_c_fit(120, 84, buf, 220, RGB15(31, 26, 8));
         gcr_text_c_fit(120, 96, "PRIZES: XP, EGGS, TACKLE, COLLECTIBLES", 220, RGB15(24, 28, 24));
         gcr_text_c(120, 122, "A: START TOURNAMENT", RGB15(31, 26, 8));
-        gcr_text_c(120, 138, "B: BACK", RGB15(24, 28, 24));
+        gcr_text_c(120, 138, "SEL: BACK", RGB15(24, 28, 24));
     }
     if (gcr_toast_t > 0) gcr_toast_panel(30);
     gcr_present();
@@ -22642,6 +23369,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 else if (gcr_cabin_sub == 11) { /* berry screen: nothing to restore */ }
                 else if (gcr_cabin_sub == 12) gcr_cabin_dice_paint();
                 else if (gcr_cabin_sub == 13) gcr_cabin_cheese_paint();
+                else if (gcr_cabin_sub == 14) gcr_cabin_vault_paint();
                 else gcr_cabin_draw();
             }
             else if (gcr_state == GS_PAUSE) gcr_pause_paint();
@@ -22657,7 +23385,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             /* Locked to the living grandkid until retire/death. */
             gcr_class_sel = gcr_active_class();
             if (pressed & (KEY_A | KEY_START)) gcr_return_to_cabin();
-            else if (pressed & KEY_B) return 1;
+            else if (pressed & KEY_SELECT) return 1;
             return 0;
         }
         int moved = 0;
@@ -22677,16 +23405,16 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 gcr_class_unlock(gcr_class_sel);
                 gcr_intro_draw();
             }
-        } else if (pressed & KEY_B) return 1;
+        } else if (pressed & KEY_SELECT) return 1;
         return 0;
     }
     if (gcr_state == GS_SUMMARY) {
         if (pressed & KEY_A) { gcr_state = GS_INTRO; gcr_intro_draw(); }
-        else if (pressed & KEY_B) return 1;
+        else if (pressed & KEY_SELECT) return 1;
         return 0;
     }
     if (gcr_state == GS_ARRIVAL) {
-        if (pressed & (KEY_A | KEY_B | KEY_START)) {
+        if (pressed & (KEY_A | KEY_SELECT | KEY_START)) {
             gcr_state = GS_CABIN;
             gcr_cabin_sub = 0;
             gcr_cabin_draw();
@@ -22787,7 +23515,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             }
             gcr_area += go;
             gcr_fish_draw();
-        } else if (pressed & KEY_SELECT) {
+        } else if (pressed & KEY_B) {
             gcr_season = (gcr_season + 1) % 4;
             gcr_days_in_season = 0;
             gcr_popup_show_season();
@@ -22808,7 +23536,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             /* hold shows the catch first; leaving waits for the next A,
              * even on the last cast */
             gcr_fish_draw();
-        } else if (pressed & KEY_B) {
+        } else if (pressed & KEY_SELECT) {
             if (gcr_tourney_active) {
                 gcr_tourney_finish();
             } else if (gcr_fish_from_cabin) {
@@ -22827,12 +23555,12 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     if (gcr_state == GS_COOK) {
         pressed = gcr_nav_repeat(keys, pressed);
         if (gcr_case_open) {
-            if (pressed & (KEY_B | KEY_SELECT)) { gcr_case_open = 0; gcr_cook_draw(); }
+            if (pressed & KEY_SELECT) { gcr_case_open = 0; gcr_cook_draw(); }
             else if (pressed & KEY_RIGHT) { gcr_case_kind = (gcr_case_kind + 1) % 12; gcr_case_move(); }
             else if (pressed & KEY_LEFT) { gcr_case_kind = (gcr_case_kind + 11) % 12; gcr_case_move(); }
             return 0;
         }
-        if (pressed & KEY_SELECT) { gcr_case_open = 1; gcr_cook_draw(); return 0; }
+        if (pressed & KEY_B) { gcr_case_open = 1; gcr_cook_draw(); return 0; }
         int moved = 0;
         int old_cook_sel = gcr_cook_sel;
         if (pressed & KEY_UP) { gcr_cook_sel = (gcr_cook_sel + GCR_RECIPES - 1) % GCR_RECIPES; moved = 1; }
@@ -22846,7 +23574,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             gcr_cook_make(); gcr_snapshot_run();
             gcr_cook_move(-1); /* header+rows inside the hidden paint */
         }
-        else if (pressed & KEY_B) {
+        else if (pressed & KEY_SELECT) {
             if (gcr_cook_from_cabin) { gcr_cook_from_cabin = 0; gcr_snapshot_run(); gcr_state = GS_CABIN; gcr_cabin_draw(); }
             else { gcr_state = GS_MAP; gcr_draw_map_full(); }
         }
@@ -22859,16 +23587,16 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             int moved = 0;
             int old_sel = gcr_cabin_sel;
             {
-                /* Walk the three-page slot grid. Up off the top
+                /* Walk the four-page slot grid. Up off the top
                  * and down off the bottom flip the page, L/R flip
                  * it outright, keeping your row and column. */
                 int slot = gcr_cabin_slot_of(gcr_cabin_sel);
                 int page = slot / 8, pos = slot % 8;
                 int count = gcr_cabin_page_count(page);
                 int col = pos % 2;
-                if (pressed & (KEY_L | KEY_R | KEY_SELECT)) {
-                    int np = (pressed & KEY_L) ? (page + 2) % 3
-                                               : (page + 1) % 3;
+                if (pressed & (KEY_L | KEY_R | KEY_B)) {
+                    int np = (pressed & KEY_L) ? (page + 3) % 4
+                                               : (page + 1) % 4;
                     int ncount = gcr_cabin_page_count(np);
                     int npos = pos < ncount ? pos : ncount - 1;
                     slot = np * 8 + npos;
@@ -22879,7 +23607,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 } else if (pressed & KEY_UP) {
                     if (pos >= 2) slot -= 2;
                     else {
-                        int np = (page + 2) % 3;
+                        int np = (page + 3) % 4;
                         int ncount = gcr_cabin_page_count(np);
                         int npos = 6 + col;
                         if (npos >= ncount) npos = ncount - 1;
@@ -22888,7 +23616,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 } else if (pressed & KEY_DOWN) {
                     if (pos + 2 < count) slot += 2;
                     else {
-                        int np = (page + 1) % 3;
+                        int np = (page + 1) % 4;
                         int npos = col < gcr_cabin_page_count(np) ? col : 0;
                         slot = np * 8 + npos;
                     }
@@ -22903,7 +23631,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                     gcr_cabin_page_flip();
                 else gcr_cabin_main_move(old_sel);
             }
-            else if (pressed & KEY_B) {
+            else if (pressed & KEY_SELECT) {
                 gcr_pause_open(1, 0);
             } else if (pressed & KEY_A) {
                 int sel = gcr_cabin_sel;
@@ -22957,14 +23685,20 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 else if (sel == 14) { gcr_berry_start(); }
                 else if (sel == 15) { gcr_cabin_sub = 12; gcr_dice_roll_result = -1; gcr_cabin_draw(); }
                 else if (sel == 16) { gcr_cabin_sub = 13; gcr_cabin_draw(); }
-                else {
+                else if (sel >= 17) {
+                    gcr_vault_fam = sel == 17 ? 14 : sel - 18;
+                    gcr_vault_sel = 0;
+                    gcr_coin_page = 0;
+                    gcr_cabin_sub = 14;
+                    gcr_cabin_draw();
+                } else {
                     gcr_leave_summary(0);
                 }
             }
             return 0;
         }
         if (gcr_cabin_sub == 11) { gcr_berry_tick(keys, pressed); return 0; }
-        if (pressed & KEY_B) {
+        if (pressed & KEY_SELECT) {
             gcr_cabin_sub = 0; /* cabin_sel stays on the room you left */
             gcr_snapshot_run();
             gcr_cabin_draw();
@@ -22994,7 +23728,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         } else if (gcr_cabin_sub == 8) {
             int want = (pressed & KEY_A) ? 100
                      : (pressed & KEY_R) ? 1000
-                     : (pressed & KEY_SELECT) ? 1000000000 : 0;
+                     : (pressed & KEY_B) ? 1000000000 : 0;
             if (want && gcr_chest_flag() == 2) {
                 int need = gcr_anvil_need();
                 int have = (int)gcr_chest_invested();
@@ -23086,7 +23820,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             } else if (pressed & KEY_R) {
                 gcr_rod_sel = (gcr_rod_sel + 12) % GCR_RODS;
                 gcr_cabin_rod_move(old_rod_sel, 0);
-            } else if (pressed & KEY_SELECT) {
+            } else if (pressed & KEY_B) {
                 gcr_enchant_sel = gcr_enchant_sel % 7 + 1;
                 gcr_cabin_rod_move(old_rod_sel, 0);
             } else if (pressed & KEY_START) {
@@ -23214,6 +23948,48 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 moved = 1;
             }
             if (moved) gcr_cabin_cheese_move(old_cheese_sel);
+        } else if (gcr_cabin_sub == 14) {
+            int n = gcr_vault_room_count();
+            int cols = gcr_vault_fam < 14 ? 8 : gcr_coin_page ? 6 : 8;
+            if (pressed & (KEY_L | KEY_R)) {
+                /* walk coin vault, then the fourteen families */
+                int idx = gcr_vault_fam == 14 ? 0 : gcr_vault_fam + 1;
+                idx = (pressed & KEY_L) ? (idx + 14) % 15 : (idx + 1) % 15;
+                gcr_vault_fam = idx == 0 ? 14 : idx - 1;
+                gcr_cabin_sel = gcr_vault_fam == 14 ? 17
+                                                    : 18 + gcr_vault_fam;
+                if (gcr_vault_sel >= gcr_vault_room_count())
+                    gcr_vault_sel = gcr_vault_room_count() - 1;
+                gcr_cabin_vault_paint();
+            } else if ((pressed & KEY_B) && gcr_vault_fam == 14) {
+                gcr_coin_page ^= 1;
+                gcr_vault_sel = 0;
+                gcr_cabin_vault_paint();
+            } else if (pressed & KEY_LEFT) {
+                gcr_vault_sel = (gcr_vault_sel + n - 1) % n;
+                gcr_cabin_vault_paint();
+            } else if (pressed & KEY_RIGHT) {
+                gcr_vault_sel = (gcr_vault_sel + 1) % n;
+                gcr_cabin_vault_paint();
+            } else if (pressed & KEY_UP) {
+                gcr_vault_sel = (gcr_vault_sel + n - cols) % n;
+                gcr_cabin_vault_paint();
+            } else if (pressed & KEY_DOWN) {
+                gcr_vault_sel = (gcr_vault_sel + cols) % n;
+                gcr_cabin_vault_paint();
+            } else if (pressed & KEY_A) {
+                int count = 0, mat, var, small, avg, big;
+                gcr_vault_room_get(gcr_vault_sel, &count, &mat, &var,
+                                   &small, &avg, &big);
+                if (!count) gcr_toast_set("EMPTY NICHE. GO FISH.");
+                else if (gcr_vault_fam < 14)
+                    gcr_toast_set(gcr_vault_quip[gcr_vault_fam]);
+                else if (gcr_coin_page)
+                    gcr_toast_set("IT STACKS WITH A SATISFYING CLICK.");
+                else
+                    gcr_toast_set(gcr_rand(2) ? "HEADS." : "TAILS.");
+                gcr_cabin_vault_paint();
+            }
         } else if (gcr_cabin_sub == 5) {
             int old_up = gcr_upgrade_sel;
             if (pressed & KEY_UP) { gcr_upgrade_sel = (gcr_upgrade_sel + 2) % 3; gcr_cabin_upgrade_move(old_up, 0); }
@@ -23242,7 +24018,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         if (gcr_pause_sub == 0) {
             if (pressed & KEY_UP) { gcr_pause_sel = (gcr_pause_sel + 9) % 10; gcr_pause_paint(); }
             else if (pressed & KEY_DOWN) { gcr_pause_sel = (gcr_pause_sel + 1) % 10; gcr_pause_paint(); }
-            else if (pressed & (KEY_B | KEY_SELECT)) {
+            else if (pressed & KEY_SELECT) {
                 gcr_pause_resume();
             }
             else if (pressed & KEY_A) {
@@ -23272,7 +24048,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             }
             return 0;
         }
-        if (pressed & KEY_B) { gcr_pause_sub = 0; gcr_snapshot_run(); gcr_pause_paint(); return 0; }
+        if (pressed & KEY_SELECT) { gcr_pause_sub = 0; gcr_snapshot_run(); gcr_pause_paint(); return 0; }
         if (gcr_pause_sub == 1) {
             if (pressed & KEY_UP) { gcr_items_sel = (gcr_items_sel + 7) % 8; gcr_pause_paint(); }
             else if (pressed & KEY_DOWN) { gcr_items_sel = (gcr_items_sel + 1) % 8; gcr_pause_paint(); }
@@ -23303,7 +24079,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             if (pressed & KEY_UP) { gcr_talent_node = (gcr_talent_node + 4) % 5; moved = 1; }
             if (pressed & KEY_DOWN) { gcr_talent_node = (gcr_talent_node + 1) % 5; moved = 1; }
             if (moved) gcr_pause_paint();
-            else if (pressed & KEY_SELECT) {
+            else if (pressed & KEY_B) {
                 for (int b = 0; b < 3; b++) gcr_talent_set_rank(gcr_class, b, 0);
                 gcr_toast_set("TALENTS RESPECCED");
                 gcr_pause_paint();
@@ -23378,7 +24154,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         return 0;
     }
     if (gcr_state == GS_BATTLE) {
-        if (pressed & (KEY_START | KEY_SELECT)) {
+        if (pressed & KEY_START) {
             gcr_pause_open(0, 1);
             return 0;
         }
@@ -23454,14 +24230,14 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             else if (pressed & KEY_RIGHT) { gb_spell_sel = (gb_spell_sel + 1) % 6; gcr_battle_paint(); }
             else if (pressed & KEY_UP) { gb_spell_sel = (gb_spell_sel + 4) % 6; gcr_battle_paint(); }
             else if (pressed & KEY_DOWN) { gb_spell_sel = (gb_spell_sel + 2) % 6; gcr_battle_paint(); }
-            else if (pressed & KEY_B) { gb_state = GB_MENU; gcr_battle_paint(); }
+            else if (pressed & KEY_SELECT) { gb_state = GB_MENU; gcr_battle_paint(); }
             else if (pressed & KEY_A) gcr_cast_spell(gb_spell_sel);
         } else if (gb_state == GB_ITEM) {
             if (pressed & KEY_LEFT) { gb_item_sel = (gb_item_sel + 7) % 8; gcr_battle_paint(); }
             else if (pressed & KEY_RIGHT) { gb_item_sel = (gb_item_sel + 1) % 8; gcr_battle_paint(); }
             else if (pressed & KEY_UP) { gb_item_sel = (gb_item_sel + 6) % 8; gcr_battle_paint(); }
             else if (pressed & KEY_DOWN) { gb_item_sel = (gb_item_sel + 2) % 8; gcr_battle_paint(); }
-            else if (pressed & KEY_B) { gb_state = GB_MENU; gcr_battle_paint(); }
+            else if (pressed & KEY_SELECT) { gb_state = GB_MENU; gcr_battle_paint(); }
             else if (pressed & KEY_A) {
                 int heal = 0;
                 int ok = gb_item_sel == 0 ? gcr_use_potion()
@@ -23486,7 +24262,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         return 0;
     }
     /* GS_MAP */
-    if (pressed & (KEY_START | KEY_SELECT)) {
+    if (pressed & KEY_START) {
         gcr_pause_open(0, 0);
         return 0;
     }
@@ -23787,8 +24563,8 @@ static void draw_card_list_screen(void) {
         (void)bg;
         draw_text_small_crystal(11, 11, "CARD INDEX", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         draw_text_small(198, 21, "/11010", 1, RGB15(15,18,22));
-        draw_text_small(14, 141, "R ART  L DESC  SELECT SORT", 1, RGB15(20,24,28));
-        draw_text_small(192, 141, "B BACK", 1, cyan);
+        draw_text_small(14, 141, "R ART  L DESC  B SORT", 1, RGB15(20,24,28));
+        draw_text_small(192, 141, "SEL BACK", 1, cyan);
         card_list_shell_drawn = 1;
         cl_cache_valid = 0;
         cl_cache_cursor = -1;
@@ -23935,7 +24711,7 @@ static void draw_deck_builder_screen(int slot) {
         menu_shell_begin();
         fill_rect(119, 18, 1, 112, RGB15(8,10,14));
         fill_rect(9, 130, 222, 1, RGB15(8,10,14));
-        draw_text_small(11, 135, "A ADD/REMOVE  L SLOT  SELECT SORT", 1, hint);
+        draw_text_small(11, 135, "A ADD/REMOVE  L SLOT  B SORT", 1, hint);
         draw_text_small(11, 144, "R ART/DESC  <> LIST  START USE", 1, hint);
         deck_builder_shell_drawn = 1;
         db_cache_valid = 0; /* shell was cleared: repaint everything once */
@@ -24045,7 +24821,7 @@ static void draw_sub_menu_stub(enum SubMenuKind kind) {
     draw_text_small_crystal((SCREEN_W - (tlen * 5 * 2 - 2)) / 2, 35, title, 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     int nlen = 0; while (note[nlen] != '\0') nlen++;
     draw_text_small((SCREEN_W - nlen * 5) / 2, 77, note, 1, RGB15(24,26,30));
-    draw_text_small((SCREEN_W - 6 * 5) / 2, 125, "B BACK", 1, accent);
+    draw_text_small((SCREEN_W - 6 * 5) / 2, 125, "SEL BACK", 1, accent);
     bgs_draw_current();
 }
 
@@ -24472,7 +25248,7 @@ static void animate_victory_mana_and_rockets(uint32_t *seed) {
         draw_prismatic_mana_wallet((SCREEN_W - ww) / 2, 58);
         prismatic_mana = saved;
     }
-    draw_text_small((SCREEN_W - 10 * 5) / 2, 148, "B FOR MENU", 1, RGB15(31, 26, 6));
+    draw_text_small((SCREEN_W - 12 * 5) / 2, 148, "SEL FOR MENU", 1, RGB15(31, 26, 6));
     bgs_draw_current();
 
     int last_shown = (int)start_v;
@@ -24504,12 +25280,12 @@ static void draw_game_over_overlay(int player_won, int plr_hp, int ai_hp) {
         draw_text_small_crystal((SCREEN_W - (8 * 5 * 2 - 2)) / 2, 37, "YOU WIN!", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         int ww = prismatic_mana_wallet_width();
         draw_prismatic_mana_wallet((SCREEN_W - ww) / 2, 70);
-        draw_text_small((SCREEN_W - 10 * 5) / 2, 141, "B FOR MENU", 1, RGB15(31, 26, 6));
+        draw_text_small((SCREEN_W - 12 * 5) / 2, 141, "SEL FOR MENU", 1, RGB15(31, 26, 6));
     } else {
         draw_text_small_crystal((SCREEN_W - (10 * 5 * 2 - 2)) / 2, 51, "GAME OVER!", 2, (int)(g_coin_anim_frame & 0x7FFFu), 0);
         int ww = prismatic_mana_wallet_width();
         draw_prismatic_mana_wallet((SCREEN_W - ww) / 2, 90);
-        draw_text_small((SCREEN_W - 10 * 5) / 2, 141, "B FOR MENU", 1, RGB15(31, 26, 6));
+        draw_text_small((SCREEN_W - 12 * 5) / 2, 141, "SEL FOR MENU", 1, RGB15(31, 26, 6));
     }
     bgs_draw_current();
 }
@@ -28619,7 +29395,7 @@ static void draw_fieldwipe_prompt(int sel) {
         int len = (i == 0) ? 2 : 3;
         draw_text_small(ox + (ow - len * 5) / 2, oy + 4, opts[i], 1, fg);
     }
-    draw_text_small(bx + (bw - 12 * 5) / 2, by + bh - 10, "A OK  B BACK", 1, RGB15(18,22,31));
+    draw_text_small(bx + (bw - 12 * 5) / 2, by + bh - 10, "A OK  SEL BACK", 1, RGB15(18,22,31));
 }
 
 /* Returns 1 for YES, 0 for NO / cancel. */
@@ -28921,7 +29697,7 @@ static int fieldwipe_prompt_confirm(void) {
         if (mpressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
             sel = 1 - sel;
             draw_fieldwipe_prompt(sel);
-        } else if (mpressed & KEY_B) {
+        } else if (mpressed & KEY_SELECT) {
             restore_rect_clamped(WIPE_PROMPT_X - 1, WIPE_PROMPT_Y - 1, WIPE_PROMPT_W + 2, WIPE_PROMPT_H + 2);
             return 0;
         } else if (mpressed & KEY_A) {
@@ -28972,7 +29748,7 @@ static void draw_attack_prompt(int sel, int can_attack, int can_pick_target) {
         if (is_sel && !is_disabled)
             draw_text_small(bx + 26, oy + 3, opts[i], 1, fg);
     }
-    draw_text_small((SCREEN_W - str_len_simple("A SELECT  B BACK") * 5) / 2, by + bh - 9, "A SELECT  B BACK", 1, RGB15(19, 24, 29));
+    draw_text_small((SCREEN_W - str_len_simple("A SELECT  SEL BACK") * 5) / 2, by + bh - 9, "A SELECT  SEL BACK", 1, RGB15(19, 24, 29));
 }
 
 /* Modal mid-screen prompt. Returns 0 = DIRECT, 1 = PICK TARGET, 2 = END TURN, -1 = cancel.
@@ -29000,7 +29776,7 @@ static int attack_prompt_choose(int can_attack, int can_pick_target) {
                 do { sel = (sel + 2) % 3; } while ((sel == 0 && !can_attack) || (sel == 1 && !can_pick_target));
             } else sel = 2;
             draw_attack_prompt(sel, can_attack, can_pick_target);
-        } else if (mpressed & KEY_B) {
+        } else if (mpressed & KEY_SELECT) {
             restore_rect_clamped(ATK_PROMPT_X - 1, ATK_PROMPT_Y - 1, ATK_PROMPT_W + 2, ATK_PROMPT_H + 2);
             return -1;
         } else if (mpressed & KEY_A) {
@@ -29068,9 +29844,9 @@ static void draw_gear_equip_banner(const struct Card *gear, const struct Card *m
     gear_banner_append(line2, &p, "/");
     gear_banner_append_bonus(line2, &p, gear ? (int)gear->hp : 0);
     if (mode == 0)
-        line3 = "A EQUIP    B CANCEL";
+        line3 = "A EQUIP    SEL CANCEL";
     else
-        line3 = "A / B OK";
+        line3 = "A / SEL OK";
     fill_rect(bx, by, bw, bh, RGB15(1, 2, 4));
     draw_crystal_rect_outline(bx, by, bw, bh, (int)(g_coin_anim_frame & 0x7FFFu));
     { int tw = str_len_simple(line1) * 5; if (tw > bw - 8) tw = bw - 8;
@@ -29179,7 +29955,7 @@ static int menu_back_confirm_prompt(void) {
         if (mpressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
             yes_sel = !yes_sel;
             draw_menu_back_confirm_buttons(yes_sel);
-        } else if (mpressed & KEY_B) {
+        } else if (mpressed & KEY_SELECT) {
             restore_rect_clamped(BACK_PROMPT_X - 3, BACK_PROMPT_Y - 3,
                                        BACK_PROMPT_W + 6, BACK_PROMPT_H + 6);
             return 0;
@@ -39366,7 +40142,7 @@ static void draw_shop_screen(int sel) {
         draw_prismatic_mana_wallet(SCREEN_W - 16 - prismatic_mana_wallet_width(), 12);
         draw_shop_booster_pack(SCREEN_W / 2, 70, 0);
         draw_text_small((SCREEN_W - 10 * 5) / 2, 113, "BOOSTER x5", 1, RGB15(24, 26, 30));
-        draw_text_small((SCREEN_W - 14 * 5) / 2, 143, "A BUY   B BACK", 1, RGB15(18, 22, 31));
+        draw_text_small((SCREEN_W - 14 * 5) / 2, 143, "A BUY   SEL BACK", 1, RGB15(18, 22, 31));
         shop_shell_drawn = 1;
     }
     for (int i = 0; i < 3; i++) {
@@ -40571,12 +41347,12 @@ browse:
                                                  FOCUS_HAND, 0, &revealed[sel],
                                                  RGB15(0, 0, 1), RGB15(4, 30, 31),
                                                  RGB15(4, 30, 31), RGB15(2, 14, 16));
-                } else if (pressed & (KEY_A | KEY_B)) {
+                } else if (pressed & (KEY_A | KEY_SELECT)) {
                     /* A: next pack, or exit to shop when none left. */
                     break;
                 }
             } else {
-                if (pressed & KEY_B) {
+                if (pressed & KEY_SELECT) {
                     view = 0;
                     art_side = ART_FRONT;
                     detail_side = DETAIL_DESC;
@@ -40820,7 +41596,7 @@ static void draw_options_menu_overlay(int opt_sel) {
         fill_rect(bx, by, bw, bh, box_bg);
         draw_crystal_rect_outline(bx, by, bw, bh, phase);
         draw_text_small_crystal(bx + (bw - 10 * 5) / 2, by + 17, "SAVE RESET", 1, phase, 0);
-        draw_text_small(bx + (bw - 9 * 5) / 2, by + 35, "A OR B OK", 1, RGB15(20, 24, 28));
+        draw_text_small(bx + (bw - 9 * 5) / 2, by + 35, "A OR SEL OK", 1, RGB15(20, 24, 28));
         return;
     }
 
@@ -41064,7 +41840,7 @@ static void draw_coin_flip_screen(int bet_idx, int side_sel, int phase, int resu
         if (need_full) {
             draw_text_5x7((SCREEN_W - 106) / 2, 32, "PICK SIDE", 2, RGB15(25,28,31));
             draw_text_5x7((SCREEN_W - 58) / 2, 88, "WAGER", 2, RGB15(25,28,31));
-            draw_text_small((SCREEN_W - 14 * 5) / 2, 148, "A FLIP  B BACK", 1, RGB15(18,22,31));
+            draw_text_small((SCREEN_W - 14 * 5) / 2, 148, "A FLIP  SEL BACK", 1, RGB15(18,22,31));
         }
         if (need_full || side_sel != last_side) {
             for (int i = 0; i < 2; i++) {
@@ -41689,7 +42465,7 @@ static void draw_blackjack_screen(void) {
             draw_text_small((SCREEN_W - 10 * 5 * 2) / 2, 34, "PICK WAGER", 2, RGB15(24, 26, 30));
             draw_poker_card(72, 88, 40, 54, 0, 1);
             draw_poker_card(128, 88, 40, 54, 12, 0);
-            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A DEAL   B BACK", 1, RGB15(18, 22, 31));
+            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A DEAL   SEL BACK", 1, RGB15(18, 22, 31));
         }
         if (bj_bet_idx != last_bj_bet) {
             casino_wagers(56, bets, 4, bj_bet_idx);
@@ -41744,7 +42520,7 @@ static void draw_blackjack_screen(void) {
                 fill_rect(4, 138, SCREEN_W - 8, 18, RGB15(0, 0, 0));
                 int mlen = 0; while (msg[mlen]) mlen++;
                 draw_text_small((SCREEN_W - mlen * 5) / 2, 139, msg, 1, mcol);
-                draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
+                draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A AGAIN  SEL EXIT", 1, RGB15(18, 22, 31));
             }
         }
     }
@@ -41875,7 +42651,7 @@ static void draw_holdem_screen(void) {
             draw_text_small((SCREEN_W - 9 * 5 * 2) / 2, 34, "PICK ANTE", 2, RGB15(24, 26, 30));
             draw_poker_card(72, 88, 40, 54, 0, 1);
             draw_poker_card(128, 88, 40, 54, 12, 0);
-            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A DEAL   B BACK", 1, RGB15(18, 22, 31));
+            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A DEAL   SEL BACK", 1, RGB15(18, 22, 31));
         }
         if (he_bet_idx != last_he_bet) {
             casino_wagers(56, bets, 4, he_bet_idx);
@@ -41917,7 +42693,7 @@ static void draw_holdem_screen(void) {
         if (need_table) {
             if (he_phase < 5) {
                 fill_rect(4, 144, SCREEN_W - 8, 12, RGB15(0, 0, 0));
-                draw_text_small((SCREEN_W - 19 * 5) / 2, 148, "A CALL/NEXT  B FOLD", 1, RGB15(18, 22, 31));
+                draw_text_small((SCREEN_W - 19 * 5) / 2, 148, "A CALL/NEXT  SEL FOLD", 1, RGB15(18, 22, 31));
             } else {
                 const char *msg = "CPU WINS";
                 uint16_t mcol = RGB15(31, 10, 12);
@@ -41926,7 +42702,7 @@ static void draw_holdem_screen(void) {
                 fill_rect(4, 143, SCREEN_W - 8, 13, RGB15(0, 0, 0));
                 int mlen = 0; while (msg[mlen]) mlen++;
                 draw_text_small(6, 148, msg, 1, mcol);
-                draw_text_small(SCREEN_W - 15 * 5 - 6, 148, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
+                draw_text_small(SCREEN_W - 15 * 5 - 6, 148, "A AGAIN  SEL EXIT", 1, RGB15(18, 22, 31));
                 (void)mlen;
             }
         }
@@ -41998,7 +42774,7 @@ static void draw_war_screen(void) {
             draw_text_small((SCREEN_W - 21 * 5) / 2, 48, "WIN = 2X  (15 ROUNDS)", 1, RGB15(18, 22, 28));
             draw_poker_card(72, 88, 40, 54, 0, 1);
             draw_poker_card(128, 88, 40, 54, 12, 0);
-            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A DEAL   B BACK", 1, RGB15(18, 22, 31));
+            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A DEAL   SEL BACK", 1, RGB15(18, 22, 31));
         }
         if (war_bet_idx != last_war_bet) {
             casino_wagers(60, war_bets, 3, war_bet_idx);
@@ -42042,7 +42818,7 @@ static void draw_war_screen(void) {
                 fill_rect(4, 138, SCREEN_W - 8, 18, bg_col);
                 int mlen = 0; while (msg[mlen]) mlen++;
                 draw_text_small((SCREEN_W - mlen * 5) / 2, 139, msg, 1, mcol);
-                draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A AGAIN  B EXIT", 1, RGB15(18, 22, 31));
+                draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A AGAIN  SEL EXIT", 1, RGB15(18, 22, 31));
             }
         }
     }
@@ -42238,9 +43014,9 @@ static void draw_scoundrel_rules(void) {
     for (int i = 0; i < 11; i++)
         draw_text_small(8, 30 + i * 11, lines[i], 1, cols[i]);
     if (sc_rules_started)
-        draw_text_small((SCREEN_W - 22 * 5) / 2, 150, "A BACK TO GAME  B BACK", 1, RGB15(18,24,31));
+        draw_text_small((SCREEN_W - 22 * 5) / 2, 150, "A BACK TO GAME  SEL BACK", 1, RGB15(18,24,31));
     else
-        draw_text_small((SCREEN_W - 19 * 5) / 2, 150, "A START RUN  B BACK", 1, RGB15(18,24,31));
+        draw_text_small((SCREEN_W - 19 * 5) / 2, 150, "A START RUN  SEL BACK", 1, RGB15(18,24,31));
     draw_casino_finish();
     casino_end_hidden();
 }
@@ -42302,7 +43078,7 @@ static void draw_scoundrel_screen(void) {
             draw_text_small((SCREEN_W - 19 * 5) / 2, 78, "THE DUNGEON CLAIMED YOU", 1, RGB15(22, 22, 26));
             draw_text_small((SCREEN_W - 13 * 5) / 2, 94, "TRY AGAIN, SCOUT", 1, RGB15(17, 28, 31));
         }
-        draw_text_small((SCREEN_W - 17 * 5) / 2, 132, "A NEW RUN  B BACK", 1, RGB15(18, 24, 31));
+        draw_text_small((SCREEN_W - 17 * 5) / 2, 132, "A NEW RUN  SEL BACK", 1, RGB15(18, 24, 31));
         draw_casino_finish();
         casino_end_hidden();
         return;
@@ -42349,7 +43125,7 @@ static void draw_scoundrel_screen(void) {
         draw_text_small(112, 150, "R RUN", 1, RGB15(17, 28, 31));
     else
         draw_text_small(112, 150, "R LOCKED", 1, RGB15(31, 20, 8));
-    draw_text_small(192, 150, "B BACK", 1, RGB15(18, 24, 31));
+    draw_text_small(192, 150, "SEL BACK", 1, RGB15(18, 24, 31));
     draw_casino_finish();
     casino_end_hidden();
 }
@@ -42587,7 +43363,7 @@ static void draw_slots_screen(void) {
         if (last_slot_bet < 0 || last_slot_phase != 0) {
             fill_rect(4, 96, SCREEN_W - 8, 60, bg_col);
             draw_text_small((SCREEN_W - 5 * 5 * 2) / 2, 98, "WAGER", 2, RGB15(24, 26, 30));
-            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A SPIN   B BACK", 1, RGB15(18, 22, 31));
+            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A SPIN   SEL BACK", 1, RGB15(18, 22, 31));
             last_slot_bet = -1; /* force bet row redraw below */
         }
         if (slot_bet_idx != last_slot_bet) {
@@ -42619,7 +43395,7 @@ static void draw_slots_screen(void) {
             } else {
                 draw_text_small((SCREEN_W - 9 * 5 * 2) / 2, 110, "TRY AGAIN", 2, RGB15(31, 10, 12));
             }
-            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A SPIN   B BACK", 1, RGB15(18, 22, 31));
+            draw_text_small((SCREEN_W - 15 * 5) / 2, 148, "A SPIN   SEL BACK", 1, RGB15(18, 22, 31));
         }
     }
     last_slot_phase = slot_phase;
@@ -43241,7 +44017,7 @@ static void draw_magic8_ball(int shake_ox, int shake_oy, int show_resp) {
         (void)cyan; (void)gold;
         draw_crystal_rect_outline(8, 4, SCREEN_W - 16, SCREEN_H - 12, (int)(g_coin_anim_frame & 0x7FFFu));
         draw_text_small_crystal((SCREEN_W - 12 * 5) / 2, 10, "MAGIC 8 BALL", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
-        draw_text_small((SCREEN_W - 15 * 5) / 2, 138, "A SHAKE  B BACK", 1, RGB15(18, 22, 31));
+        draw_text_small((SCREEN_W - 15 * 5) / 2, 138, "A SHAKE  SEL BACK", 1, RGB15(18, 22, 31));
         m8_shell_drawn = 1;
         m8_prev_ox = shake_ox;
         m8_prev_oy = shake_oy;
@@ -43460,7 +44236,7 @@ static void draw_metronome(void) {
 
     draw_text_small(20, 139, "A START/STOP", 1, RGB15(18, 22, 28));
     draw_text_small(140, 139, "<> BPM", 1, RGB15(18, 22, 28));
-    draw_text_small((SCREEN_W - 6 * 5) / 2, 139, "B BACK", 1, cyan);
+    draw_text_small((SCREEN_W - 6 * 5) / 2, 139, "SEL BACK", 1, cyan);
     metro_drawn = 1;
 }
 
@@ -46598,7 +47374,7 @@ static void groot_draw_hud(void) {
 }
 
 static void groot_draw_controls(void) {
-    draw_text_small((SCREEN_W - 19 * 5) / 2, 144, "A PLAY/STOP  B BACK", 1, RGB15(20, 25, 30));
+    draw_text_small((SCREEN_W - 19 * 5) / 2, 144, "A PLAY/STOP  SEL BACK", 1, RGB15(20, 25, 30));
     draw_text_small((SCREEN_W - 25 * 5) / 2, 152, "LEFT/RIGHT BPM  L/R +/-10", 1, RGB15(8, 23, 25));
 }
 
@@ -46824,7 +47600,7 @@ static void draw_gc_list(const char *title, const char *const *names, int n, int
         draw_text_small(32, y + 5, names[idx], 1,
                         (idx == sel) ? RGB15(31, 28, 12) : RGB15(20, 22, 26));
     }
-    draw_text_small(4, 152, "A PLAY  B BACK", 1, RGB15(8, 20, 24));
+    draw_text_small(4, 152, "A PLAY  SEL BACK", 1, RGB15(8, 20, 24));
     gc_present();
 }
 
@@ -46888,7 +47664,7 @@ static void pong_draw(void) {
     draw_text_small(40, 4, buf, 1, RGB15(28, 26, 16));
     buf[0] = (char)('0' + (pong_as / 10) % 10); buf[1] = (char)('0' + pong_as % 10); buf[2] = 0;
     draw_text_small(180, 4, buf, 1, RGB15(28, 26, 16));
-    gc_hud("ROCK CANDY PONG", "U/D PADDLE  B QUIT");
+    gc_hud("ROCK CANDY PONG", "U/D PADDLE  SEL QUIT");
     gc_present();
 }
 static void pong_tick(uint16_t keys, uint16_t pressed) {
@@ -47002,7 +47778,7 @@ static void asteroids_draw(void) {
     draw_text_small(4, 4, buf, 1, RGB15(24, 24, 20));
     draw_text_small(200, 4, "L:", 1, RGB15(24, 24, 20));
     for (int i = 0; i < ast_lives; i++) fill_rect(214 + i * 6, 5, 4, 4, RGB15(28, 28, 12));
-    gc_hud("ASTEROIDS", "L/R TURN  A THRUST  B QUIT");
+    gc_hud("ASTEROIDS", "L/R TURN  A THRUST  SEL QUIT");
     gc_present();
 }
 static void asteroids_tick(uint16_t keys, uint16_t pressed) {
@@ -47014,7 +47790,7 @@ static void asteroids_tick(uint16_t keys, uint16_t pressed) {
         if (ast_vx > 4) ast_vx = 4; if (ast_vx < -4) ast_vx = -4;
         if (ast_vy > 4) ast_vy = 4; if (ast_vy < -4) ast_vy = -4;
     }
-    if (pressed & KEY_SELECT || pressed & KEY_START) {
+    if (pressed & KEY_B || pressed & KEY_START) {
         /* fire */
         for (int i = 0; i < AST_SHOT; i++) if (ast_sl[i] <= 0) {
             int c = ast_isin(ast_ang), s = ast_isin(ast_ang + 64);
@@ -47151,7 +47927,7 @@ static void joust_draw(void) {
     }
     char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(joust_score/10)%10);buf[3]=(char)('0'+joust_score%10);buf[4]=0;
     draw_text_small(4, 4, buf, 1, RGB15(28, 24, 12));
-    gc_hud("JOUST", "L/R MOVE  A FLAP  B QUIT");
+    gc_hud("JOUST", "L/R MOVE  A FLAP  SEL QUIT");
     gc_present();
 }
 static void joust_tick(uint16_t keys, uint16_t pressed) {
@@ -47265,7 +48041,7 @@ static void pac_draw(void) {
     }
     char buf[16]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(pac_score/100)%10);buf[3]=(char)('0'+(pac_score/10)%10);buf[4]=(char)('0'+pac_score%10);buf[5]=0;
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 12));
-    gc_hud("PAC-MAN", "D-PAD MOVE  B QUIT");
+    gc_hud("PAC-MAN", "D-PAD MOVE  SEL QUIT");
     gc_present();
 }
 static void pac_tick(uint16_t keys, uint16_t pressed) {
@@ -47363,7 +48139,7 @@ static void rally_draw(void) {
     char buf[16]; int d = rally_dist / 10;
     buf[0]='D';buf[1]=':';buf[2]=(char)('0'+(d/100)%10);buf[3]=(char)('0'+(d/10)%10);buf[4]=(char)('0'+d%10);buf[5]=0;
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
-    gc_hud("HORIZON RALLY", "L/R STEER  A GAS  B QUIT");
+    gc_hud("HORIZON RALLY", "L/R STEER  A GAS  SEL QUIT");
     gc_present();
 }
 static void rally_tick(uint16_t keys, uint16_t pressed) {
@@ -47426,7 +48202,7 @@ static void snake_draw(void) {
     draw_filled_circle(fx + 3, fy + 3, 4, RGB15(28, 6, 6));
     draw_filled_circle(fx + 3, fy + 3, 2, RGB15(31, 12, 10));
     fill_rect(fx + 3, fy, 2, 3, RGB15(6, 18, 4)); /* leaf */
-    gc_hud("SNAKE", "D-PAD  B QUIT");
+    gc_hud("SNAKE", "D-PAD  SEL QUIT");
     gc_present();
 }
 static void snake_tick(uint16_t keys, uint16_t pressed) {
@@ -47475,7 +48251,7 @@ static void breakout_draw(void) {
     fill_rect(br_px + 2, 148, 28, 2, RGB15(31, 31, 31));
     draw_filled_circle(br_bx, br_by, 4, RGB15(31, 24, 8));
     draw_filled_circle(br_bx, br_by, 2, RGB15(31, 31, 20));
-    gc_hud("BREAKOUT", "L/R PADDLE  B QUIT");
+    gc_hud("BREAKOUT", "L/R PADDLE  SEL QUIT");
     gc_present();
 }
 static void breakout_tick(uint16_t keys, uint16_t pressed) {
@@ -47550,7 +48326,7 @@ static void tank_draw(void) {
         msg[1] = (char)('1' + tank_cur);
         gc_center(msg, 72, RGB15(31, 28, 12));
     }
-    gc_hud("TANK DUEL", "D-PAD MOVE  A FIRE/START  B QUIT");
+    gc_hud("TANK DUEL", "D-PAD MOVE  A FIRE/START  SEL QUIT");
     gc_present();
 }
 static int tank_blocked(int x, int y) {
@@ -47598,7 +48374,7 @@ static void tank_tick(uint16_t keys, uint16_t pressed) {
         }
     }
     /* end turn on SELECT or after fire settles */
-    if (pressed & KEY_SELECT) {
+    if (pressed & KEY_B) {
         tank_cur = (tank_cur + 1) % tank_n;
         int guard = 0;
         while (!tank_alive[tank_cur] && guard++ < 4)
@@ -47647,7 +48423,7 @@ static void hotseat_draw(void) {
     } else {
         gc_center("A ATTACK  U GUARD  D HEAL", 130, RGB15(18, 22, 26));
     }
-    draw_text_small(4, 152, "B QUIT", 1, RGB15(10, 16, 20));
+    draw_text_small(4, 152, "SEL QUIT", 1, RGB15(10, 16, 20));
     gc_present();
 }
 static void hotseat_tick(uint16_t keys, uint16_t pressed) {
@@ -47738,7 +48514,7 @@ static void threshold_draw(void) {
         msg[1] = (char)('1' + th_cur);
         gc_center(msg, 152, RGB15(20, 24, 28));
     } else {
-        draw_text_small(4, 152, "A ADVANCE  U SEAL  D REST  B QUIT", 1, RGB15(12, 16, 20));
+        draw_text_small(4, 152, "A ADVANCE  U SEAL  D REST  SEL QUIT", 1, RGB15(12, 16, 20));
     }
     gc_present();
 }
@@ -47930,7 +48706,7 @@ static void street_draw(void) {
         fill_rect(200 + i * 10, 2, 8, 8, RGB15(28, 6, 6));
         fill_rect(201 + i * 10, 3, 6, 6, RGB15(31, 12, 10));
     }
-    gc_hud("STREET SWEEP", "L/R AIM  A SHOOT  B QUIT");
+    gc_hud("STREET SWEEP", "L/R AIM  A SHOOT  SEL QUIT");
     gc_present();
 }
 static void street_tick(uint16_t keys, uint16_t pressed) {
@@ -48010,7 +48786,7 @@ static void flap_draw(void) {
     char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(fl_score/10)%10);buf[3]=(char)('0'+fl_score%10);buf[4]=0;
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
     if (!fl_alive) gc_center("CRASH - A RETRY", 80, RGB15(31, 20, 8));
-    gc_hud("CAVE FLAP", "A FLAP  B QUIT");
+    gc_hud("CAVE FLAP", "A FLAP  SEL QUIT");
     gc_present();
 }
 static void flap_tick(uint16_t keys, uint16_t pressed) {
@@ -48075,7 +48851,7 @@ static __attribute__((unused)) void memory_draw(void) {
     }
     /* cursor uses mem_moves high bits? use static cursor via mem_first wait - store cursor in mem_lock high? */
     /* draw cursor from gc: use fl_frame style - mem_moves is moves, use separate: peek pending */
-    gc_hud("MEMORY MATCH", "D-PAD  A FLIP  B QUIT");
+    gc_hud("MEMORY MATCH", "D-PAD  A FLIP  SEL QUIT");
     gc_present();
 }
 /* cursor stored in rr_sel? better own */
@@ -48111,7 +48887,7 @@ static void memory_draw2(void) {
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
     int left = 0; for (int i = 0; i < 16; i++) if (!mem_matched[i]) left++;
     if (!left) gc_center("CLEAR!", 80, RGB15(28, 28, 12));
-    gc_hud("MEMORY MATCH", "D-PAD  A FLIP  B QUIT");
+    gc_hud("MEMORY MATCH", "D-PAD  A FLIP  SEL QUIT");
     gc_present();
 }
 static void memory_tick(uint16_t keys, uint16_t pressed) {
@@ -48197,7 +48973,7 @@ static void invaders_draw(void) {
     if (inv_eon) fill_rect(inv_ex, inv_ey, 2, 8, RGB15(31, 8, 8));
     char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(inv_score/10)%10);buf[3]=(char)('0'+inv_score%10);buf[4]=0;
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
-    gc_hud("INVADERS", "L/R MOVE  A FIRE  B QUIT");
+    gc_hud("INVADERS", "L/R MOVE  A FIRE  SEL QUIT");
     gc_present();
 }
 static void invaders_tick(uint16_t keys, uint16_t pressed) {
@@ -48303,7 +49079,7 @@ static void frog_draw(void) {
     fill_rect(fr_x + 10, fr_y + 1, 2, 2, RGB15(31, 31, 8));
     char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(fr_score/10)%10);buf[3]=(char)('0'+fr_score%10);buf[4]=0;
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
-    gc_hud("FROG CROSS", "D-PAD HOP  B QUIT");
+    gc_hud("FROG CROSS", "D-PAD HOP  SEL QUIT");
     gc_present();
 }
 static void frog_die(void) {
@@ -48585,10 +49361,10 @@ static void western_draw_scene(void) {
         else gc_center("TOO SLOW", 56, RGB15(31, 12, 8));
     } else if (wd_phase == WD_DEAD) {
         gc_center("YOU'RE DEAD", 50, RGB15(31, 8, 6));
-        gc_center("A RETRY  B QUIT", 62, RGB15(18, 16, 12));
+        gc_center("A RETRY  SEL QUIT", 62, RGB15(18, 16, 12));
     }
 
-    gc_hud("QUICK DRAW", "A DRAW  B QUIT");
+    gc_hud("QUICK DRAW", "A DRAW  SEL QUIT");
     gc_present();
 }
 static void western_tick(uint16_t keys, uint16_t pressed) {
@@ -48953,7 +49729,7 @@ static void rr_draw(void) {
         rr_draw_gun_icon(1, 140, 90, rr_sel == 1);
         draw_text_small(42, 120, "REVOLVER", 1, rr_sel == 0 ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
         draw_text_small(148, 120, "SHOTGUN", 1, rr_sel == 1 ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
-        draw_text_small(4, 152, "L/R SELECT  A LOCK IN  B QUIT", 1, RGB15(10, 14, 16));
+        draw_text_small(4, 152, "L/R SELECT  A LOCK IN  SEL QUIT", 1, RGB15(10, 14, 16));
     } else if (rr_phase == RR_END) {
         int winner = 0;
         for (int i = 0; i < rr_n; i++) if (rr_alive[i]) winner = i;
@@ -48961,7 +49737,7 @@ static void rr_draw(void) {
         if (rr_ai[winner]) { w[0]='A';w[1]='I';w[2]=(char)('1'+winner); w[3]=' '; w[4]='W';w[5]='I';w[6]='N';w[7]='S';w[8]=0; }
         else { w[0]='P';w[1]=(char)('1'+winner); w[2]=' '; w[3]='W';w[4]='I';w[5]='N';w[6]='S';w[7]=0; }
         gc_center(w, 80, RGB15(31, 28, 10));
-        gc_center("A AGAIN  B EXIT", 100, RGB15(16, 16, 18));
+        gc_center("A AGAIN  SEL EXIT", 100, RGB15(16, 16, 18));
     } else if (rr_phase == RR_PASS) {
         char msg[28] = "P1 - PASS GB  PRESS A";
         msg[1] = (char)('1' + rr_cur);
@@ -48995,7 +49771,7 @@ static void rr_draw(void) {
                 draw_text_small(70 + slot * 40, 122, nm, 1, rr_sel == slot ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
                 slot++;
             }
-            draw_text_small(4, 152, "L/R AIM  A FIRE  B BACK", 1, RGB15(10, 14, 16));
+            draw_text_small(4, 152, "L/R AIM  A FIRE  SEL BACK", 1, RGB15(10, 14, 16));
         } else if (rr_phase == RR_ITEM) {
             gc_center("USE ITEM", 110, RGB15(28, 28, 20));
             int n = rr_invn[rr_cur];
@@ -49006,7 +49782,7 @@ static void rr_draw(void) {
                                     rr_sel == i ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
                 }
             }
-            draw_text_small(4, 152, "L/R  A USE  B BACK", 1, RGB15(10, 14, 16));
+            draw_text_small(4, 152, "L/R  A USE  SEL BACK", 1, RGB15(10, 14, 16));
         } else {
             /* RR_TURN */
             char turn[20];
@@ -49015,7 +49791,7 @@ static void rr_draw(void) {
             gc_center(turn, 110, RGB15(31, 28, 12));
             draw_text_small(20, 124, "AIM", 1, rr_sel == 0 ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
             draw_text_small(70, 124, "ITEM", 1, rr_sel == 1 ? RGB15(31, 28, 12) : RGB15(14, 14, 12));
-            draw_text_small(4, 152, "L/R  A CHOOSE  B QUIT", 1, RGB15(10, 14, 16));
+            draw_text_small(4, 152, "L/R  A CHOOSE  SEL QUIT", 1, RGB15(10, 14, 16));
             /* show own items */
             for (int i = 0; i < rr_invn[rr_cur]; i++)
                 draw_text_small(160 + (i % 3) * 26, 124 + (i / 3) * 10, rr_item_name(rr_inv[rr_cur][i]), 1, RGB15(12, 16, 18));
@@ -49170,7 +49946,7 @@ static void roulette_tick(uint16_t keys, uint16_t pressed) {
             if (pressed & KEY_RIGHT) { rr_sel++; if (rr_sel >= n) rr_sel = 0; }
             if (pressed & KEY_A) { rr_use_item(rr_sel); rr_phase = RR_TURN; rr_sel = 0; }
         }
-        if (pressed & KEY_B) { rr_phase = RR_TURN; rr_sel = 0; }
+        if (pressed & KEY_SELECT) { rr_phase = RR_TURN; rr_sel = 0; }
     } else if (rr_phase == RR_AIM) {
         int opts = 1; /* self */
         int map[5]; map[0] = -1;
@@ -49178,7 +49954,7 @@ static void roulette_tick(uint16_t keys, uint16_t pressed) {
         if (pressed & KEY_LEFT) { rr_sel--; if (rr_sel < 0) rr_sel = opts - 1; }
         if (pressed & KEY_RIGHT) { rr_sel++; if (rr_sel >= opts) rr_sel = 0; }
         if (pressed & KEY_A) { rr_aim_target = map[rr_sel]; rr_do_fire(); }
-        if (pressed & KEY_B) { rr_phase = RR_TURN; rr_sel = 0; }
+        if (pressed & KEY_SELECT) { rr_phase = RR_TURN; rr_sel = 0; }
     }
     rr_draw();
 }
@@ -49526,13 +50302,13 @@ static void adventure_draw(void) {
     gc_clear(RGB15(0, 0, 1));
     if (adv_ended == 1) {
         gc_center("YOU ARE LOST TO THE STORY", 60, RGB15(28, 8, 8));
-        gc_center("B EXIT  A RESTART", 90, RGB15(16, 16, 20));
+        gc_center("SEL EXIT  A RESTART", 90, RGB15(16, 16, 20));
         gc_present();
         return;
     }
     if (adv_ended == 2) {
         gc_center("THE STORY RELEASES YOU", 60, RGB15(12, 28, 14));
-        gc_center("B EXIT  A RESTART", 90, RGB15(16, 16, 20));
+        gc_center("SEL EXIT  A RESTART", 90, RGB15(16, 16, 20));
         gc_present();
         return;
     }
@@ -49550,7 +50326,7 @@ static void adventure_draw(void) {
         draw_text_small(24, cy, opts[i], 1, col);
         cy += 12;
     }
-    draw_text_small(4, 152, "U/D SELECT  A CONFIRM  B EXIT", 1, RGB15(8, 14, 18));
+    draw_text_small(4, 152, "U/D SELECT  A CONFIRM  SEL EXIT", 1, RGB15(8, 14, 18));
     gc_present();
 }
 static void adventure_tick(uint16_t keys, uint16_t pressed) {
@@ -49850,7 +50626,7 @@ static void chess_draw(void) {
     const char *turn = ch_over ? (ch_over == 1 ? "WHITE WINS" : ch_over == 2 ? "BLACK WINS" : "DRAW")
                                : (ch_turn == 0 ? "WHITE" : (ch_vs_ai ? "AI THINKING" : "BLACK"));
     draw_text_small(4, 148, turn, 1, RGB15(28, 28, 20));
-    draw_text_small(110, 148, "A MOVE  B QUIT", 1, RGB15(10, 16, 20));
+    draw_text_small(110, 148, "A MOVE  SEL QUIT", 1, RGB15(10, 16, 20));
     gc_present();
 }
 
@@ -50055,7 +50831,7 @@ static void checkers_draw(void) {
     const char *t = ck_over ? (ck_over == 1 ? "RED WINS" : "BLACK WINS")
                             : (ck_turn == 0 ? "RED" : (ck_vs_ai ? "AI" : "BLACK"));
     draw_text_small(4, 148, t, 1, RGB15(28, 28, 20));
-    draw_text_small(100, 148, "A MOVE  B QUIT", 1, RGB15(10, 16, 20));
+    draw_text_small(100, 148, "A MOVE  SEL QUIT", 1, RGB15(10, 16, 20));
     gc_present();
 }
 
@@ -50218,7 +50994,7 @@ static void monopoly_draw(void) {
         buf[0] = 'P'; buf[1] = (char)('1' + mp_winner); buf[2] = 0;
         gc_center("WINNER", 60, RGB15(31, 28, 10));
         gc_center(buf, 80, RGB15(20, 28, 12));
-        gc_center("A RESTART  B QUIT", 110, RGB15(12, 16, 20));
+        gc_center("A RESTART  SEL QUIT", 110, RGB15(12, 16, 20));
         return;
     }
     for (int i = 0; i < MP_PLAYERS; i++) {
@@ -50264,7 +51040,7 @@ static void monopoly_draw(void) {
         draw_text_small(4, 90, pbuf, 1, RGB15(28, 28, 12));
         draw_text_small(4, 104, "A BUY  START SKIP", 1, RGB15(12, 18, 22));
     } else if (mp_human[mp_turn]) {
-        draw_text_small(4, 100, "A ROLL  B QUIT", 1, RGB15(12, 18, 22));
+        draw_text_small(4, 100, "A ROLL  SEL QUIT", 1, RGB15(12, 18, 22));
         draw_text_small(4, 114, "PASS DEVICE TO NEXT HUMAN", 1, RGB15(8, 12, 16));
     } else {
         draw_text_small(4, 100, "AI TURN...", 1, RGB15(12, 18, 22));
@@ -50387,7 +51163,7 @@ static void life_draw(void) {
         char buf[8]; buf[0] = 'P'; buf[1] = (char)('1' + lf_winner); buf[2] = 0;
         gc_center("RICHEST LIFE", 60, RGB15(31, 28, 12));
         gc_center(buf, 80, RGB15(20, 28, 14));
-        gc_center("A RESTART  B QUIT", 110, RGB15(12, 16, 20));
+        gc_center("A RESTART  SEL QUIT", 110, RGB15(12, 16, 20));
         return;
     }
     for (int i = 0; i < LF_PLAYERS; i++) {
@@ -50417,7 +51193,7 @@ static void life_draw(void) {
         draw_text_small(160, 80, dbuf, 1, RGB15(20, 22, 10));
     }
     if (lf_human[lf_turn]) {
-        draw_text_small(4, 110, "A SPIN  B QUIT", 1, RGB15(12, 18, 22));
+        draw_text_small(4, 110, "A SPIN  SEL QUIT", 1, RGB15(12, 18, 22));
         draw_text_small(4, 124, "PASS TO NEXT HUMAN", 1, RGB15(8, 12, 16));
     } else {
         draw_text_small(4, 110, "AI TURN...", 1, RGB15(12, 18, 22));
@@ -50466,7 +51242,7 @@ static void draw_gc_pick(void) {
         if (gc_pick_mode == 7 || gc_pick_mode == 8)
             gc_center("AI FILLS TO 4", 88, RGB15(12, 16, 20));
     }
-    gc_center("L/R CHANGE  A START  B BACK", 120, RGB15(12, 16, 20));
+    gc_center("L/R CHANGE  A START  SEL BACK", 120, RGB15(12, 16, 20));
     gc_present();
 }
 
@@ -50486,7 +51262,7 @@ static __attribute__((unused)) void draw_widget_stub(const char *title) {
     int len = 0; while (title[len]) len++;
     draw_text_small_crystal((SCREEN_W - len * 5) / 2, 61, title, 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
     draw_text_small((SCREEN_W - 18 * 5) / 2, 89, "PLACEHOLDER WIDGET", 1, RGB15(18,22,28));
-    draw_text_small((SCREEN_W - 6 * 5) / 2, 121, "B BACK", 1, cyan);
+    draw_text_small((SCREEN_W - 6 * 5) / 2, 121, "SEL BACK", 1, cyan);
     bgs_draw_current();
 }
 /* === FIREPLACE SCREENSAVER ===
@@ -50585,7 +51361,7 @@ static uint16_t fp_mix_fast(uint16_t a, uint16_t b, int t) {
 /* Poll B from inside the heavy fireplace loops and latch it, so a tap
  * that starts and ends while a tick is still running still exits. */
 static void fp_poll_b(void) {
-    if (!(REG_KEYINPUT & KEY_B)) fp_b_latched = 1;
+    if (!(REG_KEYINPUT & KEY_SELECT)) fp_b_latched = 1;
 }
 static int fireplace_take_b_latch(void) {
     int v = fp_b_latched;
@@ -52695,7 +53471,7 @@ static void best_card_init(void) {
     clear_vram_fast(BEST_CARD_BG);
     draw_text_small((SCREEN_W - 10 * 5) / 2, 7, "BEST CARDS", 1, RGB15(31, 26, 6));
     {
-        const char *hint = "L/R:CARD  UP/DN:FLIP  B:BACK";
+        const char *hint = "L/R:CARD  UP/DN:FLIP  SEL:BACK";
         draw_text_small((SCREEN_W - str_len_simple(hint) * 5) / 2, 149, hint, 1, RGB15(18, 22, 31));
     }
     best_card_draw();
@@ -53174,7 +53950,7 @@ static void hg_full_redraw(void) {
     vsync();
     hg_blit_full();
     draw_text_small_crystal((SCREEN_W - 9 * 5) / 2, 7, "HOURGLASS", 1, (int)(g_coin_anim_frame & 0x7FFFu), 0);
-    hg_draw_centered(149, "A START/FLIP  R TIME  B BACK", RGB15(18, 22, 28));
+    hg_draw_centered(149, "A START/FLIP  R TIME  SEL BACK", RGB15(18, 22, 28));
     hg_draw_all_stars();
     hg_draw_status();
     draw_crystal_rect_outline(6, 2, SCREEN_W - 12, SCREEN_H - 4, (int)(g_coin_anim_frame & 0x7FFFu));
@@ -53691,19 +54467,19 @@ reset_duel:
         }
 
         if (ui_hidden_ss) {
-            if (pressed & KEY_SELECT) {
+            if ((pressed & KEY_B) && !calc_open) {
                 calc_open = 0;
                 widget_menu_sel = 0;
                 duel_phase = PHASE_WIDGET_MENU;
                 bgs_off();
                 vsync();
                 draw_widget_menu(widget_menu_sel);
-            } else if (calc_open) {
+            } else if (calc_open && !(pressed & KEY_SELECT)) {
                 calc_handle_input(pressed);
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
             } else if (pressed & KEY_NON_DPAD_MASK) {
-                ui_hidden_ss = 0;
+                ui_hidden_ss = 0; calc_open = 0;
                 title_screensaver_mode = 0;
                 dvd_stop_logo();
                 title_star_prev_valid = 0;
@@ -53727,7 +54503,7 @@ reset_duel:
         }
 
         if (duel_phase == PHASE_TITLE) {
-            if (title_screensaver_mode && (pressed & KEY_SELECT)) {
+            if (title_screensaver_mode && (pressed & KEY_B) && !calc_open) {
                 calc_open = 0;
                 widget_menu_page = 0;
                 widget_menu_sel = 0; widget_menu_scroll = 0;
@@ -53735,11 +54511,11 @@ reset_duel:
                 bgs_off();
                 vsync();
                 draw_widget_menu(widget_menu_sel);
-            } else if (title_screensaver_mode && calc_open) {
+            } else if (title_screensaver_mode && calc_open && !(pressed & KEY_SELECT)) {
                 calc_handle_input(pressed);
                 vsync();
                 if (calc_dirty) draw_calc_overlay();
-            } else if (title_screensaver_mode && (pressed & KEY_B)) {
+            } else if (title_screensaver_mode && (pressed & KEY_SELECT)) {
                 /* B leaves screensaver mode via unloading screen back to Main menu */
                 calc_open = 0;
                 title_screensaver_mode = 0;
@@ -53796,7 +54572,7 @@ reset_duel:
            
             if (pressed & KEY_DOWN) menu_sel = (menu_sel + 1 >= MENU_BTN_COUNT) ? 0 : menu_sel + 1;
             else if (pressed & KEY_UP) menu_sel = (menu_sel - 1 < 0) ? (MENU_BTN_COUNT - 1) : menu_sel - 1;
-            else if (pressed & KEY_B) {
+            else if (pressed & KEY_SELECT) {
                 if (!menu_back_confirm_prompt()) {
                     prev_keys = ~REG_KEYINPUT; continue;
                 }
@@ -53868,7 +54644,7 @@ reset_duel:
             } else if (pressed & KEY_UP) {
                 play_menu_sel = (play_menu_sel - 1 < 0) ? 4 : play_menu_sel - 1;
                 vsync(); draw_play_menu(0);
-            } else if (pressed & KEY_B) {
+            } else if (pressed & KEY_SELECT) {
                 duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                 vsync(); draw_main_menu_shell();
@@ -53913,7 +54689,7 @@ reset_duel:
                 difficulty_menu_sel = (difficulty_menu_sel - 1 < DIFF_EASY)
                                     ? DIFF_NIGHTMARE : difficulty_menu_sel - 1;
                 vsync(); draw_difficulty_menu(0);
-            } else if (pressed & KEY_B) {
+            } else if (pressed & KEY_SELECT) {
                 duel_phase = PHASE_PLAY_MENU;
                 play_menu_drawn_sel = -1;
                 vsync(); draw_play_menu(1);
@@ -53945,7 +54721,7 @@ reset_duel:
                         card_list_art_side = ART_FRONT;
                         card_list_detail_side = DETAIL_DESC;
                     }
-                    if (pressed & KEY_B) {
+                    if (pressed & KEY_SELECT) {
                         card_list_view_mode = 0;
                         card_list_art_side = ART_FRONT;
                         mana_coin_base_ready = 0;
@@ -54038,14 +54814,14 @@ reset_duel:
                                 draw_prismatic_candy_frame(FA_X - 4, FA_Y - 4, FA_W + 8, FA_H + 8, 4, g_coin_anim_frame);
                         }
                     }
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                     vsync(); draw_main_menu_shell();
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else {
-                    if (pressed & KEY_SELECT) {
+                    if (pressed & KEY_B) {
                         card_list_sort = (card_list_sort + 1) % SORT_MODE_COUNT;
                         card_list_order_ready = 0;
                         card_list_cursor = 0;
@@ -54096,7 +54872,7 @@ reset_duel:
                     /* Inspection overlay: R toggles full art <-> description,
                      * A flips front/back or desc/stats, B closes to the list. */
                     int cat = deck_selected_cat(deck_view_slot);
-                    if (cat < 0 || (pressed & KEY_B)) {
+                    if (cat < 0 || (pressed & KEY_SELECT)) {
                         deck_insp_mode = 0;
                         deck_insp_art = ART_FRONT;
                         deck_insp_detail = DETAIL_DESC;
@@ -54181,7 +54957,7 @@ reset_duel:
                                 draw_prismatic_candy_frame(FA_X - 4, FA_Y - 4, FA_W + 8, FA_H + 8, 4, g_coin_anim_frame);
                         }
                     }
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     deck_insp_mode = 0; deck_insp_art = ART_FRONT; deck_insp_detail = DETAIL_DESC;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
@@ -54226,7 +55002,7 @@ reset_duel:
                          * hold jump; other buttons do not fire under it.
                          * B above still exits. */
                         deck_hold_frames = 0;
-                    } else if (pressed & KEY_SELECT) {
+                    } else if (pressed & KEY_B) {
                         /* SELECT cycles the sort mode */
                         deck_sort_mode = (deck_sort_mode + 1) % SORT_MODE_COUNT;
                         deck_build_pool_view();
@@ -54283,7 +55059,7 @@ reset_duel:
                     if (redraw) { vsync(); draw_deck_builder_screen(deck_view_slot); }
                     else vsync();
                 }
-            } else if (pressed & KEY_B) {
+            } else if (pressed & KEY_SELECT) {
                 duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                 vsync(); draw_main_menu_shell();
@@ -54300,7 +55076,7 @@ reset_duel:
             } else if (pressed & KEY_RIGHT) {
                 shop_sel = (shop_sel + 1 > 2) ? 0 : shop_sel + 1;
                 vsync(); draw_shop_screen(shop_sel);
-            } else if (pressed & KEY_B) {
+            } else if (pressed & KEY_SELECT) {
                 /* Back to the play menu, SHOP still selected. */
                 duel_phase = PHASE_PLAY_MENU;
                 play_menu_sel = 3;
@@ -54341,7 +55117,7 @@ reset_duel:
                 if (pressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
                     opt_reset_yes = 1 - opt_reset_yes;
                     vsync(); draw_options_menu_overlay(opt_sel);
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     opt_reset_step = 0; opt_reset_yes = 0;
                     vsync(); redraw_options_screen(opt_sel, menu_sel, menu_fill, menu_draining);
                 } else if (pressed & (KEY_A | KEY_START)) {
@@ -54359,14 +55135,14 @@ reset_duel:
                 } else vsync();
                 prev_keys = keys; continue;
             } else if (opt_reset_step == 3) {
-                if (pressed & (KEY_A | KEY_B | KEY_START)) {
+                if (pressed & (KEY_A | KEY_SELECT | KEY_START)) {
                     opt_reset_step = 0; opt_reset_yes = 0;
                     vsync(); redraw_options_screen(opt_sel, menu_sel, menu_fill, menu_draining);
                 } else vsync();
                 prev_keys = keys; continue;
             }
             if (opt_credits_shown) {
-                if (pressed & (KEY_A | KEY_B | KEY_START)) {
+                if (pressed & (KEY_A | KEY_SELECT | KEY_START)) {
                     opt_credits_shown = 0;
                     vsync(); redraw_options_screen(opt_sel, menu_sel, menu_fill, menu_draining);
                 } else vsync();
@@ -54384,8 +55160,8 @@ reset_duel:
                 apply_brightness();
                 vsync(); draw_options_menu_overlay(opt_sel);
             }
-            else if (pressed & (KEY_B | KEY_A | KEY_START)) {
-                if (opt_sel == 4 || (pressed & KEY_B)) {
+            else if (pressed & (KEY_SELECT | KEY_A | KEY_START)) {
+                if (opt_sel == 4 || (pressed & KEY_SELECT)) {
                     opt_reset_step = 0; opt_reset_yes = 0; opt_credits_shown = 0;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
@@ -54415,7 +55191,7 @@ reset_duel:
            
             if (pressed & KEY_DOWN) { cas_sel = (cas_sel + 1 >= CASINO_OPT_COUNT) ? 0 : cas_sel + 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_UP) { cas_sel = (cas_sel - 1 < 0) ? (CASINO_OPT_COUNT - 1) : cas_sel - 1; vsync(); draw_casino_menu(cas_sel); }
-            else if (pressed & KEY_B) {
+            else if (pressed & KEY_SELECT) {
                 if (casino_return_to_play) {
                     /* Entered from PLAY: back there, CASINO still selected. */
                     duel_phase = PHASE_PLAY_MENU;
@@ -54491,7 +55267,7 @@ reset_duel:
                 } else if (pressed & KEY_RIGHT) {
                     coin_bet = (coin_bet + 1 > 3) ? 0 : coin_bet + 1;
                     vsync(); draw_coin_flip_screen(coin_bet, coin_side, coin_phase, coin_result, coin_won, 0);
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel);
                 } else if (pressed & KEY_A) {
                     int wager = bets[coin_bet];
@@ -54522,7 +55298,7 @@ reset_duel:
                     vsync(); draw_coin_flip_screen(coin_bet, coin_side, coin_phase, coin_result, coin_won, flip_frame);
                 }
             } else {
-                if (pressed & KEY_B) {
+                if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0;
                     vsync(); draw_casino_menu(cas_sel);
                 } else if (pressed & (KEY_A | KEY_START)) {
@@ -54538,7 +55314,7 @@ reset_duel:
             if (bj_phase == 0) {
                 if (pressed & KEY_LEFT) { bj_bet_idx = (bj_bet_idx - 1 < 0) ? 3 : bj_bet_idx - 1; vsync(); draw_blackjack_screen(); }
                 else if (pressed & KEY_RIGHT) { bj_bet_idx = (bj_bet_idx + 1 > 3) ? 0 : bj_bet_idx + 1; vsync(); draw_blackjack_screen(); }
-                else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
+                else if (pressed & KEY_SELECT) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else if (pressed & KEY_A) {
                     int wager = bets[bj_bet_idx];
                     if (prismatic_mana >= (uint32_t)wager) {
@@ -54583,7 +55359,7 @@ reset_duel:
                 } else vsync();
             } else {
                 if (pressed & KEY_A) { bj_phase = 0; bj_plr_n = 0; bj_dlr_n = 0; bj_outcome = 0; casino_game_force_redraw = 0; vsync(); draw_blackjack_screen(); }
-                else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
+                else if (pressed & KEY_SELECT) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else vsync();
             }
             prev_keys = keys; continue;
@@ -54597,7 +55373,7 @@ reset_duel:
                 } else if (pressed & KEY_RIGHT) {
                     slot_bet_idx = (slot_bet_idx + 1 > 3) ? 0 : slot_bet_idx + 1;
                     vsync(); draw_slots_screen();
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0;
                     vsync(); draw_casino_menu(cas_sel);
                 } else if (pressed & (KEY_A | KEY_START)) {
@@ -54644,7 +55420,7 @@ reset_duel:
                     /* soft return to bet — no full black clear */
                     casino_game_force_redraw = 0;
                     vsync(); draw_slots_screen();
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0;
                     vsync(); draw_casino_menu(cas_sel);
                 } else vsync();
@@ -54656,7 +55432,7 @@ reset_duel:
             if (he_phase == 0) {
                 if (pressed & KEY_LEFT) { he_bet_idx = (he_bet_idx - 1 < 0) ? 3 : he_bet_idx - 1; vsync(); draw_holdem_screen(); }
                 else if (pressed & KEY_RIGHT) { he_bet_idx = (he_bet_idx + 1 > 3) ? 0 : he_bet_idx + 1; vsync(); draw_holdem_screen(); }
-                else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
+                else if (pressed & KEY_SELECT) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else if (pressed & (KEY_A | KEY_START)) {
                     int ante = bets[he_bet_idx];
                     if (prismatic_mana >= (uint32_t)ante) {
@@ -54671,7 +55447,7 @@ reset_duel:
                     vsync(); draw_holdem_screen();
                 } else vsync();
             } else if (he_phase >= 1 && he_phase <= 4) {
-                if (pressed & KEY_B) {
+                if (pressed & KEY_SELECT) {
                     he_phase = 0; he_pot = 0; he_board_n = 0;
                     duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0;
                     vsync(); draw_casino_menu(cas_sel);
@@ -54716,7 +55492,7 @@ reset_duel:
                 } else vsync();
             } else {
                 if (pressed & (KEY_A | KEY_START)) { he_phase = 0; he_pot = 0; he_board_n = 0; he_outcome = 0; casino_game_force_redraw = 0; vsync(); draw_holdem_screen(); }
-                else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
+                else if (pressed & KEY_SELECT) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else vsync();
             }
             prev_keys = keys; continue;
@@ -54726,7 +55502,7 @@ reset_duel:
             if (war_phase == 0) {
                 if (pressed & KEY_LEFT) { war_bet_idx = (war_bet_idx - 1 < 0) ? 2 : war_bet_idx - 1; vsync(); draw_war_screen(); }
                 else if (pressed & KEY_RIGHT) { war_bet_idx = (war_bet_idx + 1 > 2) ? 0 : war_bet_idx + 1; vsync(); draw_war_screen(); }
-                else if (pressed & KEY_B) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
+                else if (pressed & KEY_SELECT) { duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0; vsync(); draw_casino_menu(cas_sel); }
                 else if (pressed & (KEY_A | KEY_START)) {
                     int wager = war_bets[war_bet_idx];
                     if (prismatic_mana >= (uint32_t)wager) {
@@ -54745,7 +55521,7 @@ reset_duel:
                     vsync(); draw_war_screen();
                 } else vsync();
             } else if (war_phase == 1) {
-                if (pressed & KEY_B) {
+                if (pressed & KEY_SELECT) {
                     war_phase = 0;
                     duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0;
                     vsync(); draw_casino_menu(cas_sel);
@@ -54783,7 +55559,7 @@ reset_duel:
                     war_phase = 0; war_plr_score = 0; war_cpu_score = 0; war_round = 0; war_outcome = 0;
                     casino_game_force_redraw = 0;
                     vsync(); draw_war_screen();
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_CASINO; casino_menu_shell_drawn = 0;
                     vsync(); draw_casino_menu(cas_sel);
                 } else vsync();
@@ -54801,7 +55577,7 @@ reset_duel:
                     sc_show_rules = 0;
                     casino_game_force_redraw = 1;
                     vsync(); draw_scoundrel_screen();
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     sc_show_rules = 0;
                     if (sc_rules_started) {
                         casino_game_force_redraw = 1;
@@ -54812,7 +55588,7 @@ reset_duel:
                         vsync(); draw_casino_menu(cas_sel);
                     }
                 } else vsync();
-            } else if (pressed & KEY_SELECT) {
+            } else if (pressed & KEY_B) {
                 sc_show_rules = 1;
                 casino_game_force_redraw = 1;
                 vsync(); draw_scoundrel_screen();
@@ -54822,7 +55598,7 @@ reset_duel:
                     sc_rules_started = 1;
                     casino_game_force_redraw = 1;
                     vsync(); draw_scoundrel_screen();
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_CASINO;
                     casino_menu_shell_drawn = 0;
                     vsync(); draw_casino_menu(cas_sel);
@@ -54847,7 +55623,7 @@ reset_duel:
             } else if (pressed & (KEY_A | KEY_START)) {
                 sc_resolve_selected();
                 vsync(); draw_scoundrel_screen();
-            } else if (pressed & KEY_B) {
+            } else if (pressed & KEY_SELECT) {
                 duel_phase = PHASE_CASINO;
                 casino_menu_shell_drawn = 0;
                 vsync(); draw_casino_menu(cas_sel);
@@ -54863,7 +55639,7 @@ reset_duel:
             } else if (pressed & KEY_DOWN) {
                 widget_menu_sel = (widget_menu_sel + 1 > max_i) ? 0 : widget_menu_sel + 1;
                 vsync(); draw_widget_menu(widget_menu_sel);
-            } else if (pressed & KEY_B) {
+            } else if (pressed & KEY_SELECT) {
                 if (widget_menu_page != 0) {
                     widget_menu_page = 0;
                     widget_menu_sel = 0; widget_menu_scroll = 0;
@@ -55035,7 +55811,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_HOURGLASS) {
-            if (pressed & KEY_B) {
+            if (pressed & KEY_SELECT) {
                 hg_active = 0;
                 duel_phase = PHASE_WIDGET_MENU;
                 widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -55057,7 +55833,7 @@ reset_duel:
         }
         if (duel_phase == PHASE_WIDGET_BOOKCASE) {
             if (bookcase_mode == 0) {
-                if (pressed & KEY_B) {
+                if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_WIDGET_MENU;
                     widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
                     prev_keys = ~REG_KEYINPUT;
@@ -55120,7 +55896,7 @@ reset_duel:
                     if (!book_drawn) draw_bookcase_shelf();
                 }
             } else {
-                if (pressed & KEY_B) {
+                if (pressed & KEY_SELECT) {
                     bookcase_mode = 0;
                     book_hold_l = 0;
                     book_hold_r = 0;
@@ -55181,7 +55957,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_METRONOME) {
-            if (pressed & KEY_B) {
+            if (pressed & KEY_SELECT) {
                 metro_running = 0;
                 duel_phase = PHASE_WIDGET_MENU;
                 widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -55225,7 +56001,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_RECORDS) {
-            if (pressed & KEY_B) {
+            if (pressed & KEY_SELECT) {
                 records_shell_drawn = 0; records_drawn_page = -1;
                 duel_phase = PHASE_WIDGET_MENU;
                 widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
@@ -55256,7 +56032,7 @@ reset_duel:
             prev_keys = keys; continue;
         }
         if (duel_phase == PHASE_WIDGET_MAGIC8) {
-            if (pressed & KEY_B) {
+            if (pressed & KEY_SELECT) {
                 duel_phase = PHASE_WIDGET_MENU;
                 widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
                 prev_keys = ~REG_KEYINPUT;
@@ -55318,7 +56094,7 @@ reset_duel:
                 gc_drawn_sel = -1;
                 prev_keys = keys;
                 vsync(); draw_game_console_menu(1);
-            } else if (pressed & KEY_B) {
+            } else if (pressed & KEY_SELECT) {
                 /* Return to Play menu (Game Console lives under Play) */
                 duel_phase = PHASE_PLAY_MENU;
                 play_menu_sel = 4;
@@ -55352,7 +56128,7 @@ reset_duel:
                     else if (gc_pick_mode == 5 || gc_pick_mode == 6) mx = 4; /* 1-3 AI diff, 4 = 2P */
                     if (gc_pick_n < mx) gc_pick_n++;
                     vsync(); draw_gc_pick();
-                } else if (pressed & KEY_B) {
+                } else if (pressed & KEY_SELECT) {
                     gc_pick_mode = 0; gc_sub = GCS_MULTI_MENU;
                     prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel);
                 } else if (pressed & (KEY_A | KEY_START)) {
@@ -55377,7 +56153,7 @@ reset_duel:
             } else if (gc_sub == GCS_MINI_MENU) {
                 if (pressed & KEY_UP) { gc_sub_sel = (gc_sub_sel + GC_MINI_N - 1) % GC_MINI_N; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else if (pressed & KEY_DOWN) { gc_sub_sel = (gc_sub_sel + 1) % GC_MINI_N; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else if (pressed & KEY_B) {
+                else if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
                     prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
                 } else if (pressed & (KEY_A | KEY_START)) {
@@ -55400,7 +56176,7 @@ reset_duel:
             } else if (gc_sub == GCS_MULTI_MENU) {
                 if (pressed & KEY_UP) { gc_sub_sel = (gc_sub_sel + GC_MULTI_N - 1) % GC_MULTI_N; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else if (pressed & KEY_DOWN) { gc_sub_sel = (gc_sub_sel + 1) % GC_MULTI_N; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
-                else if (pressed & KEY_B) {
+                else if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
                     prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
                 } else if (pressed & (KEY_A | KEY_START)) {
@@ -55432,75 +56208,75 @@ reset_duel:
                     }
                 } else vsync();
             } else if (gc_sub == GCS_PONG) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { pong_tick(keys, pressed); }
             } else if (gc_sub == GCS_ASTEROIDS) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { asteroids_tick(keys, pressed); }
             } else if (gc_sub == GCS_JOUST) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { joust_tick(keys, pressed); }
             } else if (gc_sub == GCS_PAC) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { pac_tick(keys, pressed); }
             } else if (gc_sub == GCS_RALLY) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { rally_tick(keys, pressed); }
             } else if (gc_sub == GCS_SNAKE) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { snake_tick(keys, pressed); }
             } else if (gc_sub == GCS_BREAKOUT) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { breakout_tick(keys, pressed); }
             } else if (gc_sub == GCS_GUN) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { street_tick(keys, pressed); }
             } else if (gc_sub == GCS_FLAP) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { flap_tick(keys, pressed); }
             } else if (gc_sub == GCS_MEMORY) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { memory_tick(keys, pressed); }
             } else if (gc_sub == GCS_INVADERS) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { invaders_tick(keys, pressed); }
             } else if (gc_sub == GCS_FROGGER) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { frog_tick(keys, pressed); }
             } else if (gc_sub == GCS_WESTERN) {
-                if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
                 else { western_tick(keys, pressed); }
             } else if (gc_sub == GCS_TANK) {
-                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else { tank_tick(keys, pressed); }
             } else if (gc_sub == GCS_HOTSEAT) {
-                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else { hotseat_tick(keys, pressed); }
             } else if (gc_sub == GCS_THRESHOLD) {
-                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else { threshold_tick(keys, pressed); }
             } else if (gc_sub == GCS_ROULETTE) {
-                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else { roulette_tick(keys, pressed); }
             } else if (gc_sub == GCS_CHESS) {
-                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else { chess_tick(keys, pressed); }
             } else if (gc_sub == GCS_CHECKERS) {
-                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else { checkers_tick(keys, pressed); }
             } else if (gc_sub == GCS_MONOPOLY) {
-                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else { monopoly_tick(keys, pressed); }
             } else if (gc_sub == GCS_LIFE) {
-                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                if (pressed & KEY_SELECT) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else { life_tick(keys, pressed); }
             } else if (gc_sub == GCS_ADVENTURE || gc_sub == GCS_ADV_INTRO) {
-                if (pressed & KEY_B) {
+                if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
                     prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
                 } else { adventure_tick(keys, pressed); }
             } else {
-                if (pressed & KEY_B) {
+                if (pressed & KEY_SELECT) {
                     duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1;
                     prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
                 } else vsync();
@@ -55509,7 +56285,7 @@ reset_duel:
         }
         if (duel_phase == PHASE_WIDGET_NOTEPAD || duel_phase == PHASE_WIDGET_SLIDESHOW) {
             int fireplace_b_latched = fireplace_take_b_latch();
-            if ((pressed & KEY_B) || fireplace_b_latched) {
+            if ((pressed & KEY_SELECT) || fireplace_b_latched) {
                 fireplace_active = 0;
                 REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u; /* never leave a fade on the menu */
                 portal_stop();
@@ -55613,7 +56389,7 @@ reset_duel:
             }
             prev_keys = keys; continue;
         }
-        if (duel_phase == PHASE_GAME_OVER && (pressed & KEY_B)) {
+        if (duel_phase == PHASE_GAME_OVER && (pressed & KEY_SELECT)) {
             duel_paused = 0;
             pause_restart_confirm = 0;
             duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
@@ -55633,7 +56409,7 @@ reset_duel:
         if (duel_paused) {
             if (pause_restart_confirm) {
                 if (pressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) { pause_restart_yes = !pause_restart_yes; vsync(); draw_pause_menu_overlay(pause_sel, 0); }
-                else if (pressed & KEY_B) { pause_restart_confirm = 0; vsync(); draw_pause_menu_overlay(pause_sel, 0); }
+                else if (pressed & KEY_SELECT) { pause_restart_confirm = 0; vsync(); draw_pause_menu_overlay(pause_sel, 0); }
                 else if (pressed & KEY_A) { if (pause_restart_yes) { pause_restart_confirm = 0; duel_paused = 0; skip_title = 1; goto reset_duel; } pause_restart_confirm = 0; vsync(); draw_pause_menu_overlay(pause_sel, 0); }
                 prev_keys = keys; continue;
             }
@@ -55642,7 +56418,7 @@ reset_duel:
            
             if (pressed & KEY_UP) { pause_sel = (pause_sel - 1 < min_sel) ? max_sel : pause_sel - 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
             else if (pressed & KEY_DOWN) { pause_sel = (pause_sel + 1 > max_sel) ? min_sel : pause_sel + 1; vsync(); draw_pause_menu_overlay(pause_sel, is_game_over); }
-            else if (pressed & (KEY_B | KEY_START)) {
+            else if (pressed & (KEY_SELECT | KEY_START)) {
                 duel_paused = 0; vsync();
                 if (is_game_over) {
                     draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
@@ -55688,7 +56464,7 @@ reset_duel:
 
         if (duel_phase == PHASE_D20_ROLL) {
            
-            if (pressed & KEY_B) {
+            if (pressed & KEY_SELECT) {
                 REG_BLDCNT = 0x00E4u;
                 for (int frame = 0; frame < 60; frame++) { vsync(); REG_BLDY = (uint16_t)((frame * 16) / 59); }
                 REG_BLDY = 16u; duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
@@ -55896,7 +56672,7 @@ reset_duel:
             if (no_ready_attack && no_legal_hand_action)
                 b_end_turn = 1;
         }
-        if (!b_end_turn && view_mode == VIEW_BOARD && armed_cre_idx < 0 && ((pressed & KEY_B) || select_tap_now)) {
+        if (!b_end_turn && view_mode == VIEW_BOARD && armed_cre_idx < 0 && (pressed & KEY_B)) {
             int has_ready_monster = 0;
             for (int ri = 0; ri < ZONE_COUNT; ri++)
                 if (plr_cre[ri].active && !plr_cre[ri].exhausted) { has_ready_monster = 1; break; }
@@ -56033,7 +56809,7 @@ reset_duel:
             if (view_mode == VIEW_DETAILS) { detail_side = (detail_side == DETAIL_DESC) ? DETAIL_STATS : DETAIL_DESC; need_body_flip = 1; }
             else if (view_mode == VIEW_FULL_ART) { view_mode = VIEW_DETAILS; detail_side = DETAIL_DESC; need_tab_and_body = 1; }
             else { view_mode = VIEW_DETAILS; detail_side = DETAIL_DESC; need_full_overlay = 1; }
-        } else if ((pressed & KEY_B) && view_mode != VIEW_BOARD) {
+        } else if (select_tap_now && view_mode != VIEW_BOARD) {
             desc_scroll_reset();
             view_mode = VIEW_BOARD; art_side = ART_FRONT; detail_side = DETAIL_DESC;
         } else if (view_mode != VIEW_BOARD) {
@@ -56053,14 +56829,14 @@ reset_duel:
              * then the loop vsync() waited a second frame. */
         } else {
             int cur_x = current_focus_center_x(focus_row, hand_count, hand_sel, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel);
-            if ((pressed & KEY_B) && pending_target != 0) {
+            if (select_tap_now && pending_target != 0) {
                 pending_target = 0; pending_hand_idx = -1;
                 focus_row = FOCUS_HAND;
                 vsync();
                 draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand, plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
                                        plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                        bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
-            } else if ((pressed & KEY_B) && armed_cre_idx >= 0) {
+            } else if (select_tap_now && armed_cre_idx >= 0) {
                 /* Cancel PICK TARGET: cursor returns to the armed monster. */
                 int old_armed = armed_cre_idx, old_target = opp_cre_sel; armed_cre_idx = -1;
                 plr_cre_sel = mem_plr_cre_sel = old_armed; focus_row = FOCUS_PLR_CREATURE;
@@ -56108,7 +56884,7 @@ reset_duel:
                                     uint16_t gk = ~REG_KEYINPUT;
                                     uint16_t gpr = gk & ~gp_prev;
                                     gp_prev = gk;
-                                    if (gpr & (KEY_A | KEY_B)) break;
+                                    if (gpr & (KEY_A | KEY_SELECT)) break;
                                 }
                             }
                             restore_rect_clamped(GEAR_PROMPT_X, GEAR_PROMPT_Y, GEAR_PROMPT_W, GEAR_PROMPT_H);
@@ -56164,7 +56940,7 @@ reset_duel:
                                             draw_gear_equip_banner(&played, &plr_cre[pick], 0);
                                         }
                                     }
-                                    if (gpr & KEY_B) {
+                                    if (gpr & KEY_SELECT) {
                                         ally = -1;
                                         break;
                                     }
