@@ -21403,6 +21403,15 @@ static int16_t gcr_berry_prev_basket[4];
 /* The basket is only repainted when it moved, tilted, grew its
  * pile, or a mover's erase/draw touches it. */
 static int gcr_berry_prev_tilt = -99, gcr_berry_prev_pile = -1;
+/* Berry Bush frame scratch is kept out of the tiny GBA system stack.
+ * The painter runs from the main input tick with several nested drawing
+ * helpers; keeping its per-frame work arrays in EWRAM avoids stack
+ * corruption when the frame is first entered. */
+EWRAM_BSS static int16_t gcr_berry_frame_season[10][2];
+EWRAM_BSS static int16_t gcr_berry_frame_part[GCR_BERRY_PARTS][2];
+EWRAM_BSS static int16_t gcr_berry_frame_drop[GCR_BERRY_MAX][4];
+EWRAM_BSS static int gcr_berry_frame_order[GCR_BERRY_MAX];
+EWRAM_BSS static uint8_t gcr_berry_frame_season_draw[10];
 /* Every catch this run, in order, for the basket review screens.
  * a..d carry what the award rolled: amount for gold/crystals/XP/
  * salvage, recipe for a meal, gem for a sparkle, batch + last egg
@@ -23234,8 +23243,9 @@ static void gcr_berry_paint_frame(int full) {
         gcr_berry_prev_pile = -1;
     }
     g_vofs = full ? (uint32_t)float_bg_snapshot - 0x06000000u : 0;
-    int16_t new_season[10][2], new_part[GCR_BERRY_PARTS][2];
-    int16_t new_drop[GCR_BERRY_MAX][4];
+    int16_t (*new_season)[2] = gcr_berry_frame_season;
+    int16_t (*new_part)[2] = gcr_berry_frame_part;
+    int16_t (*new_drop)[4] = gcr_berry_frame_drop;
     g_band_on[0] = 0; /* no panel/footer to keep movers out of */
     g_band_on[1] = 0;
     /* Where everything is this frame, before anything paints, so
@@ -23301,11 +23311,11 @@ static void gcr_berry_paint_frame(int full) {
     /* Season petals move every 8/11 frames, not every frame. Only
      * repaint the ones that moved, or that a mover erase is about to
      * punch through; the rest stay on screen untouched. */
-    int season_draw[10];
+    uint8_t *season_draw = gcr_berry_frame_season_draw;
     for (int i = 0; i < 10; i++) {
-        season_draw[i] = full
+        season_draw[i] = (uint8_t)(full
             || new_season[i][0] != gcr_berry_prev_season[i][0]
-            || new_season[i][1] != gcr_berry_prev_season[i][1];
+            || new_season[i][1] != gcr_berry_prev_season[i][1]);
         if (season_draw[i] || full) continue;
         for (int j = 0; j < GCR_BERRY_MAX && !season_draw[i]; j++)
             if (gcr_berry_prev_drop[j][2] > 0
@@ -23364,18 +23374,18 @@ static void gcr_berry_paint_frame(int full) {
      * own scanline deadline. No motion streaks: they doubled the
      * erase height of every fast item for a 1px line. */
     {
-        int order[GCR_BERRY_MAX], no = 0;
+        int no = 0;
         for (int i = 0; i < GCR_BERRY_MAX; i++)
-            if (gcr_berry_drop[i].active) order[no++] = i;
+            if (gcr_berry_drop[i].active) gcr_berry_frame_order[no++] = i;
         for (int i = 1; i < no; i++) {
-            int v = order[i], j = i - 1;
-            while (j >= 0 && new_drop[order[j]][1] > new_drop[v][1]) {
-                order[j + 1] = order[j]; j--;
+            int v = gcr_berry_frame_order[i], j = i - 1;
+            while (j >= 0 && new_drop[gcr_berry_frame_order[j]][1] > new_drop[v][1]) {
+                gcr_berry_frame_order[j + 1] = gcr_berry_frame_order[j]; j--;
             }
-            order[j + 1] = v;
+            gcr_berry_frame_order[j + 1] = v;
         }
         for (int oi = 0; oi < no; oi++) {
-            int i = order[oi];
+            int i = gcr_berry_frame_order[oi];
             gcr_berry_draw_item(gcr_berry_drop[i].x / 256,
                                 gcr_berry_drop[i].y / 256,
                                 gcr_berry_drop[i].kind,
@@ -23650,8 +23660,9 @@ static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
                 if (gcr_berry_combo % 8 == 0) gcr_berry_t += 60;
                 gcr_berry_burst(gcr_berry_drop[i].x / 256, 132,
                                 gcr_berry_kind_col(kind, sub), 5);
-                if (kind == BK_COLLECT || kind == BK_TACKLE || kind == BK_EGG)
-                    gcr_snapshot_run();
+                /* Save the complete berry run once at finish/exit. Never
+                 * rebuild the full suspend snapshot inside the live frame: eggs,
+                 * coins and vault rewards can all arrive during active play. */
             }
             continue;
         }
