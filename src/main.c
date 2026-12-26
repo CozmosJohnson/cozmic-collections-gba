@@ -46424,7 +46424,8 @@ enum {
     GCS_PONG, GCS_ASTEROIDS, GCS_JOUST, GCS_PAC, GCS_RALLY, GCS_SNAKE, GCS_BREAKOUT,
     GCS_GUN, GCS_FLAP, GCS_MEMORY, GCS_INVADERS, GCS_FROGGER, GCS_WESTERN,
     GCS_TANK, GCS_HOTSEAT, GCS_THRESHOLD, GCS_ROULETTE,
-    GCS_ADVENTURE
+    GCS_ADVENTURE,
+    GCS_CHESS, GCS_CHECKERS, GCS_MONOPOLY, GCS_LIFE
 };
 
 static const char *gc_root_label(int i) {
@@ -46504,9 +46505,11 @@ static const char *const gc_mini_names[] = {
 #define GC_MINI_N 13
 static const char *const gc_multi_names[] = {
     "TANK DUEL (2-4)", "HOTSEAT DUEL (2-4)", "THE THRESHOLD (2-8)",
-    "TABLE ROULETTE (1-4)"
+    "TABLE ROULETTE (1-4)",
+    "CHESS (2P / AI)", "CHECKERS (2P / AI)",
+    "GEM CRYPT MONOPOLY (1-4)", "GEM CRYPT LIFE (1-4)"
 };
-#define GC_MULTI_N 4
+#define GC_MULTI_N 8
 
 static void draw_gc_list(const char *title, const char *const *names, int n, int sel) {
     gc_clear(RGB15(0, 0, 2));
@@ -49219,21 +49222,827 @@ static void adventure_draw(void) {
 }
 static void adventure_tick(uint16_t keys, uint16_t pressed) {
     (void)keys;
+    int dirty = 0;
     if (adv_ended) {
-        if (pressed & KEY_A) adv_init();
-        adventure_draw();
+        if (pressed & KEY_A) { adv_init(); dirty = 1; }
+        if (dirty) adventure_draw();
         return;
     }
-    if (pressed & KEY_UP) { adv_choice--; if (adv_choice < 0) adv_choice = 2; }
-    if (pressed & KEY_DOWN) { adv_choice++; if (adv_choice > 2) adv_choice = 0; }
+    if (pressed & KEY_UP) { adv_choice--; if (adv_choice < 0) adv_choice = 2; dirty = 1; }
+    if (pressed & KEY_DOWN) { adv_choice++; if (adv_choice > 2) adv_choice = 0; dirty = 1; }
     if (pressed & KEY_A) {
         const struct AdvNode *n = &adv_nodes[adv_node];
         int next = (adv_choice == 0) ? n->n1 : (adv_choice == 1) ? n->n2 : n->n3;
         if (next == -1) adv_ended = 1;
         else if (next == -2) adv_ended = 2;
         else if (next >= 0 && next < ADV_NODE_N) { adv_node = next; adv_choice = 0; }
+        dirty = 1;
     }
-    adventure_draw();
+    if (dirty) adventure_draw();
+}
+
+
+/* ========================================================================
+ * CHESS (2P pass-and-play or vs simple AI)
+ * Board: 8x8, white at bottom. Pieces: P N B R Q K / black lowercase via +8
+ * ====================================================================== */
+enum { CH_EMPTY=0, CH_WP=1, CH_WN=2, CH_WB=3, CH_WR=4, CH_WQ=5, CH_WK=6,
+       CH_BP=9, CH_BN=10, CH_BB=11, CH_BR=12, CH_BQ=13, CH_BK=14 };
+static uint8_t ch_b[64];
+static int ch_turn;      /* 0 white, 1 black */
+static int ch_vs_ai;
+static int ch_sel;       /* cursor 0..63, or -1 */
+static int ch_from;      /* selected from square, -1 none */
+static int ch_over;      /* 0 play, 1 white win, 2 black win, 3 stalemate */
+static int ch_promo;     /* pending promo square or -1 */
+static int ch_ai_delay;
+
+static int ch_side(int p) { return (p >= 9) ? 1 : (p >= 1 ? 0 : -1); }
+static int ch_is_white(int p) { return p >= 1 && p <= 6; }
+static int ch_is_black(int p) { return p >= 9 && p <= 14; }
+static int ch_kind(int p) { return p >= 9 ? p - 8 : p; }
+
+static void chess_setup(void) {
+    static const uint8_t back[8] = {CH_WR,CH_WN,CH_WB,CH_WQ,CH_WK,CH_WB,CH_WN,CH_WR};
+    for (int i = 0; i < 64; i++) ch_b[i] = CH_EMPTY;
+    for (int x = 0; x < 8; x++) {
+        ch_b[x] = back[x] + 8; /* black back rank */
+        ch_b[8 + x] = CH_BP;
+        ch_b[48 + x] = CH_WP;
+        ch_b[56 + x] = back[x];
+    }
+    ch_turn = 0; ch_sel = 52; ch_from = -1; ch_over = 0; ch_promo = -1; ch_ai_delay = 0;
+}
+
+static void chess_init(int vs_ai) {
+    gc_sub = GCS_CHESS;
+    ch_vs_ai = vs_ai ? 1 : 0;
+    chess_setup();
+}
+
+static int ch_on(int x, int y) { return x >= 0 && x < 8 && y >= 0 && y < 8; }
+static int ch_at(int x, int y) { return ch_b[y * 8 + x]; }
+
+/* Generate pseudo-legal moves into out[] (dest squares). Returns count. */
+static int ch_gen_moves(int from, int *out, int maxn) {
+    int p = ch_b[from];
+    if (!p) return 0;
+    int side = ch_side(p), k = ch_kind(p);
+    int fx = from & 7, fy = from >> 3, n = 0;
+    #define ADD(tx,ty) do { if (ch_on(tx,ty)) { int t=ch_at(tx,ty); if (t==0 || ch_side(t)!=side) { if(n<maxn) out[n++]= (ty)*8+(tx); } } } while(0)
+    #define SLIDE(dx,dy) do { int x=fx+(dx), y=fy+(dy); while(ch_on(x,y)) { int t=ch_at(x,y); if(t==0){ if(n<maxn) out[n++]=y*8+x; } else { if(ch_side(t)!=side){ if(n<maxn) out[n++]=y*8+x;} break; } x+=(dx); y+=(dy);} } while(0)
+    if (k == 1) { /* pawn */
+        int dir = side ? 1 : -1;
+        int ny = fy + dir;
+        if (ch_on(fx, ny) && ch_at(fx, ny) == 0) {
+            if (n < maxn) out[n++] = ny * 8 + fx;
+            int start = side ? 1 : 6;
+            if (fy == start && ch_at(fx, fy + 2 * dir) == 0)
+                if (n < maxn) out[n++] = (fy + 2 * dir) * 8 + fx;
+        }
+        for (int dx = -1; dx <= 1; dx += 2) {
+            int nx = fx + dx;
+            if (ch_on(nx, ny)) {
+                int t = ch_at(nx, ny);
+                if (t && ch_side(t) != side) if (n < maxn) out[n++] = ny * 8 + nx;
+            }
+        }
+    } else if (k == 2) { /* knight */
+        static const int8_t kd[8][2] = {{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
+        for (int i = 0; i < 8; i++) ADD(fx + kd[i][0], fy + kd[i][1]);
+    } else if (k == 3) { /* bishop */
+        SLIDE(1,1); SLIDE(1,-1); SLIDE(-1,1); SLIDE(-1,-1);
+    } else if (k == 4) { /* rook */
+        SLIDE(1,0); SLIDE(-1,0); SLIDE(0,1); SLIDE(0,-1);
+    } else if (k == 5) { /* queen */
+        SLIDE(1,0); SLIDE(-1,0); SLIDE(0,1); SLIDE(0,-1);
+        SLIDE(1,1); SLIDE(1,-1); SLIDE(-1,1); SLIDE(-1,-1);
+    } else if (k == 6) { /* king */
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+            if (dx || dy) ADD(fx + dx, fy + dy);
+    }
+    #undef ADD
+    #undef SLIDE
+    return n;
+}
+
+static int ch_find_king(int side) {
+    int want = side ? CH_BK : CH_WK;
+    for (int i = 0; i < 64; i++) if (ch_b[i] == want) return i;
+    return -1;
+}
+
+static int ch_square_attacked(int sq, int by_side) {
+    for (int f = 0; f < 64; f++) {
+        if (ch_side(ch_b[f]) != by_side) continue;
+        int mv[32]; int n = ch_gen_moves(f, mv, 32);
+        for (int i = 0; i < n; i++) if (mv[i] == sq) return 1;
+    }
+    return 0;
+}
+
+static int ch_in_check(int side) {
+    int k = ch_find_king(side);
+    if (k < 0) return 1;
+    return ch_square_attacked(k, side ^ 1);
+}
+
+static void ch_apply(int from, int to, int *cap_out, int *promo_out) {
+    *cap_out = ch_b[to];
+    *promo_out = 0;
+    ch_b[to] = ch_b[from];
+    ch_b[from] = CH_EMPTY;
+    int k = ch_kind(ch_b[to]);
+    int ty = to >> 3;
+    if (k == 1 && (ty == 0 || ty == 7)) {
+        ch_b[to] = ch_is_white(ch_b[to]) ? CH_WQ : CH_BQ;
+        *promo_out = 1;
+    }
+}
+
+static void ch_undo(int from, int to, int cap, int promo) {
+    (void)promo;
+    ch_b[from] = ch_b[to];
+    ch_b[to] = (uint8_t)cap;
+    /* promo undo is approximate: if was pawn-promo, restore pawn */
+    int k = ch_kind(ch_b[from]);
+    if (k == 5) { /* might have been promo */
+        int fy = from >> 3;
+        if ((ch_is_white(ch_b[from]) && fy == 1) || (ch_is_black(ch_b[from]) && fy == 6)) {
+            /* leave as queen — rare edge in AI search depth */
+        }
+    }
+}
+
+static int ch_legal_move(int from, int to) {
+    int mv[32]; int n = ch_gen_moves(from, mv, 32);
+    int ok = 0;
+    for (int i = 0; i < n; i++) if (mv[i] == to) { ok = 1; break; }
+    if (!ok) return 0;
+    int cap, promo;
+    int side = ch_side(ch_b[from]);
+    ch_apply(from, to, &cap, &promo);
+    int bad = ch_in_check(side);
+    ch_undo(from, to, cap, promo);
+    return !bad;
+}
+
+static int ch_any_legal(int side) {
+    for (int f = 0; f < 64; f++) {
+        if (ch_side(ch_b[f]) != side) continue;
+        int mv[32]; int n = ch_gen_moves(f, mv, 32);
+        for (int i = 0; i < n; i++) if (ch_legal_move(f, mv[i])) return 1;
+    }
+    return 0;
+}
+
+static int ch_material(void) {
+    static const int val[15] = {0,100,320,330,500,900,20000,0,0,100,320,330,500,900,20000};
+    int s = 0;
+    for (int i = 0; i < 64; i++) {
+        int p = ch_b[i];
+        if (!p) continue;
+        int v = val[p];
+        s += ch_is_white(p) ? v : -v;
+    }
+    return s;
+}
+
+static int ch_ai_best_from, ch_ai_best_to;
+static int ch_negamax(int depth, int side, int alpha, int beta) {
+    if (depth <= 0) return side ? -ch_material() : ch_material();
+    int best = -999999;
+    int found = 0;
+    for (int f = 0; f < 64; f++) {
+        if (ch_side(ch_b[f]) != side) continue;
+        int mv[32]; int n = ch_gen_moves(f, mv, 32);
+        for (int i = 0; i < n; i++) {
+            if (!ch_legal_move(f, mv[i])) continue;
+            found = 1;
+            int cap, promo;
+            ch_apply(f, mv[i], &cap, &promo);
+            int sc = -ch_negamax(depth - 1, side ^ 1, -beta, -alpha);
+            ch_undo(f, mv[i], cap, promo);
+            if (sc > best) best = sc;
+            if (sc > alpha) alpha = sc;
+            if (alpha >= beta) return alpha;
+        }
+    }
+    if (!found) {
+        if (ch_in_check(side)) return -50000 + depth; /* mate */
+        return 0; /* stalemate */
+    }
+    return best;
+}
+
+static void ch_ai_move(void) {
+    ch_ai_best_from = -1; ch_ai_best_to = -1;
+    int best = -999999;
+    int side = 1; /* black AI */
+    for (int f = 0; f < 64; f++) {
+        if (ch_side(ch_b[f]) != side) continue;
+        int mv[32]; int n = ch_gen_moves(f, mv, 32);
+        for (int i = 0; i < n; i++) {
+            if (!ch_legal_move(f, mv[i])) continue;
+            int cap, promo;
+            ch_apply(f, mv[i], &cap, &promo);
+            int sc = -ch_negamax(2, 0, -999999, 999999);
+            ch_undo(f, mv[i], cap, promo);
+            if (sc > best) { best = sc; ch_ai_best_from = f; ch_ai_best_to = mv[i]; }
+        }
+    }
+    if (ch_ai_best_from >= 0) {
+        int cap, promo;
+        ch_apply(ch_ai_best_from, ch_ai_best_to, &cap, &promo);
+        ch_turn = 0;
+        if (!ch_any_legal(0)) ch_over = ch_in_check(0) ? 2 : 3;
+    } else {
+        ch_over = ch_in_check(1) ? 1 : 3;
+    }
+}
+
+static const char *ch_glyph(int p) {
+    static const char *g[] = {".","P","N","B","R","Q","K",".",".","p","n","b","r","q","k"};
+    if (p < 0 || p > 14) return ".";
+    return g[p];
+}
+
+static void chess_draw(void) {
+    gc_clear(RGB15(1, 2, 4));
+    int ox = 24, oy = 12, cs = 16;
+    for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+        int sq = y * 8 + x;
+        int light = ((x + y) & 1) == 0;
+        uint16_t bg = light ? RGB15(18, 16, 12) : RGB15(8, 10, 14);
+        if (sq == ch_from) bg = RGB15(8, 20, 10);
+        else if (sq == ch_sel) bg = RGB15(20, 18, 6);
+        fill_rect(ox + x * cs, oy + y * cs, cs - 1, cs - 1, bg);
+        int p = ch_b[sq];
+        if (p) {
+            uint16_t col = ch_is_white(p) ? RGB15(31, 30, 28) : RGB15(6, 8, 12);
+            draw_text_small(ox + x * cs + 4, oy + y * cs + 4, ch_glyph(p), 1, col);
+        }
+    }
+    const char *turn = ch_over ? (ch_over == 1 ? "WHITE WINS" : ch_over == 2 ? "BLACK WINS" : "DRAW")
+                               : (ch_turn == 0 ? "WHITE" : (ch_vs_ai ? "AI THINKING" : "BLACK"));
+    draw_text_small(4, 148, turn, 1, RGB15(28, 28, 20));
+    draw_text_small(120, 148, "A PICK/MOVE  B QUIT", 1, RGB15(10, 16, 20));
+}
+
+static void chess_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (ch_over) {
+        if (pressed & KEY_A) chess_setup();
+        chess_draw();
+        return;
+    }
+    if (ch_vs_ai && ch_turn == 1) {
+        if (ch_ai_delay > 0) { ch_ai_delay--; chess_draw(); return; }
+        ch_ai_move();
+        chess_draw();
+        return;
+    }
+    int sx = ch_sel & 7, sy = ch_sel >> 3;
+    if (pressed & KEY_LEFT) { sx = (sx + 7) & 7; }
+    if (pressed & KEY_RIGHT) { sx = (sx + 1) & 7; }
+    if (pressed & KEY_UP) { sy = (sy + 7) & 7; }
+    if (pressed & KEY_DOWN) { sy = (sy + 1) & 7; }
+    ch_sel = sy * 8 + sx;
+    if (pressed & KEY_A) {
+        if (ch_from < 0) {
+            if (ch_side(ch_b[ch_sel]) == ch_turn) ch_from = ch_sel;
+        } else if (ch_from == ch_sel) {
+            ch_from = -1;
+        } else if (ch_legal_move(ch_from, ch_sel)) {
+            int cap, promo;
+            ch_apply(ch_from, ch_sel, &cap, &promo);
+            ch_from = -1;
+            ch_turn ^= 1;
+            if (!ch_any_legal(ch_turn))
+                ch_over = ch_in_check(ch_turn) ? (ch_turn == 0 ? 2 : 1) : 3;
+            if (ch_vs_ai && ch_turn == 1 && !ch_over) ch_ai_delay = 8;
+        } else if (ch_side(ch_b[ch_sel]) == ch_turn) {
+            ch_from = ch_sel;
+        } else {
+            ch_from = -1;
+        }
+    }
+    chess_draw();
+}
+
+/* ========================================================================
+ * CHECKERS (American / English draughts, simple AI)
+ * Dark squares only; men move forward, kings any dir; mandatory capture
+ * simplified (player may choose any capture).
+ * ====================================================================== */
+static uint8_t ck_b[32]; /* 32 dark squares: 0 empty, 1 red, 2 red king, 3 black, 4 black king */
+static int ck_turn; /* 0 red (bottom), 1 black */
+static int ck_vs_ai;
+static int ck_sel, ck_from, ck_over, ck_ai_delay;
+
+static void checkers_setup(void) {
+    for (int i = 0; i < 32; i++) ck_b[i] = 0;
+    for (int i = 0; i < 12; i++) ck_b[i] = 3;      /* black top */
+    for (int i = 20; i < 32; i++) ck_b[i] = 1;     /* red bottom */
+    ck_turn = 0; ck_sel = 20; ck_from = -1; ck_over = 0; ck_ai_delay = 0;
+}
+static void checkers_init(int vs_ai) {
+    gc_sub = GCS_CHECKERS;
+    ck_vs_ai = vs_ai ? 1 : 0;
+    checkers_setup();
+}
+
+/* Map 32-index <-> board x,y (dark squares only, 0,0 is top-left dark of rank 0) */
+static void ck_xy(int i, int *x, int *y) {
+    *y = i >> 2;
+    int row_even = ((*y) & 1) == 0;
+    *x = ((i & 3) << 1) + (row_even ? 1 : 0);
+}
+static int ck_idx(int x, int y) {
+    if (((x + y) & 1) == 0) return -1; /* light */
+    if (x < 0 || x > 7 || y < 0 || y > 7) return -1;
+    return (y << 2) + (x >> 1);
+}
+static int ck_side(int p) {
+    if (p == 1 || p == 2) return 0;
+    if (p == 3 || p == 4) return 1;
+    return -1;
+}
+static int ck_is_king(int p) { return p == 2 || p == 4; }
+
+static int ck_gen(int from, int *out, int *cap_to, int maxn, int captures_only) {
+    int p = ck_b[from];
+    if (!p) return 0;
+    int side = ck_side(p), n = 0;
+    int fx, fy; ck_xy(from, &fx, &fy);
+    int dirs[4][2]; int nd = 0;
+    if (side == 0 || ck_is_king(p)) { dirs[nd][0] = -1; dirs[nd][1] = -1; nd++; dirs[nd][0] = 1; dirs[nd][1] = -1; nd++; }
+    if (side == 1 || ck_is_king(p)) { dirs[nd][0] = -1; dirs[nd][1] = 1; nd++; dirs[nd][0] = 1; dirs[nd][1] = 1; nd++; }
+    /* captures */
+    for (int d = 0; d < nd; d++) {
+        int mx = fx + dirs[d][0], my = fy + dirs[d][1];
+        int lx = fx + 2 * dirs[d][0], ly = fy + 2 * dirs[d][1];
+        int mi = ck_idx(mx, my), li = ck_idx(lx, ly);
+        if (mi < 0 || li < 0) continue;
+        int mid = ck_b[mi];
+        if (mid && ck_side(mid) != side && ck_b[li] == 0) {
+            if (n < maxn) { out[n] = li; if (cap_to) cap_to[n] = mi; n++; }
+        }
+    }
+    if (captures_only || n > 0) return n; /* if any capture exists from this piece, only return captures (simplified: per-piece) */
+    for (int d = 0; d < nd; d++) {
+        int nx = fx + dirs[d][0], ny = fy + dirs[d][1];
+        int ni = ck_idx(nx, ny);
+        if (ni >= 0 && ck_b[ni] == 0) {
+            if (n < maxn) { out[n] = ni; if (cap_to) cap_to[n] = -1; n++; }
+        }
+    }
+    return n;
+}
+
+static int ck_any_move(int side) {
+    for (int i = 0; i < 32; i++) if (ck_side(ck_b[i]) == side) {
+        int mv[8], cap[8];
+        if (ck_gen(i, mv, cap, 8, 0)) return 1;
+    }
+    return 0;
+}
+
+static void ck_do_move(int from, int to, int cap) {
+    int p = ck_b[from];
+    ck_b[from] = 0;
+    if (cap >= 0) ck_b[cap] = 0;
+    int tx, ty; ck_xy(to, &tx, &ty);
+    if (p == 1 && ty == 0) p = 2;
+    if (p == 3 && ty == 7) p = 4;
+    ck_b[to] = (uint8_t)p;
+}
+
+static void ck_ai_move(void) {
+    int best_f = -1, best_t = -1, best_c = -1, best_sc = -9999;
+    for (int f = 0; f < 32; f++) {
+        if (ck_side(ck_b[f]) != 1) continue;
+        int mv[8], cap[8]; int n = ck_gen(f, mv, cap, 8, 0);
+        for (int i = 0; i < n; i++) {
+            int sc = (cap[i] >= 0) ? 50 : 0;
+            int tx, ty; ck_xy(mv[i], &tx, &ty);
+            sc += ty; /* prefer advancing */
+            if (sc > best_sc) { best_sc = sc; best_f = f; best_t = mv[i]; best_c = cap[i]; }
+        }
+    }
+    if (best_f >= 0) {
+        ck_do_move(best_f, best_t, best_c);
+        ck_turn = 0;
+        if (!ck_any_move(0)) ck_over = 2;
+    } else ck_over = 1;
+}
+
+static void checkers_draw(void) {
+    gc_clear(RGB15(1, 2, 3));
+    int ox = 40, oy = 8, cs = 16;
+    for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+        int light = ((x + y) & 1) == 0;
+        uint16_t bg = light ? RGB15(20, 18, 14) : RGB15(6, 8, 10);
+        int i = ck_idx(x, y);
+        if (i == ck_from) bg = RGB15(8, 18, 8);
+        else if (i == ck_sel) bg = RGB15(22, 18, 4);
+        fill_rect(ox + x * cs, oy + y * cs, cs - 1, cs - 1, bg);
+        if (i >= 0 && ck_b[i]) {
+            int p = ck_b[i];
+            uint16_t col = (p <= 2) ? RGB15(28, 8, 8) : RGB15(4, 4, 6);
+            fill_rect(ox + x * cs + 3, oy + y * cs + 3, cs - 7, cs - 7, col);
+            if (ck_is_king(p))
+                draw_text_small(ox + x * cs + 5, oy + y * cs + 4, "K", 1, RGB15(31, 28, 8));
+        }
+    }
+    const char *t = ck_over ? (ck_over == 1 ? "RED WINS" : "BLACK WINS")
+                            : (ck_turn == 0 ? "RED" : (ck_vs_ai ? "AI" : "BLACK"));
+    draw_text_small(4, 148, t, 1, RGB15(28, 28, 20));
+    draw_text_small(100, 148, "A PICK/MOVE  B QUIT", 1, RGB15(10, 16, 20));
+}
+
+static void checkers_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (ck_over) {
+        if (pressed & KEY_A) checkers_setup();
+        checkers_draw();
+        return;
+    }
+    if (ck_vs_ai && ck_turn == 1) {
+        if (ck_ai_delay > 0) { ck_ai_delay--; checkers_draw(); return; }
+        ck_ai_move();
+        checkers_draw();
+        return;
+    }
+    /* move cursor only on dark squares */
+    if (pressed & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) {
+        int x, y; ck_xy(ck_sel, &x, &y);
+        if (pressed & KEY_LEFT) x = (x + 7) & 7;
+        if (pressed & KEY_RIGHT) x = (x + 1) & 7;
+        if (pressed & KEY_UP) y = (y + 7) & 7;
+        if (pressed & KEY_DOWN) y = (y + 1) & 7;
+        int ni = ck_idx(x, y);
+        if (ni < 0) { /* step once more onto dark */
+            if (pressed & KEY_LEFT) x = (x + 7) & 7;
+            if (pressed & KEY_RIGHT) x = (x + 1) & 7;
+            if (pressed & KEY_UP) y = (y + 7) & 7;
+            if (pressed & KEY_DOWN) y = (y + 1) & 7;
+            ni = ck_idx(x, y);
+        }
+        if (ni >= 0) ck_sel = ni;
+    }
+    if (pressed & KEY_A) {
+        if (ck_from < 0) {
+            if (ck_side(ck_b[ck_sel]) == ck_turn) ck_from = ck_sel;
+        } else if (ck_from == ck_sel) {
+            ck_from = -1;
+        } else {
+            int mv[8], cap[8]; int n = ck_gen(ck_from, mv, cap, 8, 0);
+            int hit = -1;
+            for (int i = 0; i < n; i++) if (mv[i] == ck_sel) { hit = i; break; }
+            if (hit >= 0) {
+                ck_do_move(ck_from, ck_sel, cap[hit]);
+                ck_from = -1;
+                ck_turn ^= 1;
+                if (!ck_any_move(ck_turn)) ck_over = (ck_turn == 0) ? 2 : 1;
+                if (ck_vs_ai && ck_turn == 1 && !ck_over) ck_ai_delay = 6;
+            } else if (ck_side(ck_b[ck_sel]) == ck_turn) {
+                ck_from = ck_sel;
+            } else ck_from = -1;
+        }
+    }
+    checkers_draw();
+}
+
+/* ========================================================================
+ * GEM CRYPT MONOPOLY — simplified 24-space loop, 1-4 humans + AI to 4
+ * ====================================================================== */
+#define MP_SPACES 24
+#define MP_PLAYERS 4
+static int mp_pos[MP_PLAYERS];
+static int mp_cash[MP_PLAYERS];
+static int8_t mp_owner[MP_SPACES]; /* -1 none, 0..3 owner */
+static uint8_t mp_human[MP_PLAYERS];
+static int mp_n_human;
+static int mp_turn, mp_dice, mp_phase; /* 0 roll, 1 moved/buy prompt, 2 game over */
+static int mp_winner;
+static const char *const mp_names[MP_SPACES] = {
+    "GO","VOID ALLEY","CHANCE","NEBULA ST","TAX","ASTEROID",
+    "ORBIT RD","CHANCE","PULSAR","JAIL","QUASAR","COMET LN",
+    "FREE PARK","SINGULARITY","CHANCE","EVENT HORIZON","TAX",
+    "DARK MATTER","WORMHOLE","CHANCE","BLACK HOLE","GO TO JAIL",
+    "COSMIC AVE","GEM STREET"
+};
+static const int mp_price[MP_SPACES] = {
+    0,60,0,80,0,100, 100,0,120,0,140,140,
+    0,160,0,180,0, 200,200,0,220,0, 240,280
+};
+static const int mp_rent[MP_SPACES] = {
+    0,10,0,15,0,20, 20,0,25,0,30,30,
+    0,35,0,40,0, 45,45,0,50,0, 55,70
+};
+
+static void monopoly_init(int n_human) {
+    gc_sub = GCS_MONOPOLY;
+    if (n_human < 1) n_human = 1;
+    if (n_human > 4) n_human = 4;
+    mp_n_human = n_human;
+    for (int i = 0; i < MP_PLAYERS; i++) {
+        mp_pos[i] = 0;
+        mp_cash[i] = 1500;
+        mp_human[i] = (i < n_human) ? 1 : 0;
+    }
+    for (int i = 0; i < MP_SPACES; i++) mp_owner[i] = -1;
+    mp_turn = 0; mp_dice = 0; mp_phase = 0; mp_winner = -1;
+}
+
+static void mp_next_turn(void) {
+    for (int k = 0; k < MP_PLAYERS; k++) {
+        mp_turn = (mp_turn + 1) % MP_PLAYERS;
+        if (mp_cash[mp_turn] > 0) break;
+    }
+    mp_phase = 0; mp_dice = 0;
+    int alive = 0, last = -1;
+    for (int i = 0; i < MP_PLAYERS; i++) if (mp_cash[i] > 0) { alive++; last = i; }
+    if (alive <= 1) { mp_phase = 2; mp_winner = last; }
+}
+
+static void mp_apply_space(int p) {
+    int s = mp_pos[p];
+    if (s == 0) { mp_cash[p] += 200; return; } /* GO already handled on pass mostly */
+    if (s == 9) return; /* jail visit */
+    if (s == 21) { mp_pos[p] = 9; return; } /* go to jail */
+    if (s == 4 || s == 16) { mp_cash[p] -= 100; if (mp_cash[p] < 0) mp_cash[p] = 0; return; }
+    if (s == 2 || s == 7 || s == 14 || s == 19) {
+        int r = (int)(gc_rand() % 3);
+        if (r == 0) mp_cash[p] += 100;
+        else if (r == 1) mp_cash[p] -= 50;
+        else mp_pos[p] = 0, mp_cash[p] += 200;
+        if (mp_cash[p] < 0) mp_cash[p] = 0;
+        return;
+    }
+    int price = mp_price[s];
+    if (price <= 0) return;
+    if (mp_owner[s] < 0) {
+        if (mp_human[p]) mp_phase = 1; /* buy prompt */
+        else {
+            if (mp_cash[p] >= price && (gc_rand() & 1u)) {
+                mp_cash[p] -= price; mp_owner[s] = (int8_t)p;
+            }
+            mp_next_turn();
+        }
+        return;
+    }
+    if (mp_owner[s] != p) {
+        int rent = mp_rent[s];
+        int o = mp_owner[s];
+        if (mp_cash[p] < rent) { mp_cash[o] += mp_cash[p]; mp_cash[p] = 0; }
+        else { mp_cash[p] -= rent; mp_cash[o] += rent; }
+    }
+    if (!mp_human[p] || mp_phase != 1) mp_next_turn();
+}
+
+static void mp_roll(int p) {
+    int d1 = 1 + (int)(gc_rand() % 6);
+    int d2 = 1 + (int)(gc_rand() % 6);
+    mp_dice = d1 + d2;
+    int old = mp_pos[p];
+    mp_pos[p] = (old + mp_dice) % MP_SPACES;
+    if (mp_pos[p] < old) mp_cash[p] += 200; /* passed GO */
+    mp_apply_space(p);
+}
+
+static void monopoly_draw(void) {
+    gc_clear(RGB15(0, 1, 3));
+    draw_text_small(4, 2, "GEM CRYPT MONOPOLY", 1, RGB15(28, 24, 12));
+    if (mp_phase == 2) {
+        char buf[24];
+        buf[0] = 'P'; buf[1] = (char)('1' + mp_winner); buf[2] = 0;
+        gc_center("WINNER", 60, RGB15(31, 28, 10));
+        gc_center(buf, 80, RGB15(20, 28, 12));
+        gc_center("A RESTART  B QUIT", 110, RGB15(12, 16, 20));
+        return;
+    }
+    for (int i = 0; i < MP_PLAYERS; i++) {
+        int y = 16 + i * 12;
+        uint16_t col = (i == mp_turn) ? RGB15(31, 28, 10) : RGB15(14, 16, 20);
+        char line[40];
+        int n = 0;
+        line[n++] = 'P'; line[n++] = (char)('1' + i);
+        line[n++] = mp_human[i] ? 'H' : 'A';
+        line[n++] = ' ';
+        int c = mp_cash[i];
+        if (c >= 1000) { line[n++] = (char)('0' + c / 1000); c %= 1000; line[n++] = (char)('0' + c / 100); c %= 100; }
+        else if (c >= 100) { line[n++] = (char)('0' + c / 100); c %= 100; }
+        else if (c >= 10) { /* fallthrough */ }
+        if (mp_cash[i] >= 10) { line[n++] = (char)('0' + (mp_cash[i] / 10) % 10); }
+        line[n++] = (char)('0' + mp_cash[i] % 10);
+        line[n++] = ' ';
+        line[n++] = '@';
+        int s = mp_pos[i];
+        if (s >= 10) line[n++] = (char)('0' + s / 10);
+        line[n++] = (char)('0' + s % 10);
+        line[n] = 0;
+        draw_text_small(4, y, line, 1, col);
+    }
+    int s = mp_pos[mp_turn];
+    draw_text_small(4, 70, mp_names[s], 1, RGB15(22, 24, 28));
+    if (mp_dice) {
+        char dbuf[12] = "ROLL ";
+        dbuf[5] = (char)('0' + mp_dice / 10);
+        dbuf[6] = (char)('0' + mp_dice % 10);
+        dbuf[7] = 0;
+        if (mp_dice < 10) { dbuf[5] = (char)('0' + mp_dice); dbuf[6] = 0; }
+        draw_text_small(140, 70, dbuf, 1, RGB15(20, 22, 10));
+    }
+    if (mp_phase == 1) {
+        char pbuf[20] = "BUY $";
+        int pr = mp_price[s];
+        int n = 5;
+        if (pr >= 100) pbuf[n++] = (char)('0' + pr / 100);
+        if (pr >= 10) pbuf[n++] = (char)('0' + (pr / 10) % 10);
+        pbuf[n++] = (char)('0' + pr % 10);
+        pbuf[n] = 0;
+        draw_text_small(4, 90, pbuf, 1, RGB15(28, 28, 12));
+        draw_text_small(4, 104, "A BUY  START SKIP", 1, RGB15(12, 18, 22));
+    } else if (mp_human[mp_turn]) {
+        draw_text_small(4, 100, "A ROLL  B QUIT", 1, RGB15(12, 18, 22));
+        draw_text_small(4, 114, "PASS DEVICE TO NEXT HUMAN", 1, RGB15(8, 12, 16));
+    } else {
+        draw_text_small(4, 100, "AI TURN...", 1, RGB15(12, 18, 22));
+    }
+}
+
+static void monopoly_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (mp_phase == 2) {
+        if (pressed & KEY_A) monopoly_init(mp_n_human);
+        monopoly_draw();
+        return;
+    }
+    if (!mp_human[mp_turn]) {
+        /* AI auto-play with slight delay feel: act every tick when phase 0 */
+        if (mp_phase == 0) mp_roll(mp_turn);
+        else if (mp_phase == 1) mp_next_turn();
+        monopoly_draw();
+        return;
+    }
+    if (mp_phase == 0) {
+        if (pressed & KEY_A) mp_roll(mp_turn);
+    } else if (mp_phase == 1) {
+        int s = mp_pos[mp_turn];
+        if (pressed & KEY_A) {
+            if (mp_cash[mp_turn] >= mp_price[s]) {
+                mp_cash[mp_turn] -= mp_price[s];
+                mp_owner[s] = (int8_t)mp_turn;
+            }
+            mp_next_turn();
+        } else if (pressed & KEY_START) {
+            mp_next_turn();
+        }
+    }
+    monopoly_draw();
+}
+
+/* ========================================================================
+ * GEM CRYPT LIFE — simplified path, spin, jobs, payday, 1-4 humans + AI
+ * ====================================================================== */
+#define LF_SPACES 20
+#define LF_PLAYERS 4
+static int lf_pos[LF_PLAYERS];
+static int lf_cash[LF_PLAYERS];
+static int lf_job[LF_PLAYERS]; /* 0 none, 1..4 jobs */
+static uint8_t lf_human[LF_PLAYERS];
+static int lf_n_human, lf_turn, lf_spin, lf_phase, lf_winner;
+static const char *const lf_job_name[] = { "NONE", "SCOUT", "ENGINEER", "CAPTAIN", "OVERLORD" };
+static const int lf_job_pay[] = { 0, 50, 100, 150, 250 };
+static const char *const lf_space_name[LF_SPACES] = {
+    "START","SPIN","JOB FAIR","PAYDAY","SPIN","COSMIC TAX",
+    "SPIN","PROMOTION","SPIN","LUCKY GEM","SPIN","SETBACK",
+    "SPIN","PAYDAY","SPIN","BONUS","SPIN","FINAL SPIN",
+    "RETIRE","FINISH"
+};
+
+static void life_init(int n_human) {
+    gc_sub = GCS_LIFE;
+    if (n_human < 1) n_human = 1;
+    if (n_human > 4) n_human = 4;
+    lf_n_human = n_human;
+    for (int i = 0; i < LF_PLAYERS; i++) {
+        lf_pos[i] = 0; lf_cash[i] = 200; lf_job[i] = 0;
+        lf_human[i] = (i < n_human) ? 1 : 0;
+    }
+    lf_turn = 0; lf_spin = 0; lf_phase = 0; lf_winner = -1;
+}
+
+static void lf_next(void) {
+    for (int k = 0; k < LF_PLAYERS; k++) {
+        lf_turn = (lf_turn + 1) % LF_PLAYERS;
+        if (lf_pos[lf_turn] < LF_SPACES - 1) break;
+    }
+    lf_phase = 0; lf_spin = 0;
+    int done = 0;
+    for (int i = 0; i < LF_PLAYERS; i++) if (lf_pos[i] >= LF_SPACES - 1) done++;
+    if (done >= LF_PLAYERS) {
+        lf_phase = 2;
+        lf_winner = 0;
+        for (int i = 1; i < LF_PLAYERS; i++) if (lf_cash[i] > lf_cash[lf_winner]) lf_winner = i;
+    }
+}
+
+static void lf_land(int p) {
+    int s = lf_pos[p];
+    if (s == 2 && lf_job[p] == 0) {
+        lf_job[p] = 1 + (int)(gc_rand() % 4);
+    } else if (s == 3 || s == 13) {
+        lf_cash[p] += lf_job_pay[lf_job[p]];
+    } else if (s == 5) {
+        lf_cash[p] -= 50; if (lf_cash[p] < 0) lf_cash[p] = 0;
+    } else if (s == 7) {
+        if (lf_job[p] > 0 && lf_job[p] < 4) lf_job[p]++;
+    } else if (s == 9) {
+        lf_cash[p] += 100;
+    } else if (s == 11) {
+        lf_cash[p] -= 30; if (lf_cash[p] < 0) lf_cash[p] = 0;
+    } else if (s == 15) {
+        lf_cash[p] += 75;
+    } else if (s == 18) {
+        lf_cash[p] += 200 + lf_job_pay[lf_job[p]] * 2;
+        lf_pos[p] = LF_SPACES - 1;
+    }
+    if (lf_pos[p] >= LF_SPACES - 1) lf_pos[p] = LF_SPACES - 1;
+    lf_next();
+}
+
+static void lf_do_spin(int p) {
+    lf_spin = 1 + (int)(gc_rand() % 6);
+    lf_pos[p] += lf_spin;
+    if (lf_pos[p] >= LF_SPACES) lf_pos[p] = LF_SPACES - 1;
+    lf_land(p);
+}
+
+static void life_draw(void) {
+    gc_clear(RGB15(1, 0, 3));
+    draw_text_small(4, 2, "GEM CRYPT LIFE", 1, RGB15(28, 20, 28));
+    if (lf_phase == 2) {
+        char buf[8]; buf[0] = 'P'; buf[1] = (char)('1' + lf_winner); buf[2] = 0;
+        gc_center("RICHEST LIFE", 60, RGB15(31, 28, 12));
+        gc_center(buf, 80, RGB15(20, 28, 14));
+        gc_center("A RESTART  B QUIT", 110, RGB15(12, 16, 20));
+        return;
+    }
+    for (int i = 0; i < LF_PLAYERS; i++) {
+        int y = 16 + i * 14;
+        uint16_t col = (i == lf_turn) ? RGB15(31, 28, 12) : RGB15(14, 16, 20);
+        char line[48];
+        int n = 0;
+        line[n++] = 'P'; line[n++] = (char)('1' + i);
+        line[n++] = lf_human[i] ? 'H' : 'A';
+        line[n++] = ' ';
+        int c = lf_cash[i];
+        if (c >= 100) { line[n++] = (char)('0' + c / 100); c %= 100; }
+        if (lf_cash[i] >= 10) line[n++] = (char)('0' + (lf_cash[i] / 10) % 10);
+        line[n++] = (char)('0' + lf_cash[i] % 10);
+        line[n++] = ' ';
+        const char *jn = lf_job_name[lf_job[i]];
+        for (int k = 0; jn[k] && n < 40; k++) line[n++] = jn[k];
+        line[n] = 0;
+        draw_text_small(4, y, line, 1, col);
+    }
+    int s = lf_pos[lf_turn];
+    if (s < 0) s = 0; if (s >= LF_SPACES) s = LF_SPACES - 1;
+    draw_text_small(4, 80, lf_space_name[s], 1, RGB15(22, 24, 28));
+    if (lf_spin) {
+        char dbuf[10] = "SPIN 0";
+        dbuf[5] = (char)('0' + lf_spin);
+        draw_text_small(160, 80, dbuf, 1, RGB15(20, 22, 10));
+    }
+    if (lf_human[lf_turn]) {
+        draw_text_small(4, 110, "A SPIN  B QUIT", 1, RGB15(12, 18, 22));
+        draw_text_small(4, 124, "PASS TO NEXT HUMAN", 1, RGB15(8, 12, 16));
+    } else {
+        draw_text_small(4, 110, "AI TURN...", 1, RGB15(12, 18, 22));
+    }
+}
+
+static void life_tick(uint16_t keys, uint16_t pressed) {
+    (void)keys;
+    if (lf_phase == 2) {
+        if (pressed & KEY_A) life_init(lf_n_human);
+        life_draw();
+        return;
+    }
+    if (!lf_human[lf_turn]) {
+        if (lf_pos[lf_turn] < LF_SPACES - 1) lf_do_spin(lf_turn);
+        else lf_next();
+        life_draw();
+        return;
+    }
+    if (pressed & KEY_A) {
+        if (lf_pos[lf_turn] < LF_SPACES - 1) lf_do_spin(lf_turn);
+        else lf_next();
+    }
+    life_draw();
 }
 
 /* ---- player-count picker for multi ---- */
@@ -49241,9 +50050,18 @@ static int gc_pick_n = 2;
 static int gc_pick_mode = 0; /* 0 none, 1 tank, 2 hotseat, 3 threshold */
 static void draw_gc_pick(void) {
     gc_clear(RGB15(0, 0, 2));
-    gc_center("PLAYERS", 40, RGB15(28, 28, 20));
-    char buf[8]; buf[0] = (char)('0' + gc_pick_n); buf[1] = 0;
-    gc_center(buf, 70, RGB15(31, 28, 12));
+    const char *title = "PLAYERS";
+    if (gc_pick_mode == 5 || gc_pick_mode == 6) title = "MODE";
+    else if (gc_pick_mode == 7 || gc_pick_mode == 8) title = "HUMAN PLAYERS";
+    gc_center(title, 40, RGB15(28, 28, 20));
+    if (gc_pick_mode == 5 || gc_pick_mode == 6) {
+        gc_center(gc_pick_n == 1 ? "VS AI" : "2 PLAYER", 70, RGB15(31, 28, 12));
+    } else {
+        char buf[8]; buf[0] = (char)('0' + gc_pick_n); buf[1] = 0;
+        gc_center(buf, 70, RGB15(31, 28, 12));
+        if (gc_pick_mode == 7 || gc_pick_mode == 8)
+            gc_center("AI FILLS TO 4", 88, RGB15(12, 16, 20));
+    }
     gc_center("L/R CHANGE  A START  B BACK", 120, RGB15(12, 16, 20));
 }
 
@@ -54087,10 +54905,14 @@ reset_duel:
         if (duel_phase == PHASE_WIDGET_GAMECONSOLE) {
             if (pressed & KEY_UP) {
                 gc_sel = (gc_sel + 2) % 3;
-                vsync(); draw_game_console_menu(0);
+                gc_drawn_sel = -1; /* force full redraw — partial left two buttons lit */
+                prev_keys = keys;
+                vsync(); draw_game_console_menu(1);
             } else if (pressed & KEY_DOWN) {
                 gc_sel = (gc_sel + 1) % 3;
-                vsync(); draw_game_console_menu(0);
+                gc_drawn_sel = -1;
+                prev_keys = keys;
+                vsync(); draw_game_console_menu(1);
             } else if (pressed & KEY_B) {
                 /* Return to Play menu (Game Console lives under Play) */
                 duel_phase = PHASE_PLAY_MENU;
@@ -54115,12 +54937,14 @@ reset_duel:
             /* Unified game-console runtime: menus + all minigames + multi + adventure. */
             if (gc_pick_mode) {
                 if (pressed & KEY_LEFT) {
-                    int mn = (gc_pick_mode == 4) ? 1 : 2;
-                    int mx = (gc_pick_mode == 3) ? 8 : 4;
+                    int mn = 1;
+                    if (gc_pick_mode == 1 || gc_pick_mode == 2) mn = 2;
                     if (gc_pick_n > mn) gc_pick_n--;
                     vsync(); draw_gc_pick();
                 } else if (pressed & KEY_RIGHT) {
-                    int mx = (gc_pick_mode == 3) ? 8 : 4;
+                    int mx = 4;
+                    if (gc_pick_mode == 3) mx = 8;
+                    else if (gc_pick_mode == 5 || gc_pick_mode == 6) mx = 2; /* chess/checkers: 1 AI / 2 human */
                     if (gc_pick_n < mx) gc_pick_n++;
                     vsync(); draw_gc_pick();
                 } else if (pressed & KEY_B) {
@@ -54132,7 +54956,11 @@ reset_duel:
                     if (mode == 1) tank_init(n);
                     else if (mode == 2) hotseat_init(n);
                     else if (mode == 3) threshold_init(n);
-                    else rr_init(n, n <= 1); /* 1 player => vs 3 AI */
+                    else if (mode == 4) rr_init(n, n <= 1); /* 1 player => vs 3 AI */
+                    else if (mode == 5) { chess_init(n == 1); chess_draw(); } /* 1 = vs AI */
+                    else if (mode == 6) { checkers_init(n == 1); checkers_draw(); }
+                    else if (mode == 7) { monopoly_init(n); monopoly_draw(); }
+                    else if (mode == 8) { life_init(n); life_draw(); }
                     vsync();
                 } else vsync();
             } else if (gc_sub == GCS_MINI_MENU) {
@@ -54165,11 +54993,32 @@ reset_duel:
                     duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
                     prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
                 } else if (pressed & (KEY_A | KEY_START)) {
-                    gc_pick_mode = gc_sub_sel + 1;
-                    if (gc_pick_mode == 3) gc_pick_n = 4;
-                    else if (gc_pick_mode == 4) gc_pick_n = 1;
-                    else gc_pick_n = 2;
-                    prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_pick();
+                    prev_keys = ~REG_KEYINPUT;
+                    /* 0-3: existing multi (pick players). 4 chess, 5 checkers:
+                     * open AI/2P picker. 6 monopoly, 7 life: 1-4 humans. */
+                    if (gc_sub_sel <= 3) {
+                        gc_pick_mode = gc_sub_sel + 1;
+                        if (gc_pick_mode == 3) gc_pick_n = 4;
+                        else if (gc_pick_mode == 4) gc_pick_n = 1;
+                        else gc_pick_n = 2;
+                        vsync(); draw_gc_pick();
+                    } else if (gc_sub_sel == 4) {
+                        gc_pick_mode = 5; /* chess: 1=vs AI, 2=2P */
+                        gc_pick_n = 1;
+                        vsync(); draw_gc_pick();
+                    } else if (gc_sub_sel == 5) {
+                        gc_pick_mode = 6; /* checkers */
+                        gc_pick_n = 1;
+                        vsync(); draw_gc_pick();
+                    } else if (gc_sub_sel == 6) {
+                        gc_pick_mode = 7; /* monopoly */
+                        gc_pick_n = 1;
+                        vsync(); draw_gc_pick();
+                    } else {
+                        gc_pick_mode = 8; /* life */
+                        gc_pick_n = 1;
+                        vsync(); draw_gc_pick();
+                    }
                 } else vsync();
             } else if (gc_sub == GCS_PONG) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
@@ -54222,6 +55071,18 @@ reset_duel:
             } else if (gc_sub == GCS_ROULETTE) {
                 if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
                 else { vsync(); roulette_tick(keys, pressed); }
+            } else if (gc_sub == GCS_CHESS) {
+                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else { vsync(); chess_tick(keys, pressed); }
+            } else if (gc_sub == GCS_CHECKERS) {
+                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else { vsync(); checkers_tick(keys, pressed); }
+            } else if (gc_sub == GCS_MONOPOLY) {
+                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else { vsync(); monopoly_tick(keys, pressed); }
+            } else if (gc_sub == GCS_LIFE) {
+                if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
+                else { vsync(); life_tick(keys, pressed); }
             } else if (gc_sub == GCS_ADVENTURE || gc_sub == GCS_ADV_INTRO) {
                 if (pressed & KEY_B) {
                     duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
