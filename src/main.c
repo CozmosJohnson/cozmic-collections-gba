@@ -17293,8 +17293,12 @@ static void gcr_present(void) {
     *(volatile uint32_t *)0x040000D4 = (uint32_t)float_bg_snapshot;
     *(volatile uint32_t *)0x040000D8 = 0x06000000u;
     *(volatile uint32_t *)0x040000DC = 0x84000000u | (SCREEN_W * SCREEN_H / 2);
-    for (int i = 0; i < 50000
-         && (*(volatile uint16_t *)0x040000DE & 0x8000u); i++) {}
+    /* No DMA3CNT poll: that register reads back as open-bus garbage
+     * on phone emulators and the enable bit may never read clear,
+     * which froze the game right after a present (berry bush entry
+     * showed its first fruit, then nothing ever moved). Immediate
+     * DMA halts the CPU until the copy is done, so nothing below
+     * can race it anyway. */
 }
 static void gcr_lake_area(int k, int x) {
     static const uint16_t sky[4][2] = {
@@ -22838,12 +22842,17 @@ static void gcr_berry_paint_frame(int full) {
 static void gcr_berry_paint(void) {
     gcr_berry_bg_build();
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
-    vsync(); /* full backdrop copy lands in VBlank, not mid-scan */
+    /* No vsync here: paint_frame's present() waits for VBlank itself
+     * when scanout has started, and DMAs at once inside VBlank. */
     gcr_berry_paint_frame(1);
 }
 static void gcr_berry_start(void) {
     gcr_cabin_sub = 11;
     gcr_berry_phase = 0;
+    gcr_popup_kind = 0; gcr_popup_drawn = 0; gcr_popup_lock = 0;
+    gcr_toast_t = 0;
+    gcr_input_lock = 0;
+    bgs_off(); title_star_prev_valid = 0;
     autosave_deferred = 1; /* clock/catches would force a full SRAM write mid-play */
     gcr_berry_t = 2700; /* 45 seconds at 60fps */
     gcr_berry_spawn = 16;
@@ -23641,6 +23650,9 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     gcr_frame++;
     if (gcr_input_lock > 0) gcr_input_lock--;
     gcr_weather_tick(); /* playtime seasons + day phase; may queue a popup */
+    if (gcr_popup_kind && gcr_state == GS_CABIN && gcr_cabin_sub == 11) {
+        gcr_popup_kind = 0; gcr_popup_drawn = 0; gcr_popup_lock = 0;
+    }
     if (gcr_popup_kind) {
         if (!gcr_popup_drawn) { gcr_popup_draw(); gcr_popup_drawn = 1; }
         gcr_popup_handle(pressed);
