@@ -49236,11 +49236,13 @@ static void adventure_draw(void) {
     if (adv_ended == 1) {
         gc_center("YOU ARE LOST TO THE STORY", 60, RGB15(28, 8, 8));
         gc_center("B EXIT  A RESTART", 90, RGB15(16, 16, 20));
+        gc_present();
         return;
     }
     if (adv_ended == 2) {
         gc_center("THE STORY RELEASES YOU", 60, RGB15(12, 28, 14));
         gc_center("B EXIT  A RESTART", 90, RGB15(16, 16, 20));
+        gc_present();
         return;
     }
     const struct AdvNode *n = &adv_nodes[adv_node];
@@ -49266,6 +49268,7 @@ static void adventure_tick(uint16_t keys, uint16_t pressed) {
     if (adv_ended) {
         if (pressed & KEY_A) { adv_init(); dirty = 1; }
         if (dirty) adventure_draw();
+        else vsync();
         return;
     }
     if (pressed & KEY_UP) { adv_choice--; if (adv_choice < 0) adv_choice = 2; dirty = 1; }
@@ -49279,6 +49282,7 @@ static void adventure_tick(uint16_t keys, uint16_t pressed) {
         dirty = 1;
     }
     if (dirty) adventure_draw();
+    else vsync();
 }
 
 
@@ -55138,72 +55142,72 @@ reset_duel:
                 } else vsync();
             } else if (gc_sub == GCS_PONG) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); pong_tick(keys, pressed); }
+                else { pong_tick(keys, pressed); }
             } else if (gc_sub == GCS_ASTEROIDS) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); asteroids_tick(keys, pressed); }
+                else { asteroids_tick(keys, pressed); }
             } else if (gc_sub == GCS_JOUST) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); joust_tick(keys, pressed); }
+                else { joust_tick(keys, pressed); }
             } else if (gc_sub == GCS_PAC) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); pac_tick(keys, pressed); }
+                else { pac_tick(keys, pressed); }
             } else if (gc_sub == GCS_RALLY) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); rally_tick(keys, pressed); }
+                else { rally_tick(keys, pressed); }
             } else if (gc_sub == GCS_SNAKE) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); snake_tick(keys, pressed); }
+                else { snake_tick(keys, pressed); }
             } else if (gc_sub == GCS_BREAKOUT) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); breakout_tick(keys, pressed); }
+                else { breakout_tick(keys, pressed); }
             } else if (gc_sub == GCS_GUN) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); street_tick(keys, pressed); }
+                else { street_tick(keys, pressed); }
             } else if (gc_sub == GCS_FLAP) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); flap_tick(keys, pressed); }
+                else { flap_tick(keys, pressed); }
             } else if (gc_sub == GCS_MEMORY) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); memory_tick(keys, pressed); }
+                else { memory_tick(keys, pressed); }
             } else if (gc_sub == GCS_INVADERS) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); invaders_tick(keys, pressed); }
+                else { invaders_tick(keys, pressed); }
             } else if (gc_sub == GCS_FROGGER) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); frog_tick(keys, pressed); }
+                else { frog_tick(keys, pressed); }
             } else if (gc_sub == GCS_WESTERN) {
                 if (pressed & KEY_B) { gc_exit_game_to_mini(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MINI GAMES", gc_mini_names, GC_MINI_N, gc_sub_sel); }
-                else { vsync(); western_tick(keys, pressed); }
+                else { western_tick(keys, pressed); }
             } else if (gc_sub == GCS_TANK) {
                 if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
-                else { vsync(); tank_tick(keys, pressed); }
+                else { tank_tick(keys, pressed); }
             } else if (gc_sub == GCS_HOTSEAT) {
                 if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
-                else { vsync(); hotseat_tick(keys, pressed); }
+                else { hotseat_tick(keys, pressed); }
             } else if (gc_sub == GCS_THRESHOLD) {
                 if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
-                else { vsync(); threshold_tick(keys, pressed); }
+                else { threshold_tick(keys, pressed); }
             } else if (gc_sub == GCS_ROULETTE) {
                 if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
-                else { vsync(); roulette_tick(keys, pressed); }
+                else { roulette_tick(keys, pressed); }
             } else if (gc_sub == GCS_CHESS) {
                 if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
-                else { vsync(); chess_tick(keys, pressed); }
+                else { chess_tick(keys, pressed); }
             } else if (gc_sub == GCS_CHECKERS) {
                 if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
-                else { vsync(); checkers_tick(keys, pressed); }
+                else { checkers_tick(keys, pressed); }
             } else if (gc_sub == GCS_MONOPOLY) {
                 if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
-                else { vsync(); monopoly_tick(keys, pressed); }
+                else { monopoly_tick(keys, pressed); }
             } else if (gc_sub == GCS_LIFE) {
                 if (pressed & KEY_B) { gc_exit_game_to_multi(); prev_keys = ~REG_KEYINPUT; vsync(); draw_gc_list("MULTIPLAYER", gc_multi_names, GC_MULTI_N, gc_sub_sel); }
-                else { vsync(); life_tick(keys, pressed); }
+                else { life_tick(keys, pressed); }
             } else if (gc_sub == GCS_ADVENTURE || gc_sub == GCS_ADV_INTRO) {
                 if (pressed & KEY_B) {
                     duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1; gc_sub = GCS_ROOT;
                     prev_keys = ~REG_KEYINPUT; vsync(); draw_game_console_menu(1);
-                } else { vsync(); adventure_tick(keys, pressed); }
+                } else { adventure_tick(keys, pressed); }
             } else {
                 if (pressed & KEY_B) {
                     duel_phase = PHASE_WIDGET_GAMECONSOLE; gc_drawn_sel = -1;
