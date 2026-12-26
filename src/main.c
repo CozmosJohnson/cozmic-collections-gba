@@ -21396,6 +21396,7 @@ static struct { int life, x, y, vx, vy; uint16_t col; }
 /* What the last painted frame left on screen, so the next frame
  * can restore exactly those rects from the cached backdrop. */
 static int gcr_berry_prev_valid = 0;
+static int gcr_berry_first_copy = 1;
 static int16_t gcr_berry_prev_drop[GCR_BERRY_MAX][4]; /* x,y,w,h; w 0 = none */
 static int16_t gcr_berry_prev_part[GCR_BERRY_PARTS][2]; /* x,y; x -999 = none */
 static int16_t gcr_berry_prev_season[10][2];
@@ -23220,6 +23221,96 @@ static void gcr_berry_draw_basket(int bx, int tilt, int pile) {
  * runs hidden; score and catches land on the review/totals pages.
  * The basket is still painted once and left alone until it moves,
  * tilts, grows its pile, or a mover touches it. */
+/* Stable live Berry Bush renderer.
+ * The old incremental painter kept a history of every mover rectangle,
+ * restored overlapping rectangles in a particular order, and selectively
+ * repainted the basket. It could leave the scene stuck after its first
+ * moving frame. Keep the backdrop immutable and rebuild the live frame from
+ * it each tick instead: one bounded EWRAM->VRAM copy, then a simple draw pass.
+ * This deliberately avoids DMA and all per-mover restore/hit-test history. */
+static void gcr_berry_draw_live_frame(void) {
+    /* The backdrop build can take longer than one VBlank on real hardware.
+     * Start the first CPU copy at a fresh blank; later ticks already begin
+     * at VBlank because the outer Gem Crypt loop calls vsync after each tick. */
+    if (gcr_berry_first_copy) {
+        gcr_wait_fresh_vblank();
+        gcr_berry_first_copy = 0;
+    }
+    const uint32_t *src = (const uint32_t *)(const void *)float_bg_snapshot;
+    volatile uint32_t *dst = (volatile uint32_t *)0x06000000u;
+    int words = (SCREEN_W * SCREEN_H) / 2;
+    g_vofs = 0;
+    /* The Mode 3 screen is exactly 19,200 aligned 32-bit words. */
+    for (int i = 0; i < words; i += 8) {
+        dst[i + 0] = src[i + 0];
+        dst[i + 1] = src[i + 1];
+        dst[i + 2] = src[i + 2];
+        dst[i + 3] = src[i + 3];
+        dst[i + 4] = src[i + 4];
+        dst[i + 5] = src[i + 5];
+        dst[i + 6] = src[i + 6];
+        dst[i + 7] = src[i + 7];
+    }
+
+    /* Seasonal petals behind all falling objects. */
+    {
+        static const uint16_t sc[4] = {
+            RGB15(31, 20, 25), RGB15(30, 31, 10),
+            RGB15(31, 14, 2), RGB15(31, 31, 31)
+        };
+        uint16_t scol = sc[gcr_season & 3];
+        int pw = (gcr_season == 2) ? 3 : 2;
+        if (gcr_day_phase == 3) scol = (uint16_t)((scol >> 1) & 0x3DEF);
+        for (int i = 0; i < 10; i++) {
+            int x = 30 + (i * 71 + 13 + (int)(gcr_play_frames / 8)) % 208;
+            int y = 24 + (i * 37 + (int)(gcr_play_frames / 11)) % 58;
+            gcr_span(x, y, pw, scol);
+            gcr_span(x, y + 1, pw, scol);
+        }
+    }
+
+    /* Draw falling items from highest to lowest so overlaps are consistent. */
+    {
+        int no = 0;
+        for (int i = 0; i < GCR_BERRY_MAX; i++)
+            if (gcr_berry_drop[i].active) gcr_berry_frame_order[no++] = i;
+        for (int i = 1; i < no; i++) {
+            int v = gcr_berry_frame_order[i], j = i - 1;
+            while (j >= 0
+                   && gcr_berry_drop[gcr_berry_frame_order[j]].y > gcr_berry_drop[v].y) {
+                gcr_berry_frame_order[j + 1] = gcr_berry_frame_order[j];
+                j--;
+            }
+            gcr_berry_frame_order[j + 1] = v;
+        }
+        for (int oi = 0; oi < no; oi++) {
+            int i = gcr_berry_frame_order[oi];
+            gcr_berry_draw_item(gcr_berry_drop[i].x / 256,
+                                gcr_berry_drop[i].y / 256,
+                                gcr_berry_drop[i].kind,
+                                gcr_berry_drop[i].sub);
+        }
+    }
+
+    /* Basket is always drawn after loot, then the little impact particles. */
+    {
+        int bx = gcr_berry_bx / 256;
+        int tilt = gcr_clamp(gcr_berry_bvx / 220, -3, 3);
+        int pile = gcr_berry_caught > 9 ? 9 : gcr_berry_caught;
+        gcr_berry_draw_basket(bx, tilt, pile);
+    }
+    for (int i = 0; i < GCR_BERRY_PARTS; i++) {
+        if (gcr_berry_part[i].life <= 0) continue;
+        int x = gcr_berry_part[i].x / 256;
+        int y = gcr_berry_part[i].y / 256;
+        gcr_span(x, y, 2, gcr_berry_part[i].col);
+        gcr_span(x, y + 1, 2, gcr_berry_part[i].col);
+    }
+    g_band_on[0] = 0;
+    g_band_on[1] = 0;
+    gcr_berry_prev_valid = 1;
+}
+
 static void gcr_berry_paint_frame(int full) {
     char buf[72];
     /* A full berry-scene redraw is composed entirely in EWRAM, then
@@ -23227,6 +23318,10 @@ static void gcr_berry_paint_frame(int full) {
      * to VRAM after restoring only the old mover rectangles. */
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
     if (gcr_berry_phase == 1) full = 1;
+    if (!full && gcr_berry_phase == 0) {
+        gcr_berry_draw_live_frame();
+        return;
+    }
     /* The backdrop cache is immutable during play. When a complete
      * backdrop has just been presented, there are no old movers to
      * erase; initialize empty history and draw this first live frame
@@ -23468,19 +23563,9 @@ static void gcr_berry_paint(void) {
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
 
     if (gcr_berry_phase == 0) {
-        /* IMPORTANT: float_bg_snapshot is the permanent clean backdrop
-         * used by gcr_berry_restore() on every later gameplay frame.
-         * Drawing the first movers with paint_frame(1) painted them into
-         * that same buffer, so every later erase restored copies of the
-         * first basket/berry and the incremental scene eventually jammed
-         * up. Present the untouched backdrop first, then draw the initial
-         * movers directly on VRAM using the normal incremental path. */
-        gcr_present();
-        /* gcr_present starts DMA3 and returns immediately. Wait for a
-         * complete frame boundary before drawing the live basket/fruit
-         * directly to VRAM; otherwise the first gameplay paint can race
-         * the backdrop transfer and leave only a frozen empty scene. */
-        vsync();
+        /* Build the immutable backdrop once, then render the first live
+         * frame with the same deterministic path used on every update.
+         * No full-screen DMA is launched during Berry Bush entry. */
         gcr_berry_prev_valid = 0;
         gcr_berry_paint_frame(0);
         return;
@@ -23523,6 +23608,7 @@ static void gcr_berry_start(void) {
     gcr_berry_log_name_n = 0;
     gcr_berry_review_idx = 0;
     gcr_berry_prev_valid = 0;
+    gcr_berry_first_copy = 1;
     gcr_berry_prev_tilt = -99;
     gcr_berry_prev_pile = -1;
     for (int i = 0; i < 4; i++) gcr_berry_prev_basket[i] = 0;
