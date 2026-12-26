@@ -785,7 +785,7 @@ static void screen_shake_tick(void) {
 }
 static int g_screen_hidden = 0;
 static void screen_hide(void) { /* no blank frame: hiding BG2 until the next vsync flashed every menu */ }
-static void vsync(void) { while (REG_VCOUNT >= 160) {} while (REG_VCOUNT < 160) {} if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; } g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
+static void vsync(void) { for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) {} for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) {} if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; } g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 /* Menu crystal bezel (draw_menu_crystal_finish) state: 1 while the
  * 5,5,230x150 bezel is intact on screen. A full clear erases it;
@@ -895,7 +895,7 @@ static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
     if (dx < 0) dx = -dx;
     if (dy < 0) dy = -dy;
     int err = dx - dy;
-    while (1) {
+    for (int guard = 0; guard < 1024; guard++) {
         if (x0 >= 0 && x0 < SCREEN_W && y0 >= 0 && y0 < SCREEN_H
             && !g_band_hit(x0, y0)) VRAM[y0 * SCREEN_W + x0] = col;
         if (x0 == x1 && y0 == y1) break;
@@ -9368,7 +9368,7 @@ static int gcr_museum_count(void) {
     return n > GCR_MUSEUM_MAX ? GCR_MUSEUM_MAX : n; /* dice vault tail */
 }
 static void gcr_museum_count_set(int n) { gcr_b2_u16_set(GCR_B2_HEADER + 2, n); }
-static int gcr_text_w(const char *s) { int n = 0; while (s[n]) n++; return n * 6 - 1; }
+static int gcr_text_w(const char *s) { int n = 0; while (n < 256 && s[n]) n++; return n * 6 - 1; }
 static void gcr_text_c(int cx, int y, const char *s, uint16_t col) {
     draw_text_5x7(cx - gcr_text_w(s) / 2, y, s, 1, col);
 }
@@ -9386,7 +9386,7 @@ static void gcr_text_c_fit(int cx, int y, const char *s, int max_w, uint16_t col
 }
 /* Long lines wrap onto two full-size lines instead of shrinking. */
 static void gcr_text_c_wrap2(int cx, int y, const char *s, int max_w, uint16_t col) {
-    int len = 0; while (s[len]) len++;
+    int len = 0; while (len < 256 && s[len]) len++;
     if (len * 6 - 1 <= max_w) { gcr_text_c(cx, y + 4, s, col); return; }
     int max_ch = max_w / 6, split = -1, best = 999;
     for (int i = 1; i < len - 1; i++) {
@@ -9443,7 +9443,7 @@ static uint16_t gcr_shade(uint16_t c, int num, int den) {
 static int gcr_art_isqrt(int v) {
     int r = 0;
     if (v <= 0) return 0;
-    while ((r + 1) * (r + 1) <= v) r++;
+    while (r < 512 && (r + 1) * (r + 1) <= v) r++;
     return r;
 }
 static void gcr_art_diamond(int cx, int cy, int w, int h, uint16_t col) {
@@ -11860,7 +11860,7 @@ static void gcr_tf_line(const struct GcrTf *f, int ax, int ay, int bx, int by, u
     if (dx < 0) dx = -dx;
     if (dy < 0) dy = -dy;
     int err = dx - dy;
-    for (;;) {
+    for (int guard = 0; guard < 1024; guard++) {
         gcr_tf_px(f, ax, ay, c);
         if (ax == bx && ay == by) break;
         int e = err * 2;
@@ -13448,7 +13448,8 @@ static int gcr_gain_xp(int xp) {
     gcr_xp_bank_add(xp); /* XP is king: every gain also banks universal XP */
     gcr_run_xp += xp;
     gcr_xp_into += xp;
-    while (gcr_xp_into >= gcr_xp_next()) {
+    int xp_guard = 0;
+    while (gcr_xp_into >= gcr_xp_next() && xp_guard++ < 100000) {
         gcr_xp_into -= gcr_xp_next();
         if (gcr_level < GCR_LEVEL_CAP) {
             gcr_level++;
@@ -13460,6 +13461,7 @@ static int gcr_gain_xp(int xp) {
         gcr_hp = gcr_clamp(gcr_hp + gcr_max_hp() * 30 / 100, 0, gcr_max_hp());
         gcr_mp = gcr_clamp(gcr_mp + gcr_max_mp() / 2, 0, gcr_max_mp());
     }
+    if (gcr_xp_into < 0) gcr_xp_into = 0;
     return gained;
 }
 static void gcr_od_gain(int n) {
@@ -14083,6 +14085,8 @@ static int gcr_roll_vault_drop(int luck) {
     return 1;
 }
 static int gcr_roll_collect(int chance) {
+    if (chance <= 0) return 0;
+    if (chance > 100) chance = 100;
     if (gcr_rand(100) >= chance) return 0;
     int r = gcr_rand(100);
     if (r < 18) { /* coin or chip */
@@ -14188,6 +14192,8 @@ static int gcr_last_egg_new = 0;
 static int gcr_dark(void);
 /* find a batch of eggs; returns batch size, toast handled by caller */
 static int gcr_egg_find(int max_batch) {
+    if (max_batch < 1) max_batch = 1;
+    if (max_batch > 64) max_batch = 64;
     int batch = 1 + gcr_rand(max_batch);
     int kinds = gcr_egg_kinds();
     int biggest = gcr_egg_biggest();
@@ -15377,7 +15383,7 @@ static void gcr_snapshot_run(void) {
     gcr_suspend_run();
     gcr_menu_pack();
     i = 0;
-    while (saved_toast[i]) { gcr_toast[i] = saved_toast[i]; i++; }
+    while (i < 79 && saved_toast[i]) { gcr_toast[i] = saved_toast[i]; i++; }
     gcr_toast[i] = '\0';
     gcr_toast_t = saved_t;
 }
@@ -16408,6 +16414,15 @@ static void gcr_catch_hold_set(const char *title, const char *detail, int fish_i
     gcr_catch_scroll = 0;
     gcr_catch_quality = -1;
     gcr_catch_lock = 12; /* a mashed cast press cannot skip the fish */
+    if (gcr_catch_fish_idx < -1 || gcr_catch_fish_idx >= GCR_FISH)
+        gcr_catch_fish_idx = -1;
+    gcr_catch_title[sizeof(gcr_catch_title) - 1] = '\0';
+    gcr_catch_detail[sizeof(gcr_catch_detail) - 1] = '\0';
+    gcr_catch_extra[sizeof(gcr_catch_extra) - 1] = '\0';
+    gcr_catch_extra2[sizeof(gcr_catch_extra2) - 1] = '\0';
+    gcr_catch_extra3[sizeof(gcr_catch_extra3) - 1] = '\0';
+    gcr_catch_extra4[sizeof(gcr_catch_extra4) - 1] = '\0';
+    gcr_catch_extra5[sizeof(gcr_catch_extra5) - 1] = '\0';
     gcr_toast_t = 0;
     gcr_fish_hold = 1;
 }
@@ -16422,7 +16437,7 @@ static void gcr_loot_add(const char *str, uint16_t col) {
     while (*str == ' ') str++;
     while (*str && gcr_loot_n < GCR_LOOT_ROWS) {
         int len = 0, take, i;
-        while (str[len]) len++;
+        while (len < 512 && str[len]) len++;
         take = len;
         if (take > 36) {
             take = 36;
@@ -17278,6 +17293,8 @@ static void gcr_present(void) {
     *(volatile uint32_t *)0x040000D4 = (uint32_t)float_bg_snapshot;
     *(volatile uint32_t *)0x040000D8 = 0x06000000u;
     *(volatile uint32_t *)0x040000DC = 0x84000000u | (SCREEN_W * SCREEN_H / 2);
+    for (int i = 0; i < 50000
+         && (*(volatile uint16_t *)0x040000DE & 0x8000u); i++) {}
 }
 static void gcr_lake_area(int k, int x) {
     static const uint16_t sky[4][2] = {
@@ -17661,6 +17678,22 @@ static void gcr_fish_draw(void) {
     gcr_dock_scene(gcr_area * 240);
     gcr_fish_header_draw(); /* slim banner: place, phase, clock, season */
     if (gcr_fish_hold) {
+        if (gcr_catch_stage < 0) gcr_catch_stage = 0;
+        if (gcr_catch_stage > 2) gcr_catch_stage = 2;
+        if (gcr_catch_fish_idx < -1 || gcr_catch_fish_idx >= GCR_FISH)
+            gcr_catch_fish_idx = -1;
+        if (gcr_catch_junk < -1 || gcr_catch_junk > 7) gcr_catch_junk = -1;
+        gcr_catch_bag = !!gcr_catch_bag;
+        gcr_catch_cheese = !!gcr_catch_cheese;
+        if (gcr_catch_scroll < 0) gcr_catch_scroll = 0;
+        gcr_catch_title[sizeof(gcr_catch_title) - 1] = '\0';
+        gcr_catch_detail[sizeof(gcr_catch_detail) - 1] = '\0';
+        gcr_catch_extra[sizeof(gcr_catch_extra) - 1] = '\0';
+        gcr_catch_extra2[sizeof(gcr_catch_extra2) - 1] = '\0';
+        gcr_catch_extra3[sizeof(gcr_catch_extra3) - 1] = '\0';
+        gcr_catch_extra4[sizeof(gcr_catch_extra4) - 1] = '\0';
+        gcr_catch_extra5[sizeof(gcr_catch_extra5) - 1] = '\0';
+        gcr_toast[sizeof(gcr_toast) - 1] = '\0';
         /* Catch popup, meter frozen. One fish per cast. Stage 0:
          * the fish itself, drawn with its own tier/type/variant
          * art. A/B flips to stage 1: scrollable stats. A/B again
@@ -23792,6 +23825,11 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         } else if ((pressed & KEY_A) && !gcr_input_lock) {
             gcr_fish_catch();
             if (gcr_tourney_live() && gcr_fish_casts > 0) gcr_fish_casts--;
+            /* hold shows the catch first; leaving waits for the next A,
+             * even on the last cast. Present it before the snapshot and
+             * season-popup bookkeeping so a cast always advances off
+             * the needle frame. */
+            gcr_fish_draw();
             gcr_snapshot_run();
             if (++gcr_season_casts >= 100) {
                 gcr_season_casts = 0;
@@ -23799,9 +23837,6 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 gcr_days_in_season = 0;
                 gcr_popup_show_season();
             }
-            /* hold shows the catch first; leaving waits for the next A,
-             * even on the last cast */
-            gcr_fish_draw();
         } else if (pressed & KEY_SELECT) {
             if (gcr_tourney_live()) {
                 gcr_tourney_finish();
@@ -45490,7 +45525,7 @@ static void fm_crabs_update(uint32_t fr) {
  * dorsal and pectoral fins, tail fluke, beak and a moonlit rim. */
 static int fm_isqrt(int v) {
     int r = 0;
-    while ((r + 1) * (r + 1) <= v) r++;
+    while (r < 512 && (r + 1) * (r + 1) <= v) r++;
     return r;
 }
 static void fm_dolphin_px_plot(int x, int y, uint16_t col) {
