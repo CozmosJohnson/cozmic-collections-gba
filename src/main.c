@@ -17283,22 +17283,29 @@ static void gcr_weather_tick(void) {
         }
     }
 }
+/* Wait for the NEXT VBlank boundary, not merely for "some point" in
+ * VBlank. A full Mode 3 backbuffer is 76,800 bytes; starting that DMA
+ * near the end of the blank can run the copy into active scanout. This
+ * is deliberately bounded so a stalled VCOUNT register can never trap
+ * the game in a wait loop. Unlike vsync(), this helper has no animation
+ * or background side effects while a scene is being presented. */
+static void gcr_wait_fresh_vblank(void) {
+    for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) { }
+    for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) { }
+}
 static void gcr_present(void) {
+    /* Always begin at a clean VBlank start. Some callers build their
+     * hidden scene quickly enough that they are still inside the same
+     * VBlank as the previous frame; the remaining blank can be too
+     * short for the full-frame DMA. */
+    gcr_wait_fresh_vblank();
     g_vofs = 0;
-    /* Painting hidden often finishes inside the same VBlank the
-     * caller synced to; DMA now instead of idling a whole frame.
-     * If scanout already started, wait for the next VBlank with
-     * the old frame still up. */
-    if (REG_VCOUNT < 160) vsync();
     *(volatile uint32_t *)0x040000D4 = (uint32_t)float_bg_snapshot;
     *(volatile uint32_t *)0x040000D8 = 0x06000000u;
     *(volatile uint32_t *)0x040000DC = 0x84000000u | (SCREEN_W * SCREEN_H / 2);
     /* No DMA3CNT poll: that register reads back as open-bus garbage
-     * on phone emulators and the enable bit may never read clear,
-     * which froze the game right after a present (berry bush entry
-     * showed its first fruit, then nothing ever moved). Immediate
-     * DMA halts the CPU until the copy is done, so nothing below
-     * can race it anyway. */
+     * on phone emulators and the enable bit may never read clear.
+     * Immediate DMA completes the copy without a software wait. */
 }
 static void gcr_lake_area(int k, int x) {
     static const uint16_t sky[4][2] = {
@@ -19634,6 +19641,443 @@ static void gcr_room_icon(int i, int cx, int cy) {
         fill_rect(cx + 6, cy - 6, 1, 11, RGB15(28, 15, 4));
     }
 }
+/* ---- cabin home art: dark wood wall, stone fireplace, lake window ---- */
+static uint16_t gcr_cw_mix(uint16_t a, uint16_t b, int i, int n) {
+    int ar = a & 31, ag = (a >> 5) & 31, ab = (a >> 10) & 31;
+    int br = b & 31, bg = (b >> 5) & 31, bb = (b >> 10) & 31;
+    return RGB15(ar + (br - ar) * i / n, ag + (bg - ag) * i / n,
+                 ab + (bb - ab) * i / n);
+}
+static uint32_t gcr_cw_hash(int a, int b) {
+    uint32_t h = (uint32_t)a * 73856093u ^ (uint32_t)b * 19349663u;
+    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+    return h;
+}
+/* fill_rect limited to the rows y0..y1-1, so a partial repaint of the
+ * wall draws exactly the same pixels the full paint does */
+static void gcr_cw_rect(int x, int y, int w, int h, uint16_t c, int y0, int y1) {
+    if (y < y0) { h -= y0 - y; y = y0; }
+    if (y + h > y1) h = y1 - y;
+    if (h > 0) fill_rect(x, y, w, h, c);
+}
+/* Dark wood plank wall, rows y0..y1-1. Planks are 12px tall; every
+ * detail is a function of the plank number, so painting rows 66..118
+ * alone matches painting 0..118. */
+static void gcr_cabin_wall(int y0, int y1) {
+    static const uint16_t body[3] = { RGB15(4, 2, 1), RGB15(5, 3, 1), RGB15(6, 3, 2) };
+    for (int p = y0 / 12; p * 12 < y1; p++) {
+        int py = p * 12;
+        uint32_t h = gcr_cw_hash(p, 7);
+        uint16_t bc = body[h % 3u];
+        for (int r = 0; r < 12; r++) {
+            int y = py + r;
+            if (y < y0 || y >= y1) continue;
+            uint16_t c = r == 0 ? RGB15(9, 5, 2) : r == 11 ? RGB15(1, 0, 0)
+                       : r == 10 ? RGB15(3, 1, 1) : bc;
+            fill_rect(0, y, SCREEN_W, 1, c);
+            if (r > 0 && r < 11 && y < 112) { /* firelight on the wall */
+                uint16_t fl = RGB15(16, 6, 2);
+                fill_rect(70, y, 14, 1, gcr_cw_mix(bc, fl, 2, 5));
+                fill_rect(84, y, 14, 1, gcr_cw_mix(bc, fl, 1, 5));
+                fill_rect(98, y, 14, 1, gcr_cw_mix(bc, fl, 1, 10));
+            }
+        }
+        for (int k = 0; k < 5; k++) { /* wood grain */
+            int gx = (int)((h >> (k * 5)) % (uint32_t)SCREEN_W);
+            int gw = 16 + (int)((h >> (k * 3 + 1)) % 40u);
+            int gy = py + 2 + (int)((h >> (k * 4 + 2)) % 7u);
+            gcr_cw_rect(gx, gy, gw, 1,
+                        (k & 1) ? RGB15(7, 4, 2) : RGB15(2, 1, 0), y0, y1);
+        }
+        {   /* butt joint */
+            int jx = 20 + (int)((h >> 9) % 200u);
+            gcr_cw_rect(jx, py + 1, 1, 10, RGB15(1, 0, 0), y0, y1);
+            gcr_cw_rect(jx + 1, py + 1, 1, 9, RGB15(8, 5, 2), y0, y1);
+            /* iron nails either side of the joint */
+            gcr_cw_rect(jx - 4, py + 4, 2, 2, RGB15(2, 2, 3), y0, y1);
+            gcr_cw_rect(jx - 4, py + 4, 1, 1, RGB15(11, 11, 14), y0, y1);
+            gcr_cw_rect(jx + 4, py + 4, 2, 2, RGB15(2, 2, 3), y0, y1);
+            gcr_cw_rect(jx + 4, py + 4, 1, 1, RGB15(11, 11, 14), y0, y1);
+        }
+        if (h % 5u == 0u) { /* knot */
+            int kx = 100 + (int)((h >> 8) % 120u);
+            gcr_cw_rect(kx, py + 4, 5, 3, RGB15(2, 1, 0), y0, y1);
+            gcr_cw_rect(kx + 1, py + 5, 3, 1, RGB15(7, 4, 2), y0, y1);
+        }
+    }
+}
+
+static const uint16_t gcr_cw_prism[10] = {
+    RGB15(31, 6, 12), RGB15(31, 6, 25), RGB15(22, 8, 31), RGB15(8, 14, 31),
+    RGB15(5, 27, 31), RGB15(5, 31, 18), RGB15(14, 31, 6), RGB15(28, 31, 6),
+    RGB15(31, 24, 4), RGB15(31, 12, 3)
+};
+/* One flame tongue: red body, orange middle, yellow core, and a tip
+ * that runs through the whole prism. idx shifts the hue per tongue. */
+static void gcr_cw_flame(int cx, int by, int h, int w, int lean, int idx) {
+    static const uint8_t prof[16] = { 9, 11, 12, 12, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 };
+    for (int L = 0; L < 3; L++) {
+        int hh = h * (L == 0 ? 10 : L == 1 ? 7 : 4) / 10;
+        int ww = w * (L == 0 ? 10 : L == 1 ? 6 : 3) / 10;
+        if (ww < 1) ww = 1;
+        if (hh < 2) hh = 2;
+        for (int r = 0; r < hh; r++) {
+            int t = r * 16 / hh;
+            int hw = ww * prof[t] / 12;
+            uint16_t c;
+            if (L == 0) {
+                if (t >= 9) c = gcr_cw_prism[(idx + (t - 9) + (r & 1)) % 10];
+                else if (t < 3) c = RGB15(26, 4, 1);
+                else if (t < 6) c = RGB15(31, 10, 2);
+                else c = RGB15(31, 17, 3);
+            } else if (L == 1) {
+                c = t < 5 ? RGB15(31, 20, 4) : RGB15(31, 26, 9);
+            } else {
+                c = t < 5 ? RGB15(31, 29, 14) : RGB15(31, 31, 22);
+            }
+            fill_rect(cx + lean * r / hh - hw, by - r, 2 * hw + 1, 1, c);
+        }
+    }
+}
+/* Random-looking fieldstone courses over a mortar fill. */
+static void gcr_cw_stones(int x, int y, int w, int h, int ch, int bw, int seed) {
+    static const uint16_t st[4] = { RGB15(7, 7, 10), RGB15(9, 9, 13),
+                                    RGB15(6, 6, 9), RGB15(8, 8, 11) };
+    fill_rect(x, y, w, h, RGB15(3, 3, 5));
+    int course = 0;
+    for (int cy = y; cy < y + h; cy += ch, course++) {
+        int off = (course & 1) ? bw / 2 : 0;
+        int bh = ch - 1;
+        if (cy + bh > y + h) bh = y + h - cy;
+        for (int bx = x - off; bx < x + w; bx += bw) {
+            int x0 = bx + 1 < x ? x : bx + 1;
+            int x1 = bx + bw < x + w ? bx + bw : x + w;
+            int bwid = x1 - x0 - 1;
+            if (bwid < 2 || bh < 2) continue;
+            uint16_t c = st[gcr_cw_hash(seed + course * 13, bx) & 3u];
+            fill_rect(x0, cy, bwid, bh, c);
+            fill_rect(x0, cy, bwid, 1, gcr_cw_mix(c, RGB15(20, 20, 26), 1, 4));
+            fill_rect(x0, cy + bh - 1, bwid, 1, gcr_cw_mix(c, RGB15(0, 0, 2), 1, 3));
+        }
+    }
+}
+/* The whole fireplace, x2..73, y0..99: chimney breast, wooden mantel,
+ * stone surround, brick firebox lit by the fire, logs on iron
+ * andirons, prism-tipped flames and the raised stone hearth. */
+static void gcr_cabin_fireplace(void) {
+    /* chimney breast and mantel */
+    gcr_cw_stones(14, 0, 47, 14, 7, 15, 1);
+    fill_rect(2, 14, 72, 2, RGB15(20, 12, 6));
+    fill_rect(2, 14, 72, 1, RGB15(27, 18, 9));
+    fill_rect(2, 16, 72, 4, RGB15(14, 8, 4));
+    fill_rect(2, 17, 72, 1, RGB15(11, 6, 3));
+    fill_rect(2, 19, 72, 1, RGB15(9, 5, 2));
+    fill_rect(2, 20, 72, 1, RGB15(2, 1, 1));
+    /* stone surround and corbels */
+    gcr_cw_stones(6, 21, 62, 67, 8, 14, 5);
+    fill_rect(7, 21, 5, 4, RGB15(12, 7, 3));
+    fill_rect(8, 25, 3, 1, RGB15(7, 4, 2));
+    fill_rect(62, 21, 5, 4, RGB15(12, 7, 3));
+    fill_rect(63, 25, 3, 1, RGB15(7, 4, 2));
+    /* firebox opening with a shallow arch */
+    fill_rect(17, 35, 40, 53, RGB15(1, 1, 2));
+    fill_rect(18, 34, 38, 1, RGB15(1, 1, 2));
+    fill_rect(20, 33, 34, 1, RGB15(1, 1, 2));
+    fill_rect(23, 32, 28, 1, RGB15(1, 1, 2));
+    /* stone lintel with a keystone */
+    fill_rect(14, 26, 46, 6, RGB15(3, 3, 5));
+    for (int i = 0; i < 6; i++) {
+        int bx = 15 + i * 7 + (i > 2 ? 1 : 0);
+        fill_rect(bx, 27, 6, 4, (i & 1) ? RGB15(9, 9, 13) : RGB15(11, 11, 15));
+        fill_rect(bx, 27, 6, 1, RGB15(17, 17, 22));
+    }
+    fill_rect(34, 26, 6, 6, RGB15(15, 15, 20));
+    fill_rect(34, 26, 6, 1, RGB15(22, 22, 27));
+    fill_rect(35, 29, 4, 1, RGB15(10, 10, 14));
+    /* back wall of bricks, warmer the closer they sit to the flames */
+    for (int cy = 36; cy < 86; cy += 5) {
+        int course = (cy - 36) / 5;
+        int off = (course & 1) ? 5 : 0;
+        for (int bx = 17 - off; bx < 57; bx += 10) {
+            int x0 = bx + 1 < 18 ? 18 : bx + 1;
+            int x1 = bx + 10 > 56 ? 56 : bx + 10;
+            if (x1 - x0 < 2) continue;
+            int dx = bx + 5 - 37; if (dx < 0) dx = -dx;
+            int dy = cy + 2 - 80; if (dy < 0) dy = -dy;
+            int lvl = 9 - (dx + dy / 2) / 4;
+            if (lvl < 0) lvl = 0;
+            int j = (int)(gcr_cw_hash(bx, cy) & 1u);
+            fill_rect(x0, cy, x1 - x0, 4,
+                      RGB15(2 + lvl * 2 + j, 1 + lvl / 3, lvl / 5));
+        }
+    }
+    fill_rect(19, 34, 36, 3, RGB15(1, 0, 1));   /* soot above the fire */
+    fill_rect(17, 36, 2, 50, RGB15(9, 3, 1));   /* firelit jambs */
+    fill_rect(55, 36, 2, 50, RGB15(9, 3, 1));
+    fill_rect(17, 36, 1, 50, RGB15(4, 1, 1));
+    fill_rect(56, 36, 1, 50, RGB15(4, 1, 1));
+    /* ash bed and embers */
+    fill_rect(17, 84, 40, 4, RGB15(4, 3, 3));
+    {
+        static const uint8_t ex[7] = { 22, 27, 32, 37, 42, 47, 52 };
+        for (int i = 0; i < 7; i++)
+            fill_rect(ex[i], 85 + (i & 1), 2, 1,
+                      (i & 1) ? RGB15(31, 20, 4) : RGB15(31, 10, 2));
+    }
+    /* back log, then the fire */
+    fill_rect(26, 75, 22, 5, RGB15(5, 3, 1));
+    fill_rect(26, 75, 22, 1, RGB15(10, 6, 2));
+    fill_rect(24, 76, 2, 3, RGB15(22, 13, 6));
+    fill_rect(48, 76, 2, 3, RGB15(22, 13, 6));
+    fill_rect(23, 78, 28, 3, RGB15(31, 12, 2));
+    gcr_cw_flame(24, 80, 22, 5, -3, 0);
+    gcr_cw_flame(50, 80, 24, 5, 3, 5);
+    gcr_cw_flame(30, 80, 32, 7, -2, 2);
+    gcr_cw_flame(44, 80, 34, 7, 2, 7);
+    gcr_cw_flame(37, 80, 44, 9, 0, 4);
+    /* front log on iron andirons */
+    fill_rect(20, 80, 35, 5, RGB15(6, 3, 1));
+    fill_rect(20, 80, 35, 1, RGB15(12, 7, 2));
+    fill_rect(22, 83, 31, 1, RGB15(14, 5, 1));
+    fill_rect(23, 84, 29, 1, RGB15(28, 9, 1));
+    fill_rect(18, 80, 3, 5, RGB15(24, 15, 7));
+    fill_rect(19, 82, 1, 1, RGB15(10, 5, 2));
+    fill_rect(54, 80, 3, 5, RGB15(24, 15, 7));
+    fill_rect(55, 82, 1, 1, RGB15(10, 5, 2));
+    fill_rect(18, 77, 2, 10, RGB15(3, 3, 4));
+    fill_rect(55, 77, 2, 10, RGB15(3, 3, 4));
+    draw_filled_circle(19, 76, 2, RGB15(10, 10, 13));
+    draw_filled_circle(56, 76, 2, RGB15(10, 10, 13));
+    fill_rect(16, 86, 6, 1, RGB15(3, 3, 4));
+    fill_rect(53, 86, 6, 1, RGB15(3, 3, 4));
+    /* prismatic sparks rising off the tips */
+    {
+        static const uint8_t sx[8] = { 30, 44, 26, 49, 39, 33, 47, 22 };
+        static const uint8_t sy[8] = { 44, 42, 52, 50, 38, 40, 58, 60 };
+        for (int i = 0; i < 8; i++)
+            fill_rect(sx[i], sy[i], 1, 1, gcr_cw_prism[(i * 3 + 1) % 10]);
+    }
+    /* raised stone hearth with firelight spilling onto it */
+    fill_rect(4, 88, 66, 4, RGB15(13, 13, 17));
+    fill_rect(4, 88, 66, 1, RGB15(20, 20, 25));
+    fill_rect(14, 88, 46, 3, RGB15(15, 8, 4));
+    fill_rect(22, 88, 30, 2, RGB15(22, 10, 3));
+    fill_rect(29, 88, 16, 1, RGB15(28, 15, 5));
+    fill_rect(4, 92, 66, 7, RGB15(6, 6, 9));
+    for (int k = 1; k < 5; k++) fill_rect(4 + k * 13, 92, 1, 7, RGB15(3, 3, 5));
+    fill_rect(4, 92, 66, 1, RGB15(10, 10, 14));
+    fill_rect(4, 99, 66, 1, RGB15(1, 1, 2));
+    /* mantel dressing: candles, gemstone, small frame */
+    fill_rect(12, 8, 2, 6, RGB15(28, 26, 20));
+    draw_filled_circle(13, 6, 2, RGB15(31, 26, 10));
+    fill_rect(14, 4, 1, 2, RGB15(31, 30, 18));
+    fill_rect(58, 8, 2, 6, RGB15(28, 26, 20));
+    draw_filled_circle(59, 6, 2, RGB15(31, 26, 10));
+    fill_rect(60, 4, 1, 2, RGB15(31, 30, 18));
+    gcr_art_diamond(36, 9, 7, 9, RGB15(24, 10, 31));
+    fill_rect(44, 7, 8, 7, RGB15(10, 8, 6));
+    fill_rect(45, 8, 6, 5, RGB15(18, 14, 10));
+}
+
+static void gcr_cw_pine(int cx, int by, int h, uint16_t col, uint16_t snow) {
+    int th = h / 3;
+    fill_rect(cx, by - 2, 1, 2, RGB15(3, 2, 1));
+    for (int k = 0; k < 3; k++) {
+        int ty = by - 2 - h + k * th;
+        for (int rr = 0; rr <= th + 1; rr++) {
+            int hw = (rr + 1) * (k + 2) / (th + 3);
+            fill_rect(cx - hw, ty + rr, 2 * hw + 1, 1, col);
+        }
+        if (snow) {
+            int h2 = 3 * (k + 2) / (th + 3);
+            fill_rect(cx, ty, 1, 1, snow);
+            fill_rect(cx - h2, ty + 2, 2 * h2 + 1, 1, snow);
+        }
+    }
+}
+/* The lake window: sky gradient, sun / moon / stars, clouds, snowy
+ * peaks, shoreline trees, glassy water with a reflection, a dock,
+ * wooden frame with mullions, drawn curtains and a stone-cold sill.
+ * Everything follows the season and the time of day. */
+static void gcr_cabin_window(void) {
+    int night = gcr_night();
+    int dusk = gcr_day_phase == 2;
+    int dawn = gcr_day_phase == 0;
+    int season = gcr_season & 3;
+    int winter = season == 3, autumn = season == 2;
+    uint16_t sky_top, sky_hor, mt_far, mt_near, pine, w_top, w_bot, snow, cloud, peak;
+    if (night) {
+        sky_top = RGB15(1, 1, 7);   sky_hor = RGB15(5, 6, 15);
+        mt_far = RGB15(3, 4, 10);   mt_near = RGB15(2, 3, 7);
+        pine = RGB15(1, 3, 3);      w_top = RGB15(4, 6, 12);   w_bot = RGB15(1, 2, 6);
+        snow = RGB15(11, 12, 18);   peak = RGB15(10, 11, 17);  cloud = RGB15(6, 7, 13);
+    } else if (dusk) {
+        sky_top = RGB15(11, 5, 16); sky_hor = autumn ? RGB15(31, 12, 5) : RGB15(31, 17, 9);
+        mt_far = RGB15(14, 8, 15);  mt_near = RGB15(7, 5, 9);
+        pine = RGB15(3, 5, 5);      w_top = RGB15(24, 11, 9);  w_bot = RGB15(6, 5, 12);
+        snow = RGB15(27, 20, 22);   peak = RGB15(31, 22, 20);  cloud = RGB15(31, 18, 16);
+    } else if (dawn) {
+        sky_top = RGB15(13, 11, 22); sky_hor = RGB15(31, 21, 14);
+        mt_far = RGB15(16, 13, 20); mt_near = RGB15(9, 9, 13);
+        pine = RGB15(4, 7, 7);      w_top = RGB15(25, 17, 16); w_bot = RGB15(8, 11, 18);
+        snow = RGB15(29, 25, 26);   peak = RGB15(31, 27, 26);  cloud = RGB15(31, 24, 22);
+    } else {
+        sky_top = winter ? RGB15(12, 15, 22) : RGB15(5, 13, 28);
+        sky_hor = winter ? RGB15(23, 26, 29) : RGB15(17, 27, 31);
+        mt_far = winter ? RGB15(19, 22, 27) : RGB15(12, 17, 25);
+        mt_near = winter ? RGB15(16, 20, 24) : RGB15(7, 13, 17);
+        pine = autumn ? RGB15(3, 9, 4) : RGB15(2, 10, 5);
+        w_top = winter ? RGB15(24, 28, 31) : RGB15(8, 18, 27);
+        w_bot = winter ? RGB15(17, 22, 28) : RGB15(2, 9, 18);
+        snow = RGB15(29, 30, 31);   peak = RGB15(30, 31, 31);
+        cloud = winter ? RGB15(27, 28, 30) : RGB15(31, 31, 31);
+    }
+    if (!night && !dusk && !dawn && winter) snow = RGB15(30, 31, 31);
+
+    /* frame */
+    fill_rect(172, 6, 62, 52, RGB15(13, 7, 3));
+    fill_rect(172, 6, 62, 1, RGB15(22, 14, 7));
+    fill_rect(172, 6, 1, 52, RGB15(22, 14, 7));
+    fill_rect(233, 6, 1, 52, RGB15(5, 2, 1));
+    draw_rect_outline(174, 8, 58, 48, RGB15(8, 4, 2));
+    /* sky */
+    for (int i = 0; i < 13; i++)
+        fill_rect(176, 10 + i * 2, 54, 2, gcr_cw_mix(sky_top, sky_hor, i, 12));
+    if (night) {
+        for (int i = 0; i < 14; i++) {
+            int x = 177 + (i * 19) % 50, y = 11 + (i * 11) % 18;
+            if (x > 189 && x < 203 && y > 12 && y < 26) continue; /* moon */
+            fill_rect(x, y, 1, 1, (i & 1) ? RGB15(31, 31, 28) : RGB15(20, 22, 28));
+            if (i % 5 == 0) {
+                fill_rect(x - 1, y, 3, 1, RGB15(14, 16, 24));
+                fill_rect(x, y - 1, 1, 3, RGB15(14, 16, 24));
+            }
+        }
+        draw_filled_circle(196, 19, 5, RGB15(28, 29, 24));
+        fill_rect(197, 21, 2, 1, RGB15(22, 23, 19));
+        fill_rect(193, 17, 2, 1, RGB15(22, 23, 19));
+        fill_rect(196, 16, 1, 1, RGB15(22, 23, 19));
+    } else if (dusk) {
+        draw_filled_circle(212, 31, 5, RGB15(31, 17, 6));
+        draw_filled_circle(212, 31, 3, RGB15(31, 24, 12));
+    } else if (dawn) {
+        draw_filled_circle(190, 33, 4, RGB15(31, 22, 8));
+        draw_filled_circle(190, 33, 2, RGB15(31, 28, 16));
+    } else {
+        draw_filled_circle(212, 24, 5, RGB15(31, 29, 12));
+        draw_filled_circle(212, 24, 3, RGB15(31, 31, 24));
+    }
+    if (!night) { /* clouds */
+        fill_rect(184, 17, 11, 2, cloud);
+        fill_rect(186, 16, 6, 1, cloud);
+        fill_rect(188, 15, 3, 1, cloud);
+        fill_rect(204, 13, 8, 2, cloud);
+        fill_rect(206, 12, 4, 1, cloud);
+    }
+    /* far peaks with snow caps, then the near ridge */
+    {
+        static const uint8_t far_r[15] = { 5, 8, 12, 10, 7, 9, 14, 18, 13, 9, 8, 11, 9, 6, 4 };
+        static const uint8_t near_r[15] = { 2, 3, 5, 4, 3, 2, 3, 4, 6, 5, 3, 2, 3, 4, 3 };
+        for (int x = 0; x < 54; x++) {
+            int i = x / 4, f = x % 4;
+            int hf = (far_r[i] * (4 - f) + far_r[i + 1] * f) / 4;
+            int hn = (near_r[i] * (4 - f) + near_r[i + 1] * f) / 4;
+            fill_rect(176 + x, 36 - hf, 1, hf, mt_far);
+            if (hf >= 12) fill_rect(176 + x, 36 - hf, 1, hf >= 16 ? 3 : 2, peak);
+            fill_rect(176 + x, 36 - hn, 1, hn, mt_near);
+        }
+    }
+    /* lake */
+    for (int i = 0; i < 9; i++)
+        fill_rect(176, 36 + i * 2, 54, 2, gcr_cw_mix(w_top, w_bot, i, 8));
+    {
+        int rx = night ? 196 : (dawn ? 190 : 212);
+        uint16_t rc = night ? RGB15(20, 22, 18) : dusk ? RGB15(31, 14, 6)
+                    : dawn ? RGB15(31, 20, 8) : RGB15(31, 28, 14);
+        for (int k = 0; k < 6; k++) {
+            int w = 3 + k;
+            fill_rect(rx - w / 2, 37 + k * 3, w, 1, rc);
+        }
+    }
+    if (winter) { /* ice cracks */
+        draw_line_15(190, 43, 199, 47, RGB15(28, 30, 31));
+        draw_line_15(205, 39, 214, 42, RGB15(28, 30, 31));
+        draw_line_15(184, 49, 192, 51, RGB15(28, 30, 31));
+    } else {
+        for (int i = 0; i < 8; i++)
+            fill_rect(178 + (i * 23) % 44, 38 + (i * 5) % 14, 4 + (i % 3) * 2, 1,
+                      gcr_cw_mix(w_top, cloud, 1, 4));
+    }
+    /* dock on the right with a lantern */
+    fill_rect(205, 45, 20, 2, RGB15(11, 7, 3));
+    fill_rect(205, 45, 20, 1, RGB15(17, 11, 5));
+    fill_rect(208, 47, 1, 5, RGB15(6, 3, 1));
+    fill_rect(215, 47, 1, 5, RGB15(6, 3, 1));
+    fill_rect(222, 47, 1, 5, RGB15(6, 3, 1));
+    fill_rect(205, 41, 1, 4, RGB15(6, 3, 1));
+    if (night || dusk) {
+        fill_rect(204, 40, 3, 2, RGB15(31, 26, 8));
+        fill_rect(205, 48, 1, 2, RGB15(22, 18, 6));
+    }
+    /* shoreline trees */
+    {
+        uint16_t sn = winter ? snow : 0;
+        uint16_t leaf = gcr_leaf_col();
+        gcr_cw_pine(185, 38, 14, pine, sn);
+        gcr_cw_pine(220, 38, 12, pine, sn);
+        gcr_cw_pine(214, 38, 8, pine, sn);
+        fill_rect(191, 31, 1, 7, RGB15(4, 2, 1));
+        if (winter) {
+            fill_rect(189, 30, 5, 1, RGB15(4, 2, 1));
+            fill_rect(188, 28, 1, 3, RGB15(4, 2, 1));
+            fill_rect(194, 29, 1, 2, RGB15(4, 2, 1));
+            fill_rect(188, 30, 3, 1, snow);
+        } else {
+            draw_filled_circle(191, 28, 4, leaf);
+            fill_rect(189, 26, 2, 1, gcr_cw_mix(leaf, RGB15(31, 31, 20), 1, 3));
+            fill_rect(193, 29, 1, 1, gcr_cw_mix(leaf, RGB15(0, 0, 0), 1, 3));
+        }
+    }
+    gcr_season_fall(176, 10, 54, 44, 12);
+    if (winter) { /* frost in the corners and snow piled on the sash */
+        draw_line_15(177, 17, 183, 11, RGB15(26, 29, 31));
+        draw_line_15(177, 14, 180, 11, RGB15(26, 29, 31));
+        draw_line_15(228, 17, 222, 11, RGB15(26, 29, 31));
+        draw_line_15(228, 14, 225, 11, RGB15(26, 29, 31));
+        fill_rect(176, 53, 54, 1, snow);
+        fill_rect(180, 52, 9, 1, snow);
+        fill_rect(206, 52, 14, 1, snow);
+    }
+    /* mullions: a wooden cross, lit on its top-left edges */
+    fill_rect(202, 10, 2, 44, RGB15(12, 7, 3));
+    fill_rect(202, 10, 1, 44, RGB15(19, 11, 5));
+    fill_rect(176, 31, 54, 2, RGB15(12, 7, 3));
+    fill_rect(176, 31, 54, 1, RGB15(19, 11, 5));
+    /* sill */
+    fill_rect(170, 54, 66, 1, RGB15(26, 17, 9));
+    fill_rect(170, 55, 66, 2, RGB15(16, 9, 4));
+    fill_rect(170, 57, 66, 1, RGB15(5, 2, 1));
+    /* curtain rod, finials and tied-back curtains */
+    fill_rect(170, 4, 66, 1, RGB15(30, 24, 10));
+    fill_rect(170, 5, 66, 1, RGB15(14, 9, 3));
+    draw_filled_circle(170, 5, 2, RGB15(28, 22, 8));
+    draw_filled_circle(235, 5, 2, RGB15(28, 22, 8));
+    for (int y = 6; y < 54; y++) {
+        int w = y < 34 ? 9 - (y - 6) / 7 : y < 37 ? 5 : 5 + (y - 37) / 4;
+        if (w > 9) w = 9;
+        int lx = 174, rx = 232 - w;
+        fill_rect(lx, y, w, 1, RGB15(12, 3, 5));
+        fill_rect(rx, y, w, 1, RGB15(12, 3, 5));
+        fill_rect(lx + w / 3, y, 1, 1, RGB15(7, 1, 3));
+        fill_rect(rx + w / 3, y, 1, 1, RGB15(7, 1, 3));
+        fill_rect(lx + (2 * w) / 3, y, 1, 1, RGB15(18, 6, 9));
+        fill_rect(rx + (2 * w) / 3, y, 1, 1, RGB15(18, 6, 9));
+    }
+    fill_rect(174, 34, 5, 3, RGB15(26, 20, 7));
+    fill_rect(174, 34, 5, 1, RGB15(31, 28, 14));
+    fill_rect(227, 34, 5, 3, RGB15(26, 20, 7));
+    fill_rect(227, 34, 5, 1, RGB15(31, 28, 14));
+}
 static void gcr_cabin_room_button(int i) {
     int hub = gcr_cabin_sub == 15;
     int slot = hub ? gcr_collect_slot_of(i) : gcr_cabin_slot_of(i);
@@ -19671,42 +20115,10 @@ static void gcr_cabin_main_move(int old_sel) {
  * landed, so every page flip flashed the UI black. */
 static void gcr_cabin_page_flip(void) {
     gcr_backbuffer_begin_from_screen();
-    for (int y = 66; y < 118; y++) {
-        int base = 5 + (y % 12 == 0 ? 0 : (y % 12 < 6 ? 2 : 1));
-        int warm = (y < 70) ? (12 - y / 8) : 0;
-        if (warm < 0) warm = 0;
-        fill_rect(0, y, SCREEN_W, 1,
-                  RGB15(base + warm / 2, (base * 5 / 9) + warm / 3, base / 4));
-    }
-    for (int y = 76; y < 110; y += 14)
-        for (int x = 8 + (y * 5) % 30; x < 230; x += 52) {
-            fill_rect(x, y, 7, 1, RGB15(8, 4, 2));
-            fill_rect(x + 2, y - 1, 2, 3, RGB15(16, 10, 5));
-        }
+    gcr_cabin_wall(66, 118);
     gcr_art_wood(0, 118, SCREEN_W, 42);
     fill_rect(0, 116, SCREEN_W, 3, RGB15(6, 3, 1));
-    /* fireplace base */
-    fill_rect(4, 66, 66, 34, RGB15(6, 6, 9));
-    for (int by = 68; by < 100; by += 8) {
-        fill_rect(4, by, 66, 1, RGB15(9, 9, 13));
-        int off = ((by / 8) & 1) ? 11 : 0;
-        for (int bx = 4 + off; bx < 68; bx += 22)
-            fill_rect(bx, by, 1, 8, RGB15(9, 9, 13));
-    }
-    fill_rect(8, 66, 58, 30, RGB15(4, 4, 7));
-    fill_rect(16, 66, 42, 15, RGB15(2, 1, 1));
-    fill_rect(15, 66, 1, 15, RGB15(12, 11, 15));
-    fill_rect(58, 66, 1, 15, RGB15(12, 11, 15));
-    draw_filled_circle(37, 58, 14, RGB15(18, 6, 1));
-    draw_filled_circle(37, 56, 11, RGB15(28, 10, 2));
-    fill_rect(22, 72, 3, 8, RGB15(8, 7, 6));
-    fill_rect(49, 72, 3, 8, RGB15(8, 7, 6));
-    fill_rect(20, 70, 34, 4, RGB15(14, 8, 3));
-    fill_rect(24, 66, 26, 5, RGB15(18, 11, 5));
-    fill_rect(15, 80, 44, 3, RGB15(10, 9, 12));
-    fill_rect(18, 84, 38, 4, RGB15(16, 8, 3));
-    fill_rect(20, 88, 34, 3, RGB15(12, 6, 2));
-    fill_rect(22, 91, 30, 2, RGB15(8, 4, 2));
+    gcr_cabin_fireplace();
     /* rug */
     fill_rect(8, 100, 58, 16, RGB15(12, 5, 4));
     fill_rect(10, 102, 54, 12, RGB15(18, 7, 5));
@@ -22598,8 +23010,9 @@ static void gcr_berry_draw_basket(int bx, int tilt, int pile) {
     gcr_frect(bx - 21, 134, 1, 4, RGB15(12, 7, 3));
     gcr_frect(bx + 20, 134, 1, 4, RGB15(12, 7, 3));
 }
-/* One frame. full = entry / finish / popup-close: DMA the whole
- * backdrop in and paint everything. Otherwise erase last frame's
+/* One frame. full = entry / finish / popup-close: compose the whole
+ * backdrop and movers in the hidden backbuffer, then present once.
+ * Otherwise erase last frame's
  * mover rects from the backdrop, then draw this frame's movers.
  * No HUD, message panel, or footer: the score/seconds/got/miss
  * strip, the catch-description panel, and the shake footer all
@@ -22612,24 +23025,17 @@ static void gcr_berry_draw_basket(int bx, int tilt, int pile) {
  * tilts, grows its pile, or a mover touches it. */
 static void gcr_berry_paint_frame(int full) {
     char buf[72];
-    g_vofs = 0;
+    /* A full berry-scene redraw is composed entirely in EWRAM, then
+     * transferred once. Incremental frames continue to paint directly
+     * to VRAM after restoring only the old mover rectangles. */
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
     if (gcr_berry_phase == 1) full = 1;
     if (!full && !gcr_berry_prev_valid) full = 1;
+    g_vofs = full ? (uint32_t)float_bg_snapshot - 0x06000000u : 0;
     int16_t new_season[10][2], new_part[GCR_BERRY_PARTS][2];
     int16_t new_drop[GCR_BERRY_MAX][4];
     g_band_on[0] = 0; /* no panel/footer to keep movers out of */
     g_band_on[1] = 0;
-    if (full) {
-        /* Copy the still backdrop in with the normal present. Never
-         * poll DMA3CNT to wait for it: the count register is
-         * write-only, so reading it back returns open-bus garbage
-         * and the enable bit may never read clear (phone emulators
-         * especially), which froze the game on the cabin screen
-         * straight on entry. Immediate DMA halts the CPU until the
-         * copy is done, so the mover writes below cannot race it. */
-        gcr_present();
-    }
     /* Where everything is this frame, before anything paints, so
      * the basket decision below sees old and new mover rects. */
     for (int i = 0; i < 10; i++) { /* same spots gcr_season_fall uses */
@@ -22837,13 +23243,15 @@ static void gcr_berry_paint_frame(int full) {
     g_band_on[0] = 0;
     g_band_on[1] = 0;
     gcr_berry_prev_valid = 1;
-    /* no present(): already on screen, main loop vsyncs for us */
+    /* Full redraws (entry, review return, totals) appear as one complete
+     * frame. Incremental play frames are already on screen. */
+    if (full) gcr_present();
 }
 static void gcr_berry_paint(void) {
     gcr_berry_bg_build();
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
-    /* No vsync here: paint_frame's present() waits for VBlank itself
-     * when scanout has started, and DMAs at once inside VBlank. */
+    /* No separate vsync here: the complete frame is composed offscreen;
+     * the presenter waits for a fresh VBlank before the one DMA copy. */
     gcr_berry_paint_frame(1);
 }
 static void gcr_berry_start(void) {
@@ -23051,23 +23459,7 @@ static void gcr_cabin_draw(void) {
     gcr_backbuffer_begin();
     if (gcr_cabin_sub == 0 || gcr_cabin_sub == 15) {
         /* ===== FAMILY CABIN HOME / COLLECTIBLES VAULT MENU ===== */
-        int night = gcr_night();
-        int dusk = gcr_day_phase == 2;
-
-        /* log walls with a warm fire-glow bias on the left */
-        for (int y = 0; y < 118; y++) {
-            int base = 5 + (y % 12 == 0 ? 0 : (y % 12 < 6 ? 2 : 1));
-            int warm = (y < 70) ? (12 - y / 8) : 0;
-            if (warm < 0) warm = 0;
-            uint16_t row = RGB15(base + warm / 2, (base * 5 / 9) + warm / 3, base / 4);
-            fill_rect(0, y, SCREEN_W, 1, row);
-        }
-        for (int y = 6; y < 110; y += 14) {
-            for (int x = 8 + (y * 5) % 30; x < 230; x += 52) {
-                fill_rect(x, y, 7, 1, RGB15(8, 4, 2));
-                fill_rect(x + 2, y - 1, 2, 3, RGB15(16, 10, 5));
-            }
-        }
+        gcr_cabin_wall(0, 118);
         gcr_art_wood(0, 118, SCREEN_W, 42);
         fill_rect(0, 116, SCREEN_W, 3, RGB15(6, 3, 1));
         /* rug in front of the fire */
@@ -23076,108 +23468,8 @@ static void gcr_cabin_draw(void) {
         fill_rect(12, 104, 50, 8, RGB15(22, 9, 6));
         for (int i = 0; i < 5; i++)
             fill_rect(14 + i * 10, 105, 6, 6, RGB15(14 + (i & 1) * 4, 6, 4));
-
-        /* ---- FIREPLACE ---- */
-        fill_rect(4, 4, 66, 96, RGB15(6, 6, 9));
-        for (int by = 4; by < 100; by += 8) {
-            fill_rect(4, by, 66, 1, RGB15(9, 9, 13));
-            int off = ((by / 8) & 1) ? 11 : 0;
-            for (int bx = 4 + off; bx < 68; bx += 22)
-                fill_rect(bx, by, 1, 8, RGB15(9, 9, 13));
-        }
-        fill_rect(8, 8, 58, 88, RGB15(4, 4, 7));
-        fill_rect(16, 28, 42, 52, RGB15(2, 1, 1));
-        for (int a = 0; a < 8; a++) {
-            int inset = a < 4 ? a : 7 - a;
-            fill_rect(16 + inset, 24 + a, 42 - inset * 2, 1, RGB15(2, 1, 1));
-            fill_rect(15 + inset, 24 + a, 1, 1, RGB15(10, 9, 12));
-            fill_rect(57 - inset, 24 + a, 1, 1, RGB15(10, 9, 12));
-        }
-        draw_rect_outline(15, 24, 44, 57, RGB15(12, 11, 15));
-        fill_rect(15, 80, 44, 3, RGB15(10, 9, 12));
-        fill_rect(22, 72, 3, 8, RGB15(8, 7, 6));
-        fill_rect(49, 72, 3, 8, RGB15(8, 7, 6));
-        fill_rect(20, 70, 34, 4, RGB15(14, 8, 3));
-        fill_rect(24, 66, 26, 5, RGB15(18, 11, 5));
-        fill_rect(28, 62, 18, 5, RGB15(12, 7, 3));
-        draw_filled_circle(37, 58, 14, RGB15(18, 6, 1));
-        draw_filled_circle(37, 56, 11, RGB15(28, 10, 2));
-        draw_filled_circle(37, 54, 8, RGB15(31, 16, 4));
-        draw_filled_circle(37, 52, 5, RGB15(31, 24, 8));
-        draw_filled_circle(37, 50, 3, RGB15(31, 30, 18));
-        fill_rect(35, 44, 4, 8, RGB15(31, 22, 6));
-        fill_rect(33, 48, 2, 6, RGB15(31, 14, 3));
-        fill_rect(39, 47, 2, 7, RGB15(31, 18, 4));
-        fill_rect(30, 40, 1, 1, RGB15(31, 28, 12));
-        fill_rect(42, 38, 1, 1, RGB15(31, 26, 10));
-        fill_rect(35, 36, 1, 1, RGB15(31, 30, 20));
-        fill_rect(18, 84, 38, 4, RGB15(16, 8, 3));
-        fill_rect(20, 88, 34, 3, RGB15(12, 6, 2));
-        fill_rect(22, 91, 30, 2, RGB15(8, 4, 2));
-        fill_rect(6, 12, 62, 6, RGB15(18, 11, 5));
-        fill_rect(6, 12, 62, 1, RGB15(24, 16, 8));
-        fill_rect(6, 17, 62, 1, RGB15(8, 4, 2));
-        fill_rect(12, 6, 2, 7, RGB15(28, 26, 20));
-        draw_filled_circle(13, 5, 2, RGB15(31, 26, 10));
-        fill_rect(14, 4, 1, 2, RGB15(31, 30, 18));
-        fill_rect(56, 6, 2, 7, RGB15(28, 26, 20));
-        draw_filled_circle(57, 5, 2, RGB15(31, 26, 10));
-        fill_rect(58, 4, 1, 2, RGB15(31, 30, 18));
-        gcr_art_diamond(36, 8, 7, 9, RGB15(24, 10, 31));
-        fill_rect(44, 5, 8, 7, RGB15(10, 8, 6));
-        fill_rect(45, 6, 6, 5, RGB15(18, 14, 10));
-
-        /* ---- LAKE WINDOW (season + day phase) ---- */
-        {
-            uint16_t sky, water;
-            if (night) {
-                sky = RGB15(2, 3, 11);
-                water = gcr_season == 3 ? RGB15(9, 11, 16) : RGB15(1, 4, 8);
-            } else if (dusk) {
-                sky = gcr_season == 2 ? RGB15(28, 12, 8) : RGB15(24, 14, 18);
-                water = RGB15(6, 10, 16);
-            } else if (gcr_day_phase == 0) { /* dawn */
-                sky = RGB15(28, 18, 16);
-                water = RGB15(8, 14, 20);
-            } else {
-                sky = gcr_season == 2 ? RGB15(31, 18, 10)
-                    : gcr_season == 3 ? RGB15(14, 17, 22)
-                    : RGB15(12, 22, 30);
-                water = gcr_season == 3 ? RGB15(22, 26, 30) : RGB15(3, 12, 20);
-            }
-            fill_rect(172, 6, 62, 52, RGB15(8, 5, 3));
-            fill_rect(176, 10, 54, 30, sky);
-            fill_rect(176, 40, 54, 14, water);
-            if (night) {
-                for (int i = 0; i < 10; i++)
-                    fill_rect(179 + (i * 17) % 48, 13 + (i * 7) % 16, 1, 1, RGB15(31, 31, 28));
-                draw_filled_circle(196, 20, 5, RGB15(28, 29, 24));
-                draw_filled_circle(196, 20, 3, RGB15(24, 25, 20));
-            } else if (dusk) {
-                draw_filled_circle(210, 24, 5, RGB15(31, 18, 8));
-            } else {
-                draw_filled_circle(210, gcr_season == 3 ? 18 : 22, 6, RGB15(31, 28, 14));
-                draw_filled_circle(210, gcr_season == 3 ? 18 : 22, 3, RGB15(31, 30, 22));
-            }
-            for (int t = 0; t < 5; t++) {
-                int tx = 180 + t * 11;
-                for (int r = 0; r < 12; r++)
-                    fill_rect(tx - r / 3, 28 + r, r / 3 * 2 + 1, 1, gcr_leaf_col());
-            }
-            gcr_season_fall(176, 10, 54, 44, 12);
-            /* winter frost on the glass at night */
-            if (gcr_season == 3 && night) {
-                for (int i = 0; i < 12; i++)
-                    fill_rect(178 + (i * 13) % 50, 12 + (i * 5) % 28, 2, 1, RGB15(24, 28, 31));
-            }
-            draw_rect_outline(174, 8, 58, 48, RGB15(20, 12, 6));
-            draw_rect_outline(176, 10, 54, 44, RGB15(14, 8, 4));
-            draw_line_15(203, 10, 203, 54, RGB15(18, 11, 5));
-            draw_line_15(176, 32, 230, 32, RGB15(18, 11, 5));
-            fill_rect(174, 54, 58, 4, RGB15(16, 10, 5));
-            fill_rect(172, 8, 4, 48, RGB15(14, 6, 8));
-            fill_rect(230, 8, 4, 48, RGB15(14, 6, 8));
-        }
+        gcr_cabin_fireplace();
+        gcr_cabin_window();
 
         /* ---- TROPHY PLAQUE ---- */
         fill_rect(72, 6, 96, 50, RGB15(10, 6, 3));
@@ -23206,17 +23498,17 @@ static void gcr_cabin_draw(void) {
         fill_rect(116, 14, 8, 2, RGB15(16, 10, 4));
 
         if (gcr_cabin_sub == 15) {
-            gcr_text_c_fit(120, 58, "COLLECTIBLES VAULT", 232,
+            gcr_text_c_fit(153, 58, "COLLECTIBLES VAULT", 160,
                            RGB15(31, 26, 8));
         } else {
             buf[0] = '\0';
-            gcr_cat(buf, (int)sizeof(buf), "FAMILY CABIN  GEN ");
+            gcr_cat(buf, (int)sizeof(buf), "CABIN GEN ");
             gcr_cat_int(buf, (int)sizeof(buf), gcr_generation());
             gcr_cat(buf, (int)sizeof(buf), "  ");
             gcr_cat(buf, (int)sizeof(buf), gcr_season_name[gcr_season & 3]);
             gcr_cat(buf, (int)sizeof(buf), " ");
             gcr_cat(buf, (int)sizeof(buf), gcr_day_name[gcr_day_phase & 3]);
-            gcr_text_c_fit(120, 58, buf, 232, RGB15(28, 24, 16));
+            gcr_text_c_fit(153, 58, buf, 160, RGB15(28, 24, 16));
         }
 
         {
