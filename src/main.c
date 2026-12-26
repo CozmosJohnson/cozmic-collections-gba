@@ -19380,28 +19380,28 @@ static void gcr_heirloom_paint(void) { gcr_heirloom_pick_draw2(0); }
  * background colour, so nothing flashes. Full gcr_cabin_draw is now
  * only for entering a room. */
 static const char *const gcr_cabin_rooms[32] = {
-    "BASEMENT DOOR", "HEIRLOOM CHEST", "FAMILY ANVIL", "HEIRLOOM MUSEUM",
+    "BASEMENT DOOR", "FAMILY CHEST", "FAMILY ANVIL", "FAMILY CRYPT",
     "TROPHY WALL", "LURE WALL", "ROD RACK", "COLLECTIONS",
-    "EGG ROOM", "PRIVATE DOCK", "TOURNAMENT", "HUGE KITCHEN",
-    "UPGRADES", "RETIRE / PASS ON", "MAGIC BERRY BUSH", "DICE ROOM",
+    "EGG ROOM", "PRIVATE DOCK", "TOURNAMENT", "KITCHEN",
+    "UPGRADES", "RETIRE / PASS ON", "BERRY BUSH", "DICE ROOM",
     "CHEESE CELLAR", "COIN VAULT", "MARBLE HALL", "KEY VAULT",
     "SPOON DRAWER", "FORK DRAWER", "KNIFE BLOCK", "TEAPOT SHELF",
     "MUG RACK", "BOTTLE CELLAR", "MUSHROOM GROTTO", "FEATHER LOFT",
     "WATCH CASE", "RING BOX", "NECKLACE STAND", "MONEY CLIP TIN"
 };
-/* Roomy pages instead of cramped buttons. Page 1: the
- * doing-stuff (basement, egg room, dock, tournament, berry
- * bush, kitchen, upgrades, collections) so it is the page you
- * land on. Page 2: the displays plus dice room and cheese
- * cellar. Pages 3-4: the coin vault and the fourteen gemstone
- * vault families, with retire / pass on still the very last
- * button in the cabin. Room ids stay put so saved cursors
- * still land on the room they left. */
+/* Page 1 HOUSE: practical rooms (basement, berry bush, kitchen,
+ * dock, tournament, upgrades, anvil, retire). Pages 2-4 BACKROOM:
+ * collections, chest, crypt, trophy/lure/rod, eggs, dice, and the
+ * vault families. Room ids stay put so saved cursors still land
+ * on the room they left. */
 static const int8_t gcr_cabin_order[32] = {
-    0, 8, 9, 10, 14, 11, 12, 7,
-    1, 2, 3, 4, 5, 6, 15, 16,
-    17, 18, 19, 20, 21, 22, 23, 24,
-    25, 26, 27, 28, 29, 30, 31, 13
+    /* Page 1 HOUSE: practical rooms only */
+    0, 14, 11, 9, 10, 12, 2, 13,
+    /* Page 2 BACKROOM: collections hub + displays */
+    7, 1, 3, 4, 5, 6, 8, 15,
+    /* Pages 3-4 BACKROOM vaults; retire last on page 1 already */
+    16, 17, 18, 19, 20, 21, 22, 23,
+    24, 25, 26, 27, 28, 29, 30, 31
 };
 static int gcr_cabin_slot_of(int room) {
     for (int i = 0; i < 32; i++) if (gcr_cabin_order[i] == room) return i;
@@ -19501,8 +19501,8 @@ static void gcr_cabin_room_button(int i) {
     int y = 68 + (pos / 2) * 20;
     int sel = i == gcr_cabin_sel;
     gcr_art_wood_button(x, y, 110, 17, sel);
-    gcr_room_icon(i, x + 12, y + 8);
-    gcr_text_c_fit(x + 61, y + 5, gcr_cabin_rooms[i], 84,
+    /* Icons removed: buttons were too crowded. Text centered in the plank. */
+    gcr_text_c_fit(x + 55, y + 5, gcr_cabin_rooms[i], 100,
                    sel ? RGB15(31, 30, 24) : RGB15(26, 24, 20));
 }
 /* Cursor moves paint straight to VRAM and only the pixels that
@@ -19577,10 +19577,10 @@ static void gcr_cabin_page_flip(void) {
             gcr_cabin_room_button(gcr_cabin_order[page * 8 + i]);
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf),
-                page == 3 ? "PAGE 4/4 - VAULTS - L/R FLIP"
-                : page == 2 ? "PAGE 3/4 - VAULTS - L/R FLIP"
-                : page ? "PAGE 2/4 - DISPLAYS - L/R FLIP"
-                       : "PAGE 1/4 - DO STUFF - L/R FLIP");
+                page == 3 ? "PAGE 4/4 - BACKROOM VAULTS - L/R"
+                : page == 2 ? "PAGE 3/4 - BACKROOM VAULTS - L/R"
+                : page ? "PAGE 2/4 - BACKROOM - L/R FLIP"
+                       : "PAGE 1/4 - HOUSE - L/R FLIP");
         gcr_text_c_fit(120, 150, buf, 232, RGB15(24, 22, 16));
         for (int i = 0; i < 4; i++)
             draw_filled_circle(108 + i * 8, 157, 2,
@@ -19824,7 +19824,7 @@ static void gcr_cabin_collect_move(int header) {
     gcr_present();
 }
 static void gcr_cabin_upgrade_panel(int i) {
-    static const char *const up[3] = { "PRIVATE DOCK", "HUGE KITCHEN", "TROPHY WALL" };
+    static const char *const up[3] = { "PRIVATE DOCK", "KITCHEN", "TROPHY WALL" };
     static const char *const up_desc[3] = {
         "LUCKIER, BETTER FISH", "COOK DOUBLES MORE OFTEN", "LEGENDS NOTICE YOU"
     };
@@ -23078,10 +23078,10 @@ static void gcr_cabin_draw(void) {
                 gcr_cabin_room_button(gcr_cabin_order[page * 8 + i]);
             buf[0] = '\0';
             gcr_cat(buf, (int)sizeof(buf),
-                    page == 3 ? "PAGE 4/4 - VAULTS - L/R FLIP"
-                    : page == 2 ? "PAGE 3/4 - VAULTS - L/R FLIP"
-                    : page ? "PAGE 2/4 - DISPLAYS - L/R FLIP"
-                           : "PAGE 1/4 - DO STUFF - L/R FLIP");
+                    page == 3 ? "PAGE 4/4 - BACKROOM VAULTS - L/R"
+                    : page == 2 ? "PAGE 3/4 - BACKROOM VAULTS - L/R"
+                    : page ? "PAGE 2/4 - BACKROOM - L/R FLIP"
+                           : "PAGE 1/4 - HOUSE - L/R FLIP");
             gcr_text_c_fit(120, 150, buf, 232, RGB15(24, 22, 16));
             for (int i = 0; i < 4; i++)
                 draw_filled_circle(108 + i * 8, 157, 2,
@@ -23168,7 +23168,7 @@ static void gcr_cabin_draw(void) {
         gcr_cat(buf, (int)sizeof(buf), "XP BANK ");
         gcr_cat_int(buf, (int)sizeof(buf), (int)g_records.crypt_xp_bank);
         gcr_text_c(120, 18, buf, RGB15(28, 16, 31));
-        static const char *const up[3] = { "PRIVATE DOCK", "HUGE KITCHEN", "TROPHY WALL" };
+        static const char *const up[3] = { "PRIVATE DOCK", "KITCHEN", "TROPHY WALL" };
         static const char *const up_desc[3] = {
             "LUCKIER, BETTER FISH", "COOK DOUBLES MORE OFTEN", "LEGENDS NOTICE YOU"
         };
@@ -23255,7 +23255,7 @@ static void gcr_cabin_draw(void) {
         gcr_cat(buf, (int)sizeof(buf), "   SEL: BACK");
         gcr_text_c_fit(120, 146, buf, 228, RGB15(24, 26, 28));
     } else if (gcr_cabin_sub == 7) {
-        gcr_text_c(120, 8, "HEIRLOOM CHEST", RGB15(31, 26, 8));
+        gcr_text_c(120, 8, "FAMILY CHEST", RGB15(31, 26, 8));
         gcr_text_c_fit(120, 18, "GRANDPA'S OLD CHEST. IT REMEMBERS YOU.", 224, RGB15(24, 28, 24));
         gcr_art_torch(28, 48);
         gcr_art_torch(212, 48);
@@ -23307,7 +23307,7 @@ static void gcr_cabin_draw(void) {
             gcr_text_c(120, 132, "SEL: BACK", RGB15(24, 28, 24));
         }
     } else if (gcr_cabin_sub == 9) {
-        gcr_text_c(120, 8, "HEIRLOOM MUSEUM", RGB15(31, 24, 28));
+        gcr_text_c(120, 8, "FAMILY CRYPT", RGB15(31, 24, 28));
         buf[0] = '\0';
         gcr_cat(buf, (int)sizeof(buf), "TABLES ");
         gcr_cat_int(buf, (int)sizeof(buf), gcr_museum_count());
@@ -23695,7 +23695,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 int page = slot / 8, pos = slot % 8;
                 int count = gcr_cabin_page_count(page);
                 int col = pos % 2;
-                if (pressed & (KEY_L | KEY_R | KEY_B)) {
+                /* B does nothing on the cabin home grid (no paging). */
+                if (pressed & (KEY_L | KEY_R)) {
                     int np = (pressed & KEY_L) ? (page + 3) % 4
                                                : (page + 1) % 4;
                     int ncount = gcr_cabin_page_count(np);
