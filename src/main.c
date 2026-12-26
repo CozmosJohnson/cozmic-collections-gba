@@ -22482,10 +22482,16 @@ static void gcr_berry_paint_frame(int full) {
     g_band_on[0] = 0; /* no panel/footer to keep movers out of */
     g_band_on[1] = 0;
     if (full) {
+        /* Wait out any prior DMA, copy the still backdrop, then wait
+         * again so CPU VRAM writes below never race the DMA bus.
+         * Skipping the wait left the bush frozen on entry on some
+         * hardware/emulators when the cabin present DMA was still live. */
+        while (*(volatile uint32_t *)0x040000DC & 0x80000000u) {}
         *(volatile uint32_t *)0x040000D4 = (uint32_t)float_bg_snapshot;
         *(volatile uint32_t *)0x040000D8 = 0x06000000u;
         *(volatile uint32_t *)0x040000DC =
             0x84000000u | (SCREEN_W * SCREEN_H / 2);
+        while (*(volatile uint32_t *)0x040000DC & 0x80000000u) {}
     }
     /* Where everything is this frame, before anything paints, so
      * the basket decision below sees old and new mover rects. */
@@ -22725,8 +22731,22 @@ static void gcr_berry_start(void) {
     gcr_berry_log_n = 0;
     gcr_berry_log_name_n = 0;
     gcr_berry_review_idx = 0;
-    for (int i = 0; i < GCR_BERRY_MAX; i++) gcr_berry_drop[i].active = 0;
-    for (int i = 0; i < GCR_BERRY_PARTS; i++) gcr_berry_part[i].life = 0;
+    gcr_berry_prev_valid = 0;
+    gcr_berry_prev_tilt = -99;
+    gcr_berry_prev_pile = -1;
+    for (int i = 0; i < 4; i++) gcr_berry_prev_basket[i] = 0;
+    for (int i = 0; i < GCR_BERRY_MAX; i++) {
+        gcr_berry_drop[i].active = 0;
+        gcr_berry_prev_drop[i][2] = 0;
+    }
+    for (int i = 0; i < GCR_BERRY_PARTS; i++) {
+        gcr_berry_part[i].life = 0;
+        gcr_berry_prev_part[i][0] = -999;
+    }
+    for (int i = 0; i < 10; i++) {
+        gcr_berry_prev_season[i][0] = -1;
+        gcr_berry_prev_season[i][1] = 0;
+    }
     gcr_berry_spawn_one(BK_BERRY);
     gcr_berry_paint();
 }
@@ -23592,11 +23612,6 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 gcr_present();
             }
             gcr_area += go;
-            gcr_fish_draw();
-        } else if (pressed & KEY_B) {
-            gcr_season = (gcr_season + 1) % 4;
-            gcr_days_in_season = 0;
-            gcr_popup_show_season();
             gcr_fish_draw();
         } else if (pressed & KEY_L) {
             gcr_bait = (gcr_bait + 1) % (GCR_INGREDIENTS + 1);
