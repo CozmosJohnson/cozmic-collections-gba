@@ -46434,7 +46434,7 @@ static const char *gc_root_label(int i) {
     return "ADVENTURE";
 }
 static void draw_gc_card(int i, int is_sel) {
-    /* Center the 3 root buttons vertically under the title. */
+    /* Center the 3 root buttons vertically like Play / main menus (no title). */
     int y0 = BIG_BTN_Y0_CENTERED(3);
     big_button_y(i, gc_root_label(i), is_sel, 0, y0);
 }
@@ -46448,7 +46448,6 @@ static void draw_game_console_menu(int full) {
         return;
     }
     menu_shell_begin();
-    big_title("GAME CONSOLE");
     for (int i = 0; i < 3; i++) draw_gc_card(i, gc_sel == i);
     gc_drawn_sel = gc_sel;
     draw_menu_crystal_finish();
@@ -46462,7 +46461,13 @@ static uint32_t gc_rand(void) {
 static void gc_clear(uint16_t c) {
     title_star_prev_valid = 0;
     if (bgs_on) bgs_off();
+    /* Draw off-screen then DMA at VBlank — full clears on the live
+     * Mode-3 buffer mid-frame were the console minigame flicker. */
+    gcr_backbuffer_begin();
     clear_vram_fast(c);
+}
+static void gc_present(void) {
+    gcr_present();
 }
 static void gc_hud(const char *title, const char *hint) {
     draw_text_small(4, 2, title, 1, RGB15(28, 28, 20));
@@ -46529,6 +46534,7 @@ static void draw_gc_list(const char *title, const char *const *names, int n, int
                         (idx == sel) ? RGB15(31, 28, 12) : RGB15(20, 22, 26));
     }
     draw_text_small(4, 152, "A PLAY  B BACK", 1, RGB15(8, 20, 24));
+    gc_present();
 }
 
 /* ========================================================================
@@ -46562,6 +46568,7 @@ static uint16_t gc_prism_rgb(int t) {
     return RGB15(r, g, b);
 }
 static void pong_draw(void) {
+    gcr_backbuffer_begin();
     /* Fast solid court — full-pixel gradient + stars every frame was the lag source */
     clear_vram_fast(RGB15(2, 0, 8));
     /* sparse static stars */
@@ -46591,6 +46598,7 @@ static void pong_draw(void) {
     buf[0] = (char)('0' + (pong_as / 10) % 10); buf[1] = (char)('0' + pong_as % 10); buf[2] = 0;
     draw_text_small(180, 4, buf, 1, RGB15(28, 26, 16));
     gc_hud("ROCK CANDY PONG", "U/D PADDLE  B QUIT");
+    gc_present();
 }
 static void pong_tick(uint16_t keys, uint16_t pressed) {
     (void)pressed;
@@ -46672,6 +46680,7 @@ static void ast_draw_ship(void) {
     draw_line_15(x2, y2, x0, y0, RGB15(28, 28, 30));
 }
 static void asteroids_draw(void) {
+    gcr_backbuffer_begin();
     clear_vram_fast(RGB15(0, 0, 3));
     for (int s = 0; s < 28; s++) {
         int sx = (s * 47 + 3) % 240, sy = (s * 73 + 11) % 160;
@@ -46703,6 +46712,7 @@ static void asteroids_draw(void) {
     draw_text_small(200, 4, "L:", 1, RGB15(24, 24, 20));
     for (int i = 0; i < ast_lives; i++) fill_rect(214 + i * 6, 5, 4, 4, RGB15(28, 28, 12));
     gc_hud("ASTEROIDS", "L/R TURN  A THRUST  B QUIT");
+    gc_present();
 }
 static void asteroids_tick(uint16_t keys, uint16_t pressed) {
     if (keys & KEY_LEFT) ast_ang = (ast_ang - 4) & 255;
@@ -46821,6 +46831,7 @@ static int joust_on_plat(int x, int y) {
     return -1;
 }
 static void joust_draw(void) {
+    gcr_backbuffer_begin();
     clear_vram_fast(RGB15(4, 1, 8));
     fill_rect(0, 0, SCREEN_W, 60, RGB15(6, 2, 12));
     /* twin moons */
@@ -46850,6 +46861,7 @@ static void joust_draw(void) {
     char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(joust_score/10)%10);buf[3]=(char)('0'+joust_score%10);buf[4]=0;
     draw_text_small(4, 4, buf, 1, RGB15(28, 24, 12));
     gc_hud("JOUST", "L/R MOVE  A FLAP  B QUIT");
+    gc_present();
 }
 static void joust_tick(uint16_t keys, uint16_t pressed) {
     if (keys & KEY_LEFT) { joust_x -= 2; joust_dir = -1; }
@@ -46963,6 +46975,7 @@ static void pac_draw(void) {
     char buf[16]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(pac_score/100)%10);buf[3]=(char)('0'+(pac_score/10)%10);buf[4]=(char)('0'+pac_score%10);buf[5]=0;
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 12));
     gc_hud("PAC-MAN", "D-PAD MOVE  B QUIT");
+    gc_present();
 }
 static void pac_tick(uint16_t keys, uint16_t pressed) {
     (void)pressed;
@@ -47012,6 +47025,7 @@ static void rally_init(void) {
     }
 }
 static void rally_draw(void) {
+    gcr_backbuffer_begin();
     /* Fast bands + simplified road (was full per-pixel every frame) */
     clear_vram_fast(RGB15(4, 11, 3));
     fill_rect(0, 0, SCREEN_W, 40, RGB15(10, 8, 16));
@@ -47059,6 +47073,7 @@ static void rally_draw(void) {
     buf[0]='D';buf[1]=':';buf[2]=(char)('0'+(d/100)%10);buf[3]=(char)('0'+(d/10)%10);buf[4]=(char)('0'+d%10);buf[5]=0;
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
     gc_hud("HORIZON RALLY", "L/R STEER  A GAS  B QUIT");
+    gc_present();
 }
 static void rally_tick(uint16_t keys, uint16_t pressed) {
     (void)pressed;
@@ -47100,6 +47115,7 @@ static void snake_init(void) {
     sn_foodx = 15; sn_foody = 8;
 }
 static void snake_draw(void) {
+    gcr_backbuffer_begin();
     clear_vram_fast(RGB15(0, 3, 1));
     /* lighter grass grid */
     for (int y = 8; y < 152; y += 8)
@@ -47120,6 +47136,7 @@ static void snake_draw(void) {
     draw_filled_circle(fx + 3, fy + 3, 2, RGB15(31, 12, 10));
     fill_rect(fx + 3, fy, 2, 3, RGB15(6, 18, 4)); /* leaf */
     gc_hud("SNAKE", "D-PAD  B QUIT");
+    gc_present();
 }
 static void snake_tick(uint16_t keys, uint16_t pressed) {
     (void)pressed;
@@ -47152,6 +47169,7 @@ static void breakout_init(void) {
     for (int r = 0; r < 5; r++) for (int c = 0; c < 10; c++) br_bricks[r][c] = 1;
 }
 static void breakout_draw(void) {
+    gcr_backbuffer_begin();
     clear_vram_fast(RGB15(1, 0, 5));
     for (int r = 0; r < 5; r++) for (int c = 0; c < 10; c++) if (br_bricks[r][c]) {
         uint16_t col = RGB15(28 - r * 4, 8 + r * 5, 14 + r * 2);
@@ -47167,6 +47185,7 @@ static void breakout_draw(void) {
     draw_filled_circle(br_bx, br_by, 4, RGB15(31, 24, 8));
     draw_filled_circle(br_bx, br_by, 2, RGB15(31, 31, 20));
     gc_hud("BREAKOUT", "L/R PADDLE  B QUIT");
+    gc_present();
 }
 static void breakout_tick(uint16_t keys, uint16_t pressed) {
     (void)pressed;
@@ -47241,6 +47260,7 @@ static void tank_draw(void) {
         gc_center(msg, 72, RGB15(31, 28, 12));
     }
     gc_hud("TANK DUEL", "D-PAD MOVE  A FIRE/START  B QUIT");
+    gc_present();
 }
 static int tank_blocked(int x, int y) {
     if (x < 2 || y < 10 || x > 226 || y > 146) return 1;
@@ -47337,6 +47357,7 @@ static void hotseat_draw(void) {
         gc_center("A ATTACK  U GUARD  D HEAL", 130, RGB15(18, 22, 26));
     }
     draw_text_small(4, 152, "B QUIT", 1, RGB15(10, 16, 20));
+    gc_present();
 }
 static void hotseat_tick(uint16_t keys, uint16_t pressed) {
     (void)keys;
@@ -47428,6 +47449,7 @@ static void threshold_draw(void) {
     } else {
         draw_text_small(4, 152, "A ADVANCE  U SEAL  D REST  B QUIT", 1, RGB15(12, 16, 20));
     }
+    gc_present();
 }
 static void threshold_tick(uint16_t keys, uint16_t pressed) {
     (void)keys;
@@ -47543,6 +47565,7 @@ static void street_draw_person(int x, int y, int crook) {
     }
 }
 static void street_draw(void) {
+    gcr_backbuffer_begin();
     /* Night city alley: gradient sky, neon, wet street */
     for (int y = 0; y < SCREEN_H; y++) {
         uint16_t c;
@@ -47617,6 +47640,7 @@ static void street_draw(void) {
         fill_rect(201 + i * 10, 3, 6, 6, RGB15(31, 12, 10));
     }
     gc_hud("STREET SWEEP", "L/R AIM  A SHOOT  B QUIT");
+    gc_present();
 }
 static void street_tick(uint16_t keys, uint16_t pressed) {
     (void)keys;
@@ -47666,6 +47690,7 @@ static void flap_init(void) {
     for (int i = 0; i < 3; i++) { fl_px[i] = 120 + i * 80; fl_gap[i] = 30 + (int)umod_u32(gc_rand(), 60u); }
 }
 static void flap_draw(void) {
+    gcr_backbuffer_begin();
     for (int y = 0; y < SCREEN_H; y++) {
         uint16_t c = RGB15(4, 8 + y / 30, 14);
         for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
@@ -47695,6 +47720,7 @@ static void flap_draw(void) {
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
     if (!fl_alive) gc_center("CRASH - A RETRY", 80, RGB15(31, 20, 8));
     gc_hud("CAVE FLAP", "A FLAP  B QUIT");
+    gc_present();
 }
 static void flap_tick(uint16_t keys, uint16_t pressed) {
     (void)keys;
@@ -47759,10 +47785,12 @@ static __attribute__((unused)) void memory_draw(void) {
     /* cursor uses mem_moves high bits? use static cursor via mem_first wait - store cursor in mem_lock high? */
     /* draw cursor from gc: use fl_frame style - mem_moves is moves, use separate: peek pending */
     gc_hud("MEMORY MATCH", "D-PAD  A FLIP  B QUIT");
+    gc_present();
 }
 /* cursor stored in rr_sel? better own */
 static int mem_cur;
 static void memory_draw2(void) {
+    gcr_backbuffer_begin();
     for (int y = 0; y < SCREEN_H; y++) {
         uint16_t c = RGB15(2, 2, 8);
         for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
@@ -47793,6 +47821,7 @@ static void memory_draw2(void) {
     int left = 0; for (int i = 0; i < 16; i++) if (!mem_matched[i]) left++;
     if (!left) gc_center("CLEAR!", 80, RGB15(28, 28, 12));
     gc_hud("MEMORY MATCH", "D-PAD  A FLIP  B QUIT");
+    gc_present();
 }
 static void memory_tick(uint16_t keys, uint16_t pressed) {
     (void)keys;
@@ -47847,6 +47876,7 @@ static void invaders_init(void) {
     }
 }
 static void invaders_draw(void) {
+    gcr_backbuffer_begin();
     clear_vram_fast(RGB15(0, 0, 3));
     for (int s = 0; s < 20; s++) {
         int sx = (s * 59) % 240, sy = (s * 37) % 140;
@@ -47877,6 +47907,7 @@ static void invaders_draw(void) {
     char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(inv_score/10)%10);buf[3]=(char)('0'+inv_score%10);buf[4]=0;
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
     gc_hud("INVADERS", "L/R MOVE  A FIRE  B QUIT");
+    gc_present();
 }
 static void invaders_tick(uint16_t keys, uint16_t pressed) {
     if (keys & KEY_LEFT) inv_px -= 3;
@@ -47938,6 +47969,7 @@ static void frog_init(void) {
     for (int i = 0; i < 3; i++) fr_log_x[i] = (int)umod_u32(gc_rand(), 200u);
 }
 static void frog_draw(void) {
+    gcr_backbuffer_begin();
     for (int y = 0; y < SCREEN_H; y++) {
         uint16_t c;
         if (y < 24) c = RGB15(6, 16, 6);
@@ -47981,6 +48013,7 @@ static void frog_draw(void) {
     char buf[12]; buf[0]='S';buf[1]=':';buf[2]=(char)('0'+(fr_score/10)%10);buf[3]=(char)('0'+fr_score%10);buf[4]=0;
     draw_text_small(4, 2, buf, 1, RGB15(28, 28, 20));
     gc_hud("FROG CROSS", "D-PAD HOP  B QUIT");
+    gc_present();
 }
 static void frog_die(void) {
     fr_lives--; fr_x = 112; fr_y = 148;
@@ -48100,6 +48133,7 @@ static void western_draw_cactus(int x, int y) {
     fill_rect(x + 12, y + 8, 3, 8, RGB15(8, 16, 5));
 }
 static void western_draw_scene(void) {
+    gcr_backbuffer_begin();
     /* Heat-haze desert sky gradient */
     for (int y = 0; y < SCREEN_H; y++) {
         int t = y;
@@ -48264,6 +48298,7 @@ static void western_draw_scene(void) {
     }
 
     gc_hud("QUICK DRAW", "A DRAW  B QUIT");
+    gc_present();
 }
 static void western_tick(uint16_t keys, uint16_t pressed) {
     (void)keys;
@@ -48602,6 +48637,7 @@ static const char *rr_item_name(int id) {
     return "INVERT";
 }
 static void rr_draw(void) {
+    gcr_backbuffer_begin();
     rr_draw_table();
     /* player seats around table as nameplates */
     for (int i = 0; i < rr_n; i++) {
@@ -48694,6 +48730,7 @@ static void rr_draw(void) {
                 draw_text_small(160 + (i % 3) * 26, 124 + (i / 3) * 10, rr_item_name(rr_inv[rr_cur][i]), 1, RGB15(12, 16, 18));
         }
     }
+    gc_present();
 }
 static void rr_use_item(int idx) {
     if (idx < 0 || idx >= rr_invn[rr_cur]) return;
@@ -49221,6 +49258,7 @@ static void adventure_draw(void) {
         cy += 12;
     }
     draw_text_small(4, 152, "U/D SELECT  A CONFIRM  B EXIT", 1, RGB15(8, 14, 18));
+    gc_present();
 }
 static void adventure_tick(uint16_t keys, uint16_t pressed) {
     (void)keys;
@@ -49518,6 +49556,7 @@ static void chess_draw(void) {
                                : (ch_turn == 0 ? "WHITE" : (ch_vs_ai ? "AI THINKING" : "BLACK"));
     draw_text_small(4, 148, turn, 1, RGB15(28, 28, 20));
     draw_text_small(110, 148, "A MOVE  B QUIT", 1, RGB15(10, 16, 20));
+    gc_present();
 }
 
 static void chess_tick(uint16_t keys, uint16_t pressed) {
@@ -49722,6 +49761,7 @@ static void checkers_draw(void) {
                             : (ck_turn == 0 ? "RED" : (ck_vs_ai ? "AI" : "BLACK"));
     draw_text_small(4, 148, t, 1, RGB15(28, 28, 20));
     draw_text_small(100, 148, "A MOVE  B QUIT", 1, RGB15(10, 16, 20));
+    gc_present();
 }
 
 static void checkers_tick(uint16_t keys, uint16_t pressed) {
@@ -49934,6 +49974,7 @@ static void monopoly_draw(void) {
     } else {
         draw_text_small(4, 100, "AI TURN...", 1, RGB15(12, 18, 22));
     }
+    gc_present();
 }
 
 static void monopoly_tick(uint16_t keys, uint16_t pressed) {
@@ -50086,6 +50127,7 @@ static void life_draw(void) {
     } else {
         draw_text_small(4, 110, "AI TURN...", 1, RGB15(12, 18, 22));
     }
+    gc_present();
 }
 
 static void life_tick(uint16_t keys, uint16_t pressed) {
@@ -50130,6 +50172,7 @@ static void draw_gc_pick(void) {
             gc_center("AI FILLS TO 4", 88, RGB15(12, 16, 20));
     }
     gc_center("L/R CHANGE  A START  B BACK", 120, RGB15(12, 16, 20));
+    gc_present();
 }
 
 /* Legacy placeholder stub kept for any stray calls */
