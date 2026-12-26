@@ -10722,7 +10722,7 @@ static void gcr_cheese_fmt_age(char *buf, int cap, int age) {
     static const int16_t thresh[8] = { -9999,160,320,450,650,950,1250,1550 };
     static const int16_t ulog[8] = { 0,178,356,494,750,1050,1350,1650 };
     static const char *const unit[8] = {
-        "SEC","MIN","HRS","DAYS","YRS","KYRS","MYRS","GYRS" };
+        "SEC","MIN","HRS","DAYS","YRS","K YRS","M YRS","B YRS" };
     gcr_dice_fmt_log(buf, cap, age, thresh, ulog, unit, 8);
 }
 static void gcr_cheese_fmt_weight(char *buf, int cap, int mat, int var,
@@ -23466,15 +23466,13 @@ static void gcr_berry_paint(void) {
          * up. Present the untouched backdrop first, then draw the initial
          * movers directly on VRAM using the normal incremental path. */
         gcr_present();
-        /* Do not draw live movers into VRAM in the same call that starts
-         * the full-screen DMA3 transfer above. On real hardware and some
-         * emulators the transfer can still be in flight when gcr_present
-         * returns; immediate basket/fruit writes then race the DMA and can
-         * leave the berry scene stuck on its entry frame. Leave the clean
-         * scenery visible for this one frame. The normal cabin tick draws
-         * the basket and falling fruit on the next frame, after DMA has
-         * completed, using the immutable backdrop cache. */
+        /* gcr_present starts DMA3 and returns immediately. Wait for a
+         * complete frame boundary before drawing the live basket/fruit
+         * directly to VRAM; otherwise the first gameplay paint can race
+         * the backdrop transfer and leave only a frozen empty scene. */
+        vsync();
         gcr_berry_prev_valid = 0;
+        gcr_berry_paint_frame(0);
         return;
     }
 
