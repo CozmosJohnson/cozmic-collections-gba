@@ -46421,6 +46421,7 @@ static void gc_exit_game_to_multi(void) {
 #define DO_ROCKS 8
 #define DO_WORLD_SPAN 320
 static int do_active=0, do_combat=0, do_boost_cd=0;
+static int do_thrust_dx=0, do_thrust_dy=0;
 static int do_paused=0, do_pause_page=0, do_pause_sel=0, do_exit_requested=0;
 static int32_t do_vx=0, do_vy=0, do_camx=0, do_camy=0;
 static int do_ore=0, do_credits=0, do_level=1, do_tick=0;
@@ -46431,7 +46432,7 @@ static unsigned do_rand(void){ do_seed=do_seed*1664525u+1013904223u; return do_s
 static int do_wrap(int v,int lo,int hi){ int span=hi-lo; while(v<lo)v+=span; while(v>=hi)v-=span; return v; }
 static void do_init(void){
  int i; do_active=1;do_combat=0;do_boost_cd=0;do_vx=do_vy=0;do_camx=do_camy=0;
- do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;
+ do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
  do_ore=0;do_credits=0;do_level=1;do_tick=0;do_seed=gc_rand()|1u;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
  do_station_x=174;do_station_y=106;
@@ -46439,17 +46440,17 @@ static void do_init(void){
 }
 static void do_draw_station(void){
  int x=do_station_x,y=do_station_y;
- /* Only a clipped corner of the enormous Moonbase is visible. */
- fill_rect(x,y,240,160,RGB15(5,8,13));
- fill_rect(x+5,y+5,240,160,RGB15(9,14,21));
- draw_line_15(x,y+8,239,y+8,RGB15(18,24,29));
- draw_line_15(x+8,y, x+8,159,RGB15(18,24,29));
- draw_line_15(x+24,y+2,239,y+2,RGB15(12,19,26));
- draw_line_15(x+2,y+25,x+2,159,RGB15(12,19,26));
- draw_line_15(x+18,y+32,239,y+32,RGB15(14,20,27));
- draw_line_15(x+32,y+18,x+32,159,RGB15(14,20,27));
- draw_filled_circle(x+18,y+18,3,RGB15(13,25,30));
- draw_text_small(x+5,y+42,"MOONBASE",1,RGB15(23,27,31));
+ /* Huge, quiet station face: just a cropped quarter in the lower-right.
+  * No collision is applied, so the orb can fly across its surface. */
+ fill_rect(x,y,240,160,RGB15(7,9,12));
+ fill_rect(x+7,y+7,240,160,RGB15(12,15,19));
+ draw_line_15(x,y+12,239,y+12,RGB15(21,24,28));
+ draw_line_15(x+12,y, x+12,159,RGB15(21,24,28));
+ draw_line_15(x+28,y+4,239,y+4,RGB15(16,19,23));
+ draw_line_15(x+4,y+28,x+4,159,RGB15(16,19,23));
+ draw_line_15(x+20,y+44,239,y+44,RGB15(17,20,24));
+ draw_line_15(x+44,y+20, x+44,159,RGB15(17,20,24));
+ draw_filled_circle(x+25,y+25,4,RGB15(19,23,27));
 }
 static void do_draw(void){
  int i,x,y;
@@ -46465,13 +46466,22 @@ static void do_draw(void){
   draw_line_15(rx-r+2,ry-1,rx,ry-r/2+2,RGB15(19,20,22));
  }
  do_draw_station();
- /* Permanent indestructible orb core. */
+ /* Player vessel: polished silver orb with a dark glass cockpit. */
  x=120;y=80;
- if(do_boost_cd>0)draw_filled_circle(x,y,10,RGB15(5,18,29));
- draw_line_15(x-8,y+1,x+3,y-8,RGB15(29,30,31));draw_line_15(x+3,y-8,x+10,y-2,RGB15(26,29,31));
- draw_line_15(x+10,y-2,x-1,y+8,RGB15(21,25,31));draw_line_15(x-1,y+8,x-8,y+1,RGB15(18,22,29));
- draw_line_15(x-3,y+1,x+4,y-5,RGB15(10,23,31));draw_line_15(x-1,y+5,x+7,y-2,RGB15(14,24,31));
- if(do_boost_cd>0){draw_line_15(x-7,y+7,x-14,y+12,RGB15(25,12,4));draw_line_15(x-3,y+9,x-8,y+15,RGB15(25,12,4));}
+ if(do_thrust_dx||do_thrust_dy||do_boost_cd>0){
+  int tx=-do_thrust_dx,ty=-do_thrust_dy;
+  if(tx==0&&ty==0){tx=-1;ty=1;}
+  if(tx>0)tx=1;if(tx<0)tx=-1;if(ty>0)ty=1;if(ty<0)ty=-1;
+  draw_line_15(x+tx*7,y+ty*7,x+tx*15,y+ty*15,RGB15(28,15,5));
+  draw_line_15(x+tx*8-ty*2,y+ty*8+tx*2,x+tx*15,y+ty*15,RGB15(31,23,8));
+  draw_line_15(x+tx*8+ty*2,y+ty*8-tx*2,x+tx*15,y+ty*15,RGB15(25,8,3));
+ }
+ draw_filled_circle(x,y,9,RGB15(12,14,17));
+ draw_filled_circle(x,y,8,RGB15(25,27,29));
+ draw_filled_circle(x-2,y-2,5,RGB15(29,30,31));
+ draw_filled_circle(x+2,y-1,3,RGB15(5,14,22));
+ draw_line_15(x+1,y-3,x+4,y-2,RGB15(17,25,30));
+ draw_line_15(x-5,y-5,x-2,y-7,RGB15(31,31,31));
  draw_text_small(3,2,"DARKORBIT // MOON SECTOR",1,RGB15(24,27,31));
  draw_text_small(3,13,do_combat?"COMBAT MODE":"FLIGHT / LOOT MODE",1,do_combat?RGB15(31,12,9):RGB15(9,24,19));
  draw_text_small(3,137,"ORE:",1,RGB15(20,23,27));
@@ -46479,15 +46489,24 @@ static void do_draw(void){
  /* No on-screen control legend; controls are intentionally unobtrusive. */
 }
 static void do_draw_pause(void){
- int i;fill_rect(20,14,200,132,RGB15(2,4,12));draw_rect_outline(20,14,200,132,RGB15(12,22,31));
- draw_text_small(83,21,do_pause_page?"INVENTORY":"PAUSED",1,RGB15(26,29,31));
- if(!do_pause_page){const char *items[3]={"RESUME","INVENTORY","EXIT TO CONSOLE"};for(i=0;i<3;i++){int y=49+i*24;if(i==do_pause_sel)fill_rect(32,y-3,208,y+16,RGB15(8,17,29));draw_text_small(45,y,items[i],1,i==do_pause_sel?RGB15(31,27,12):RGB15(19,23,29));}}
- else{
-  draw_text_small(34,40,"CORE: ORB  FRAME: ORB",1,RGB15(22,26,31));draw_text_small(34,54,"WEAPON: AUTO TURRET",1,RGB15(20,24,30));
-  draw_text_small(34,66,"AMMO: INFINITE",1,RGB15(20,24,30));draw_text_small(34,78,"SPECIAL: R BOOSTER",1,RGB15(20,24,30));
-  draw_text_small(34,90,"ORE:",1,RGB15(20,24,30));{char b[12];int n=0,v=do_ore;if(!v)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(70,90,b,1,RGB15(25,28,31));}
-  draw_text_small(34,102,"CREDITS:",1,RGB15(20,24,30));{char b[12];int n=0,v=do_credits;if(!v)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(88,102,b,1,RGB15(25,28,31));}
-  draw_text_small(34,114,"LEVEL: 1+",1,RGB15(20,24,30));
+ int i;
+ /* Compact fixed panel and a small pointer: no animated/oversized selection bars. */
+ fill_rect(42,27,198,133,RGB15(2,4,8));
+ draw_rect_outline(42,27,198,133,RGB15(13,18,23));
+ draw_text_small(91,34,do_pause_page?"INVENTORY":"PAUSED",1,RGB15(27,29,31));
+ if(!do_pause_page){
+  const char *items[3]={"RESUME","INVENTORY","EXIT TO CONSOLE"};
+  for(i=0;i<3;i++){
+   int y=60+i*20;
+   if(i==do_pause_sel)draw_text_small(57,y,">",1,RGB15(31,25,8));
+   draw_text_small(70,y,items[i],1,i==do_pause_sel?RGB15(29,29,25):RGB15(16,20,24));
+  }
+ }else{
+  draw_text_small(55,58,"CORE: SILVER ORB",1,RGB15(22,25,28));
+  draw_text_small(55,72,"FRAME: ORB",1,RGB15(20,23,27));
+  draw_text_small(55,86,"WEAPON: AUTO TURRET",1,RGB15(20,23,27));
+  draw_text_small(55,100,"AMMO: INFINITE",1,RGB15(20,23,27));
+  draw_text_small(55,114,"R BOOST / L BRAKE",1,RGB15(20,23,27));
  }
 }
 static void do_tick_game(uint16_t keys,uint16_t pressed){
@@ -46502,21 +46521,24 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_paused){do_draw();do_draw_pause();gc_present();}return;
  }
  if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();gc_present();return;}
- /* L is a true hold-to-brake: damp velocity to a complete stop. */
+ /* Full-flight test tuning: high acceleration and a deliberately extreme
+  * speed ceiling. D-pad diagonals combine the two isometric axes. */
+ do_thrust_dx=0;do_thrust_dy=0;
  if(keys&KEY_L){
-  do_vx=do_vx*208/256;do_vy=do_vy*208/256;
-  if(do_vx>-2&&do_vx<2)do_vx=0;
-  if(do_vy>-2&&do_vy<2)do_vy=0;
+  do_vx=do_vx*190/256;do_vy=do_vy*190/256;
+  if(do_vx>-1&&do_vx<1)do_vx=0;
+  if(do_vy>-1&&do_vy<1)do_vy=0;
  }else{
-  if(keys&KEY_UP){do_vx-=2;do_vy-=2;}if(keys&KEY_DOWN){do_vx+=2;do_vy+=2;}
-  if(keys&KEY_LEFT){do_vx-=2;do_vy+=2;}if(keys&KEY_RIGHT){do_vx+=2;do_vy-=2;}
+  if(keys&KEY_UP){do_vx-=5;do_vy-=5;do_thrust_dx-=1;do_thrust_dy-=1;}
+  if(keys&KEY_DOWN){do_vx+=5;do_vy+=5;do_thrust_dx+=1;do_thrust_dy+=1;}
+  if(keys&KEY_LEFT){do_vx-=5;do_vy+=5;do_thrust_dx-=1;do_thrust_dy+=1;}
+  if(keys&KEY_RIGHT){do_vx+=5;do_vy-=5;do_thrust_dx+=1;do_thrust_dy-=1;}
  }
  if(pressed&KEY_R){if(do_boost_cd==0){do_vx*=2;do_vy*=2;do_boost_cd=90;}}
- if(!(keys&KEY_L)){do_vx=do_vx*247/256;do_vy=do_vy*247/256;}
- if(do_vx>42)do_vx=42;if(do_vx< -42)do_vx=-42;if(do_vy>42)do_vy=42;if(do_vy< -42)do_vy=-42;
- /* The base is a hard map edge. Allow return flight, but never cross its face. */
- if(do_vx>0 && do_station_x-(int)(do_vx/10)<174)do_vx=0;
- if(do_vy>0 && do_station_y-(int)(do_vy/10)<106)do_vy=0;
+ if(!(keys&KEY_L)){do_vx=do_vx*254/256;do_vy=do_vy*254/256;}
+ if(do_vx>120)do_vx=120;if(do_vx< -120)do_vx=-120;
+ if(do_vy>120)do_vy=120;if(do_vy< -120)do_vy=-120;
+ /* No station collision: fly freely over the visible station surface. */
  do_camx+=do_vx;do_camy+=do_vy;
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){do_rx[i]-=(int)(do_vx/10);do_ry[i]-=(int)(do_vy/10);
   if(do_rx[i]<-24){do_rx[i]=264+(int)(do_rand()%100);do_ry[i]=18+(int)(do_rand()%124);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
