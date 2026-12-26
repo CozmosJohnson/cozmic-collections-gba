@@ -46415,7 +46415,7 @@ static void gc_exit_game_to_multi(void) {
  * Camera follows the orb. The Moon Universal Station is a persistent world
  * landmark, deliberately much larger than the viewport. Asteroids recycle
  * beyond the camera edges to create continuous travel without loading screens.
- * Controls: D-pad isometric thrusters, L brakes, R booster, B mode, A interact/mine.
+ * Controls: D-pad direct screen-space thrusters, L brakes, R booster, B mode, A interact/mine.
  * START pause. SELECT is intentionally unused.
  */
 #define DO_ROCKS 8
@@ -46521,18 +46521,27 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_paused){do_draw();do_draw_pause();gc_present();}return;
  }
  if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();gc_present();return;}
- /* Full-flight test tuning: high acceleration and a deliberately extreme
-  * speed ceiling. D-pad diagonals combine the two isometric axes. */
+ /* Direct screen-space flight controls:
+  * UP/DOWN change Y only; LEFT/RIGHT change X only.
+  * A diagonal combines one X and one Y input. No axis rotation. */
  do_thrust_dx=0;do_thrust_dy=0;
  if(keys&KEY_L){
+  /* Hold L to brake both axes smoothly to a complete stop. */
   do_vx=do_vx*190/256;do_vy=do_vy*190/256;
   if(do_vx>-1&&do_vx<1)do_vx=0;
   if(do_vy>-1&&do_vy<1)do_vy=0;
  }else{
-  if(keys&KEY_UP){do_vx-=5;do_vy-=5;do_thrust_dx-=1;do_thrust_dy-=1;}
-  if(keys&KEY_DOWN){do_vx+=5;do_vy+=5;do_thrust_dx+=1;do_thrust_dy+=1;}
-  if(keys&KEY_LEFT){do_vx-=5;do_vy+=5;do_thrust_dx-=1;do_thrust_dy+=1;}
-  if(keys&KEY_RIGHT){do_vx+=5;do_vy-=5;do_thrust_dx+=1;do_thrust_dy-=1;}
+  {
+   int ix=((keys&KEY_RIGHT)?1:0)-((keys&KEY_LEFT)?1:0);
+   int iy=((keys&KEY_DOWN)?1:0)-((keys&KEY_UP)?1:0);
+   /* Slightly lower per-axis push on diagonals keeps their overall
+    * acceleration close to cardinal acceleration. */
+   int accel=(ix&&iy)?4:6;
+   do_vx+=ix*accel;
+   do_vy+=iy*accel;
+   do_thrust_dx=ix;
+   do_thrust_dy=iy;
+  }
  }
  if(pressed&KEY_R){if(do_boost_cd==0){do_vx*=2;do_vy*=2;do_boost_cd=90;}}
  if(!(keys&KEY_L)){do_vx=do_vx*254/256;do_vy=do_vy*254/256;}
