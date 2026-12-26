@@ -9298,7 +9298,7 @@ static int gcr_rand(int n) {
 static int gcr_rr(int lo, int hi) { return lo + gcr_rand(hi - lo + 1); }
 static int gcr_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 static void gcr_cat(char *buf, int cap, const char *s) {
-    int p = 0; while (buf[p]) p++;
+    int p = 0; while (p < cap - 1 && buf[p]) p++;
     while (*s && p < cap - 1) buf[p++] = *s++;
     buf[p] = '\0';
 }
@@ -12190,6 +12190,9 @@ static void gcr_tf_comet(const struct GcrTf *f, int type, int cx, int cy,
 }
 static void gcr_art_trophy_fish(int cx, int cy, int maxw, int maxh,
                                 int tier, int type, int variant, int bw, int bh) {
+    if (tier < 0) tier = 0; if (tier > 12) tier = 12;
+    if (type < 0) type = 0; if (type > 63) type = 63;
+    if (variant < 0) variant = 0; if (variant > 23) variant = 23;
     const struct GcrFishLook *k = &gcr_fish_look[type & 63];
     struct GcrTf f;
     f.x0 = cx - bw; f.x1 = cx + bw; f.y0 = cy - bh; f.y1 = cy + bh;
@@ -18040,6 +18043,7 @@ static void gcr_fish_catch(void) {
     if (gcr_roll_collect(24)) {
         gcr_catch_extra5[0] = '\0';
         gcr_cat(gcr_catch_extra5, (int)sizeof(gcr_catch_extra5), gcr_toast);
+        gcr_toast_t = 0; /* already on the catch page; do not expire later */
     }
 }
 /* ---- cooking ---- */
@@ -54551,8 +54555,14 @@ reset_duel:
             continue;
         }
         /* Autosave: any change outside a running duel is written at once
-         * (duel results are saved the moment the duel ends). */
-        if (duel_phase != PHASE_D20_ROLL && duel_phase != PHASE_PLR_TURN && duel_phase != PHASE_AI_TURN)
+         * (duel results are saved the moment the duel ends).
+         * Gem Crypt excluded: every cast snapshots the run and dirties
+         * the blobs, so this fired a full ~16 KB SRAM write at the top
+         * of the next frame, before the catch popup / needle tick,
+         * and froze fishing on the second cast. The snapshot still
+         * lands in RAM each cast; it flushes once on crypt exit. */
+        if (duel_phase != PHASE_D20_ROLL && duel_phase != PHASE_PLR_TURN && duel_phase != PHASE_AI_TURN
+            && duel_phase != PHASE_GEM_CRYPT)
             autosave_tick();
         rng_seed += 0x01010101u;
         uint16_t keys = ~REG_KEYINPUT, pressed = keys & ~prev_keys;
@@ -54829,6 +54839,7 @@ reset_duel:
         if (duel_phase == PHASE_GEM_CRYPT) {
             if (gcr_tick(keys, pressed)) {
                 duel_phase = PHASE_PLAY_MENU;
+                autosave_tick(); /* one flush for the whole crypt session */
                 vsync(); draw_play_menu(1);
             } else vsync();
             prev_keys = keys; continue;
