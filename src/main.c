@@ -23437,11 +23437,23 @@ static void gcr_berry_paint(void) {
     g_menu_bezel_on_screen = 0;
     gcr_berry_bg_build();
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
-    /* Compose the first playable frame into the hidden backbuffer before
-     * presenting it. Showing only the scenery here left the game waiting
-     * on a blank-looking first frame (the basket and starter berry were
-     * not painted until a later tick). A full frame also establishes the
-     * exact backdrop/mover history required by incremental erase/restore. */
+
+    if (gcr_berry_phase == 0) {
+        /* IMPORTANT: float_bg_snapshot is the permanent clean backdrop
+         * used by gcr_berry_restore() on every later gameplay frame.
+         * Drawing the first movers with paint_frame(1) painted them into
+         * that same buffer, so every later erase restored copies of the
+         * first basket/berry and the incremental scene eventually jammed
+         * up. Present the untouched backdrop first, then draw the initial
+         * movers directly on VRAM using the normal incremental path. */
+        gcr_present();
+        gcr_berry_prev_valid = 0;
+        gcr_berry_paint_frame(0);
+        return;
+    }
+
+    /* The totals page is static; it may be composed over the backdrop in
+     * the hidden buffer and presented as one complete frame. */
     gcr_berry_prev_valid = 0;
     gcr_berry_paint_frame(1);
 }
@@ -24069,14 +24081,22 @@ static void gcr_cabin_enter_room(int sel) {
     else if (sel == 7) { gcr_cabin_sub = 4; gcr_cabin_draw(); }
     else if (sel == 8) { gcr_cabin_sub = 6; gcr_cabin_draw(); }
     else if (sel == 9) {
+        /* Always enter the private dock as a cabin visit. Reset its local
+         * travel/catch presentation state so stale fishing/tournament state
+         * cannot route this entry back to the map or an old catch screen. */
         gcr_fish_from_cabin = 1;
         gcr_tourney_active = 0;
         gcr_tourney_score = 0;
         gcr_cabin_sub = 0;
+        gcr_area = 0;
         gcr_fish_event = gcr_rand(100) < 45 ? 1 + gcr_rand(4) : 0;
         gcr_fish_hold = 0;
         gcr_fish_casts = -1; /* unlimited: never the tournament's spent 0 */
         gcr_fish_pos = 0; gcr_fish_pos8 = 0; gcr_fish_dir = 1; gcr_fish_speed8 = 32;
+        gcr_fish_clock_shown = -1;
+        gcr_fish_clock_phase = -1; gcr_fish_clock_day = -1;
+        gcr_fish_clock_season = -1; gcr_fish_clock_prog = -1;
+        gcr_input_lock = 12;
         gcr_state = GS_FISH;
         gcr_fish_draw();
     } else if (sel == 10) { gcr_cabin_sub = 10; gcr_cabin_draw(); }
