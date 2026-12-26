@@ -7054,15 +7054,15 @@ static int play_menu_sel = 0;
 static int play_menu_drawn_sel = -1;
 static int casino_return_to_play = 0; /* 1 = casino B lands here, 0 = Widgets */
 static void draw_play_menu(int full) {
-    static const char *const labels[4] = { "GEM CRYPT", "DUEL", "CASINO", "SHOP" };
+    static const char *const labels[5] = { "GEM CRYPT", "DUEL", "CASINO", "SHOP", "GAME CONSOLE" };
     if (full) {
         menu_shell_begin(); /* soft: main->play keeps bezel, no black flash */
         /* No title: the buttons sit centered on their own. */
         play_menu_drawn_sel = -1;
     }
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         if (full || i == play_menu_sel || i == play_menu_drawn_sel)
-            big_button_y(i, labels[i], i == play_menu_sel, 0, BIG_BTN_Y0_CENTERED(4));
+            big_button_y(i, labels[i], i == play_menu_sel, 0, BIG_BTN_Y0_CENTERED(5));
     play_menu_drawn_sel = play_menu_sel;
 }
 
@@ -46557,47 +46557,34 @@ static uint16_t gc_prism_rgb(int t) {
     return RGB15(r, g, b);
 }
 static void pong_draw(void) {
-    /* Galactic rock-candy court */
-    for (int y = 0; y < SCREEN_H; y++) {
-        uint16_t c = RGB15(2, 0, 6 + (y / 40));
-        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
-    }
-    /* stars */
-    for (int s = 0; s < 40; s++) {
+    /* Fast solid court — full-pixel gradient + stars every frame was the lag source */
+    clear_vram_fast(RGB15(2, 0, 8));
+    /* sparse static stars */
+    for (int s = 0; s < 24; s++) {
         int sx = (s * 57 + 13) % 240, sy = (s * 91 + 7) % 150;
-        VRAM[sy * SCREEN_W + sx] = RGB15(20 + (s & 7), 20 + (s & 5), 28);
-        if ((s & 3) == 0) VRAM[sy * SCREEN_W + sx] = gc_prism_rgb(s * 9 + (int)g_coin_anim_frame);
+        VRAM[sy * SCREEN_W + sx] = RGB15(18 + (s & 5), 18 + (s & 3), 26);
     }
-    /* nebula ribbons */
-    for (int y = 30; y < 50; y++)
-        for (int x = 40; x < 200; x += 2)
-            if (((x + y * 3) & 7) == 0)
-                VRAM[y * SCREEN_W + x] = RGB15(10, 4, 16);
-    /* crystal center line */
-    for (int y = 8; y < 152; y += 5) {
-        uint16_t c = gc_prism_rgb(y + (int)g_coin_anim_frame);
-        fill_rect(118, y, 4, 3, c);
-        fill_rect(119, y, 2, 3, RGB15(31, 31, 28));
-    }
-    /* rock-candy paddles with facet highlight */
-    uint16_t pc = gc_prism_rgb((int)g_coin_anim_frame);
-    fill_rect(6, pong_py - 1, 7, 30, RGB15(8, 8, 16));
+    /* simple center line */
+    for (int y = 8; y < 152; y += 6)
+        fill_rect(119, y, 2, 3, RGB15(12, 10, 20));
+    /* paddles */
+    uint16_t pc = RGB15(24, 20, 28);
+    fill_rect(6, pong_py - 1, 7, 30, RGB15(6, 6, 12));
     fill_rect(7, pong_py, 5, 28, pc);
     fill_rect(8, pong_py + 2, 2, 24, RGB15(31, 31, 28));
-    uint16_t ac = gc_prism_rgb((int)g_coin_anim_frame + 40);
-    fill_rect(227, pong_ay - 1, 7, 30, RGB15(16, 8, 4));
+    uint16_t ac = RGB15(28, 18, 12);
+    fill_rect(227, pong_ay - 1, 7, 30, RGB15(12, 6, 4));
     fill_rect(228, pong_ay, 5, 28, ac);
     fill_rect(229, pong_ay + 2, 2, 24, RGB15(31, 28, 20));
-    /* candy ball with glow */
-    uint16_t bc = gc_prism_rgb((int)g_coin_anim_frame * 2 + pong_bx);
-    draw_filled_circle(pong_bx, pong_by, 5, dim_rgb15(bc, 1));
-    draw_filled_circle(pong_bx, pong_by, 3, bc);
-    draw_filled_circle(pong_bx - 1, pong_by - 1, 1, RGB15(31, 31, 31));
-    char buf[24];
+    /* ball */
+    uint16_t bc = RGB15(28, 24, 12);
+    draw_filled_circle(pong_bx, pong_by, 4, bc);
+    draw_filled_circle(pong_bx - 1, pong_by - 1, 1, RGB15(31, 31, 28));
+    char buf[4];
     buf[0] = (char)('0' + (pong_ps / 10) % 10); buf[1] = (char)('0' + pong_ps % 10); buf[2] = 0;
-    draw_text_small(40, 4, buf, 1, gc_prism_rgb(10));
+    draw_text_small(40, 4, buf, 1, RGB15(28, 26, 16));
     buf[0] = (char)('0' + (pong_as / 10) % 10); buf[1] = (char)('0' + pong_as % 10); buf[2] = 0;
-    draw_text_small(180, 4, buf, 1, gc_prism_rgb(50));
+    draw_text_small(180, 4, buf, 1, RGB15(28, 26, 16));
     gc_hud("ROCK CANDY PONG", "U/D PADDLE  B QUIT");
 }
 static void pong_tick(uint16_t keys, uint16_t pressed) {
@@ -46680,17 +46667,11 @@ static void ast_draw_ship(void) {
     draw_line_15(x2, y2, x0, y0, RGB15(28, 28, 30));
 }
 static void asteroids_draw(void) {
-    for (int y = 0; y < SCREEN_H; y++) {
-        uint16_t c = RGB15(0, 0, 2 + y / 80);
-        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
-    }
-    for (int s = 0; s < 50; s++) {
+    clear_vram_fast(RGB15(0, 0, 3));
+    for (int s = 0; s < 28; s++) {
         int sx = (s * 47 + 3) % 240, sy = (s * 73 + 11) % 160;
-        VRAM[sy * SCREEN_W + sx] = RGB15(18, 18, 22);
+        VRAM[sy * SCREEN_W + sx] = RGB15(16, 16, 20);
     }
-    /* soft nebula */
-    draw_filled_circle(40, 30, 20, RGB15(4, 2, 10));
-    draw_filled_circle(200, 120, 24, RGB15(2, 4, 10));
     for (int i = 0; i < AST_N; i++) if (ast_ar[i] > 0) {
         uint16_t col = RGB15(14 + (i & 3) * 2, 12 + (i & 2), 10);
         uint16_t hi = RGB15(22, 20, 16);
@@ -46835,10 +46816,8 @@ static int joust_on_plat(int x, int y) {
     return -1;
 }
 static void joust_draw(void) {
-    for (int y = 0; y < SCREEN_H; y++) {
-        uint16_t c = (y < 60) ? RGB15(6, 2, 12) : RGB15(4, 1, 8);
-        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
-    }
+    clear_vram_fast(RGB15(4, 1, 8));
+    fill_rect(0, 0, SCREEN_W, 60, RGB15(6, 2, 12));
     /* twin moons */
     draw_filled_circle(40, 24, 10, RGB15(24, 20, 28));
     draw_filled_circle(70, 20, 6, RGB15(18, 16, 24));
@@ -47028,39 +47007,28 @@ static void rally_init(void) {
     }
 }
 static void rally_draw(void) {
-    /* sunset sky */
-    for (int y = 0; y < 70; y++) {
-        int r = 8 + y / 6, g = 6 + y / 10, b = 18 - y / 12; if (b < 6) b = 6;
-        uint16_t c = RGB15(r, g, b);
-        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
-    }
+    /* Fast bands + simplified road (was full per-pixel every frame) */
+    clear_vram_fast(RGB15(4, 11, 3));
+    fill_rect(0, 0, SCREEN_W, 40, RGB15(10, 8, 16));
+    fill_rect(0, 40, SCREEN_W, 30, RGB15(14, 10, 12));
     draw_filled_circle(190, 28, 12, RGB15(31, 22, 6));
     draw_filled_circle(190, 28, 8, RGB15(31, 28, 12));
-    /* hills on horizon */
-    for (int x = 0; x < 240; x++) {
+    for (int x = 0; x < 240; x += 2) {
         int h = 62 + ((x * 5) & 7);
-        fill_rect(x, h, 1, 70 - h, RGB15(4, 10, 4));
+        fill_rect(x, h, 2, 70 - h, RGB15(4, 10, 4));
     }
-    for (int y = 70; y < SCREEN_H; y++) {
+    for (int y = 70; y < SCREEN_H; y += 2) {
         int z = y - 70;
         int road_w = 20 + z * 2;
         int cx = 120 + (rally_curve * z) / 8 + (rally_pos * z) / 40;
-        for (int x = 0; x < SCREEN_W; x++) {
-            int dx = x - cx;
-            uint16_t c;
-            if (dx > -road_w && dx < road_w) {
-                int edge = (dx < -road_w + 4) || (dx > road_w - 4);
-                if (edge) c = RGB15(28, 28, 26);
-                else {
-                    int stripe = ((z + rally_dist) / 8) & 1;
-                    c = stripe ? RGB15(12, 12, 14) : RGB15(8, 8, 10);
-                    if (dx > -2 && dx < 2) c = RGB15(28, 24, 8); /* center dashes */
-                }
-            } else {
-                int scrub = ((x + z + rally_dist) & 8);
-                c = scrub ? RGB15(6, 14, 4) : RGB15(4, 11, 3);
-            }
-            VRAM[y * SCREEN_W + x] = c;
+        int x0 = cx - road_w; if (x0 < 0) x0 = 0;
+        int x1 = cx + road_w; if (x1 > SCREEN_W) x1 = SCREEN_W;
+        fill_rect(x0, y, x1 - x0, 2, RGB15(10, 10, 12));
+        if (road_w > 8) {
+            fill_rect(x0, y, 3, 2, RGB15(28, 28, 26));
+            fill_rect(x1 - 3, y, 3, 2, RGB15(28, 28, 26));
+            if (((z + rally_dist) / 8) & 1)
+                fill_rect(cx - 1, y, 2, 2, RGB15(28, 24, 8));
         }
     }
     for (int i = 0; i < 6; i++) {
@@ -47127,14 +47095,11 @@ static void snake_init(void) {
     sn_foodx = 15; sn_foody = 8;
 }
 static void snake_draw(void) {
-    for (int y = 0; y < SCREEN_H; y++) {
-        uint16_t c = RGB15(0, 3 + (y > 100 ? 1 : 0), 1);
-        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
-    }
-    /* grass grid */
+    clear_vram_fast(RGB15(0, 3, 1));
+    /* lighter grass grid */
     for (int y = 8; y < 152; y += 8)
-        for (int x = 0; x < 240; x += 8)
-            fill_rect(x, y, 7, 7, ((x + y) & 8) ? RGB15(1, 5, 2) : RGB15(0, 4, 1));
+        for (int x = 0; x < 240; x += 16)
+            fill_rect(x + ((y & 8) ? 8 : 0), y, 7, 7, RGB15(1, 5, 2));
     for (int i = sn_len - 1; i >= 0; i--) {
         int px = sn_x[i] * 8, py = sn_y[i] * 8;
         uint16_t c = (i == 0) ? RGB15(14, 30, 10) : RGB15(6 + (i & 3), 18, 4);
@@ -47182,10 +47147,7 @@ static void breakout_init(void) {
     for (int r = 0; r < 5; r++) for (int c = 0; c < 10; c++) br_bricks[r][c] = 1;
 }
 static void breakout_draw(void) {
-    for (int y = 0; y < SCREEN_H; y++) {
-        uint16_t c = RGB15(1, 0, 4 + y / 50);
-        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
-    }
+    clear_vram_fast(RGB15(1, 0, 5));
     for (int r = 0; r < 5; r++) for (int c = 0; c < 10; c++) if (br_bricks[r][c]) {
         uint16_t col = RGB15(28 - r * 4, 8 + r * 5, 14 + r * 2);
         int x = 12 + c * 22, y = 16 + r * 10;
@@ -47880,11 +47842,8 @@ static void invaders_init(void) {
     }
 }
 static void invaders_draw(void) {
-    for (int y = 0; y < SCREEN_H; y++) {
-        uint16_t c = RGB15(0, 0, 3);
-        for (int x = 0; x < SCREEN_W; x++) VRAM[y * SCREEN_W + x] = c;
-    }
-    for (int s = 0; s < 30; s++) {
+    clear_vram_fast(RGB15(0, 0, 3));
+    for (int s = 0; s < 20; s++) {
         int sx = (s * 59) % 240, sy = (s * 37) % 140;
         VRAM[sy * SCREEN_W + sx] = RGB15(16, 16, 20);
     }
@@ -52681,10 +52640,10 @@ reset_duel:
         }
         if (duel_phase == PHASE_PLAY_MENU) {
             if (pressed & KEY_DOWN) {
-                play_menu_sel = (play_menu_sel + 1 > 3) ? 0 : play_menu_sel + 1;
+                play_menu_sel = (play_menu_sel + 1 > 4) ? 0 : play_menu_sel + 1;
                 vsync(); draw_play_menu(0);
             } else if (pressed & KEY_UP) {
-                play_menu_sel = (play_menu_sel - 1 < 0) ? 3 : play_menu_sel - 1;
+                play_menu_sel = (play_menu_sel - 1 < 0) ? 4 : play_menu_sel - 1;
                 vsync(); draw_play_menu(0);
             } else if (pressed & KEY_B) {
                 duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
@@ -52709,6 +52668,12 @@ reset_duel:
                 } else if (play_menu_sel == 3) {
                     duel_phase = PHASE_SHOP; shop_sel = 0; shop_shell_drawn = 0;
                     vsync(); draw_shop_screen(shop_sel);
+                } else if (play_menu_sel == 4) {
+                    /* Game Console under Play */
+                    gc_sel = 0; gc_drawn_sel = -1; gc_sub = 0;
+                    duel_phase = PHASE_WIDGET_GAMECONSOLE;
+                    prev_keys = ~REG_KEYINPUT;
+                    vsync(); draw_game_console_menu(1);
                 } else {
                     duel_phase = PHASE_GEM_CRYPT;
                     vsync(); gcr_enter();
@@ -54127,10 +54092,12 @@ reset_duel:
                 gc_sel = (gc_sel + 1) % 3;
                 vsync(); draw_game_console_menu(0);
             } else if (pressed & KEY_B) {
-                duel_phase = PHASE_WIDGET_MENU;
-                widget_menu_on_screen = 0; widget_menu_drawn_page = -1; widget_menu_drawn_sel = -1; widget_menu_drawn_scroll = -1;
+                /* Return to Play menu (Game Console lives under Play) */
+                duel_phase = PHASE_PLAY_MENU;
+                play_menu_sel = 4;
+                play_menu_drawn_sel = -1;
                 prev_keys = ~REG_KEYINPUT;
-                vsync(); draw_widget_menu(widget_menu_sel);
+                vsync(); draw_play_menu(1);
             } else if (pressed & (KEY_A | KEY_START)) {
                 duel_phase = PHASE_WIDGET_GC_PLACEHOLDER;
                 gc_sub = (gc_sel == 0) ? GCS_MINI_MENU : (gc_sel == 1) ? GCS_MULTI_MENU : GCS_ADV_INTRO;
