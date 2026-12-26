@@ -9943,9 +9943,15 @@ static int gcr_vsec_types_owned(int off, int types) {
 /* flags: 1 new type, 2 smallest, 4 biggest, 8 most typical, 16 finest */
 static int gcr_vsec_award(int off, int kinds_total, int type, int mat,
                           int var, int score, int std,
-                          const uint8_t *rank) {
+                          const uint8_t *rank, int rank_count) {
     int count, bm, bv, small, avg, big;
     gcr_vrec_get(off, type, &count, &bm, &bv, &small, &avg, &big);
+    /* Records are save-backed. Clamp their packed variant fields before
+     * indexing rank tables, so an older/partially-written record cannot
+     * read beyond the coin or dice variant table during a catch. */
+    if (rank_count < 1) rank_count = 1;
+    var = gcr_clamp(var, 0, rank_count - 1);
+    bv = gcr_clamp(bv, 0, rank_count - 1);
     int have = count > 0, flags = have ? 0 : 1;
     score = gcr_clamp(score, 150, 1560);
     if (!have || score < small) { small = score; flags |= 2; }
@@ -10140,7 +10146,8 @@ static int gcr_vault_roll_award(int fam, int luck, int *type_out,
     int score = gcr_vault_roll_size(gcr_vault_std[fam]);
     *type_out = type; *mat_out = mat; *var_out = var; *score_out = score;
     return gcr_vsec_award(gcr_vault_off(fam), GCR_VAULT_KINDS, type, mat,
-                          var, score, gcr_vault_std[fam], gcr_dice_var_rank);
+                          var, score, gcr_vault_std[fam], gcr_dice_var_rank,
+                          GCR_DICE_VARS);
 }
 static int gcr_vault_roll_family(void) {
     static const uint8_t w[GCR_VAULT_FAMS] = {
@@ -10435,7 +10442,13 @@ static const int16_t gcr_chip_std[GCR_CHIP_FACES] = {
 /* old compact home, read once for migration */
 #define GCR_B2_COIN_OLD (GCR_B2_DICE - 24)
 static void gcr_coin_init(void) {
-    if (gcr_vsec_ready(GCR_B3_COIN, 'C', 'N')) return;
+    /* Coin and chip records have independent headers. Do not let an
+     * already-initialized coin section skip initialization of the chip
+     * section; a first chip drop must never read stale packed records. */
+    if (gcr_vsec_ready(GCR_B3_COIN, 'C', 'N')) {
+        gcr_vsec_init(GCR_B3_CHIP, 'C', 'H', GCR_CHIP_FACES);
+        return;
+    }
     gcr_vsec_init(GCR_B3_COIN, 'C', 'N', GCR_COIN_FACES);
     gcr_vsec_init(GCR_B3_CHIP, 'C', 'H', GCR_CHIP_FACES);
     if (g_crypt_blob2[GCR_B2_COIN_OLD] != 'C'
@@ -10538,7 +10551,8 @@ static int gcr_coin_award(int face, int mat, int var, int score) {
     gcr_coin_init();
     face %= GCR_COIN_FACES; mat %= GCR_DICE_MATS; var %= GCR_COIN_VARS;
     return gcr_vsec_award(GCR_B3_COIN, GCR_COIN_KINDS, face, mat, var,
-                          score, gcr_coin_std[face], gcr_coin_var_rank);
+                          score, gcr_coin_std[face], gcr_coin_var_rank,
+                          GCR_COIN_VARS);
 }
 static int gcr_coin_roll_size(int face) {
     int std = gcr_coin_std[face % GCR_COIN_FACES];
@@ -10603,7 +10617,8 @@ static int gcr_chip_award(int face, int mat, int var, int score) {
     gcr_coin_init();
     face %= GCR_CHIP_FACES; mat %= GCR_DICE_MATS; var %= GCR_COIN_VARS;
     return gcr_vsec_award(GCR_B3_CHIP, GCR_CHIP_KINDS, face, mat, var,
-                          score, gcr_chip_std[face], gcr_coin_var_rank);
+                          score, gcr_chip_std[face], gcr_coin_var_rank,
+                          GCR_COIN_VARS);
 }
 static int gcr_chip_roll_award(int luck, int *face_out, int *mat_out,
                                int *var_out, int *score_out) {
@@ -17897,6 +17912,8 @@ static void gcr_fish_draw(void) {
             if (gcr_catch_fish_idx >= 0) {
                 int tier, type, variant;
                 gcr_fish_decode(gcr_catch_fish_idx, &tier, &type, &variant);
+                /* Keep the original detailed trophy-fish artwork in the
+                 * catch popup. The fish renderer is intentionally untouched. */
                 gcr_art_trophy_fish(120, 80, 190, 40, tier, type, variant, 102, 28);
             } else if (gcr_catch_junk >= 0) {
                 gcr_junk_art(gcr_catch_junk, 120, 80);
