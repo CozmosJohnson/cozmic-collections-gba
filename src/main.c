@@ -800,8 +800,7 @@ static void clear_vram_fast(uint16_t color) {
 }
 /* Two keep-out rects for mover drawing: while on, fill_rect and
  * draw_line_15 split/skip around them instead of painting over.
- * The berry bush used them for its message panel and footer;
- * both are gone, so they stay off everywhere now. */
+ * The retired scene that used them is gone; they remain disabled. */
 static int g_band_on[2];
 static int g_band_x0[2], g_band_y0[2], g_band_x1[2], g_band_y1[2];
 static int g_band_hit(int x, int y) {
@@ -8695,7 +8694,6 @@ static uint32_t save_seen_mana = 0;
 static int save_seen_active = 0;
 static uint8_t save_seen_counts[DECK_SLOT_COUNT];
 static struct SessionRecords save_seen_records;
-static int autosave_deferred = 0; /* Berry Bush active play: flush at finish */
 static void gcr_clock_save(void); /* weather clock, defined below */
 
 static void save_put8(uint8_t v) {
@@ -8803,7 +8801,6 @@ static void save_write(void) {
     save_remember();
 }
 static void autosave_tick(void) {
-    if (autosave_deferred) return;
     if (save_has_changes()) save_write();
 }
 static int save_bank_valid(int bank, uint32_t *seq_out, uint32_t *ver_out) {
@@ -9251,7 +9248,7 @@ static char gcr_catch_extra5[80];
  * stage 1 its stats (scrollable list), stage 2 the egg clutch on
  * its own page when eggs rolled. extra = egg count, extra2 = egg
  * name, extra3 = species/XP, extra4 = tackle/gold bonus,
- * extra5 = collectible. Nothing overwrites anything else. */
+ * extra5 = collectible and crypt treasure summaries. */
 static int gcr_catch_fish_idx = -1; /* species index, -1 = not a fish */
 static int gcr_catch_stage = 1, gcr_catch_lock = 0;
 static int gcr_catch_scroll = 0, gcr_catch_quality = -1;
@@ -9266,6 +9263,7 @@ static char gcr_msg1[64] __attribute__((unused)), gcr_msg2[64] __attribute__((un
 static int gcr_msg_action __attribute__((unused)) = 0;
 static struct GcrGear gcr_found;
 static int gcr_found_slot = 0;
+static int gcr_found_return_to_fish = 0;
 /* battle */
 static int gb_state = GB_MENU, gb_sel = 0, gb_spell_sel = 0, gb_item_sel = 0;
 static int gb_anim_t = 0, gb_pending = 0; /* 0 menu 1 pet 2 enemy 3 win 4 dead */
@@ -9412,9 +9410,9 @@ static void gcr_text_c_wrap2(int cx, int y, const char *s, int max_w, uint16_t c
 /* v / den for the small values shade/mix actually pass (channel
  * values scaled by tiny weights), by exact reciprocal multiply:
  * verified identical to / for every v in 0..2048, den 2..12.
- * Dice/cheese facets call mix per facet, and the software divide
- * was a visible slice of a crowded berry-bush frame. Anything
- * outside the table falls back to the real divide. */
+ * Dice/cheese facets call mix per facet, and avoiding software
+ * divides keeps the GBA art path responsive. Anything outside the
+ * table falls back to the real divide. */
 static int gcr_div_small(int v, int den) {
     if (v >= 0 && v <= 2048) {
         switch (den) {
@@ -9530,9 +9528,8 @@ static void gcr_art_rrect(int x, int y, int w, int h, int r, uint16_t col) {
 }
 
 /* Fast span painters: one clipped row of pair writes, no band
- * recursion. The berry bush repaints every mover every frame and
- * fill_rect's band checks per span were a real slice of that frame;
- * these fall back to fill_rect only while a keep-out band is on. */
+ * recursion. These fall back to fill_rect only while a keep-out
+ * band is on. */
 static void gcr_span(int x, int y, int w, uint16_t col) {
     if (w <= 0 || y < 0 || y >= SCREEN_H) return;
     if (g_band_on[0] || g_band_on[1]) { fill_rect(x, y, w, 1, col); return; }
@@ -9551,9 +9548,8 @@ static void gcr_span(int x, int y, int w, uint16_t col) {
 static void gcr_frect(int x, int y, int w, int h, uint16_t col) {
     for (int r = 0; r < h; r++) gcr_span(x, y + r, w, col);
 }
-/* floor(sqrt(r*r-dy*dy)) for the small radii the falling icons and
- * basket pile use every frame: the isqrt loop per row was a real
- * slice of the berry paint. */
+/* floor(sqrt(r*r-dy*dy)) for the small radii used by compact
+ * collectible icons: avoid an isqrt loop on every painted row. */
 static const int8_t gcr_disc_half[9][9] = {
     {0,0,0,0,0,0,0,0,0}, {1,0,0,0,0,0,0,0,0},
     {2,1,0,0,0,0,0,0,0}, {3,2,2,0,0,0,0,0,0},
@@ -10846,11 +10842,10 @@ static int gcr_cheese_roll_award(int luck) {
 }
 /* Cheese art: one wedge, every time. The old shape cycle (wheel /
  * block / ball / log / pyramid in material colour, with a glow halo
- * blob on top) read as anything except cheese at falling size, and
- * the halo was the biggest, slowest icon in the berry bush. Now it
- * is always a yellow wedge with an orange rind, a pale top face and
- * holes; the material only tints the yellow, type mirrors it and
- * shifts the holes, glowing sparkles instead of haloing. */
+ * blob on top) read as anything except cheese at small size. It is
+ * always a yellow wedge with an orange rind, a pale top face and
+ * holes; the material tints the yellow, type shifts the holes, and
+ * glowing sparkles replace the old halo. */
 /* ---- cheeses: one look per name. Shape, body and rind colours and
  * the markings (holes, blue veins, ooze, pepper...) come from the
  * cheese type; the material tints it and the variant adds its tell. ---- */
@@ -11653,73 +11648,6 @@ static __attribute__((unused)) void gcr_art_pillar(int x, int y, int h) {
     gcr_art_diamond(x + 6, y + h - 13, 5, 7, RGB15(24, 10, 31));
     gcr_art_crystal(x + 3, y + h - 5, 8, RGB15(8, 28, 28), -1);
     gcr_art_crystal(x + 9, y + h - 5, 6, RGB15(24, 10, 31), 1);
-}
-/* The sealed door: stone arch, bronze bands, six gem sockets.
- * lit_mask bit i lights socket i: top, upper L/R, lower L/R, bottom. */
-static void gcr_art_door(int cx, int y, int w, int h, int lit_mask) {
-    uint16_t cols[6];
-    cols[0] = RGB15(26, 12, 31); cols[1] = RGB15(31, 18, 6);
-    cols[2] = RGB15(31, 10, 16); cols[3] = RGB15(10, 28, 28);
-    cols[4] = RGB15(24, 28, 8);  cols[5] = RGB15(22, 26, 31);
-    int r = w / 2;
-    int arch_cy = y + r;
-    for (int yy = y; yy < y + h; yy++) {
-        int half = r;
-        if (yy < arch_cy) {
-            int dy = arch_cy - yy;
-            half = gcr_art_isqrt(r * r - dy * dy);
-        }
-        fill_rect(cx - half, yy, half * 2, 1, RGB15(10, 10, 17));
-        if (half > 8) fill_rect(cx - half + 6, yy, (half - 6) * 2, 1, RGB15(6, 6, 12));
-    }
-    for (int yy = y + 10; yy < y + h; yy += 11) {
-        fill_rect(cx - r, yy, 6, 1, RGB15(5, 5, 10));
-        fill_rect(cx + r - 6, yy, 6, 1, RGB15(5, 5, 10));
-    }
-    fill_rect(cx - 1, y + 8, 2, h - 8, RGB15(16, 11, 5));
-    fill_rect(cx - r + 6, y + h / 2, w - 12, 3, RGB15(18, 12, 6));
-    for (int i = 0; i < 6; i++) {
-        int ry = y + 14 + i * (h - 24) / 5;
-        fill_rect(cx - r + 8, ry, 2, 2, RGB15(26, 19, 9));
-        fill_rect(cx + r - 10, ry, 2, 2, RGB15(26, 19, 9));
-    }
-    int hub_y = y + h * 54 / 100;
-    int sx[6], sy[6];
-    sx[0] = cx;                sy[0] = y + h * 24 / 100;
-    sx[1] = cx - w * 27 / 100; sy[1] = y + h * 40 / 100;
-    sx[2] = cx + w * 27 / 100; sy[2] = y + h * 40 / 100;
-    sx[3] = cx - w * 27 / 100; sy[3] = y + h * 70 / 100;
-    sx[4] = cx + w * 27 / 100; sy[4] = y + h * 70 / 100;
-    sx[5] = cx;                sy[5] = y + h * 84 / 100;
-    for (int i = 0; i < 6; i++)
-        draw_line_15(cx, hub_y, sx[i], sy[i], RGB15(20, 14, 7));
-    draw_filled_circle(cx, hub_y, w / 9 + 3, RGB15(20, 14, 7));
-    draw_filled_circle(cx, hub_y, w / 9, RGB15(12, 9, 6));
-    gcr_art_diamond(cx, hub_y, 7, 9, RGB15(24, 10, 31));
-    int sr = w / 11;
-    if (sr < 5) sr = 5;
-    if (sr > 10) sr = 10;
-    for (int i = 0; i < 6; i++) {
-        draw_filled_circle(sx[i], sy[i], sr, RGB15(22, 16, 8));
-        draw_filled_circle(sx[i], sy[i], sr - 2, RGB15(3, 3, 7));
-        if (lit_mask & (1 << i)) {
-            draw_filled_circle(sx[i], sy[i], sr - 1, gcr_shade(cols[i], 1, 2));
-            if (i == 2) {
-                draw_filled_circle(sx[i] - 2, sy[i] - 2, 3, cols[i]);
-                draw_filled_circle(sx[i] + 2, sy[i] - 2, 3, cols[i]);
-                gcr_art_diamond(sx[i], sy[i] + 2, 7, 9, cols[i]);
-            } else if (i == 5) {
-                draw_filled_circle(sx[i], sy[i], sr - 3, cols[i]);
-                draw_filled_circle(sx[i] + 2, sy[i] - 1, sr - 4, RGB15(6, 6, 12));
-            } else {
-                gcr_art_diamond(sx[i], sy[i], sr, sr + 4, cols[i]);
-            }
-        }
-    }
-    gcr_art_diamond(cx, y + 4, 7, 9, RGB15(24, 10, 31));
-    gcr_art_diamond(cx - r + 3, y + r / 2, 5, 7, RGB15(8, 28, 28));
-    gcr_art_diamond(cx + r - 3, y + r / 2, 5, 7, RGB15(8, 28, 28));
-    fill_rect(cx - r - 2, y + h, w + 4, 3, RGB15(12, 12, 19));
 }
 static void gcr_art_portal(int cx, int cy, int rx, int ry) {
     static const uint16_t c[5] = {RGB15(8, 2, 14), RGB15(19, 5, 28), RGB15(6, 20, 30), RGB15(27, 14, 31), RGB15(31, 30, 31)};
@@ -16441,6 +16369,7 @@ static void gcr_battle_win(void) {
     gcr_toast_set(buf);
     if (gcr_rand(100) < 16 + gcr_branch_pct(2) / 10) {
         int slot = gcr_rand(4);
+        gcr_found_return_to_fish = 0;
         gcr_found = gcr_roll_gear(slot == 3 ? 2 : slot);
         gcr_found_slot = slot;
         gcr_state = GS_FOUND;
@@ -17988,6 +17917,170 @@ static void gcr_fish_draw(void) {
     }
     gcr_present();
 }
+/* Rare crypt treasure caught from the lake. This mirrors the actual map
+ * pickup families (supply bag, potion cache, vein, shroom, gold, fountain,
+ * well, shrine, fairy, pet/nest, rainbow fruit) and the former minigame's
+ * positive reward types. Existing fish, dice, cheese, egg, collectible,
+ * coin/chip, vault, skillet and tackle systems remain in place. */
+static void gcr_fish_bonus_append(const char *s) {
+    if (!s || !s[0]) return;
+    if (gcr_catch_extra5[0])
+        gcr_cat(gcr_catch_extra5, (int)sizeof(gcr_catch_extra5), " / ");
+    gcr_cat(gcr_catch_extra5, (int)sizeof(gcr_catch_extra5), s);
+}
+static void gcr_fish_crypt_loot(int quality) {
+    int chance = 20 + quality * 4 + (gcr_fish_event == 3 ? 3 : 0);
+    if (chance > 38) chance = 38;
+    int r, n;
+    char msg[80];
+    msg[0] = '\0';
+    if (gcr_rand(100) >= chance) return;
+    r = gcr_rand(100);
+
+    if (r < 12) { /* dungeon supply bag: two ingredients plus an item */
+        int ing = gcr_rand(GCR_INGREDIENTS);
+        int item = gcr_rand(4);
+        gcr_ing[ing] = (uint8_t)(gcr_ing[ing] > 97 ? 99 : gcr_ing[ing] + 2);
+        gcr_item2_add(item, 1);
+        gcr_cat(msg, (int)sizeof(msg), "SUPPLY BAG: +2 INGREDIENTS / ");
+        gcr_cat(msg, (int)sizeof(msg), gcr_item2_name[item]);
+    } else if (r < 20) { /* dungeon gold pile */
+        n = 15 + gcr_rand(25) + gcr_floor * 2;
+        gcr_gold += n;
+        gcr_cat(msg, (int)sizeof(msg), "CRYPT GOLD +");
+        gcr_cat_int(msg, (int)sizeof(msg), n);
+    } else if (r < 28) { /* same combined reward as a crystal vein */
+        n = 3 + gcr_rand(5);
+        gcr_crystals += n;
+        gcr_cat(msg, (int)sizeof(msg), "CRYSTALS MINED +");
+        gcr_cat_int(msg, (int)sizeof(msg), n);
+        if (gcr_rand(100) < 40) {
+            int gem = gcr_rand(GCR_GEMS);
+            if (gcr_gems[gem] < 99) gcr_gems[gem]++;
+            gcr_cat(msg, (int)sizeof(msg), " + ");
+            gcr_cat(msg, (int)sizeof(msg), gcr_gem_name[gem]);
+            gcr_cat(msg, (int)sizeof(msg), " GEM");
+        }
+    } else if (r < 34) { /* glow-shroom bundle */
+        int ing = gcr_rand(GCR_INGREDIENTS);
+        gcr_ing[1] = (uint8_t)(gcr_ing[1] > 97 ? 99 : gcr_ing[1] + 2);
+        if (gcr_ing[ing] < 99) gcr_ing[ing]++;
+        gcr_cat(msg, (int)sizeof(msg), "GLOW SHROOMS: +3 INGREDIENTS");
+    } else if (r < 42) { /* exact dungeon potion-cache roll */
+        int item = gcr_rand(6);
+        if (item == 0) {
+            gcr_potions++;
+            gcr_cat(msg, (int)sizeof(msg), "SEALED POTION");
+        } else if (item == 1) {
+            gcr_elixirs++;
+            gcr_cat(msg, (int)sizeof(msg), "SEALED ELIXIR");
+        } else {
+            item -= 2;
+            gcr_item2_add(item, 1);
+            gcr_cat(msg, (int)sizeof(msg), "FOUND: ");
+            gcr_cat(msg, (int)sizeof(msg), gcr_item2_name[item]);
+        }
+    } else if (r < 48) { /* fountain or mana well */
+        if (gcr_rand(2) == 0) {
+            gcr_hp = gcr_max_hp();
+            gcr_cat(msg, (int)sizeof(msg), "FOUNTAIN: HP FULLY RESTORED");
+        } else {
+            gcr_mp = gcr_max_mp();
+            gcr_cat(msg, (int)sizeof(msg), "MANA WELL: MP FULLY RESTORED");
+        }
+    } else if (r < 54) { /* dungeon shrine */
+        gcr_od_gain(50);
+        n = 30 + gcr_floor * 5;
+        gcr_gain_xp(n);
+        gcr_cat(msg, (int)sizeof(msg), "SHRINE: +50 OD / +");
+        gcr_cat_int(msg, (int)sizeof(msg), n);
+        gcr_cat(msg, (int)sizeof(msg), " XP");
+    } else if (r < 60) { /* fairy; can also grant the dungeon rejuv */
+        gcr_hp = gcr_max_hp();
+        gcr_mp = gcr_max_mp();
+        if (gcr_rand(100) < 25) {
+            g_records.crypt_rejuv++;
+            gcr_cat(msg, (int)sizeof(msg), "GOLD REJUVENATION + FULL RESTORE");
+        } else {
+            gcr_cat(msg, (int)sizeof(msg), "FAIRY: HP/MP FULLY RESTORED");
+        }
+    } else if (r < 68) { /* dungeon egg/nest/unicorn pet or duplicate clutch */
+        int pet = gcr_rand(GCR_PETS);
+        if (!gcr_pet_unlocked(pet)) {
+            char pn[40];
+            gcr_pet_unlock(pet);
+            gcr_pet_name(pet, pn, (int)sizeof(pn));
+            gcr_cat(msg, (int)sizeof(msg), "CRYPT PET JOINS YOU: ");
+            gcr_cat(msg, (int)sizeof(msg), pn);
+        } else {
+            int old_kind = gcr_last_egg_kind;
+            int old_new = gcr_last_egg_new;
+            int batch;
+            gcr_ing[4] = (uint8_t)(gcr_ing[4] < 99 ? gcr_ing[4] + 1 : 99);
+            gcr_gain_xp(50);
+            batch = gcr_egg_find(25);
+            gcr_cat(msg, (int)sizeof(msg), "DUPLICATE PET: +INGREDIENT / +50 XP / +");
+            gcr_cat_int(msg, (int)sizeof(msg), batch);
+            gcr_cat(msg, (int)sizeof(msg), " EGGS");
+            /* Keep the fish's separate egg-clutch popup intact. */
+            gcr_last_egg_kind = old_kind;
+            gcr_last_egg_new = old_new;
+        }
+    } else if (r < 73) { /* rainbow dungeon fruit */
+        if (gcr_ing[5] < 99) gcr_ing[5]++;
+        if (gcr_ing[0] < 99) gcr_ing[0]++; /* preserves the old prism-fruit bonus */
+        gcr_od_gain(30);
+        gcr_gain_xp(40);
+        gcr_cat(msg, (int)sizeof(msg), "RAINBOW FRUIT: +OD / +40 XP");
+    } else if (r < 78) { /* Berry Bush magic berry / ingredient */
+        int ing = (gcr_rand(4) == 0) ? 0 : gcr_rand(GCR_INGREDIENTS);
+        if (gcr_ing[ing] < 99) gcr_ing[ing]++;
+        gcr_cat(msg, (int)sizeof(msg), "+1 ");
+        gcr_cat(msg, (int)sizeof(msg), gcr_ingredient[ing]);
+    } else if (r < 82) { /* Berry Bush XP star */
+        n = 12 + gcr_rand(20);
+        gcr_gain_xp(n);
+        gcr_cat(msg, (int)sizeof(msg), "XP STAR +");
+        gcr_cat_int(msg, (int)sizeof(msg), n);
+        gcr_cat(msg, (int)sizeof(msg), " XP");
+    } else if (r < 86) { /* Berry Bush fairy dust, smaller than a full heal */
+        gcr_hp = gcr_clamp(gcr_hp + gcr_max_hp() / 4, 1, gcr_max_hp());
+        gcr_mp = gcr_clamp(gcr_mp + gcr_max_mp() / 4, 0, gcr_max_mp());
+        gcr_cat(msg, (int)sizeof(msg), "FAIRY DUST: HP/MP RESTORED");
+    } else if (r < 90) { /* cooked meal */
+        int rec = gcr_rand(GCR_RECIPES);
+        char rn[48];
+        if (gcr_meal[rec] < 99) gcr_meal[rec]++;
+        else gcr_gain_xp(25);
+        gcr_recipe_name(rec, rn, (int)sizeof(rn));
+        gcr_cat(msg, (int)sizeof(msg), "SEALED MEAL: ");
+        gcr_cat(msg, (int)sizeof(msg), rn);
+    } else if (r < 92) { /* salvage */
+        n = 1 + gcr_rand(3);
+        gcr_salvage += n;
+        gcr_cat(msg, (int)sizeof(msg), "SALVAGE +");
+        gcr_cat_int(msg, (int)sizeof(msg), n);
+    } else if (r < 94) { /* Berry Bush OD star */
+        gcr_od_gain(25);
+        gcr_cat(msg, (int)sizeof(msg), "OD STAR +25");
+    } else if (r < 97) { /* duplicate collectible fallback */
+        int gem = gcr_rand(GCR_GEMS);
+        if (gcr_gems[gem] < 99) gcr_gems[gem]++;
+        gcr_gain_xp(60);
+        gcr_cat(msg, (int)sizeof(msg), "SPARKLE: +GEM / +60 XP");
+    } else { /* rare permanent tackle */
+        gcr_toast_t = 0;
+        if (gcr_roll_tackle(100)) {
+            gcr_cat(msg, (int)sizeof(msg), gcr_toast);
+            gcr_toast_t = 0;
+        } else {
+            gcr_gold += 60;
+            gcr_cat(msg, (int)sizeof(msg), "DUPLICATE TACKLE TRADE-IN: +60 GOLD");
+        }
+    }
+    gcr_fish_bonus_append(msg);
+}
+
 /* The old 50% "deep species" roll is gone: it stacked a second,
  * unsaved, uncollected fish (PEACH YODEL SHARK, 177 TONS) under
  * the real catch, so every other cast looked like two fish.
@@ -18101,6 +18194,18 @@ static void gcr_fish_catch(void) {
         g_records.crypt_rejuv++;
         gcr_catch_hold_set("GOLD REJUVENATION FISHED UP!", "A GOLDEN SECOND CHANCE", -1);
         gcr_catch_quality = quality;
+        return;
+    }
+    /* A buried chest can come up on the line. Reuse the existing gear-choice
+     * screen, but remember to return to the dock instead of the crypt map. */
+    if (gcr_rand(100) < 2 + quality) {
+        int slot = gcr_rand(4);
+        gcr_found_return_to_fish = 1;
+        gcr_found = gcr_roll_gear(slot == 3 ? 2 : slot);
+        gcr_found_slot = slot;
+        gcr_fish_hold = 0;
+        gcr_state = GS_FOUND;
+        gcr_found_draw();
         return;
     }
     /* sometimes the line comes up rattling: a bag of dice instead
@@ -18273,9 +18378,9 @@ static void gcr_fish_catch(void) {
         gcr_cat_int(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), xp);
         gcr_cat(gcr_catch_extra3, (int)sizeof(gcr_catch_extra3), "XP");
     }
+    gcr_fish_crypt_loot(quality);
     if (gcr_roll_collect(24)) {
-        gcr_catch_extra5[0] = '\0';
-        gcr_cat(gcr_catch_extra5, (int)sizeof(gcr_catch_extra5), gcr_toast);
+        gcr_fish_bonus_append(gcr_toast);
         gcr_toast_t = 0; /* already on the catch page; do not expire later */
     }
 }
@@ -18929,6 +19034,7 @@ static void gcr_step_trigger(void) {
         case GT_CHEST: {
             gcr_clear_tile();
             int slot = gcr_rand(4);
+            gcr_found_return_to_fish = 0;
             gcr_found = gcr_roll_gear(slot == 3 ? 2 : slot);
             gcr_found_slot = slot;
             gcr_state = GS_FOUND;
@@ -19618,7 +19724,7 @@ static const char *const gcr_cabin_rooms[33] = {
     "BASEMENT DOOR", "FAMILY CHEST", "FAMILY ANVIL", "FAMILY CRYPT",
     "TROPHY WALL", "LURE WALL", "ROD RACK", "COLLECTIONS",
     "EGG ROOM", "PRIVATE DOCK", "TOURNAMENT", "KITCHEN",
-    "UPGRADES", "RETIRE / PASS ON", "BERRY BUSH", "DICE ROOM",
+    "UPGRADES", "RETIRE / PASS ON", "REMOVED", "DICE ROOM",
     "CHEESE CELLAR", "COIN VAULT", "MARBLE HALL", "KEY VAULT",
     "SPOON DRAWER", "FORK DRAWER", "KNIFE BLOCK", "TEAPOT SHELF",
     "MUG RACK", "BOTTLE CELLAR", "MUSHROOM GROTTO", "FEATHER LOFT",
@@ -19633,14 +19739,14 @@ static const char *const gcr_cabin_rooms[33] = {
  * also six a page. Room ids stay put so saved cursors still land
  * on the room they left; 32 is the vault hub button itself. */
 #define GCR_CABIN_HUB 32
-#define GCR_CABIN_MAIN_N 10
+#define GCR_CABIN_MAIN_N 9
 #define GCR_COLLECT_N 23
 #define GCR_CABIN_PER_PAGE 6
 static const int8_t gcr_cabin_order[GCR_CABIN_MAIN_N] = {
-    /* Page 1: basement, berry, kitchen, dock, tournament, vault */
-    0, 14, 11, 9, 10, GCR_CABIN_HUB,
-    /* Page 2: upgrades, chest, anvil, retire */
-    12, 1, 2, 13
+    /* Page 1: basement, kitchen, dock, tournament, vault, upgrades */
+    0, 11, 9, 10, GCR_CABIN_HUB, 12,
+    /* Page 2: chest, anvil, retire */
+    1, 2, 13
 };
 static const int8_t gcr_collect_order[GCR_COLLECT_N] = {
     7, 4, 8, 15, 16, 3,          /* collections trophy egg dice cheese crypt */
@@ -19651,7 +19757,7 @@ static const int8_t gcr_collect_order[GCR_COLLECT_N] = {
 static int gcr_cabin_slot_of(int room) {
     for (int i = 0; i < GCR_CABIN_MAIN_N; i++)
         if (gcr_cabin_order[i] == room) return i;
-    return 5; /* collectible room: its main-cabin home is the hub */
+    return 4; /* collectible room: its main-cabin home is the hub */
 }
 static int gcr_collect_slot_of(int room) {
     for (int i = 0; i < GCR_COLLECT_N; i++)
@@ -19748,86 +19854,6 @@ static void gcr_cabin_footer(int page, int pages, const char *label) {
         draw_filled_circle(120 - (pages - 1) * 4 + i * 8, 157, 2,
                            i == page ? RGB15(31, 26, 8)
                                      : RGB15(12, 10, 8));
-}
-/* One little glyph per cabin room, so the buttons stop being
- * bare planks with a diamond stud. */
-static void gcr_room_icon(int i, int cx, int cy) {
-    if (i == 0) { /* basement door, ajar */
-        fill_rect(cx - 5, cy - 7, 11, 15, RGB15(8, 5, 3));
-        fill_rect(cx - 4, cy - 6, 7, 13, RGB15(18, 11, 5));
-        fill_rect(cx + 3, cy - 6, 2, 13, RGB15(31, 24, 10));
-        fill_rect(cx + 1, cy, 1, 1, RGB15(31, 26, 10));
-    } else if (i == 1) gcr_art_chest(cx, cy, 16, 13, 1);
-    else if (i == 2) { /* anvil */
-        fill_rect(cx - 7, cy - 4, 15, 4, RGB15(20, 21, 24));
-        fill_rect(cx - 7, cy - 4, 15, 1, RGB15(28, 29, 31));
-        fill_rect(cx - 2, cy, 5, 4, RGB15(13, 14, 17));
-        fill_rect(cx - 5, cy + 4, 11, 3, RGB15(9, 10, 13));
-        gcr_icon_sparkle(cx + 6, cy - 7, RGB15(31, 24, 8));
-    } else if (i == 3) { /* museum pedestal */
-        fill_rect(cx - 6, cy - 7, 13, 2, RGB15(24, 22, 18));
-        fill_rect(cx - 5, cy - 5, 2, 9, RGB15(20, 18, 15));
-        fill_rect(cx + 4, cy - 5, 2, 9, RGB15(20, 18, 15));
-        fill_rect(cx - 6, cy + 4, 13, 2, RGB15(24, 22, 18));
-        gcr_art_icon(9, cx, cy - 1, RGB15(24, 10, 31));
-    } else if (i == 4) { /* trophy cup */
-        fill_rect(cx - 5, cy - 7, 11, 6, RGB15(31, 24, 10));
-        fill_rect(cx - 7, cy - 6, 2, 4, RGB15(24, 18, 7));
-        fill_rect(cx + 6, cy - 6, 2, 4, RGB15(24, 18, 7));
-        fill_rect(cx - 1, cy - 1, 3, 4, RGB15(24, 18, 7));
-        fill_rect(cx - 4, cy + 3, 9, 2, RGB15(20, 14, 6));
-        gcr_icon_sparkle(cx, cy - 4, RGB15(31, 31, 28));
-    } else if (i == 5) { /* lure on a hook */
-        draw_line_15(cx + 3, cy - 8, cx + 3, cy - 2, RGB15(26, 27, 29));
-        draw_filled_circle(cx, cy + 1, 4, RGB15(28, 12, 20));
-        draw_filled_circle(cx - 1, cy, 1, RGB15(31, 31, 28));
-        draw_line_15(cx + 2, cy + 4, cx + 5, cy + 7, RGB15(26, 27, 29));
-        fill_rect(cx + 5, cy + 5, 1, 2, RGB15(26, 27, 29));
-    } else if (i == 6) { /* rod and line */
-        draw_line_15(cx - 7, cy + 7, cx + 7, cy - 7, RGB15(20, 13, 6));
-        draw_line_15(cx + 7, cy - 7, cx + 7, cy + 1, RGB15(26, 27, 29));
-        draw_filled_circle(cx + 7, cy + 3, 2, RGB15(28, 12, 20));
-        draw_filled_circle(cx - 4, cy + 4, 2, RGB15(24, 18, 9));
-    } else if (i == 7) gcr_art_icon(9, cx, cy, RGB15(8, 28, 28));
-    else if (i == 8) gcr_art_egg(cx, cy, 7, RGB15(24, 10, 31));
-    else if (i == 9) { /* dock waves and a fish */
-        gcr_art_fish(cx, cy - 2, 16, RGB15(10, 24, 30), RGB15(31, 24, 10), 1);
-        draw_line_15(cx - 7, cy + 5, cx - 3, cy + 3, RGB15(14, 26, 31));
-        draw_line_15(cx - 3, cy + 3, cx + 1, cy + 5, RGB15(14, 26, 31));
-        draw_line_15(cx + 1, cy + 5, cx + 5, cy + 3, RGB15(14, 26, 31));
-    } else if (i == 10) { /* crossed swords */
-        gcr_art_sword(cx - 5, cy + 6, cx + 6, cy - 7, RGB15(24, 10, 31));
-        gcr_art_sword(cx + 5, cy + 6, cx - 6, cy - 7, RGB15(8, 28, 28));
-    } else if (i == 11) gcr_art_icon(3, cx, cy, RGB15(31, 20, 10));
-    else if (i == 12) { /* upgrade arrow */
-        static const int8_t up[14] = { 0,-8, 6,-1, 2,-1, 2,7, -2,7, -2,-1, -6,-1 };
-        gcr_art_poly(cx, cy, up, 7, RGB15(12, 28, 14));
-        fill_rect(cx - 1, cy - 5, 1, 6, RGB15(24, 31, 24));
-    } else if (i == 13) gcr_art_icon(11, cx, cy, RGB15(28, 29, 24));
-    else if (i == 14) { /* berry cluster */
-        draw_filled_circle(cx - 4, cy + 2, 4, RGB15(20, 8, 24));
-        draw_filled_circle(cx + 4, cy + 2, 4, RGB15(28, 10, 28));
-        draw_filled_circle(cx, cy - 3, 4, RGB15(31, 14, 28));
-        fill_rect(cx, cy - 9, 2, 3, RGB15(14, 22, 8));
-        fill_rect(cx + 2, cy - 9, 4, 2, RGB15(10, 26, 12));
-        fill_rect(cx - 2, cy - 5, 1, 1, RGB15(31, 31, 28));
-    } else if (i == 15) { /* die */
-        fill_rect(cx - 6, cy - 6, 13, 13, RGB15(4, 3, 7));
-        fill_rect(cx - 5, cy - 5, 11, 11, RGB15(28, 27, 25));
-        draw_filled_circle(cx - 3, cy - 3, 1, RGB15(10, 8, 14));
-        draw_filled_circle(cx, cy, 1, RGB15(28, 10, 16));
-        draw_filled_circle(cx + 3, cy + 3, 1, RGB15(10, 8, 14));
-    } else if (i == 17) { /* coin */
-        gcr_coin_draw(cx, cy, 7, 3, RGB15(31, 24, 8), 1, 0);
-    } else if (i >= 18) { /* vault family glyph */
-        gcr_vault_draw(i - 18, cx, cy, 7, 0, gcr_vault_accent[i - 18], 1, 0);
-    } else { /* cheese wedge */
-        static const int8_t wedge[6] = { -7,5, 7,5, 7,-6 };
-        gcr_art_poly(cx, cy, wedge, 3, RGB15(31, 24, 10));
-        draw_filled_circle(cx + 3, cy + 1, 2, RGB15(24, 16, 4));
-        draw_filled_circle(cx - 2, cy + 3, 1, RGB15(24, 16, 4));
-        fill_rect(cx + 6, cy - 6, 1, 11, RGB15(28, 15, 4));
-    }
 }
 /* ---- cabin home art: dark wood wall, stone fireplace, lake window ---- */
 static uint16_t gcr_cw_mix(uint16_t a, uint16_t b, int i, int n) {
@@ -21339,2341 +21365,13 @@ static void gcr_cabin_trophy_paint(void) {
     gcr_present();
 }
 
-/* ---- Grandpa's Magic Berry Bush (cabin_sub 11) ----
- * Side of the cabin. Things DROP off the bush with real gravity:
- * they start slow, speed up, drift sideways, and if the basket is
- * not under them they splat on the grass and are GONE. Berries for
- * cooking, plus basically everything useful the crypt drops:
- * ingredients, gold, crystals, gems, potions, elixirs, battle
- * items, eggs, meals, XP, OD, salvage, fairy dust, and very rarely
- * a collectible or permanent tackle. Thorns drop too. Dodge those.
- * A shakes the bush for a burst (and whatever else shakes loose).
- * Positions/velocities are 1/256 px and a tick is one frame. The
- * still backdrop (sky, cabin, canopy, ground) is painted once into
- * the backbuffer on entry. A frame then erases only the rects the
- * movers occupied last frame, straight from that backdrop, and
- * redraws the movers: a few hundred pixels instead of the whole
- * screen. DMA-copying the backdrop in every frame erased every
- * mover while the scanline chased the copy and overran VBlank, so
- * the bush flickered and the basket lagged behind the D-pad. The
- * full copy now happens only on entry, finish, and popup-close.
- * Erase-first, always: drawing the new spots first and restoring
- * the old rects around their bounding boxes left ghost fragments
- * wherever items overlapped (the box is bigger than the item, so
- * the parts of an old item inside another's box never got erased),
- * and splitting every restore around ~50 keep-out rects was the
- * lag when the screen filled up. With the keep-outs gone the paint
- * is cheap enough to finish ahead of the scanline.
- * Gravity/accel numbers are unchanged from the 30fps version: at
- * 1/256px and double the tick rate they give the same real speeds. */
-enum { BK_BERRY = 0, BK_ING, BK_GOLD, BK_CRYSTAL, BK_GEM, BK_POTION,
-       BK_ELIXIR, BK_ITEM, BK_EGG, BK_XP, BK_MEAL, BK_FAIRY, BK_PRISM,
-       BK_COLLECT, BK_TACKLE, BK_THORN, BK_SALVAGE, BK_OD, BK_DICE,
-       BK_CHEESE };
-#define GCR_BERRY_MAX 14
-#define GCR_BERRY_PARTS 28
-static int gcr_berry_phase = 0; /* 0 playing, 2 basket review, 1 totals */
-static int gcr_berry_t = 0, gcr_berry_spawn = 0;
-static int gcr_berry_shake_cd = 0;
-static int gcr_berry_bx = 120 * 256, gcr_berry_bvx = 0;
-static int gcr_berry_score = 0, gcr_berry_caught = 0, gcr_berry_missed = 0;
-static int gcr_berry_combo = 0, gcr_berry_best_combo = 0;
-static int gcr_berry_tot_ing = 0, gcr_berry_tot_gold = 0;
-static int gcr_berry_tot_crystal = 0, gcr_berry_tot_gem = 0;
-static int gcr_berry_tot_potion = 0, gcr_berry_tot_item = 0;
-static int gcr_berry_tot_egg = 0, gcr_berry_tot_xp = 0, gcr_berry_tot_misc = 0;
-static int gcr_berry_tot_dice = 0;
-static int gcr_berry_tot_cheese = 0, gcr_berry_tot_shakes = 0;
-/* No catch messages, HUD, or footer during play: they repainted
- * on every catch/miss/shake and clipped every mover around the
- * panel, which was the lag and flashing. The run timer still
- * counts down, just hidden; what you caught is described on the
- * basket-review pages after. */
-static struct { int active, kind, sub, x, y, vx, vy, grav; }
-    gcr_berry_drop[GCR_BERRY_MAX];
-static struct { int life, x, y, vx, vy; uint16_t col; }
-    gcr_berry_part[GCR_BERRY_PARTS];
-/* What the last painted frame left on screen, so the next frame
- * can restore exactly those rects from the cached backdrop. */
-static int gcr_berry_prev_valid = 0;
-static int16_t gcr_berry_prev_drop[GCR_BERRY_MAX][4]; /* x,y,w,h; w 0 = none */
-static int16_t gcr_berry_prev_part[GCR_BERRY_PARTS][2]; /* x,y; x -999 = none */
-static int16_t gcr_berry_prev_season[10][2];
-static int16_t gcr_berry_prev_basket[4];
-/* The basket is only repainted when it moved, tilted, grew its
- * pile, or a mover's erase/draw touches it. */
-static int gcr_berry_prev_tilt = -99, gcr_berry_prev_pile = -1;
-/* Berry Bush frame scratch is kept out of the tiny GBA system stack.
- * The painter runs from the main input tick with several nested drawing
- * helpers; keeping its per-frame work arrays in EWRAM avoids stack
- * corruption when the frame is first entered. */
-EWRAM_BSS static int16_t gcr_berry_frame_season[10][2];
-EWRAM_BSS static int16_t gcr_berry_frame_part[GCR_BERRY_PARTS][2];
-EWRAM_BSS static int16_t gcr_berry_frame_drop[GCR_BERRY_MAX][4];
-EWRAM_BSS static int gcr_berry_frame_order[GCR_BERRY_MAX];
-EWRAM_BSS static uint8_t gcr_berry_frame_season_draw[10];
-/* Every catch this run, in order, for the basket review screens.
- * a..d carry what the award rolled: amount for gold/crystals/XP/
- * salvage, recipe for a meal, gem for a sparkle, batch + last egg
- * kind for eggs, mat/var/size(/age) for dice and cheese. flags is
- * the dice/cheese NEW/RECORD flags, egg new-kind, or collect/tackle
- * success. name_i indexes the rare-name pool (collectible/lure/rod
- * names only exist as toast text at award time). Stackable kinds
- * merge into one entry per type (per ingredient/gem/item/meal
- * where those differ): a holds the total amount where there is
- * one, d the number of catches in the stack, pts the stack total.
- * Dice and cheese stay one entry each; they are individuals. */
-#define GCR_BERRY_LOG_MAX 64
-static struct { uint8_t kind, flags; int8_t name_i; int16_t sub, a, b, c, d, pts; }
-    gcr_berry_log[GCR_BERRY_LOG_MAX];
-static int gcr_berry_log_n = 0;
-EWRAM_BSS static char gcr_berry_log_name[8][44]; /* review-screen text: EWRAM */
-static int gcr_berry_log_name_n = 0;
-static int gcr_berry_review_idx = 0, gcr_berry_review_lock = 0;
-
-static void gcr_berry_burst(int x, int y, uint16_t col, int n) {
-    for (int i = 0; i < GCR_BERRY_PARTS && n > 0; i++) {
-        if (gcr_berry_part[i].life > 0) continue;
-        gcr_berry_part[i].life = 20 + gcr_rand(18);
-        gcr_berry_part[i].x = x * 256;
-        gcr_berry_part[i].y = y * 256;
-        gcr_berry_part[i].vx = gcr_rand(321) - 160;
-        gcr_berry_part[i].vy = -(60 + gcr_rand(180));
-        gcr_berry_part[i].col = col;
-        n--;
-    }
-}
-static __attribute__((unused)) void gcr_berry_kind_name(int kind, int sub, char *buf, int cap) {
-    buf[0] = '\0';
-    switch (kind) {
-    case BK_BERRY: gcr_cat(buf, cap, "MAGIC BERRY"); break;
-    case BK_ING: gcr_cat(buf, cap, gcr_ingredient[sub % GCR_INGREDIENTS]); break;
-    case BK_GOLD: gcr_cat(buf, cap, "GOLD"); break;
-    case BK_CRYSTAL: gcr_cat(buf, cap, "CRYSTALS"); break;
-    case BK_GEM:
-        gcr_cat(buf, cap, gcr_gem_name[sub % GCR_GEMS]);
-        gcr_cat(buf, cap, " GEM");
-        break;
-    case BK_POTION: gcr_cat(buf, cap, "POTION"); break;
-    case BK_ELIXIR: gcr_cat(buf, cap, "ELIXIR"); break;
-    case BK_ITEM: gcr_cat(buf, cap, gcr_item2_name[sub & 3]); break;
-    case BK_EGG: gcr_cat(buf, cap, "EGGS"); break;
-    case BK_XP: gcr_cat(buf, cap, "XP STAR"); break;
-    case BK_MEAL: gcr_cat(buf, cap, "COOKED MEAL"); break;
-    case BK_FAIRY: gcr_cat(buf, cap, "FAIRY DUST"); break;
-    case BK_PRISM: gcr_cat(buf, cap, "PRISM BERRY"); break;
-    case BK_COLLECT: gcr_cat(buf, cap, "COLLECTIBLE"); break;
-    case BK_TACKLE: gcr_cat(buf, cap, "TACKLE"); break;
-    case BK_THORN: gcr_cat(buf, cap, "THORN"); break;
-    case BK_CHEESE:
-        gcr_cat(buf, cap, gcr_cheese_type[sub % GCR_CHEESE_TYPES]);
-        gcr_cat(buf, cap, " CHEESE");
-        break;
-    case BK_SALVAGE: gcr_cat(buf, cap, "SALVAGE"); break;
-    case BK_DICE:
-        gcr_cat(buf, cap, "D");
-        gcr_cat_int(buf, cap, gcr_dice_sides[sub % GCR_DICE_SHAPES]);
-        gcr_cat(buf, cap, " DIE");
-        break;
-    default: gcr_cat(buf, cap, "OD STAR"); break;
-    }
-}
-static int gcr_berry_roll_kind(int *sub) {
-    int r = gcr_rand(1000);
-    *sub = 0;
-    if (r < 220) return BK_BERRY;
-    if (r < 252) { *sub = gcr_cheese_roll_type(0); return BK_CHEESE; }
-    if (r < 280) { *sub = gcr_dice_roll_shape(0); return BK_DICE; }
-    if (r < 450) {
-        static const int8_t common[6] = { 1, 2, 3, 6, 7, 8 };
-        static const int8_t fancy[4] = { 9, 10, 11, 3 };
-        int q = gcr_rand(100);
-        if (q < 55) *sub = common[gcr_rand(6)];
-        else if (q < 88) *sub = fancy[gcr_rand(4)];
-        else *sub = gcr_rand(2) ? 4 : 5; /* dragon egg / rainbow fruit */
-        return BK_ING;
-    }
-    if (r < 550) return BK_GOLD;
-    if (r < 625) return BK_CRYSTAL;
-    if (r < 680) { *sub = gcr_rand(GCR_GEMS); return BK_GEM; }
-    if (r < 720) return BK_POTION;
-    if (r < 740) return BK_ELIXIR;
-    if (r < 790) { *sub = gcr_rand(4); return BK_ITEM; }
-    if (r < 820) return BK_EGG;
-    if (r < 855) return BK_XP;
-    if (r < 875) return BK_MEAL;
-    if (r < 890) return BK_FAIRY;
-    if (r < 902) return BK_PRISM;
-    if (r < 910) return BK_COLLECT;
-    if (r < 915) return BK_TACKLE;
-    if (r < 960) return BK_THORN;
-    if (r < 975) return BK_SALVAGE;
-    return BK_OD;
-}
-static void gcr_berry_spawn_one(int force_kind) {
-    for (int i = 0; i < GCR_BERRY_MAX; i++) {
-        if (gcr_berry_drop[i].active) continue;
-        int sub = 0;
-        int kind = force_kind >= 0 ? force_kind : gcr_berry_roll_kind(&sub);
-        if (force_kind == BK_ING) sub = 1 + gcr_rand(GCR_INGREDIENTS - 1);
-        if (force_kind == BK_GEM) sub = gcr_rand(GCR_GEMS);
-        if (force_kind == BK_ITEM) sub = gcr_rand(4);
-        if (force_kind == BK_DICE) sub = gcr_dice_roll_shape(0);
-        if (force_kind == BK_CHEESE) sub = gcr_cheese_roll_type(0);
-        /* drop from a branch, not thin air */
-        int anchor = 42 + gcr_rand(8) * 24;
-        gcr_berry_drop[i].active = 1;
-        gcr_berry_drop[i].kind = kind;
-        gcr_berry_drop[i].sub = sub;
-        gcr_berry_drop[i].x = (anchor + gcr_rand(25) - 12) * 256;
-        gcr_berry_drop[i].y = (38 + gcr_rand(18)) * 256;
-        gcr_berry_drop[i].vx = gcr_rand(81) - 40;
-        gcr_berry_drop[i].vy = gcr_rand(50);
-        gcr_berry_drop[i].grav = 9 + gcr_rand(6);
-        if (kind == BK_PRISM || kind == BK_COLLECT || kind == BK_TACKLE
-            || kind == BK_ELIXIR || kind == BK_DICE || kind == BK_CHEESE) {
-            gcr_berry_drop[i].grav += 4; /* the good stuff falls FAST */
-            gcr_berry_drop[i].vx = gcr_rand(161) - 80;
-        }
-        if (kind == BK_THORN) gcr_berry_drop[i].grav = 7 + gcr_rand(3);
-        return;
-    }
-}
-static const uint16_t bk_gem_col[12] = {
-    RGB15(29,3,7), RGB15(6,10,29), RGB15(3,25,10), RGB15(31,23,5), RGB15(21,8,28), RGB15(27,27,29),
-    RGB15(23,3,7), RGB15(10,26,30), RGB15(8,23,13), RGB15(6,6,9), RGB15(30,29,27), RGB15(26,30,31) };
-static const uint16_t bk_ing_col[12] = {
-    RGB15(24,8,28), RGB15(8,28,24), RGB15(8,24,8), RGB15(22,28,31), RGB15(30,10,4), RGB15(31,20,10),
-    RGB15(31,23,3), RGB15(28,4,3), RGB15(10,28,16), RGB15(14,8,4), RGB15(18,10,4), RGB15(26,28,31) };
-static uint16_t gcr_berry_kind_col(int kind, int sub) {
-    switch (kind) {
-    case BK_BERRY: return RGB15(24, 8, 28);
-    case BK_ING: return bk_ing_col[sub % 12];
-    case BK_GOLD: return RGB15(31, 24, 6);
-    case BK_CRYSTAL: return RGB15(10, 26, 31);
-    case BK_GEM: return bk_gem_col[sub % 12];
-    case BK_POTION: return RGB15(29, 8, 12);
-    case BK_ELIXIR: return RGB15(22, 10, 31);
-    case BK_ITEM: return RGB15(20, 14, 8);
-    case BK_EGG: return RGB15(28, 24, 28);
-    case BK_XP: return RGB15(31, 28, 10);
-    case BK_MEAL: return RGB15(28, 26, 24);
-    case BK_FAIRY: return RGB15(31, 18, 26);
-    case BK_PRISM: return gcr_palette[(gcr_frame / 6) % 12];
-    case BK_COLLECT: return RGB15(31, 30, 22);
-    case BK_TACKLE: return RGB15(10, 24, 24);
-    case BK_THORN: return RGB15(6, 10, 5);
-    case BK_SALVAGE: return RGB15(18, 19, 22);
-    case BK_DICE: return gcr_palette[sub % 12];
-    case BK_CHEESE: return RGB15(31, 24, 8);
-    default: return RGB15(26, 14, 31);
-    }
-}
-static void gcr_berry_award(int kind, int sub) {
-    char buf[96], nm[48];
-    int pts = 10;
-    int la = 0, lb = 0, lc = 0, ld = 0, lflags = 0;
-    const char *lname = 0;
-    buf[0] = '\0';
-    switch (kind) {
-    case BK_BERRY:
-        if (gcr_ing[0] < 99) gcr_ing[0]++;
-        gcr_berry_tot_ing++;
-        gcr_cat(buf, (int)sizeof(buf), "+1 MAGIC BERRY (COOKING)");
-        break;
-    case BK_ING:
-        if (gcr_ing[sub % GCR_INGREDIENTS] < 99) gcr_ing[sub % GCR_INGREDIENTS]++;
-        gcr_berry_tot_ing++;
-        pts = 15;
-        gcr_cat(buf, (int)sizeof(buf), "+1 ");
-        gcr_cat(buf, (int)sizeof(buf), gcr_ingredient[sub % GCR_INGREDIENTS]);
-        break;
-    case BK_GOLD: {
-        int amt = 8 + gcr_rand(18) + (gcr_floor > 50 ? 50 : gcr_floor);
-        la = amt;
-        gcr_gold += amt;
-        gcr_berry_tot_gold += amt;
-        gcr_cat(buf, (int)sizeof(buf), "+");
-        gcr_cat_int(buf, (int)sizeof(buf), amt);
-        gcr_cat(buf, (int)sizeof(buf), " GOLD");
-        break;
-    }
-    case BK_CRYSTAL: {
-        int amt = 2 + gcr_rand(5);
-        la = amt;
-        gcr_crystals += amt;
-        gcr_berry_tot_crystal += amt;
-        pts = 15;
-        gcr_cat(buf, (int)sizeof(buf), "+");
-        gcr_cat_int(buf, (int)sizeof(buf), amt);
-        gcr_cat(buf, (int)sizeof(buf), " CRYSTALS");
-        break;
-    }
-    case BK_GEM:
-        if (gcr_gems[sub % GCR_GEMS] < 99) gcr_gems[sub % GCR_GEMS]++;
-        gcr_berry_tot_gem++;
-        pts = 30;
-        gcr_cat(buf, (int)sizeof(buf), "+1 ");
-        gcr_cat(buf, (int)sizeof(buf), gcr_gem_name[sub % GCR_GEMS]);
-        gcr_cat(buf, (int)sizeof(buf), " GEM");
-        break;
-    case BK_POTION:
-        gcr_potions++;
-        gcr_berry_tot_potion++;
-        pts = 35;
-        gcr_cat(buf, (int)sizeof(buf), "+1 POTION");
-        break;
-    case BK_ELIXIR:
-        gcr_elixirs++;
-        gcr_berry_tot_potion++;
-        pts = 60;
-        gcr_cat(buf, (int)sizeof(buf), "+1 ELIXIR!");
-        break;
-    case BK_ITEM:
-        gcr_item2_add(sub & 3, 1);
-        gcr_berry_tot_item++;
-        pts = 40;
-        gcr_cat(buf, (int)sizeof(buf), "+1 ");
-        gcr_cat(buf, (int)sizeof(buf), gcr_item2_name[sub & 3]);
-        break;
-    case BK_EGG: {
-        int batch = gcr_egg_find(6);
-        la = batch;
-        lb = gcr_last_egg_kind / 10;
-        lc = gcr_last_egg_kind % 10;
-        lflags = gcr_last_egg_new;
-        gcr_berry_tot_egg += batch;
-        pts = 50;
-        gcr_cat(buf, (int)sizeof(buf), "+");
-        gcr_cat_int(buf, (int)sizeof(buf), batch);
-        gcr_cat(buf, (int)sizeof(buf), " EGGS IN THE BUSH?!");
-        break;
-    }
-    case BK_XP: {
-        int amt = 12 + gcr_rand(20) + gcr_berry_combo;
-        la = amt;
-        gcr_gain_xp(amt);
-        gcr_berry_tot_xp += amt;
-        pts = 25;
-        gcr_cat(buf, (int)sizeof(buf), "+");
-        gcr_cat_int(buf, (int)sizeof(buf), amt);
-        gcr_cat(buf, (int)sizeof(buf), " XP");
-        break;
-    }
-    case BK_MEAL: {
-        int rec = gcr_rand(GCR_RECIPES);
-        la = rec;
-        if (gcr_meal[rec] < 99) gcr_meal[rec]++;
-        gcr_berry_tot_item++;
-        pts = 45;
-        gcr_recipe_name(rec, nm, (int)sizeof(nm));
-        gcr_cat(buf, (int)sizeof(buf), "MEAL: ");
-        gcr_cat(buf, (int)sizeof(buf), nm);
-        break;
-    }
-    case BK_FAIRY:
-        gcr_hp = gcr_clamp(gcr_hp + gcr_max_hp() / 4, 1, gcr_max_hp());
-        gcr_mp = gcr_clamp(gcr_mp + gcr_max_mp() / 4, 0, gcr_max_mp());
-        gcr_berry_tot_misc++;
-        pts = 50;
-        gcr_cat(buf, (int)sizeof(buf), "FAIRY DUST! HP/MP UP");
-        break;
-    case BK_PRISM:
-        if (gcr_ing[5] < 99) gcr_ing[5]++;
-        if (gcr_ing[0] < 99) gcr_ing[0]++;
-        gcr_od_gain(30);
-        gcr_gain_xp(40);
-        gcr_berry_tot_ing += 2;
-        gcr_berry_tot_xp += 40;
-        pts = 100;
-        gcr_cat(buf, (int)sizeof(buf), "PRISM BERRY! +OD +XP");
-        break;
-    case BK_COLLECT:
-        pts = 150;
-        if (gcr_roll_collect(100)) {
-            gcr_cat(buf, (int)sizeof(buf), gcr_toast);
-            gcr_toast_t = 0;
-            gcr_berry_tot_misc++;
-            lflags = 1;
-            lname = buf;
-        } else {
-            int g = gcr_rand(GCR_GEMS);
-            la = g;
-            if (gcr_gems[g] < 99) gcr_gems[g]++;
-            gcr_gain_xp(60);
-            gcr_berry_tot_gem++;
-            gcr_berry_tot_xp += 60;
-            gcr_cat(buf, (int)sizeof(buf), "SPARKLE! +GEM +60 XP");
-        }
-        break;
-    case BK_TACKLE:
-        pts = 150;
-        if (gcr_roll_tackle(100)) {
-            gcr_cat(buf, (int)sizeof(buf), gcr_toast);
-            gcr_toast_t = 0;
-            gcr_berry_tot_misc++;
-            lflags = 1;
-            lname = buf;
-        } else {
-            gcr_gold += 60;
-            gcr_berry_tot_gold += 60;
-            gcr_cat(buf, (int)sizeof(buf), "OLD LURE! +60 GOLD");
-        }
-        break;
-    case BK_DICE: {
-        int shape = sub % GCR_DICE_SHAPES, mat, var, score;
-        int flags = gcr_dice_roll_award(shape, gcr_berry_combo / 2,
-                                        &mat, &var, &score);
-        gcr_berry_tot_dice++;
-        la = mat; lb = var; lc = score; lflags = flags;
-        pts = 60 + mat / 2;
-        break;
-    }
-    case BK_CHEESE: {
-        int type = sub % GCR_CHEESE_TYPES;
-        int var = gcr_cheese_roll_var();
-        int mat = gcr_cheese_roll_mat(gcr_berry_combo / 2);
-        int size = gcr_cheese_roll_size(type);
-        int age = gcr_cheese_roll_age(var);
-        int flags = gcr_cheese_award(type, mat, var, size, age);
-        gcr_berry_tot_cheese++;
-        la = mat; lb = var; lc = size; ld = age; lflags = flags;
-        pts = 60 + mat / 2;
-        break;
-    }
-    case BK_SALVAGE: {
-        int amt = 1 + gcr_rand(3);
-        la = amt;
-        gcr_salvage += amt;
-        gcr_berry_tot_misc++;
-        pts = 20;
-        gcr_cat(buf, (int)sizeof(buf), "+SALVAGE");
-        break;
-    }
-    default: /* BK_OD */
-        gcr_od_gain(25);
-        gcr_berry_tot_misc++;
-        pts = 40;
-        gcr_cat(buf, (int)sizeof(buf), "+OD STAR!");
-        break;
-    }
-    /* One basket-review page per stack, not per catch: 14 gold
-     * catches are one page of total coins, not 14 pages. */
-    {
-        int stack = kind != BK_DICE && kind != BK_CHEESE
-                 && !((kind == BK_COLLECT || kind == BK_TACKLE) && lflags);
-        int li = -1;
-        if (stack) {
-            for (int i = 0; i < gcr_berry_log_n; i++) {
-                if (gcr_berry_log[i].kind != kind) continue;
-                if ((kind == BK_ING || kind == BK_GEM || kind == BK_ITEM)
-                    && gcr_berry_log[i].sub != sub) continue;
-                if ((kind == BK_MEAL || kind == BK_COLLECT)
-                    && gcr_berry_log[i].a != la) continue;
-                li = i;
-                break;
-            }
-        }
-        if (li >= 0) {
-            if (kind == BK_GOLD || kind == BK_CRYSTAL || kind == BK_EGG
-                || kind == BK_XP || kind == BK_SALVAGE)
-                gcr_berry_log[li].a = (int16_t)(gcr_berry_log[li].a + la);
-            if (kind == BK_EGG) { /* last clutch wins the portrait */
-                gcr_berry_log[li].b = (int16_t)lb;
-                gcr_berry_log[li].c = (int16_t)lc;
-                gcr_berry_log[li].flags |= (uint8_t)lflags;
-            }
-            gcr_berry_log[li].d++;
-            gcr_berry_log[li].pts = (int16_t)(gcr_berry_log[li].pts + pts);
-        } else if (gcr_berry_log_n < GCR_BERRY_LOG_MAX) {
-        int i = gcr_berry_log_n++;
-        gcr_berry_log[i].kind = (uint8_t)kind;
-        gcr_berry_log[i].flags = (uint8_t)lflags;
-        gcr_berry_log[i].name_i = -1;
-        gcr_berry_log[i].sub = (int16_t)sub;
-        gcr_berry_log[i].a = (int16_t)la;
-        gcr_berry_log[i].b = (int16_t)lb;
-        gcr_berry_log[i].c = (int16_t)lc;
-        gcr_berry_log[i].d = (int16_t)(stack ? 1 : ld);
-        gcr_berry_log[i].pts = (int16_t)pts;
-        if (lname && gcr_berry_log_name_n < 8) {
-            int j = 0;
-            while (lname[j] && j < 43) {
-                gcr_berry_log_name[gcr_berry_log_name_n][j] = lname[j];
-                j++;
-            }
-            gcr_berry_log_name[gcr_berry_log_name_n][j] = '\0';
-            gcr_berry_log[i].name_i = (int8_t)gcr_berry_log_name_n++;
-        }
-        }
-    }
-    gcr_berry_score += pts + (gcr_berry_combo > 20 ? 20 : gcr_berry_combo);
-}
-/* Falling icons, drawn with spans/discs only. The old versions
- * called the full collection painters (faceted dice: eleven polygon
- * fills with edge lines; glowing cheese: a 23px halo disc) plus a
- * motion streak, for every item, every frame, and erased all of it
- * again next frame. That was the lag and the flicker when the bush
- * got busy, worst exactly on cheese and dice. These read the same
- * at falling size for a fraction of the spans; the basket review
- * still shows the real dice/cheese art big. */
-static void gcr_berry_diamond(int x, int y, int w, int h, uint16_t col) {
-    int hh = h / 2;
-    uint16_t cl = gcr_shade(col, 2, 3), cr = gcr_shade(col, 5, 4);
-    for (int dy = -hh; dy <= hh; dy++) {
-        int t = hh - (dy < 0 ? -dy : dy);
-        int half = (w / 2) * t / (hh > 0 ? hh : 1);
-        gcr_span(x - half, y + dy, half, cl);
-        gcr_span(x, y + dy, half + 1, cr);
-    }
-    if (w >= 7 && h >= 7) {
-        gcr_span(x - w / 4, y - h / 4, 2, RGB15(31, 31, 31));
-        gcr_span(x - w / 4, y - h / 4 + 1, 2, RGB15(31, 31, 31));
-        gcr_span(x, y - hh + 2, 1, gcr_shade(col, 1, 2)); /* facet */
-    }
-}
-static void gcr_berry_draw_item(int x, int y, int kind, int sub) {
-    uint16_t col = gcr_berry_kind_col(kind, sub);
-    uint16_t ink = RGB15(4, 3, 7);
-    switch (kind) {
-    case BK_BERRY: case BK_PRISM:
-        gcr_disc(x - 4, y + 2, 5, gcr_shade(col, 2, 3));
-        gcr_disc(x + 4, y + 2, 5, col);
-        gcr_disc(x, y - 3, 5, gcr_shade(col, 5, 4));
-        gcr_frect(x, y - 10, 2, 4, RGB15(14, 22, 8));
-        gcr_frect(x + 2, y - 10, 4, 2, RGB15(10, 26, 12));
-        gcr_span(x - 2, y - 5, 2, RGB15(31, 31, 31));
-        gcr_span(x - 2, y - 2, 1, ink); /* face on the front berry */
-        gcr_span(x + 1, y - 2, 1, ink);
-        break;
-    case BK_ING:
-        switch (sub % 12) {
-        case 1: /* glow shroom */
-            gcr_frect(x - 2, y, 4, 7, RGB15(28, 28, 24));
-            gcr_ellipse(x, y - 2, 8, 5, gcr_shade(col, 2, 3));
-            gcr_ellipse(x, y - 3, 7, 4, col);
-            gcr_span(x - 3, y - 5, 2, RGB15(31, 31, 31));
-            gcr_span(x + 2, y - 3, 2, RGB15(31, 31, 31));
-            break;
-        case 2: case 8: /* herb, mint: a leaf */
-            gcr_ellipse(x, y, 5, 9, gcr_shade(col, 2, 3));
-            gcr_ellipse(x - 1, y - 1, 4, 8, col);
-            gcr_frect(x, y - 8, 1, 17, gcr_shade(col, 1, 2));
-            break;
-        case 3: /* crystal salt: a cube */
-            gcr_frect(x - 6, y - 6, 12, 12, gcr_shade(col, 2, 3));
-            gcr_frect(x - 5, y - 5, 10, 10, col);
-            gcr_frect(x - 5, y - 5, 4, 2, RGB15(31, 31, 31));
-            break;
-        case 4: /* dragon egg */
-            gcr_ellipse(x, y, 7, 9, gcr_shade(col, 2, 3));
-            gcr_ellipse(x, y - 1, 6, 8, col);
-            gcr_span(x - 3, y - 2, 3, gcr_mix(col, RGB15(31, 31, 20), 1, 1));
-            gcr_span(x, y + 2, 3, gcr_mix(col, RGB15(31, 31, 20), 1, 1));
-            break;
-        case 6: /* honey jar */
-            gcr_frect(x - 6, y - 8, 12, 4, RGB15(22, 15, 8));
-            gcr_frect(x - 6, y - 4, 12, 11, gcr_shade(col, 2, 3));
-            gcr_frect(x - 5, y - 4, 10, 10, col);
-            gcr_span(x - 3, y - 2, 2, RGB15(31, 31, 22));
-            break;
-        case 7: /* pepper */
-            gcr_disc(x - 3, y - 3, 4, col);
-            gcr_disc(x, y + 1, 4, col);
-            gcr_disc(x + 3, y + 5, 3, gcr_shade(col, 2, 3));
-            gcr_frect(x - 5, y - 8, 3, 3, RGB15(10, 24, 6));
-            break;
-        case 10: /* star anise */
-            gcr_berry_diamond(x, y, 8, 18, col);
-            gcr_berry_diamond(x, y, 18, 8, col);
-            gcr_disc(x, y, 2, RGB15(24, 17, 8));
-            break;
-        case 11: /* moon milk: a pale drop */
-            gcr_disc(x, y + 2, 6, gcr_shade(col, 3, 4));
-            gcr_berry_diamond(x, y - 4, 8, 10, gcr_shade(col, 3, 4));
-            gcr_span(x - 3, y, 2, RGB15(31, 31, 31));
-            break;
-        default:
-            gcr_disc(x, y, 7, gcr_shade(col, 2, 3));
-            gcr_disc(x, y - 1, 6, col);
-            gcr_frect(x - 1, y - 10, 2, 4, RGB15(14, 22, 8));
-            gcr_span(x - 3, y - 4, 2, RGB15(31, 31, 31));
-            gcr_span(x - 3, y - 3, 2, RGB15(31, 31, 31));
-            gcr_span(x - 2, y + 1, 1, ink);
-            gcr_span(x + 2, y + 1, 1, ink);
-            break;
-        }
-        break;
-    case BK_GOLD:
-        gcr_disc(x, y, 6, RGB15(20, 14, 3));
-        gcr_disc(x, y, 5, col);
-        gcr_disc(x - 2, y - 2, 2, RGB15(31, 30, 18));
-        gcr_span(x, y - 3, 1, RGB15(20, 14, 3)); /* stamp */
-        gcr_span(x - 2, y, 5, RGB15(20, 14, 3));
-        gcr_span(x, y + 1, 1, RGB15(20, 14, 3));
-        break;
-    case BK_GEM:
-        if (sub % 12 == 10 || sub % 12 == 5 || sub % 12 == 8) { /* pearl, opal, jade: round */
-            gcr_disc(x, y, 7, gcr_shade(col, 2, 3));
-            gcr_disc(x - 1, y - 1, 6, col);
-            gcr_disc(x - 3, y - 3, 2, RGB15(31, 31, 31));
-            if (sub % 12 == 8) gcr_disc(x, y, 2, ink);
-        } else if (sub % 12 == 9 || sub % 12 == 2) { /* onyx, emerald: square cut */
-            gcr_frect(x - 6, y - 7, 12, 14, gcr_shade(col, 1, 2));
-            gcr_frect(x - 5, y - 6, 10, 12, col);
-            gcr_frect(x - 3, y - 4, 6, 8, gcr_shade(col, 5, 4));
-            gcr_span(x - 5, y - 6, 3, RGB15(31, 31, 31));
-        } else {
-            gcr_berry_diamond(x, y, 11, 15, col);
-        }
-        break;
-    case BK_CRYSTAL: case BK_COLLECT:
-        gcr_berry_diamond(x, y, 11, 15, col);
-        break;
-    case BK_POTION: case BK_ELIXIR:
-        gcr_frect(x - 2, y - 9, 5, 3, RGB15(24, 18, 10));
-        gcr_frect(x - 2, y - 6, 5, 4, gcr_shade(col, 1, 2));
-        gcr_disc(x, y + 2, 6, gcr_shade(col, 2, 3));
-        gcr_disc(x, y + 2, 5, col);
-        gcr_span(x - 3, y, 2, RGB15(31, 31, 31));
-        gcr_span(x - 3, y + 1, 2, RGB15(31, 31, 31));
-        gcr_span(x + 2, y + 4, 1, RGB15(31, 31, 28)); /* bubble */
-        gcr_span(x - 1, y + 5, 1, RGB15(31, 31, 28));
-        break;
-    case BK_ITEM:
-        gcr_frect(x - 7, y - 4, 15, 10, gcr_shade(col, 2, 3));
-        gcr_frect(x - 7, y - 4, 15, 3, col);
-        gcr_frect(x - 1, y - 4, 3, 10, RGB15(31, 24, 8));
-        gcr_berry_diamond(x, y + 1, 5, 7, RGB15(31, 28, 10));
-        gcr_span(x - 5, y - 6, 4, RGB15(31, 24, 8)); /* bow */
-        gcr_span(x + 2, y - 6, 4, RGB15(31, 24, 8));
-        break;
-    case BK_EGG:
-        gcr_ellipse(x, y, 6, 7, ink);
-        gcr_ellipse(x, y, 5, 7, gcr_palette[sub % 12]);
-        gcr_ellipse(x - 2, y - 3, 2, 3, RGB15(31, 31, 28));
-        gcr_disc(x + 2, y + 3, 2, gcr_palette[(sub + 5) % 12]);
-        gcr_span(x - 3, y, 2, ink); /* sleepy eyes */
-        gcr_span(x + 2, y, 2, ink);
-        break;
-    case BK_XP: case BK_OD:
-        gcr_berry_diamond(x, y, 7, 17, col);
-        gcr_berry_diamond(x, y, 17, 7, col);
-        gcr_disc(x, y, 2, RGB15(31, 31, 28));
-        break;
-    case BK_MEAL:
-        gcr_disc(x, y + 2, 7, RGB15(20, 20, 24));
-        gcr_disc(x, y + 1, 6, RGB15(28, 27, 25));
-        gcr_disc(x, y, 4, col);
-        gcr_disc(x - 2, y - 1, 2, RGB15(31, 31, 28));
-        gcr_frect(x - 1, y - 9, 2, 3, RGB15(24, 18, 10));
-        gcr_span(x - 5, y - 8, 1, RGB15(24, 28, 30)); /* steam */
-        gcr_span(x + 4, y - 9, 1, RGB15(24, 28, 30));
-        break;
-    case BK_FAIRY:
-        gcr_disc(x - 6, y - 3, 4, RGB15(24, 28, 31));
-        gcr_disc(x + 6, y - 3, 4, RGB15(24, 28, 31));
-        gcr_disc(x, y, 5, col);
-        gcr_disc(x - 2, y - 2, 2, RGB15(31, 31, 31));
-        gcr_frect(x - 1, y + 5, 3, 4, gcr_shade(col, 2, 3));
-        gcr_span(x - 2, y, 1, ink); /* face */
-        gcr_span(x + 2, y, 1, ink);
-        gcr_span(x - 1, y + 2, 3, ink);
-        break;
-    case BK_TACKLE:
-        for (int r = 0; r < 6; r++)
-            gcr_span(x, y - 10 + r, 1, RGB15(28, 28, 28));
-        gcr_disc(x, y - 2, 4, col);
-        gcr_disc(x, y - 2, 2, RGB15(31, 28, 10));
-        gcr_frect(x + 3, y + 2, 2, 5, RGB15(26, 27, 29));
-        gcr_span(x, y + 7, 5, RGB15(26, 27, 29));
-        break;
-    case BK_THORN: {
-        static const int8_t dx[8] = { 8, 6, 0, -6, -8, -6, 0, 6 };
-        static const int8_t dy[8] = { 0, 6, 8, 6, 0, -6, -8, -6 };
-        for (int i = 0; i < 8; i++) {
-            gcr_span(x + dx[i] / 2 - 1, y + dy[i] / 2, 2, ink);
-            gcr_span(x + dx[i] - 1, y + dy[i], 2, ink);
-        }
-        gcr_disc(x, y, 5, col);
-        gcr_disc(x - 2, y - 2, 2, RGB15(14, 22, 10));
-        gcr_span(x - 2, y + 1, 1, RGB15(31, 31, 28)); /* grumpy eyes */
-        gcr_span(x + 2, y + 1, 1, RGB15(31, 31, 28));
-        break;
-    }
-    case BK_SALVAGE:
-        gcr_disc(x, y, 6, gcr_shade(col, 2, 3));
-        gcr_disc(x, y, 5, col);
-        gcr_frect(x - 8, y - 2, 3, 5, col);
-        gcr_frect(x + 6, y - 2, 3, 5, col);
-        gcr_frect(x - 2, y - 8, 5, 3, col);
-        gcr_frect(x - 2, y + 6, 5, 3, col);
-        gcr_disc(x, y, 2, RGB15(8, 9, 12));
-        gcr_span(x - 4, y - 4, 2, RGB15(31, 31, 28)); /* shine */
-        break;
-    case BK_DICE: {
-        /* flat faceted die: triangle / diamond / hexagon by shape */
-        int shape = sub % 3;
-        uint16_t lite = gcr_shade(col, 5, 4);
-        for (int dy = -8; dy <= 8; dy++) {
-            int ad = dy < 0 ? -dy : dy, half;
-            if (shape == 0) half = (dy + 8) * 7 / 16;
-            else if (shape == 1) half = 7 - ad * 7 / 8;
-            else half = ad <= 3 ? 7 : 10 - ad;
-            gcr_span(x - half - 1, y + dy, half * 2 + 3, ink);
-            gcr_span(x - half, y + dy, half, lite);
-            gcr_span(x, y + dy, half + 1, col);
-        }
-        gcr_disc(x, y, 2, RGB15(31, 31, 28));
-        gcr_disc(x, y, 1, ink);
-        gcr_span(x - 3, y - 5, 1, RGB15(31, 31, 31));
-        gcr_span(x - 3, y - 4, 1, RGB15(31, 31, 31));
-        break;
-    }
-    case BK_CHEESE: {
-        /* Falling wedge in spans only. This used to call the full
-         * collection painter (polygon top face, per-row divides,
-         * hole discs) for every cheese every frame, which is why
-         * cheese on screen was the lag. Point, pale top, orange
-         * rind and holes still read as cheese at falling size;
-         * the basket review shows the real art big. */
-        static const int8_t off[12] = { 2,-1,-4,-6,-7,-8,-8,-7,-6,-4,-1, 2 };
-        static const int8_t wid[12] = { 6, 9,12,14,15,16,16,15,14,12, 9, 6 };
-        int dir = (sub & 1) ? -1 : 1;
-        uint16_t base = gcr_mix(col, gcr_dice_mat_col[(sub * 13 + 40) % 64],
-                                3, 1);
-        for (int r = 0; r < 12; r++) { /* ink silhouette */
-            int w = wid[r] + 2;
-            int sx = dir > 0 ? x + off[r] - 1 : x - off[r] - wid[r] - 1;
-            gcr_span(sx, y - 6 + r, w, RGB15(9, 5, 2));
-        }
-        gcr_span(dir > 0 ? x + 1 : x - 8, y - 7, 8, RGB15(9, 5, 2));
-        gcr_span(dir > 0 ? x + 1 : x - 8, y + 6, 8, RGB15(9, 5, 2));
-        for (int r = 0; r < 12; r++) {
-            int sx = dir > 0 ? x + off[r] : x - off[r] - wid[r] + 1;
-            gcr_span(sx, y - 6 + r, wid[r],
-                     r < 3 ? RGB15(31, 28, 13) : base);
-        }
-        gcr_frect(dir > 0 ? x + 6 : x - 7, y - 6, 2, 12, RGB15(28, 15, 4));
-        gcr_span(x + dir * 1, y - 1, 3, RGB15(23, 16, 4)); /* holes */
-        gcr_span(x + dir * 1, y, 3, RGB15(23, 16, 4));
-        gcr_span(x - dir * 3, y + 2, 2, RGB15(23, 16, 4));
-        gcr_span(x + dir * 3, y + 3, 2, RGB15(23, 16, 4));
-        gcr_span(x - dir * 5, y - 3, 2, RGB15(31, 31, 28));
-        break;
-    }
-    default:
-        gcr_berry_diamond(x, y, 11, 15, col);
-        break;
-    }
-}
-/* ---- basket review art: a real picture for each gem, ingredient,
- * item and dish instead of one icon in twelve colours. Review pages
- * only: the falling icons keep their cheap span art. ---- */
-static void bk_cluster(int x, int y, uint16_t col) {
-    static const int8_t L[10] = { -14,14, -15,1, -10,-8, -6,1, -6,14 };
-    static const int8_t R[10] = { 6,14, 6,0, 11,-8, 15,1, 14,14 };
-    static const int8_t C[10] = { -6,15, -6,-6, 0,-19, 6,-6, 6,15 };
-    static const int8_t Ch[8] = { 0,-19, 6,-6, 6,15, 0,15 };
-    uint16_t dk = gcr_shade(col, 1, 2), md = gcr_shade(col, 3, 4);
-    uint16_t lt = gcr_mix(col, RGB15(31, 31, 31), 1, 1);
-    gcr_ellipse(x, y + 15, 18, 4, RGB15(9, 8, 12));
-    gem_facet(x, y, L, 5, md, lt);
-    gem_facet(x, y, R, 5, md, lt);
-    gem_facet(x, y, C, 5, col, lt);
-    gcr_art_poly(x, y, Ch, 4, dk);
-    draw_line_15(x, y - 19, x, y + 15, lt);
-    gcr_span(x - 4, y - 5, 2, RGB15(31, 31, 31));
-    gcr_span(x - 4, y - 4, 2, RGB15(31, 31, 31));
-}
-static void bk_gem(int x, int y, int sub) {
-    uint16_t col = bk_gem_col[sub % 12];
-    uint16_t dk = gcr_shade(col, 1, 3);
-    uint16_t lt = gcr_mix(col, RGB15(31, 31, 31), 1, 1);
-    uint16_t w = RGB15(31, 31, 31);
-    switch (sub % 12) {
-    case 0: gem_cut(x, y, 19, 8, dk, col); break;
-    case 1: gem_cut(x, y, 19, 12, dk, col); break;
-    case 2: {
-        static const int8_t o[16] = { -6,-18, 6,-18, 11,-12, 11,12, 6,18, -6,18, -11,12, -11,-12 };
-        static const int8_t m[16] = { -4,-13, 4,-13, 7,-9, 7,9, 4,13, -4,13, -7,9, -7,-9 };
-        static const int8_t n[16] = { -2,-8, 2,-8, 4,-5, 4,5, 2,8, -2,8, -4,5, -4,-5 };
-        gem_facet(x, y, o, 8, gem_tone(dk, col, 3), gem_tone(dk, col, 8));
-        gem_facet(x, y, m, 8, gem_tone(dk, col, 5), gem_tone(dk, col, 8));
-        gem_facet(x, y, n, 8, gem_tone(dk, col, 7), w);
-    } break;
-    case 3: case 7: {
-        static const int8_t pl[14] = { 0,-19, -6,-10, -11,0, -11,8, -6,15, 0,17, 0,-2 };
-        static const int8_t pr[14] = { 0,-19, 6,-10, 11,0, 11,8, 6,15, 0,17, 0,-2 };
-        static const int8_t ml[12] = { 0,-20, -8,-8, -11,0, -8,8, 0,20, 0,0 };
-        static const int8_t mr[12] = { 0,-20, 8,-8, 11,0, 8,8, 0,20, 0,0 };
-        if (sub % 12 == 3) {
-            gem_facet(x, y, pl, 6, gem_tone(dk, col, 6), lt);
-            gem_facet(x, y, pr, 6, gem_tone(dk, col, 3), lt);
-        } else {
-            gem_facet(x, y, ml, 5, gem_tone(dk, col, 6), lt);
-            gem_facet(x, y, mr, 5, gem_tone(dk, col, 3), lt);
-            draw_line_15(x - 8, y - 8, x + 8, y - 8, lt);
-            draw_line_15(x - 8, y + 8, x + 8, y + 8, lt);
-        }
-    } break;
-    case 4: bk_cluster(x, y, col); break;
-    case 5: {
-        static const int8_t fx[14] = { -9,-3, 6,-6, 10,2, -4,6, 2,0, -12,3, 5,8 };
-        gcr_ellipse(x, y + 1, 18, 14, dk);
-        gcr_ellipse(x, y, 17, 13, col);
-        for (int i = 0; i < 7; i++)
-            fill_rect(x + fx[i * 2], y + fx[i * 2 + 1], 2, 2, gcr_palette[(i * 5 + 2) % 12]);
-        gcr_ellipse(x - 6, y - 6, 5, 3, w);
-    } break;
-    case 6: {
-        static const int8_t hl[8] = { -18,-3, 0,-3, 0,19, -17,-2 };
-        static const int8_t hr[8] = { 0,-3, 18,-3, 0,19, 0,-3 };
-        gcr_disc(x - 8, y - 5, 10, dk);
-        gcr_disc(x + 8, y - 5, 10, dk);
-        gcr_disc(x - 8, y - 5, 9, col);
-        gcr_disc(x + 8, y - 5, 9, gem_tone(dk, col, 4));
-        gcr_art_poly(x, y, hl, 4, col);
-        gcr_art_poly(x, y, hr, 4, gem_tone(dk, col, 4));
-        gcr_disc(x - 10, y - 8, 3, lt);
-        draw_line_15(x, y - 12, x, y + 18, lt);
-    } break;
-    case 8:
-        gcr_disc(x, y, 19, dk);
-        gcr_disc(x, y, 18, col);
-        gcr_disc(x - 2, y - 2, 14, lt);
-        gcr_disc(x, y, 13, col);
-        gcr_disc(x, y, 6, dk);
-        gcr_disc(x, y, 5, RGB15(3, 5, 5));
-        gcr_span(x - 10, y - 12, 3, w);
-        break;
-    case 9:
-        gcr_art_rrect(x - 16, y - 16, 32, 32, 7, RGB15(22, 22, 27));
-        gcr_art_rrect(x - 15, y - 15, 30, 30, 6, col);
-        gcr_art_rrect(x - 9, y - 9, 18, 18, 4, gcr_mix(col, RGB15(31, 31, 31), 1, 5));
-        draw_line_15(x - 12, y - 12, x - 5, y - 12, w);
-        draw_line_15(x - 12, y - 12, x - 12, y - 5, w);
-        break;
-    case 10:
-        gcr_ellipse(x, y + 14, 18, 6, RGB15(27, 18, 21));
-        gcr_ellipse(x, y + 13, 14, 4, RGB15(31, 25, 27));
-        for (int i = -2; i <= 2; i++) draw_line_15(x + i * 6, y + 10, x + i * 8, y + 19, RGB15(22, 14, 18));
-        gcr_disc(x, y - 1, 14, gem_tone(dk, col, 3));
-        gcr_disc(x - 1, y - 2, 13, col);
-        gcr_disc(x + 4, y + 4, 6, RGB15(30, 27, 29));
-        gcr_disc(x - 5, y - 7, 4, w);
-        break;
-    default:
-        gem_cut(x, y, 20, 10, dk, col);
-        break;
-    }
-    if (sub % 12 == 0 || sub % 12 == 1 || sub % 12 == 11) {
-        fill_rect(x + 13, y - 17, 1, 7, w);
-        fill_rect(x + 10, y - 14, 7, 1, w);
-    }
-}
-static void bk_cube(int x, int y, int s, uint16_t col) {
-    int8_t fr[8] = { (int8_t)-s, (int8_t)-s, (int8_t)s, (int8_t)-s, (int8_t)s, (int8_t)s, (int8_t)-s, (int8_t)s };
-    int8_t tp[8] = { (int8_t)-s, (int8_t)-s, (int8_t)s, (int8_t)-s, (int8_t)(s + s / 2), (int8_t)(-s - s / 2), (int8_t)(-s / 2), (int8_t)(-s - s / 2) };
-    int8_t rt[8] = { (int8_t)s, (int8_t)-s, (int8_t)(s + s / 2), (int8_t)(-s - s / 2), (int8_t)(s + s / 2), (int8_t)(s - s / 2), (int8_t)s, (int8_t)s };
-    gem_facet(x, y, fr, 4, col, RGB15(31, 31, 31));
-    gem_facet(x, y, tp, 4, gcr_mix(col, RGB15(31, 31, 31), 1, 1), RGB15(31, 31, 31));
-    gem_facet(x, y, rt, 4, gcr_shade(col, 2, 3), gcr_mix(col, RGB15(31, 31, 31), 1, 2));
-}
-static void bk_leaf(int x, int y, int h, int w, uint16_t col) {
-    int8_t p[12] = { 0, (int8_t)-h, (int8_t)w, (int8_t)(-h / 3), (int8_t)(w * 2 / 3), (int8_t)(h / 2),
-                     0, (int8_t)h, (int8_t)(-w * 2 / 3), (int8_t)(h / 2) };
-    gem_facet(x, y, p, 5, col, gcr_shade(col, 1, 2));
-    draw_line_15(x, y - h, x, y + h, gcr_mix(col, RGB15(31, 31, 31), 1, 1));
-}
-static void bk_ing(int x, int y, int sub) {
-    uint16_t col = bk_ing_col[sub % 12];
-    uint16_t dk = gcr_shade(col, 1, 2);
-    uint16_t lt = gcr_mix(col, RGB15(31, 31, 31), 1, 1);
-    uint16_t w = RGB15(31, 31, 31);
-    switch (sub % 12) {
-    case 0:
-        gcr_disc(x - 8, y + 6, 9, gcr_shade(col, 2, 3));
-        gcr_disc(x + 8, y + 6, 9, col);
-        gcr_disc(x, y - 5, 9, gcr_shade(col, 5, 4));
-        gcr_disc(x - 4, y - 9, 2, w);
-        bk_leaf(x + 5, y - 14, 6, 5, RGB15(10, 24, 8));
-        break;
-    case 1:
-        gcr_disc(x, y - 2, 20, gcr_mix(col, RGB15(2, 3, 6), 1, 5));
-        gcr_frect(x - 5, y + 2, 10, 14, RGB15(28, 28, 24));
-        gcr_frect(x + 1, y + 2, 4, 14, RGB15(21, 21, 18));
-        gcr_ellipse(x, y - 4, 16, 11, dk);
-        gcr_ellipse(x, y - 5, 15, 10, col);
-        gcr_frect(x - 16, y - 4, 33, 4, dk);
-        gcr_frect(x - 15, y - 5, 31, 3, col);
-        for (int i = 0; i < 4; i++) gcr_disc(x - 9 + i * 6, y - 8 + (i & 1) * 4, 2, w);
-        break;
-    case 2:
-        draw_line_15(x, y + 18, x + 1, y - 16, RGB15(8, 18, 5));
-        draw_line_15(x + 1, y + 18, x + 2, y - 16, RGB15(8, 18, 5));
-        for (int i = 0; i < 4; i++) {
-            bk_leaf(x - 8, y + 8 - i * 8, 6, 4, i & 1 ? col : lt);
-            bk_leaf(x + 9, y + 4 - i * 8, 6, 4, i & 1 ? lt : col);
-        }
-        bk_leaf(x + 1, y - 17, 5, 3, col);
-        break;
-    case 3:
-        bk_cube(x - 9, y + 6, 6, col);
-        bk_cube(x + 8, y + 8, 5, gcr_shade(col, 5, 4));
-        bk_cube(x - 1, y - 6, 7, gcr_mix(col, w, 3, 1));
-        break;
-    case 4:
-        gcr_ellipse(x, y + 1, 13, 18, dk);
-        gcr_ellipse(x, y, 12, 17, col);
-        for (int r = 0; r < 5; r++)
-            for (int c = 0; c < 4; c++) {
-                int px = x - 9 + c * 6 + (r & 1) * 3, py = y - 11 + r * 6;
-                draw_line_15(px, py, px + 2, py + 2, lt);
-                draw_line_15(px + 2, py + 2, px + 4, py, lt);
-            }
-        gcr_ellipse(x - 5, y - 8, 3, 5, RGB15(31, 22, 14));
-        draw_line_15(x + 2, y - 4, x - 1, y + 2, RGB15(31, 28, 8));
-        draw_line_15(x - 1, y + 2, x + 3, y + 7, RGB15(31, 28, 8));
-        break;
-    case 5:
-        gcr_disc(x, y + 2, 16, RGB15(22, 8, 8));
-        for (int dy = -15; dy <= 15; dy++) {
-            int ad = dy < 0 ? -dy : dy;
-            int half = gcr_art_isqrt(15 * 15 - ad * ad);
-            for (int s = 0; s < 6; s++) {
-                int x0 = -half + (half * 2 + 1) * s / 6, x1 = -half + (half * 2 + 1) * (s + 1) / 6;
-                gcr_span(x + x0, y + 2 + dy, x1 - x0, gcr_palette[(s * 2) % 12]);
-            }
-        }
-        gcr_disc(x - 6, y - 4, 3, w);
-        draw_line_15(x, y - 14, x + 1, y - 18, RGB15(10, 20, 6));
-        bk_leaf(x + 7, y - 16, 5, 6, RGB15(10, 26, 10));
-        break;
-    case 6:
-        gcr_art_rrect(x - 13, y - 7, 26, 24, 6, RGB15(20, 12, 3));
-        gcr_art_rrect(x - 12, y - 6, 24, 22, 5, col);
-        gcr_frect(x - 13, y - 12, 26, 6, RGB15(22, 15, 8));
-        gcr_frect(x - 13, y - 12, 26, 2, RGB15(28, 21, 12));
-        gcr_frect(x - 8, y, 16, 10, RGB15(31, 28, 20));
-        gcr_frect(x - 6, y + 3, 12, 1, RGB15(24, 16, 4));
-        gcr_frect(x - 6, y + 6, 8, 1, RGB15(24, 16, 4));
-        gcr_ellipse(x - 6, y - 2, 2, 3, w);
-        gcr_frect(x + 3, y - 7, 3, 7, col);
-        gcr_disc(x + 4, y + 1, 2, col);
-        break;
-    case 7:
-        gcr_art_stroke(x - 11, y - 9, x - 4, y - 3, 5, dk);
-        gcr_art_stroke(x - 4, y - 3, x + 4, y + 7, 5, dk);
-        gcr_art_stroke(x + 4, y + 7, x + 12, y + 15, 3, dk);
-        gcr_art_stroke(x - 11, y - 9, x - 4, y - 3, 4, col);
-        gcr_art_stroke(x - 4, y - 3, x + 4, y + 7, 4, col);
-        gcr_art_stroke(x + 4, y + 7, x + 12, y + 15, 2, col);
-        gcr_art_stroke(x - 12, y - 12, x - 14, y - 16, 2, RGB15(8, 22, 5));
-        gcr_disc(x - 12, y - 11, 3, RGB15(10, 24, 6));
-        draw_line_15(x - 8, y - 8, x - 1, y + 1, w);
-        break;
-    case 8:
-        bk_leaf(x - 10, y + 2, 12, 7, gcr_shade(col, 5, 6));
-        bk_leaf(x + 10, y + 2, 12, 7, gcr_shade(col, 5, 6));
-        bk_leaf(x, y - 3, 15, 9, col);
-        for (int i = 0; i < 4; i++) { fill_rect(x - 8, y - 8 + i * 5, 2, 1, lt); fill_rect(x + 7, y - 8 + i * 5, 2, 1, lt); }
-        break;
-    case 9:
-        gcr_ellipse(x, y + 1, 11, 17, RGB15(8, 4, 2));
-        gcr_ellipse(x, y, 10, 16, col);
-        for (int i = -2; i <= 2; i++) draw_line_15(x + i * 4, y - 13 + (i < 0 ? -i : i), x + i * 4, y + 13 - (i < 0 ? -i : i), dk);
-        gcr_ellipse(x - 4, y - 6, 2, 5, RGB15(22, 14, 8));
-        gcr_disc(x + 14, y + 12, 4, dk);
-        gcr_disc(x + 13, y + 11, 3, RGB15(18, 10, 5));
-        break;
-    case 10: {
-        static const int8_t st[32] = { 0,-19, 4,-6, 13,-13, 7,-3, 19,0, 7,3, 13,13, 4,6,
-                                       0,19, -4,6, -13,13, -7,3, -19,0, -7,-3, -13,-13, -4,-6 };
-        gem_facet(x, y, st, 16, col, dk);
-        gcr_disc(x, y, 5, dk);
-        gcr_disc(x, y, 3, RGB15(24, 17, 8));
-        gcr_span(x - 1, y - 1, 2, lt);
-    } break;
-    default:
-        gcr_art_rrect(x - 9, y - 4, 18, 20, 5, col);
-        gcr_frect(x - 4, y - 12, 8, 9, col);
-        gcr_frect(x - 5, y - 15, 10, 4, RGB15(20, 12, 6));
-        gcr_disc(x - 1, y + 5, 6, RGB15(20, 22, 30));
-        gcr_disc(x + 2, y + 5, 6, col);
-        gcr_span(x - 5, y - 1, 3, w);
-        break;
-    }
-}
-static void bk_item(int x, int y, int sub) {
-    uint16_t w = RGB15(31, 31, 31), glass = RGB15(24, 28, 31);
-    switch (sub & 3) {
-    case 0: /* antidote: green vial with a cross */
-        gcr_art_rrect(x - 9, y - 6, 18, 24, 5, glass);
-        gcr_art_rrect(x - 8, y - 2, 16, 19, 4, RGB15(6, 24, 9));
-        gcr_frect(x - 4, y - 11, 8, 6, RGB15(24, 16, 8));
-        gcr_frect(x - 2, y + 3, 4, 10, w);
-        gcr_frect(x - 5, y + 6, 10, 4, w);
-        gcr_span(x - 7, y - 1, 2, w);
-        break;
-    case 1: /* star tonic: round blue bottle with a gold star */
-        gcr_frect(x - 3, y - 15, 6, 8, glass);
-        gcr_frect(x - 4, y - 18, 8, 4, RGB15(24, 16, 8));
-        gcr_disc(x, y + 5, 13, glass);
-        gcr_disc(x, y + 6, 12, RGB15(6, 10, 29));
-        gcr_berry_diamond(x, y + 6, 4, 14, RGB15(31, 26, 8));
-        gcr_berry_diamond(x, y + 6, 14, 4, RGB15(31, 26, 8));
-        gcr_disc(x - 6, y, 2, w);
-        break;
-    case 2: /* aegis salt: a shaker with a shield on it */
-        gcr_ellipse(x, y - 11, 9, 4, RGB15(26, 26, 28));
-        gcr_frect(x - 9, y - 11, 19, 6, RGB15(22, 22, 25));
-        gcr_art_rrect(x - 10, y - 6, 20, 22, 4, glass);
-        gcr_art_rrect(x - 9, y - 1, 18, 16, 3, w);
-        { static const int8_t sh[10] = { -5,-1, 5,-1, 5,6, 0,12, -5,6 };
-          gem_facet(x, y + 2, sh, 5, RGB15(10, 18, 31), RGB15(5, 8, 24)); }
-        fill_rect(x - 3, y - 9, 1, 1, RGB15(6, 6, 8));
-        fill_rect(x, y - 9, 1, 1, RGB15(6, 6, 8));
-        fill_rect(x + 3, y - 9, 1, 1, RGB15(6, 6, 8));
-        break;
-    default: /* smoke bomb */
-        gcr_disc(x - 8, y - 14, 5, RGB15(20, 20, 23));
-        gcr_disc(x - 3, y - 18, 4, RGB15(24, 24, 27));
-        gcr_disc(x + 4, y - 15, 3, RGB15(18, 18, 21));
-        gcr_disc(x, y + 4, 14, RGB15(3, 3, 6));
-        gcr_disc(x, y + 4, 13, RGB15(10, 10, 14));
-        gcr_disc(x - 5, y - 1, 4, RGB15(22, 22, 26));
-        gcr_frect(x - 2, y - 11, 4, 4, RGB15(20, 14, 8));
-        draw_line_15(x + 2, y - 11, x + 7, y - 14, RGB15(26, 22, 14));
-        fill_rect(x + 7, y - 16, 2, 2, RGB15(31, 24, 6));
-        fill_rect(x + 8, y - 18, 1, 1, w);
-        break;
-    }
-}
-static void bk_flask(int x, int y, int elixir) {
-    uint16_t glass = RGB15(24, 28, 31), w = RGB15(31, 31, 31);
-    if (elixir) {
-        uint16_t liq = RGB15(22, 8, 31);
-        gcr_disc(x, y + 1, 22, gcr_mix(liq, RGB15(3, 2, 8), 1, 4));
-        static const int8_t v[16] = { -4,-12, 4,-12, 6,-6, 11,2, 7,16, -7,16, -11,2, -6,-6 };
-        static const int8_t l[16] = { -3,-4, 3,-4, 5,1, 9,7, 6,14, -6,14, -9,7, -5,1 };
-        gem_facet(x, y, v, 8, glass, w);
-        gem_facet(x, y, l, 8, liq, RGB15(28, 20, 31));
-        gcr_frect(x - 5, y - 19, 10, 6, RGB15(31, 24, 8));
-        gcr_frect(x - 5, y - 19, 10, 2, RGB15(31, 30, 16));
-        gcr_berry_diamond(x, y + 6, 4, 10, RGB15(31, 28, 12));
-        gcr_berry_diamond(x, y + 6, 10, 4, RGB15(31, 28, 12));
-        fill_rect(x + 16, y - 14, 1, 5, w); fill_rect(x + 14, y - 12, 5, 1, w);
-        fill_rect(x - 18, y - 4, 1, 5, w); fill_rect(x - 20, y - 2, 5, 1, w);
-    } else {
-        uint16_t liq = RGB15(29, 6, 10);
-        gcr_frect(x - 4, y - 15, 8, 14, glass);
-        gcr_frect(x - 5, y - 18, 10, 5, RGB15(24, 16, 8));
-        gcr_frect(x - 5, y - 18, 10, 1, RGB15(28, 22, 14));
-        gcr_disc(x, y + 6, 15, glass);
-        gcr_disc(x, y + 7, 14, liq);
-        gcr_frect(x - 3, y - 7, 6, 7, liq);
-        gcr_ellipse(x, y + 1, 13, 2, gcr_mix(liq, w, 2, 1));
-        gcr_disc(x - 7, y + 4, 3, w);
-        gcr_disc(x + 5, y + 8, 2, RGB15(31, 22, 24));
-        gcr_disc(x + 1, y + 12, 1, RGB15(31, 22, 24));
-        gcr_disc(x + 6, y + 2, 1, RGB15(31, 22, 24));
-    }
-}
-static void bk_meal(int x, int y, int a) {
-    static const uint16_t sty[5] = { RGB15(28, 12, 5), RGB15(12, 26, 31), RGB15(26, 10, 28), RGB15(20, 20, 31), RGB15(31, 26, 8) };
-    uint16_t acc = sty[(a / 20) % 5], w = RGB15(31, 31, 31);
-    uint16_t plate = RGB15(28, 27, 25), plate_dk = RGB15(17, 17, 21);
-    int base = a % 20;
-    switch (base) {
-    case 1: case 8: case 10: case 15: case 11: /* stew, soup, curry, ramen, shake: a bowl */
-        gcr_ellipse(x, y + 6, 18, 13, plate_dk);
-        gcr_ellipse(x, y + 5, 17, 12, plate);
-        gcr_ellipse(x, y - 2, 18, 6, plate);
-        gcr_ellipse(x, y - 2, 15, 4, acc);
-        gcr_disc(x - 5, y - 3, 2, gcr_mix(acc, w, 1, 1));
-        gcr_disc(x + 4, y - 2, 2, gcr_mix(acc, RGB15(10, 6, 2), 1, 1));
-        for (int i = -1; i <= 1; i++) {
-            fill_rect(x + i * 6, y - 12, 1, 3, RGB15(26, 29, 31));
-            fill_rect(x + i * 6 + 1, y - 15, 1, 3, RGB15(26, 29, 31));
-        }
-        break;
-    case 2: case 16: case 19: case 9: case 3: case 6: /* tart, pie, souffle, pudding, omelet, glaze: baked */
-        gcr_ellipse(x, y + 4, 19, 10, RGB15(16, 9, 3));
-        gcr_ellipse(x, y + 1, 19, 10, RGB15(26, 17, 7));
-        gcr_ellipse(x, y, 14, 6, acc);
-        for (int i = -2; i <= 2; i++) {
-            draw_line_15(x + i * 5 - 4, y - 5, x + i * 5 + 3, y + 5, RGB15(29, 22, 10));
-            draw_line_15(x + i * 5 + 4, y - 5, x + i * 5 - 3, y + 5, RGB15(29, 22, 10));
-        }
-        gcr_ellipse(x, y, 19, 10, RGB15(26, 17, 7));
-        gcr_ellipse(x, y, 16, 7, acc);
-        for (int i = -2; i <= 2; i++) {
-            draw_line_15(x + i * 5 - 3, y - 5, x + i * 5 + 3, y + 5, RGB15(29, 22, 10));
-            draw_line_15(x + i * 5 + 3, y - 5, x + i * 5 - 3, y + 5, RGB15(29, 22, 10));
-        }
-        break;
-    case 7: case 18: /* skewer, kebab */
-        draw_line_15(x - 19, y + 11, x + 19, y - 11, RGB15(22, 15, 8));
-        draw_line_15(x - 19, y + 12, x + 19, y - 10, RGB15(14, 9, 4));
-        gcr_disc(x - 12, y + 7, 6, RGB15(18, 8, 3));
-        gcr_disc(x - 12, y + 6, 5, RGB15(26, 13, 5));
-        gcr_disc(x - 3, y + 2, 6, RGB15(7, 18, 6));
-        gcr_disc(x - 3, y + 1, 5, RGB15(10, 24, 8));
-        gcr_disc(x + 6, y - 3, 6, RGB15(22, 4, 4));
-        gcr_disc(x + 6, y - 4, 5, acc);
-        gcr_disc(x + 14, y - 8, 4, RGB15(26, 13, 5));
-        gcr_span(x - 14, y + 3, 2, w); gcr_span(x - 5, y - 2, 2, w); gcr_span(x + 4, y - 7, 2, w);
-        break;
-    case 0: /* fish on a plate */
-        gcr_ellipse(x, y + 6, 20, 9, plate_dk);
-        gcr_ellipse(x, y + 5, 20, 9, plate);
-        gcr_ellipse(x - 2, y + 3, 13, 7, RGB15(28, 17, 8));
-        { static const int8_t tl[6] = { 10,3, 19,-3, 19,9 };
-          gcr_art_poly(x, y, tl, 3, RGB15(24, 13, 5)); }
-        gcr_ellipse(x - 2, y + 4, 13, 3, acc);
-        gcr_disc(x - 9, y + 2, 2, w);
-        gcr_disc(x - 9, y + 2, 1, RGB15(3, 3, 5));
-        break;
-    case 5: case 17: /* salad, dumplings */
-        gcr_ellipse(x, y + 6, 20, 9, plate_dk);
-        gcr_ellipse(x, y + 5, 20, 9, plate);
-        for (int i = 0; i < 4; i++) bk_leaf(x - 11 + i * 7, y + 2 - (i & 1) * 3, 6, 4, RGB15(8, 24, 8));
-        gcr_disc(x - 3, y - 2, 3, RGB15(28, 5, 4));
-        gcr_disc(x + 8, y, 3, acc);
-        gcr_disc(x + 2, y + 5, 3, RGB15(31, 30, 20));
-        break;
-    default: /* roast, feast, banquet, platter: a drumstick on a platter */
-        gcr_ellipse(x, y + 8, 21, 9, plate_dk);
-        gcr_ellipse(x, y + 7, 21, 9, plate);
-        gcr_disc(x - 5, y - 1, 11, RGB15(14, 7, 2));
-        gcr_disc(x - 5, y - 2, 10, RGB15(24, 12, 4));
-        gcr_disc(x - 8, y - 5, 4, RGB15(30, 20, 10));
-        gcr_art_stroke(x + 2, y + 5, x + 14, y + 10, 3, RGB15(30, 29, 24));
-        gcr_disc(x + 16, y + 9, 3, RGB15(30, 29, 24));
-        gcr_disc(x + 16, y + 12, 3, RGB15(30, 29, 24));
-        gcr_disc(x + 4, y - 4, 3, acc);
-        break;
-    }
-}
-static void bk_cog(int x, int y) {
-    uint16_t col = RGB15(18, 19, 22), dk = RGB15(9, 10, 13);
-    static const int8_t dx[8] = { 17, 12, 0, -12, -17, -12, 0, 12 };
-    static const int8_t dy[8] = { 0, 12, 17, 12, 0, -12, -17, -12 };
-    for (int i = 0; i < 8; i++) {
-        gcr_disc(x + dx[i], y + dy[i], 5, dk);
-        gcr_disc(x + dx[i], y + dy[i], 4, col);
-    }
-    gcr_disc(x, y, 15, dk);
-    gcr_disc(x, y, 14, col);
-    gcr_disc(x - 2, y - 2, 11, RGB15(23, 24, 27));
-    gcr_disc(x, y, 10, col);
-    gcr_disc(x, y, 6, dk);
-    gcr_disc(x, y, 5, RGB15(5, 6, 9));
-    gcr_span(x - 9, y - 9, 4, RGB15(31, 31, 31));
-}
-static void bk_lure(int x, int y) {
-    uint16_t w = RGB15(31, 31, 31);
-    static const int8_t tail[6] = { 8,0, 19,-8, 19,8 };
-    gcr_art_poly(x, y, tail, 3, RGB15(28, 10, 6));
-    gcr_ellipse(x, y, 11, 8, RGB15(8, 16, 18));
-    gcr_ellipse(x, y - 1, 10, 7, RGB15(10, 26, 24));
-    gcr_ellipse(x, y + 4, 9, 3, RGB15(28, 28, 22));
-    for (int i = 0; i < 3; i++) draw_line_15(x - 2 + i * 4, y - 6, x - 2 + i * 4, y + 2, RGB15(6, 18, 18));
-    gcr_disc(x - 7, y - 2, 2, w);
-    gcr_disc(x - 7, y - 2, 1, RGB15(3, 3, 5));
-    draw_line_15(x - 11, y - 1, x - 18, y - 12, RGB15(26, 26, 28));
-    draw_line_15(x, y + 8, x, y + 15, RGB15(26, 26, 28));
-    draw_line_15(x, y + 15, x + 5, y + 18, RGB15(26, 26, 28));
-    draw_line_15(x, y + 15, x - 5, y + 18, RGB15(26, 26, 28));
-}
-static void bk_trinket(int x, int y, int v) {
-    uint16_t gold = RGB15(31, 25, 7), gd = RGB15(21, 14, 3), w = RGB15(31, 31, 31);
-    switch (v & 3) {
-    case 0: /* pocket watch */
-        gcr_disc(x, y - 17, 3, gd);
-        gcr_disc(x, y - 17, 2, RGB15(5, 4, 6));
-        gcr_disc(x, y + 1, 16, gd);
-        gcr_disc(x, y + 1, 15, gold);
-        gcr_disc(x, y + 1, 12, RGB15(31, 30, 26));
-        for (int i = 0; i < 4; i++) {
-            static const int8_t ox[4] = { 0, 10, 0, -10 }, oy[4] = { -10, 0, 10, 0 };
-            fill_rect(x + ox[i], y + 1 + oy[i], 1, 1, RGB15(5, 4, 6));
-        }
-        draw_line_15(x, y + 1, x, y - 7, RGB15(5, 4, 6));
-        draw_line_15(x, y + 1, x + 5, y + 4, RGB15(5, 4, 6));
-        break;
-    case 1: /* key */
-        gcr_disc(x - 9, y - 9, 8, gd);
-        gcr_disc(x - 9, y - 9, 7, gold);
-        gcr_disc(x - 9, y - 9, 3, RGB15(5, 4, 6));
-        gcr_art_stroke(x - 4, y - 4, x + 12, y + 12, 2, gold);
-        gcr_frect(x + 6, y + 9, 7, 3, gold);
-        gcr_frect(x + 10, y + 5, 3, 4, gold);
-        gcr_span(x - 12, y - 14, 3, w);
-        break;
-    case 2: /* shell */
-        gcr_ellipse(x, y + 2, 18, 15, RGB15(22, 14, 16));
-        gcr_ellipse(x, y + 1, 17, 14, RGB15(31, 25, 27));
-        for (int i = -3; i <= 3; i++) draw_line_15(x, y + 13, x + i * 5, y - 11 + (i < 0 ? -i : i), RGB15(25, 17, 20));
-        gcr_frect(x - 8, y + 13, 16, 3, RGB15(25, 17, 20));
-        gcr_span(x - 8, y - 6, 4, w);
-        break;
-    default: /* medal */
-        { static const int8_t rb[8] = { -8,-18, -2,-18, 4,-4, -2,-4 };
-          static const int8_t rc[8] = { 8,-18, 2,-18, -4,-4, 2,-4 };
-          gcr_art_poly(x, y, rb, 4, RGB15(26, 6, 8));
-          gcr_art_poly(x, y, rc, 4, RGB15(8, 10, 26)); }
-        gcr_disc(x, y + 5, 13, gd);
-        gcr_disc(x, y + 5, 12, gold);
-        gcr_disc(x, y + 5, 8, gd);
-        gcr_disc(x, y + 5, 7, RGB15(31, 28, 14));
-        gcr_berry_diamond(x, y + 5, 6, 10, gold);
-        gcr_span(x - 9, y - 2, 3, w);
-        break;
-    }
-}
-static void gcr_berry_big_art(int x, int y, int kind, int sub, int a) {
-    uint16_t w = RGB15(31, 31, 31);
-    switch (kind) {
-    case BK_GEM: bk_gem(x, y, sub); break;
-    case BK_ING: bk_ing(x, y, sub); break;
-    case BK_ITEM: bk_item(x, y, sub); break;
-    case BK_POTION: bk_flask(x, y, 0); break;
-    case BK_ELIXIR: bk_flask(x, y, 1); break;
-    case BK_MEAL: bk_meal(x, y, a); break;
-    case BK_CRYSTAL: bk_cluster(x, y, RGB15(10, 26, 31)); break;
-    case BK_SALVAGE: bk_cog(x, y); break;
-    case BK_TACKLE: bk_lure(x, y); break;
-    case BK_COLLECT: bk_trinket(x, y, a + sub); break;
-    case BK_GOLD: { /* a little stack of coins */
-        uint16_t g = RGB15(31, 24, 6), gd = RGB15(20, 14, 3);
-        for (int i = 2; i >= 0; i--) {
-            int cx = x + (i == 1 ? -5 : i == 2 ? 6 : 0), cy = y + 9 - (i == 0 ? 10 : i == 1 ? 0 : 3);
-            gcr_ellipse(cx, cy + 4, 13, 5, gd);
-            gcr_frect(cx - 13, cy, 27, 4, gd);
-            gcr_frect(cx - 13, cy, 27, 2, g);
-            gcr_ellipse(cx, cy, 13, 5, gd);
-            gcr_ellipse(cx, cy, 12, 4, g);
-            gcr_ellipse(cx - 3, cy - 1, 4, 1, RGB15(31, 30, 18));
-        }
-        gcr_berry_diamond(x, y - 4, 5, 9, gd);
-        gcr_berry_diamond(x, y - 4, 9, 5, gd);
-    } break;
-    case BK_XP:
-        gcr_disc(x, y, 12, gcr_mix(RGB15(31, 28, 10), RGB15(3, 3, 7), 1, 3));
-        gcr_berry_diamond(x, y, 9, 40, RGB15(31, 28, 10));
-        gcr_berry_diamond(x, y, 40, 9, RGB15(31, 28, 10));
-        gcr_berry_diamond(x, y, 7, 26, RGB15(31, 31, 20));
-        gcr_berry_diamond(x, y, 26, 7, RGB15(31, 31, 20));
-        gcr_disc(x, y, 4, w);
-        break;
-    case BK_OD: {
-        static const int8_t st[32] = { 0,-20, 4,-7, 14,-14, 7,-4, 20,0, 7,4, 14,14, 4,7,
-                                       0,20, -4,7, -14,14, -7,4, -20,0, -7,-4, -14,-14, -4,-7 };
-        gem_facet(x, y, st, 16, RGB15(22, 9, 31), RGB15(31, 20, 31));
-        gcr_disc(x, y, 8, RGB15(8, 3, 14));
-        gcr_disc(x, y, 6, RGB15(26, 14, 31));
-        gcr_disc(x - 2, y - 2, 2, w);
-    } break;
-    case BK_FAIRY:
-        gcr_ellipse(x - 11, y - 6, 9, 6, RGB15(22, 27, 31));
-        gcr_ellipse(x + 11, y - 6, 9, 6, RGB15(22, 27, 31));
-        gcr_ellipse(x - 9, y + 4, 6, 4, RGB15(26, 29, 31));
-        gcr_ellipse(x + 9, y + 4, 6, 4, RGB15(26, 29, 31));
-        gcr_frect(x - 3, y + 1, 6, 12, RGB15(31, 16, 26));
-        gcr_disc(x, y - 4, 6, RGB15(31, 25, 20));
-        gcr_ellipse(x, y - 9, 7, 3, RGB15(31, 22, 8));
-        fill_rect(x - 3, y - 4, 1, 1, RGB15(4, 3, 7));
-        fill_rect(x + 2, y - 4, 1, 1, RGB15(4, 3, 7));
-        draw_line_15(x + 6, y + 4, x + 16, y - 10, RGB15(31, 26, 10));
-        gcr_berry_diamond(x + 17, y - 13, 7, 7, RGB15(31, 30, 18));
-        break;
-    case BK_THORN: {
-        static const int8_t dx[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
-        static const int8_t dy[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
-        for (int i = 0; i < 8; i++)
-            for (int k = 0; k < 7; k++)
-                gcr_disc(x + dx[i] * (9 + k * 2), y + dy[i] * (9 + k * 2), 3 - k / 3, RGB15(4, 3, 7));
-        gcr_disc(x, y, 11, RGB15(3, 6, 3));
-        gcr_disc(x, y, 10, RGB15(8, 14, 6));
-        gcr_disc(x - 4, y - 4, 4, RGB15(14, 22, 10));
-        gcr_frect(x - 6, y + 1, 4, 2, w);
-        gcr_frect(x + 3, y + 1, 4, 2, w);
-        gcr_frect(x - 6, y - 2, 5, 1, RGB15(4, 3, 7));
-        gcr_frect(x + 3, y - 2, 5, 1, RGB15(4, 3, 7));
-    } break;
-    default:
-        gcr_berry_draw_item(x, y, kind, sub);
-        break;
-    }
-}
-static void gcr_berry_bg_build(void) {
-    int night = gcr_night();
-    gcr_backbuffer_begin();
-    /* sky behind the bush, by time of day, all the way up: no HUD */
-    {
-        uint16_t top = night ? RGB15(2, 3, 11)
-                     : gcr_day_phase == 2 ? RGB15(24, 13, 16)
-                     : gcr_day_phase == 0 ? RGB15(26, 18, 18)
-                     : RGB15(11, 21, 30);
-        uint16_t bot = night ? RGB15(4, 6, 14)
-                     : gcr_day_phase == 2 ? RGB15(28, 17, 10)
-                     : RGB15(18, 27, 28);
-        for (int y = 0; y < 142; y += 6) {
-            int t = y < 18 ? 0 : (y - 18) / 6;
-            uint16_t c = RGB15(
-                (top & 31) + ((bot & 31) - (top & 31)) * t / 20,
-                ((top >> 5) & 31) + (((bot >> 5) & 31) - ((top >> 5) & 31)) * t / 20,
-                ((top >> 10) & 31) + (((bot >> 10) & 31) - ((top >> 10) & 31)) * t / 20);
-            fill_rect(0, y, SCREEN_W, 6, c);
-        }
-        if (night) {
-            for (int i = 0; i < 36; i++)
-                fill_rect((i * 67 + 11) % 240, 20 + (i * 29) % 70, 1, 1,
-                          RGB15(28, 28, 24));
-            draw_filled_circle(222, 30, 8, RGB15(28, 29, 24));
-        } else {
-            draw_filled_circle(222, gcr_day_phase == 2 ? 44 : 30, 9,
-                               RGB15(31, 26, 12));
-        }
-        /* far pines */
-        for (int i = 0; i < 9; i++) {
-            int tx = 36 + i * 26;
-            for (int r = 0; r < 26; r += 3)
-                fill_rect(tx - r / 3, 116 + r, r / 3 * 2 + 1, 3,
-                          gcr_shade(gcr_leaf_col(), 2, 3));
-        }
-    }
-    /* side of the cabin, left edge */
-    for (int y = 26; y < 142; y += 9) {
-        fill_rect(0, y, 30, 9, (y / 9) & 1 ? RGB15(13, 8, 4) : RGB15(16, 10, 5));
-        fill_rect(0, y, 30, 1, RGB15(7, 4, 2));
-    }
-    for (int i = 0; i < 34; i++) fill_rect(i, 26 - i / 3, 1, 6, RGB15(9, 5, 3));
-    fill_rect(5, 52, 20, 26, RGB15(8, 5, 3));
-    fill_rect(7, 54, 16, 22, night || gcr_day_phase == 2
-                             ? RGB15(29, 21, 8) : RGB15(14, 22, 28));
-    draw_line_15(15, 54, 15, 76, RGB15(8, 5, 3));
-    draw_line_15(7, 65, 23, 65, RGB15(8, 5, 3));
-    fill_rect(2, 112, 27, 17, RGB15(18, 11, 5));
-    draw_rect_outline(2, 112, 27, 17, RGB15(24, 16, 8));
-    gcr_text_c_fit(15, 117, "BUSH", 25, RGB15(28, 24, 16));
-    /* stems up into the canopy */
-    for (int i = 0; i < 5; i++) {
-        int sx = 58 + i * 42;
-        draw_line_15(sx, 143, sx + (i & 1 ? 12 : -10), 62, RGB15(10, 7, 4));
-        draw_line_15(sx + 1, 143, sx + (i & 1 ? 13 : -9), 62, RGB15(13, 9, 5));
-    }
-    /* the bush itself: a fat magic canopy */
-    {
-        uint16_t leaf = gcr_leaf_col();
-        int sway = 0; /* still: shaking shakes the screen instead */
-        for (int i = 0; i < 30; i++) {
-            int cx = 38 + (i % 10) * 21 + ((i / 10) & 1) * 9 + sway;
-            int cy = 36 + (i / 10) * 13;
-            int r = 14 - (i % 3);
-            uint16_t c = (i % 3 == 0) ? gcr_shade(leaf, 2, 3)
-                       : (i % 3 == 1) ? leaf : gcr_shade(leaf, 5, 4);
-            if (gcr_season == 3) c = gcr_shade(c, 3, 2);
-            draw_filled_circle(cx, cy, r, c);
-        }
-        /* berries and sparkles still hanging in it */
-        for (int i = 0; i < 34; i++) {
-            int bx = 34 + (i * 53 + 17) % 198 + sway;
-            int by = 28 + (i * 31 + 9) % 38;
-            { uint16_t bc = i % 5 == 0 ? gcr_palette[i % 12]
-                                       : RGB15(25, 9, 29);
-              fill_rect(bx - 1, by - 1, 3, 3, bc);
-              fill_rect(bx - 2, by, 5, 1, bc);
-              fill_rect(bx, by - 2, 1, 5, bc); }
-            if (i % 7 == 0) fill_rect(bx - 1, by - 1, 1, 1, RGB15(31, 31, 31));
-        }
-    }
-    /* ground */
-    fill_rect(0, 142, SCREEN_W, 18, gcr_season == 3 ? RGB15(23, 25, 28)
-                                                    : RGB15(7, 15, 7));
-    fill_rect(0, 142, SCREEN_W, 3, gcr_season == 3 ? RGB15(28, 29, 31)
-                                                   : RGB15(11, 21, 9));
-    for (int i = 0; i < 26; i++)
-        fill_rect(34 + (i * 37) % 200, 146 + (i * 13) % 10, 2, 1,
-                  i % 4 == 0 ? gcr_palette[i % 12] : RGB15(13, 24, 10));
-}
-/* Copy one rect of the cached backdrop back to the screen. */
-static void gcr_berry_restore(int x, int y, int w, int h) {
-    if (x < 0) { w += x; x = 0; }
-    if (y < 0) { h += y; y = 0; }
-    if (x + w > SCREEN_W) w = SCREEN_W - x;
-    if (y + h > SCREEN_H) h = SCREEN_H - y;
-    if (w <= 0 || h <= 0) return;
-    for (int py = y; py < y + h; py++) {
-        const uint16_t *src = float_bg_snapshot + py * SCREEN_W + x;
-        volatile uint16_t *dst = &VRAM[py * SCREEN_W + x];
-        int n = w;
-        if ((x & 1) && n > 0) { *dst++ = *src++; n--; }
-        const uint32_t *src32 = (const uint32_t *)(const void *)src;
-        volatile uint32_t *dst32 = (volatile uint32_t *)dst;
-        while (n >= 8) { dst32[0] = src32[0]; dst32[1] = src32[1];
-                         dst32[2] = src32[2]; dst32[3] = src32[3];
-                         dst32 += 4; src32 += 4; n -= 8; }
-        while (n >= 2) { *dst32++ = *src32++; n -= 2; }
-        if (n > 0) *(volatile uint16_t *)dst32 = *(const uint16_t *)(const void *)src32;
-    }
-}
-/* Screen rect one falling item (plus its motion streak) covers,
- * with a pixel of margin, so restoring it leaves no trail. */
-static void gcr_berry_drop_rect(int i, int *rx, int *ry, int *rw, int *rh) {
-    int x = gcr_berry_drop[i].x / 256, y = gcr_berry_drop[i].y / 256;
-    int kind = gcr_berry_drop[i].kind;
-    int hw = 9, top = 10, bot = 9;
-    if (kind == BK_GOLD) { hw = 7; top = 7; bot = 7; }
-    else if (kind == BK_CRYSTAL || kind == BK_GEM || kind == BK_COLLECT) {
-        hw = 6; top = 8; bot = 8;
-    } else if (kind == BK_DICE) { hw = 8; top = 8; bot = 8; }
-    else if (kind == BK_CHEESE) { hw = 9; top = 7; bot = 6; }
-    else if (kind == BK_EGG) { hw = 7; top = 7; bot = 7; }
-    else if (kind == BK_MEAL) { hw = 8; top = 9; bot = 9; }
-    else if (kind == BK_FAIRY) { hw = 10; top = 7; bot = 9; }
-    *rx = x - hw; *ry = y - top; *rw = hw * 2 + 1; *rh = top + bot + 1;
-}
-static int gcr_berry_rect_hit(int x, int y, int w, int h,
-                              int bx, int by, int bw, int bh) {
-    return x < bx + bw && x + w > bx && y < by + bh && y + h > by;
-}
-/* Ounces as LB/OZ once a stack gets heavy: 110 OZ reads as
- * 6 LB 14 OZ, which is how a basket of coins actually feels. */
-static void gcr_berry_cat_oz(char *buf, int cap, int oz) {
-    if (oz >= 16) {
-        gcr_cat_int(buf, cap, oz / 16);
-        gcr_cat(buf, cap, " LB");
-        if (oz % 16) {
-            gcr_cat(buf, cap, " ");
-            gcr_cat_int(buf, cap, oz % 16);
-            gcr_cat(buf, cap, " OZ");
-        }
-    } else {
-        gcr_cat_int(buf, cap, oz);
-        gcr_cat(buf, cap, " OZ");
-    }
-}
-/* One basket-review page: a single caught thing (or one whole
- * stack of them), big, with what it
- * really is. Composed hidden over the backdrop cache (or over the
- * previous page: the panel repaints its whole rect) and presented
- * at VBlank, so flipping pages never tears or flashes. */
-static void gcr_berry_review_paint(void) {
-    if (gcr_berry_log_n <= 0) return;
-    if (gcr_berry_review_idx < 0) gcr_berry_review_idx = 0;
-    if (gcr_berry_review_idx >= gcr_berry_log_n)
-        gcr_berry_review_idx = gcr_berry_log_n - 1;
-    int i = gcr_berry_review_idx;
-    int kind = gcr_berry_log[i].kind, sub = gcr_berry_log[i].sub;
-    int a = gcr_berry_log[i].a, b = gcr_berry_log[i].b;
-    int c = gcr_berry_log[i].c, d = gcr_berry_log[i].d;
-    int flags = gcr_berry_log[i].flags, pts = gcr_berry_log[i].pts;
-    int name_i = gcr_berry_log[i].name_i;
-    int n = d > 0 ? d : 1; /* catches in the stack; dice/cheese ignore it */
-    char title[64], buf[96], nm[48];
-    const char *dest = "TO THE PANTRY";
-    uint16_t white = RGB15(31, 30, 24), soft = RGB15(26, 30, 31);
-    uint16_t gold = RGB15(31, 26, 8);
-    title[0] = '\0';
-    gcr_loot_n = 0;
-    switch (kind) {
-    case BK_BERRY:
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), n);
-        gcr_cat(title, (int)sizeof(title),
-                n > 1 ? " MAGIC BERRIES" : " MAGIC BERRY");
-        buf[0] = 0;
-        gcr_cat(buf, (int)sizeof(buf), "WEIGHS ABOUT ");
-        if (n > 1) {
-            gcr_berry_cat_oz(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf), " IN ALL.");
-        } else gcr_cat(buf, (int)sizeof(buf), "AN OUNCE.");
-        gcr_loot_add(buf, white);
-        gcr_loot_add("STILL WARM FROM THE CANOPY.", soft);
-        break;
-    case BK_ING:
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), n);
-        gcr_cat(title, (int)sizeof(title), " ");
-        gcr_cat(title, (int)sizeof(title), gcr_ingredient[sub % GCR_INGREDIENTS]);
-        buf[0] = 0;
-        gcr_cat(buf, (int)sizeof(buf), "WEIGHS ");
-        gcr_berry_cat_oz(buf, (int)sizeof(buf),
-                         (2 + (sub * 7) % 9) * n);
-        if (n > 1) gcr_cat(buf, (int)sizeof(buf), " IN ALL");
-        gcr_loot_add(buf, white);
-        gcr_loot_add("THE BUSH GROWS WHAT THE CRYPT HIDES.", soft);
-        break;
-    case BK_GOLD:
-        dest = "TO THE POUCH";
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), a);
-        gcr_cat(title, (int)sizeof(title), " GOLD");
-        buf[0] = 0;
-        gcr_cat_int(buf, (int)sizeof(buf), a);
-        gcr_cat(buf, (int)sizeof(buf), " COINS, ABOUT ");
-        gcr_berry_cat_oz(buf, (int)sizeof(buf), a / 3 + 1);
-        gcr_cat(buf, (int)sizeof(buf), " OF GOLD");
-        gcr_loot_add(buf, white);
-        if (n > 1) {
-            buf[0] = 0;
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf),
-                    " CATCHES. EACH STAMPED A BERRY.");
-            gcr_loot_add(buf, soft);
-        } else gcr_loot_add("EACH ONE STAMPED WITH A BERRY.", soft);
-        break;
-    case BK_CRYSTAL:
-        dest = "TO THE POUCH";
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), a);
-        gcr_cat(title, (int)sizeof(title), " CRYSTALS");
-        buf[0] = 0;
-        gcr_cat_int(buf, (int)sizeof(buf), a);
-        gcr_cat(buf, (int)sizeof(buf), " SHARDS");
-        if (n > 1) {
-            gcr_cat(buf, (int)sizeof(buf), " IN ");
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf), " CATCHES");
-        }
-        gcr_cat(buf, (int)sizeof(buf), ", STILL GLOWING.");
-        gcr_loot_add(buf, white);
-        gcr_loot_add("IT HUMS WHEN THE WIND DROPS.", soft);
-        break;
-    case BK_GEM:
-        dest = "TO THE POUCH";
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), n);
-        gcr_cat(title, (int)sizeof(title), " ");
-        gcr_cat(title, (int)sizeof(title), gcr_gem_name[sub % GCR_GEMS]);
-        gcr_cat(title, (int)sizeof(title), n > 1 ? " GEMS" : " GEM");
-        buf[0] = 0;
-        gcr_cat(buf, (int)sizeof(buf), "ABOUT ");
-        gcr_cat_int(buf, (int)sizeof(buf), (3 + (sub * 13) % 40) * n);
-        gcr_cat(buf, (int)sizeof(buf), " CARATS");
-        if (n > 1) gcr_cat(buf, (int)sizeof(buf), " IN ALL");
-        gcr_loot_add(buf, white);
-        gcr_loot_add("CUT BY NOBODY. POLISHED BY RAIN.", soft);
-        break;
-    case BK_POTION:
-        dest = "TO THE PACK";
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), n);
-        gcr_cat(title, (int)sizeof(title), n > 1 ? " POTIONS" : " POTION");
-        if (n > 1) {
-            buf[0] = 0;
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf), " FULL FLASKS, ABOUT ");
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf), " LB.");
-            gcr_loot_add(buf, white);
-        } else gcr_loot_add("A FULL FLASK, ABOUT A POUND.", white);
-        gcr_loot_add("SMELLS LIKE CHERRIES AND REGRET.", soft);
-        break;
-    case BK_ELIXIR:
-        dest = "TO THE PACK";
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), n);
-        gcr_cat(title, (int)sizeof(title), n > 1 ? " ELIXIRS!" : " ELIXIR!");
-        gcr_loot_add(n > 1 ? "HEAVIER THAN THEY LOOK."
-                           : "HEAVIER THAN IT LOOKS.", white);
-        gcr_loot_add("GRANDPA'S GOOD STUFF. SIP SLOW.", soft);
-        break;
-    case BK_ITEM:
-        dest = "TO THE PACK";
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), n);
-        gcr_cat(title, (int)sizeof(title), " ");
-        gcr_cat(title, (int)sizeof(title), gcr_item2_name[sub & 3]);
-        if (n > 1) gcr_cat(title, (int)sizeof(title), "S");
-        gcr_loot_add("POCKET-SIZED, PACK-READY.", white);
-        gcr_loot_add("SHAKEN LOOSE, STILL INTACT.", soft);
-        break;
-    case BK_EGG:
-        dest = "TO THE EGG PILE";
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), a);
-        gcr_cat(title, (int)sizeof(title), " EGGS IN THE BUSH?!");
-        gcr_egg_name(b * 10 + c, nm, (int)sizeof(nm));
-        buf[0] = '\0';
-        gcr_cat(buf, (int)sizeof(buf), "LAST ONE: ");
-        gcr_cat(buf, (int)sizeof(buf), nm);
-        gcr_loot_add(buf, white);
-        buf[0] = '\0';
-        if (flags) gcr_cat(buf, (int)sizeof(buf), "NEW ");
-        gcr_cat_int(buf, (int)sizeof(buf), gcr_egg_kinds());
-        gcr_cat(buf, (int)sizeof(buf), "/100000");
-        gcr_loot_add(buf, flags ? gold : white);
-        if (n > 1) {
-            buf[0] = 0;
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf),
-                    " CLUTCHES, WARM AND DREAMING.");
-            gcr_loot_add(buf, soft);
-        } else gcr_loot_add("WARM. SOMETHING INSIDE IS DREAMING.", soft);
-        break;
-    case BK_XP:
-        dest = "STRAIGHT INTO YOU";
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), a);
-        gcr_cat(title, (int)sizeof(title), " XP");
-        buf[0] = 0;
-        gcr_cat(buf, (int)sizeof(buf), "+");
-        gcr_cat_int(buf, (int)sizeof(buf), a);
-        gcr_cat(buf, (int)sizeof(buf), " XP");
-        if (n > 1) {
-            gcr_cat(buf, (int)sizeof(buf), " IN ");
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf), " STARS");
-        }
-        gcr_cat(buf, (int)sizeof(buf), ", ALREADY YOURS.");
-        gcr_loot_add(buf, white);
-        gcr_loot_add("IT TASTES LIKE A LEVEL-UP.", soft);
-        break;
-    case BK_MEAL:
-        dest = "TO THE MEAL SHELF";
-        gcr_recipe_name(a, nm, (int)sizeof(nm));
-        if (n > 1) {
-            gcr_cat(title, (int)sizeof(title), "x");
-            gcr_cat_int(title, (int)sizeof(title), n);
-            gcr_cat(title, (int)sizeof(title), " ");
-        }
-        gcr_cat(title, (int)sizeof(title), nm);
-        if (n > 1) {
-            buf[0] = 0;
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf),
-                    " GOOD SERVINGS, STILL STEAMING.");
-            gcr_loot_add(buf, white);
-        } else gcr_loot_add("ONE GOOD SERVING, STILL STEAMING.", white);
-        gcr_loot_add("COOKED BY BUSH MAGIC, SOMEHOW.", soft);
-        break;
-    case BK_FAIRY:
-        dest = "STRAIGHT INTO YOU";
-        gcr_cat(title, (int)sizeof(title), "FAIRY DUST");
-        if (n > 1) {
-            gcr_cat(title, (int)sizeof(title), " x");
-            gcr_cat_int(title, (int)sizeof(title), n);
-        }
-        gcr_cat(title, (int)sizeof(title), "!");
-        if (n > 1) {
-            buf[0] = 0;
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf),
-                    " PINCHES. HP AND MP, ON THE HOUSE.");
-            gcr_loot_add(buf, white);
-        } else gcr_loot_add("HP AND MP, ON THE HOUSE.", white);
-        gcr_loot_add("WEIGHS NOTHING AT ALL.", soft);
-        break;
-    case BK_PRISM:
-        gcr_cat(title, (int)sizeof(title),
-                n > 1 ? "PRISM BERRIES x" : "PRISM BERRY!");
-        if (n > 1) {
-            gcr_cat_int(title, (int)sizeof(title), n);
-            gcr_cat(title, (int)sizeof(title), "!");
-            buf[0] = 0;
-            gcr_cat(buf, (int)sizeof(buf), "+");
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf), " RAINBOW FRUIT +");
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf), " MAGIC BERRY");
-            gcr_loot_add(buf, white);
-            buf[0] = 0;
-            gcr_cat(buf, (int)sizeof(buf), "+");
-            gcr_cat_int(buf, (int)sizeof(buf), 30 * n);
-            gcr_cat(buf, (int)sizeof(buf), " OD AND +");
-            gcr_cat_int(buf, (int)sizeof(buf), 40 * n);
-            gcr_cat(buf, (int)sizeof(buf), " XP. EVERY COLOUR.");
-            gcr_loot_add(buf, soft);
-        } else {
-            gcr_loot_add("+RAINBOW FRUIT +MAGIC BERRY", white);
-            gcr_loot_add("+OD AND +40 XP. EVERY COLOUR.", soft);
-        }
-        break;
-    case BK_COLLECT:
-        if (flags) {
-            dest = "TO THE COLLECTION";
-            if (name_i >= 0)
-                gcr_cat(title, (int)sizeof(title), gcr_berry_log_name[name_i]);
-            else
-                gcr_cat(title, (int)sizeof(title), "COLLECTIBLE!");
-            gcr_loot_add("ONE OF A KIND.", gold);
-            gcr_loot_add("THE BUSH WAS HIDING THIS?!", soft);
-        } else {
-            dest = "TO THE POUCH";
-            gcr_cat(title, (int)sizeof(title), "SPARKLE");
-            if (n > 1) {
-                gcr_cat(title, (int)sizeof(title), " x");
-                gcr_cat_int(title, (int)sizeof(title), n);
-            }
-            gcr_cat(title, (int)sizeof(title), "!");
-            buf[0] = 0;
-            gcr_cat(buf, (int)sizeof(buf), "+");
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf), " ");
-            gcr_cat(buf, (int)sizeof(buf), gcr_gem_name[a % GCR_GEMS]);
-            gcr_cat(buf, (int)sizeof(buf), n > 1 ? " GEMS +" : " GEM +");
-            gcr_cat_int(buf, (int)sizeof(buf), 60 * n);
-            gcr_cat(buf, (int)sizeof(buf), " XP");
-            gcr_loot_add(buf, white);
-            gcr_loot_add("NOT THE RARE ONE. STILL SPARKLY.", soft);
-        }
-        break;
-    case BK_TACKLE:
-        if (flags) {
-            dest = "YOURS FOREVER";
-            if (name_i >= 0)
-                gcr_cat(title, (int)sizeof(title), gcr_berry_log_name[name_i]);
-            else
-                gcr_cat(title, (int)sizeof(title), "NEW TACKLE!");
-            gcr_loot_add("PERMANENT. NO TAKE-BACKS.", gold);
-            gcr_loot_add("GRANDPA APPROVED, PROBABLY.", soft);
-        } else {
-            dest = "TO THE POUCH";
-            gcr_cat(title, (int)sizeof(title),
-                    n > 1 ? "OLD LURES x" : "OLD LURE!");
-            if (n > 1) gcr_cat_int(title, (int)sizeof(title), n);
-            buf[0] = 0;
-            gcr_cat(buf, (int)sizeof(buf), "+");
-            gcr_cat_int(buf, (int)sizeof(buf), 60 * n);
-            gcr_cat(buf, (int)sizeof(buf),
-                    n > 1 ? " GOLD FOR THE OLD LURES."
-                          : " GOLD FOR THE OLD LURE.");
-            gcr_loot_add(buf, white);
-            gcr_loot_add("SOMEONE FISHED HERE BEFORE YOU.", soft);
-        }
-        break;
-    case BK_DICE: {
-        static const char *const flav[4] = {
-            "IT ROLLS TRUE. GRANDPA CHECKED.", "HEAVY WITH LUCK.",
-            "THE BUSH PLAYS DICE NOW.", "NO TWO ROLLS ALIKE."
-        };
-        int shape = sub % GCR_DICE_SHAPES;
-        dest = "TO THE DICE ROOM";
-        gcr_dice_name(shape, a, b, title, (int)sizeof(title));
-        buf[0] = '\0';
-        gcr_dice_fmt_size(buf, (int)sizeof(buf), c);
-        gcr_cat(buf, (int)sizeof(buf), " ACROSS, ");
-        gcr_dice_fmt_weight(buf, (int)sizeof(buf), shape, a, b, c);
-        gcr_loot_add(buf, white);
-        buf[0] = '\0';
-        gcr_cat(buf, (int)sizeof(buf), "FORM: ");
-        gcr_cat(buf, (int)sizeof(buf), gcr_dice_form[shape]);
-        gcr_loot_add(buf, white);
-        if (flags & 1) {
-            buf[0] = '\0';
-            gcr_cat(buf, (int)sizeof(buf), "NEW ");
-            gcr_cat_int(buf, (int)sizeof(buf), gcr_dice_shapes_owned());
-            gcr_cat(buf, (int)sizeof(buf), "/20");
-            gcr_loot_add(buf, gold);
-        } else if (flags) gcr_loot_add("RECORD", gold);
-        else gcr_loot_add(flav[(a + b) & 3], soft);
-        break;
-    }
-    case BK_CHEESE: {
-        static const char *const flav[4] = {
-            "THE CELLAR KEEPS IT COLD.", "SMELLS LIKE HISTORY.",
-            "GRANDPA AGED IT HIMSELF?", "RINDS AND ALL, STILL GOOD."
-        };
-        int type = sub % GCR_CHEESE_TYPES;
-        dest = "TO THE CHEESE CELLAR";
-        gcr_cheese_name(type, a, b, title, (int)sizeof(title));
-        buf[0] = '\0';
-        gcr_dice_fmt_size(buf, (int)sizeof(buf), c);
-        gcr_cat(buf, (int)sizeof(buf), " ACROSS, ");
-        gcr_cheese_fmt_weight(buf, (int)sizeof(buf), a, b, c);
-        gcr_loot_add(buf, white);
-        buf[0] = '\0';
-        gcr_cat(buf, (int)sizeof(buf), "AGED ");
-        gcr_cheese_fmt_age(buf, (int)sizeof(buf), d);
-        if (c > 1554) gcr_cat(buf, (int)sizeof(buf), " - MOON-SIZED!");
-        gcr_loot_add(buf, white);
-        if (flags & 1) {
-            buf[0] = '\0';
-            gcr_cat(buf, (int)sizeof(buf), "NEW ");
-            gcr_cat_int(buf, (int)sizeof(buf), gcr_cheese_kinds());
-            gcr_cat(buf, (int)sizeof(buf), "/97200");
-            gcr_loot_add(buf, gold);
-        } else if (flags) gcr_loot_add("RECORD", gold);
-        else if (c > 1554) gcr_loot_add("DO NOT LICK THE MOON CHEESE.", soft);
-        else gcr_loot_add(flav[(type + a) & 3], soft);
-        break;
-    }
-    case BK_SALVAGE:
-        dest = "TO THE WORKBENCH";
-        gcr_cat(title, (int)sizeof(title), "+");
-        gcr_cat_int(title, (int)sizeof(title), a);
-        gcr_cat(title, (int)sizeof(title), " SALVAGE");
-        buf[0] = 0;
-        gcr_cat_int(buf, (int)sizeof(buf), a);
-        if (n > 1) {
-            gcr_cat(buf, (int)sizeof(buf), " GOOD PARTS IN ");
-            gcr_cat_int(buf, (int)sizeof(buf), n);
-            gcr_cat(buf, (int)sizeof(buf), " FINDS.");
-        } else gcr_cat(buf, (int)sizeof(buf),
-                       " GOOD PARTS IN THE SCRAP.");
-        gcr_loot_add(buf, white);
-        gcr_loot_add("SOMEONE'S OLD GEAR, YOUR NEW PARTS.", soft);
-        break;
-    default: /* BK_OD */
-        dest = "STRAIGHT INTO YOU";
-        gcr_cat(title, (int)sizeof(title), n > 1 ? "OD STARS x" : "OD STAR!");
-        if (n > 1) {
-            gcr_cat_int(title, (int)sizeof(title), n);
-            gcr_cat(title, (int)sizeof(title), "!");
-        }
-        buf[0] = 0;
-        gcr_cat(buf, (int)sizeof(buf), "+");
-        gcr_cat_int(buf, (int)sizeof(buf), 25 * n);
-        gcr_cat(buf, (int)sizeof(buf), " OD, FRESH OFF THE BRANCH.");
-        gcr_loot_add(buf, white);
-        gcr_loot_add("IT PULLS TOWARD TOMORROW.", soft);
-        break;
-    }
-    buf[0] = '\0';
-    gcr_cat(buf, (int)sizeof(buf), "+");
-    gcr_cat_int(buf, (int)sizeof(buf), pts);
-    gcr_cat(buf, (int)sizeof(buf), " PTS - ");
-    gcr_cat(buf, (int)sizeof(buf), dest);
-    gcr_loot_add(buf, RGB15(26, 31, 24));
-    g_band_on[0] = 0;
-    g_band_on[1] = 0;
-    gcr_backbuffer_begin();
-    gcr_panel(6, 6, 228, 148);
-    gcr_text_c_wrap2(120, 11, title, 204,
-                     flags && (kind == BK_DICE || kind == BK_CHEESE
-                               || kind == BK_COLLECT || kind == BK_TACKLE)
-                         ? gold : white);
-    {
-        int sub_art = kind == BK_MEAL ? 0
-                    : (kind == BK_COLLECT && !flags) ? a : sub;
-        gcr_art_diamond(120, 60, 54, 60,
-                        gcr_shade(gcr_berry_kind_col(kind, sub_art), 1, 2));
-        gcr_art_diamond(80, 60, 9, 13, gold);
-        gcr_art_diamond(160, 60, 9, 13, gold);
-        if (kind == BK_DICE)
-            gcr_dice_draw(120, 60, 21, sub % GCR_DICE_SHAPES, a, b, 1);
-        else if (kind == BK_CHEESE)
-            gcr_cheese_draw(120, 60, 21, sub % GCR_CHEESE_TYPES, a, b, 1);
-        else if (kind == BK_EGG) {
-            gcr_art_egg(94, 66, 12, gcr_palette[(b + c + 4) % 12]);
-            gcr_art_egg(146, 66, 12, gcr_palette[(b + c + 8) % 12]);
-            gcr_art_egg(120, 58, 19, gcr_palette[(b + c) % 12]);
-        } else if (kind == BK_BERRY || kind == BK_PRISM) {
-            gcr_berry_draw_item(99, 67, kind, sub_art);
-            gcr_berry_draw_item(141, 67, kind, sub_art);
-            gcr_berry_draw_item(120, 55, kind, sub_art);
-        } else if (kind == BK_COLLECT && !flags) {
-            gcr_berry_draw_item(120, 60, kind, sub_art);
-        } else {
-            gcr_berry_big_art(120, 60, kind, sub_art, a);
-        }
-    }
-    for (int r = 0; r < gcr_loot_n && r < 5; r++)
-        draw_text_5x7(14, 92 + r * 10, gcr_loot_row[r], 1, gcr_loot_col[r]);
-    buf[0] = '\0';
-    gcr_cat(buf, (int)sizeof(buf),
-            i + 1 < gcr_berry_log_n ? "A NEXT" : "A TOTALS");
-    if (i > 0) gcr_cat(buf, (int)sizeof(buf), "  < BACK");
-    gcr_cat(buf, (int)sizeof(buf), "  B SKIP  ");
-    gcr_cat_int(buf, (int)sizeof(buf), i + 1);
-    gcr_cat(buf, (int)sizeof(buf), "/");
-    gcr_cat_int(buf, (int)sizeof(buf), gcr_berry_log_n);
-    gcr_text_c(120, 141, buf, gold);
-    gcr_present();
-}
-static void gcr_berry_draw_basket(int bx, int tilt, int pile) {
-    for (int i = 0; i < pile; i++)
-        gcr_disc(bx - 14 + (i % 5) * 7, 133 - (i / 5) * 5, 4,
-                 i % 3 == 0 ? gcr_palette[i % 12] : RGB15(25, 9, 29));
-    for (int r = 0; r < 13; r++) {
-        int w = 40 - r;
-        int x0 = bx - w / 2 + tilt * r / 13;
-        gcr_span(x0, 136 + r, w,
-                 (r % 3 == 0) ? RGB15(20, 13, 6) : RGB15(25, 17, 8));
-        for (int i = -3; i <= 3; i++) {
-            int sx = bx + i * 6 + (tilt - i * 2) * r / 11;
-            if (sx >= x0 && sx < x0 + w)
-                gcr_span(sx, 136 + r, 1, RGB15(15, 9, 4));
-        }
-    }
-    gcr_frect(bx - 21, 134, 42, 4, RGB15(30, 20, 9));
-    gcr_span(bx - 21, 134, 42, RGB15(31, 26, 13));
-    gcr_span(bx - 21, 134, 42, RGB15(12, 7, 3));
-    gcr_span(bx - 21, 137, 42, RGB15(12, 7, 3));
-    gcr_frect(bx - 21, 134, 1, 4, RGB15(12, 7, 3));
-    gcr_frect(bx + 20, 134, 1, 4, RGB15(12, 7, 3));
-}
-/* One frame. full = entry / finish / popup-close: compose the whole
- * backdrop and movers in the hidden backbuffer, then present once.
- * Otherwise erase last frame's
- * mover rects from the backdrop, then draw this frame's movers.
- * No HUD, message panel, or footer: the score/seconds/got/miss
- * strip, the catch-description panel, and the shake footer all
- * repainted on catch/miss/shake frames and forced every mover
- * draw and erase to split around their keep-out bands (most items
- * spawn right where the panel was), which was the lag, the
- * flashing, and the basket flicker when the bush shook. The timer
- * runs hidden; score and catches land on the review/totals pages.
- * The basket is still painted once and left alone until it moves,
- * tilts, grows its pile, or a mover touches it. */
-static void gcr_berry_paint_frame(int full) {
-    char buf[72];
-    /* A full berry-scene redraw is composed entirely in EWRAM, then
-     * transferred once. Incremental frames continue to paint directly
-     * to VRAM after restoring only the old mover rectangles. */
-    if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
-    if (gcr_berry_phase == 1) full = 1;
-    /* The backdrop cache is immutable during play. When a complete
-     * backdrop has just been presented, there are no old movers to
-     * erase; initialize empty history and draw this first live frame
-     * directly to VRAM instead of forcing another full-buffer paint. */
-    if (!full && !gcr_berry_prev_valid) {
-        for (int i = 0; i < GCR_BERRY_MAX; i++)
-            gcr_berry_prev_drop[i][2] = 0;
-        for (int i = 0; i < GCR_BERRY_PARTS; i++)
-            gcr_berry_prev_part[i][0] = -999;
-        for (int i = 0; i < 10; i++)
-            gcr_berry_prev_season[i][0] = -1;
-        for (int i = 0; i < 4; i++) gcr_berry_prev_basket[i] = 0;
-        gcr_berry_prev_tilt = -99;
-        gcr_berry_prev_pile = -1;
-    }
-    g_vofs = full ? (uint32_t)float_bg_snapshot - 0x06000000u : 0;
-    int16_t (*new_season)[2] = gcr_berry_frame_season;
-    int16_t (*new_part)[2] = gcr_berry_frame_part;
-    int16_t (*new_drop)[4] = gcr_berry_frame_drop;
-    g_band_on[0] = 0; /* no panel/footer to keep movers out of */
-    g_band_on[1] = 0;
-    /* Where everything is this frame, before anything paints, so
-     * the basket decision below sees old and new mover rects. */
-    for (int i = 0; i < 10; i++) { /* same spots gcr_season_fall uses */
-        new_season[i][0] = (int16_t)(30 + (i * 71 + 13
-            + (int)(gcr_play_frames / 8)) % 208);
-        new_season[i][1] = (int16_t)(24 + (i * 37
-            + (int)(gcr_play_frames / 11)) % 58);
-    }
-    for (int i = 0; i < GCR_BERRY_PARTS; i++) {
-        if (gcr_berry_part[i].life <= 0) {
-            new_part[i][0] = -999; new_part[i][1] = 0;
-        } else {
-            new_part[i][0] = (int16_t)(gcr_berry_part[i].x / 256);
-            new_part[i][1] = (int16_t)(gcr_berry_part[i].y / 256);
-        }
-    }
-    for (int i = 0; i < GCR_BERRY_MAX; i++) {
-        if (!gcr_berry_drop[i].active) {
-            new_drop[i][0] = new_drop[i][1] = 0;
-            new_drop[i][2] = new_drop[i][3] = 0;
-        } else {
-            int rx, ry, rw, rh;
-            gcr_berry_drop_rect(i, &rx, &ry, &rw, &rh);
-            new_drop[i][0] = (int16_t)rx;
-            new_drop[i][1] = (int16_t)ry;
-            new_drop[i][2] = (int16_t)rw;
-            new_drop[i][3] = (int16_t)rh;
-        }
-    }
-    /* Grandpa's basket, pile growing as you catch. Repainted only
-     * when it moved/tilted/grew, or last frame's mover erase punched
-     * a hole in it. A mover merely drawn over it this frame does not
-     * force a repaint: it sits in front of the rim for one frame,
-     * then its erase triggers the repaint. The old rule repainted on
-     * any touch, erased the basket late, redrew every mover clipped
-     * by that erase, then drew the basket over them: on busy frames
-     * the basket and half the loot painted twice, the paint ran past
-     * VBlank, and the scanline caught items erased but not yet
-     * redrawn. That was the flicker, worst with big icons falling. */
-    int bx = gcr_berry_bx / 256;
-    int tilt = gcr_clamp(gcr_berry_bvx / 220, -3, 3);
-    int pile = gcr_berry_caught > 9 ? 9 : gcr_berry_caught;
-    int basket_redraw = full || bx - 22 != gcr_berry_prev_basket[0]
-                     || tilt != gcr_berry_prev_tilt
-                     || pile != gcr_berry_prev_pile;
-    if (!basket_redraw && !full) {
-        int pbx = gcr_berry_prev_basket[0], pby = gcr_berry_prev_basket[1];
-        int pbw = gcr_berry_prev_basket[2], pbh = gcr_berry_prev_basket[3];
-        for (int i = 0; i < GCR_BERRY_PARTS && !basket_redraw; i++)
-            if (gcr_berry_prev_part[i][0] > -100
-                && gcr_berry_rect_hit(gcr_berry_prev_part[i][0],
-                       gcr_berry_prev_part[i][1], 2, 2, pbx, pby, pbw, pbh))
-                basket_redraw = 1;
-        for (int i = 0; i < GCR_BERRY_MAX && !basket_redraw; i++)
-            if (gcr_berry_prev_drop[i][2] > 0
-                && gcr_berry_rect_hit(gcr_berry_prev_drop[i][0],
-                       gcr_berry_prev_drop[i][1], gcr_berry_prev_drop[i][2],
-                       gcr_berry_prev_drop[i][3], pbx, pby, pbw, pbh))
-                basket_redraw = 1;
-    }
-    /* Season petals move every 8/11 frames, not every frame. Only
-     * repaint the ones that moved, or that a mover erase is about to
-     * punch through; the rest stay on screen untouched. */
-    uint8_t *season_draw = gcr_berry_frame_season_draw;
-    for (int i = 0; i < 10; i++) {
-        season_draw[i] = (uint8_t)(full
-            || new_season[i][0] != gcr_berry_prev_season[i][0]
-            || new_season[i][1] != gcr_berry_prev_season[i][1]);
-        if (season_draw[i] || full) continue;
-        for (int j = 0; j < GCR_BERRY_MAX && !season_draw[i]; j++)
-            if (gcr_berry_prev_drop[j][2] > 0
-                && gcr_berry_rect_hit(gcr_berry_prev_drop[j][0],
-                       gcr_berry_prev_drop[j][1], gcr_berry_prev_drop[j][2],
-                       gcr_berry_prev_drop[j][3],
-                       new_season[i][0], new_season[i][1], 3, 2))
-                season_draw[i] = 1;
-        for (int j = 0; j < GCR_BERRY_PARTS && !season_draw[i]; j++)
-            if (gcr_berry_prev_part[j][0] > -100
-                && gcr_berry_rect_hit(gcr_berry_prev_part[j][0],
-                       gcr_berry_prev_part[j][1], 2, 2,
-                       new_season[i][0], new_season[i][1], 3, 2))
-                season_draw[i] = 1;
-    }
-    if (!full) {
-        /* Erase first, everything including the basket when it is
-         * repainting, straight from the backdrop, so no fragment of
-         * last frame can survive inside another mover's box and
-         * nothing needs drawing twice. */
-        for (int i = 0; i < 10; i++)
-            if (season_draw[i] && gcr_berry_prev_season[i][0] >= 0)
-                gcr_berry_restore(gcr_berry_prev_season[i][0],
-                                  gcr_berry_prev_season[i][1], 3, 2);
-        for (int i = 0; i < GCR_BERRY_PARTS; i++)
-            if (gcr_berry_prev_part[i][0] > -100)
-                gcr_berry_restore(gcr_berry_prev_part[i][0],
-                                  gcr_berry_prev_part[i][1], 2, 2);
-        for (int i = 0; i < GCR_BERRY_MAX; i++)
-            if (gcr_berry_prev_drop[i][2] > 0)
-                gcr_berry_restore(gcr_berry_prev_drop[i][0],
-                                  gcr_berry_prev_drop[i][1],
-                                  gcr_berry_prev_drop[i][2],
-                                  gcr_berry_prev_drop[i][3]);
-        if (basket_redraw)
-            gcr_berry_restore(gcr_berry_prev_basket[0],
-                              gcr_berry_prev_basket[1],
-                              gcr_berry_prev_basket[2],
-                              gcr_berry_prev_basket[3]);
-    }
-    {
-        static const uint16_t sc[4] = {
-            RGB15(31, 20, 25), RGB15(30, 31, 10),
-            RGB15(31, 14, 2), RGB15(31, 31, 31)
-        };
-        uint16_t scol = sc[gcr_season & 3];
-        int pw = (gcr_season == 2) ? 3 : 2;
-        if (gcr_day_phase == 3) scol = (uint16_t)((scol >> 1) & 0x3DEF);
-        for (int i = 0; i < 10; i++)
-            if (season_draw[i]) {
-                gcr_span(new_season[i][0], new_season[i][1], pw, scol);
-                gcr_span(new_season[i][0], new_season[i][1] + 1, pw, scol);
-            }
-    }
-    /* Falling loot, top item first, so each redraw races only its
-     * own scanline deadline. No motion streaks: they doubled the
-     * erase height of every fast item for a 1px line. */
-    {
-        int no = 0;
-        for (int i = 0; i < GCR_BERRY_MAX; i++)
-            if (gcr_berry_drop[i].active) gcr_berry_frame_order[no++] = i;
-        for (int i = 1; i < no; i++) {
-            int v = gcr_berry_frame_order[i], j = i - 1;
-            while (j >= 0 && new_drop[gcr_berry_frame_order[j]][1] > new_drop[v][1]) {
-                gcr_berry_frame_order[j + 1] = gcr_berry_frame_order[j]; j--;
-            }
-            gcr_berry_frame_order[j + 1] = v;
-        }
-        for (int oi = 0; oi < no; oi++) {
-            int i = gcr_berry_frame_order[oi];
-            gcr_berry_draw_item(gcr_berry_drop[i].x / 256,
-                                gcr_berry_drop[i].y / 256,
-                                gcr_berry_drop[i].kind,
-                                gcr_berry_drop[i].sub);
-        }
-    }
-    if (basket_redraw) {
-        gcr_berry_draw_basket(bx, tilt, pile);
-        gcr_berry_prev_basket[0] = (int16_t)(bx - 22);
-        gcr_berry_prev_basket[1] = 123;
-        gcr_berry_prev_basket[2] = 45;
-        gcr_berry_prev_basket[3] = 26;
-        gcr_berry_prev_tilt = tilt;
-        gcr_berry_prev_pile = pile;
-    }
-    /* splats and sparkles last, over loot and basket alike */
-    for (int i = 0; i < GCR_BERRY_PARTS; i++)
-        if (new_part[i][0] > -100) {
-            gcr_span(new_part[i][0], new_part[i][1], 2,
-                     gcr_berry_part[i].col);
-            gcr_span(new_part[i][0], new_part[i][1] + 1, 2,
-                     gcr_berry_part[i].col);
-        }
-    for (int i = 0; i < 10; i++) {
-        gcr_berry_prev_season[i][0] = new_season[i][0];
-        gcr_berry_prev_season[i][1] = new_season[i][1];
-    }
-    for (int i = 0; i < GCR_BERRY_PARTS; i++) {
-        gcr_berry_prev_part[i][0] = new_part[i][0];
-        gcr_berry_prev_part[i][1] = new_part[i][1];
-    }
-    for (int i = 0; i < GCR_BERRY_MAX; i++)
-        for (int j = 0; j < 4; j++)
-            gcr_berry_prev_drop[i][j] = new_drop[i][j];
-    g_band_on[0] = 0;
-    g_band_on[1] = 0;
-    if (gcr_berry_phase == 1) {
-        static const char *const lab[16] = {
-            "SCORE ", "BEST COMBO x", "CAUGHT ", "SPLATTED ",
-            "INGREDIENTS x", "GOLD x", "CRYSTALS x", "GEMS x",
-            "POTIONS x", "ITEMS x", "EGGS x", "XP x",
-            "DICE x", "CHEESE x", "SHAKES x", "RARE x"
-        };
-        int val[16];
-        val[0] = gcr_berry_score;    val[1] = gcr_berry_best_combo;
-        val[2] = gcr_berry_caught;   val[3] = gcr_berry_missed;
-        val[4] = gcr_berry_tot_ing;  val[5] = gcr_berry_tot_gold;
-        val[6] = gcr_berry_tot_crystal; val[7] = gcr_berry_tot_gem;
-        val[8] = gcr_berry_tot_potion;  val[9] = gcr_berry_tot_item;
-        val[10] = gcr_berry_tot_egg;    val[11] = gcr_berry_tot_xp;
-        val[12] = gcr_berry_tot_dice;   val[13] = gcr_berry_tot_cheese;
-        val[14] = gcr_berry_tot_shakes; val[15] = gcr_berry_tot_misc;
-        gcr_panel(8, 20, 224, 126);
-        draw_text_5x7(49, 28, "BASKET FULL!", 2, RGB15(31, 26, 8));
-        for (int i = 0; i < 16; i++) {
-            buf[0] = '\0';
-            gcr_cat(buf, (int)sizeof(buf), lab[i]);
-            gcr_cat_int(buf, (int)sizeof(buf), val[i]);
-            draw_text_5x7((i & 1) ? 126 : 20, 46 + (i / 2) * 10, buf, 1,
-                          (i / 2) & 1 ? RGB15(26, 30, 31)
-                                      : RGB15(31, 30, 24));
-        }
-        gcr_text_c(120, 124, "GRANDPA PLANTED A GOOD ONE.",
-                   RGB15(26, 31, 24));
-        gcr_text_c(120, 135, "A: AGAIN   B: CABIN", RGB15(31, 26, 8));
-    }
-    g_band_on[0] = 0;
-    g_band_on[1] = 0;
-    gcr_berry_prev_valid = 1;
-    /* Full redraws (entry, review return, totals) appear as one complete
-     * frame. Incremental play frames are already on screen. */
-    if (full) gcr_present();
-}
-static void gcr_berry_paint(void) {
-    /* Keep inherited clipping/bezel state out of the cached scenery. */
-    g_band_on[0] = 0;
-    g_band_on[1] = 0;
-    g_menu_bezel_on_screen = 0;
-    gcr_berry_bg_build();
-    if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
-
-    if (gcr_berry_phase == 0) {
-        /* Transfer the static backdrop once. The frame painter then restores
-         * only the previous movers' small rectangles on subsequent ticks;
-         * never copy all 76,800 bytes of the backdrop every gameplay frame. */
-        gcr_present();
-        gcr_berry_prev_valid = 0;
-        gcr_berry_paint_frame(0);
-        return;
-    }
-
-    /* The totals page is static; it may be composed over the backdrop in
-     * the hidden buffer and presented as one complete frame. */
-    gcr_berry_prev_valid = 0;
-    gcr_berry_paint_frame(1);
-}
-static void gcr_berry_start(void) {
-    /* Room entry is always a cabin scene. Set the state explicitly
-     * instead of relying on the caller's previous state. */
-    gcr_state = GS_CABIN;
-    gcr_cabin_sub = 11;
-    gcr_berry_phase = 0;
-    gcr_popup_kind = 0; gcr_popup_drawn = 0; gcr_popup_lock = 0;
-    gcr_toast_t = 0;
-    gcr_input_lock = 0;
-    /* Sync a full-scene transition before composing the bush backdrop. */
-    gcr_scene_begin();
-    autosave_deferred = 1; /* clock/catches would force a full SRAM write mid-play */
-    gcr_berry_t = 2700; /* 45 seconds at 60fps */
-    gcr_berry_spawn = 16;
-    gcr_berry_shake_cd = 0;
-    gcr_berry_bx = 128 * 256;
-    gcr_berry_bvx = 0;
-    gcr_berry_score = 0;
-    gcr_berry_caught = 0;
-    gcr_berry_missed = 0;
-    gcr_berry_combo = 0;
-    gcr_berry_best_combo = 0;
-    gcr_berry_tot_ing = 0; gcr_berry_tot_gold = 0;
-    gcr_berry_tot_crystal = 0; gcr_berry_tot_gem = 0;
-    gcr_berry_tot_potion = 0; gcr_berry_tot_item = 0;
-    gcr_berry_tot_egg = 0; gcr_berry_tot_xp = 0; gcr_berry_tot_misc = 0;
-    gcr_berry_tot_dice = 0;
-    gcr_berry_tot_cheese = 0; gcr_berry_tot_shakes = 0;
-    gcr_berry_log_n = 0;
-    gcr_berry_log_name_n = 0;
-    gcr_berry_review_idx = 0;
-    gcr_berry_prev_valid = 0;
-    gcr_berry_prev_tilt = -99;
-    gcr_berry_prev_pile = -1;
-    for (int i = 0; i < 4; i++) gcr_berry_prev_basket[i] = 0;
-    for (int i = 0; i < GCR_BERRY_MAX; i++) {
-        gcr_berry_drop[i].active = 0;
-        gcr_berry_prev_drop[i][2] = 0;
-    }
-    for (int i = 0; i < GCR_BERRY_PARTS; i++) {
-        gcr_berry_part[i].life = 0;
-        gcr_berry_prev_part[i][0] = -999;
-    }
-    for (int i = 0; i < 10; i++) {
-        gcr_berry_prev_season[i][0] = -1;
-        gcr_berry_prev_season[i][1] = 0;
-    }
-    gcr_berry_spawn_one(BK_BERRY);
-    gcr_berry_paint();
-}
-static void gcr_berry_finish(void) {
-    /* Look through the basket one catch at a time, then totals.
-     * Nothing caught: straight to totals, as before. */
-    gcr_berry_phase = gcr_berry_log_n > 0 ? 2 : 1;
-    gcr_berry_t = 0;
-    autosave_deferred = 0; /* next autosave flushes the whole run */
-    gcr_snapshot_run(); /* every caught thing is really yours */
-    if (gcr_berry_phase == 2) {
-        gcr_berry_review_idx = 0;
-        gcr_berry_review_lock = 12; /* B that ended the run must not skip */
-        gcr_berry_review_paint();
-    } else {
-        gcr_berry_paint();
-    }
-}
-static void gcr_berry_tick(uint16_t keys, uint16_t pressed) {
-    if (gcr_berry_phase == 2) {
-        if (gcr_berry_review_lock > 0) gcr_berry_review_lock--;
-        else if (pressed & (KEY_SELECT | KEY_B)) {
-            gcr_berry_phase = 1;
-            gcr_berry_paint();
-        } else if (pressed & (KEY_A | KEY_RIGHT | KEY_START)) {
-            if (gcr_berry_review_idx + 1 < gcr_berry_log_n) {
-                gcr_berry_review_idx++;
-                gcr_berry_review_paint();
-            } else {
-                gcr_berry_phase = 1;
-                gcr_berry_paint();
-            }
-        } else if (pressed & KEY_LEFT) {
-            if (gcr_berry_review_idx > 0) {
-                gcr_berry_review_idx--;
-                gcr_berry_review_paint();
-            }
-        }
-        return;
-    }
-    if (gcr_berry_phase == 1) {
-        if (pressed & KEY_A) gcr_berry_start();
-        else if (pressed & KEY_SELECT) {
-            gcr_cabin_sub = 0; /* cursor stays on the berry bush */
-            gcr_snapshot_run();
-            gcr_cabin_draw();
-        }
-        return;
-    }
-    if (pressed & KEY_SELECT) { gcr_berry_finish(); return; }
-    if (--gcr_berry_t <= 0) { gcr_berry_finish(); return; }
-    if (gcr_berry_shake_cd > 0) gcr_berry_shake_cd--;
-    /* basket: held D-pad, with momentum so overshooting is real */
-    if (keys & KEY_LEFT) gcr_berry_bvx -= 44;
-    if (keys & KEY_RIGHT) gcr_berry_bvx += 44;
-    if (!(keys & (KEY_LEFT | KEY_RIGHT))) gcr_berry_bvx -= gcr_berry_bvx / 8;
-    gcr_berry_bvx = gcr_clamp(gcr_berry_bvx, -760, 760);
-    gcr_berry_bx += gcr_berry_bvx;
-    if (gcr_berry_bx < 24 * 256) { gcr_berry_bx = 24 * 256; gcr_berry_bvx = 0; }
-    if (gcr_berry_bx > 218 * 256) { gcr_berry_bx = 218 * 256; gcr_berry_bvx = 0; }
-    /* shake the bush: a burst, thorns included */
-    if ((pressed & KEY_A) && gcr_berry_shake_cd <= 0) {
-        gcr_berry_shake_cd = 300;
-        gcr_berry_tot_shakes++;
-        gcr_berry_spawn_one(BK_BERRY);
-        gcr_berry_spawn_one(-1);
-        gcr_berry_spawn_one(-1);
-        gcr_berry_burst(70 + gcr_rand(120), 44, gcr_leaf_col(), 9);
-    }
-    if (--gcr_berry_spawn <= 0) {
-        gcr_berry_spawn_one(-1);
-        if (gcr_rand(100) < 20) gcr_berry_spawn_one(-1); /* clusters */
-        gcr_berry_spawn = 22 + gcr_berry_t / 170 + gcr_rand(12);
-    }
-    for (int i = 0; i < GCR_BERRY_PARTS; i++) {
-        if (gcr_berry_part[i].life <= 0) continue;
-        gcr_berry_part[i].life--;
-        gcr_berry_part[i].vy += 10;
-        gcr_berry_part[i].x += gcr_berry_part[i].vx;
-        gcr_berry_part[i].y += gcr_berry_part[i].vy;
-        if (gcr_berry_part[i].y > 148 * 256) {
-            gcr_berry_part[i].y = 148 * 256;
-            gcr_berry_part[i].vy = 0;
-            gcr_berry_part[i].vx = 0;
-        }
-    }
-    for (int i = 0; i < GCR_BERRY_MAX; i++) {
-        if (!gcr_berry_drop[i].active) continue;
-        int prev_y = gcr_berry_drop[i].y;
-        gcr_berry_drop[i].vy += gcr_berry_drop[i].grav;
-        if (gcr_berry_drop[i].vy > 700) gcr_berry_drop[i].vy = 700;
-        gcr_berry_drop[i].x += gcr_berry_drop[i].vx;
-        gcr_berry_drop[i].y += gcr_berry_drop[i].vy;
-        if (gcr_berry_drop[i].x < 14 * 256) {
-            gcr_berry_drop[i].x = 14 * 256;
-            gcr_berry_drop[i].vx = -gcr_berry_drop[i].vx;
-        }
-        if (gcr_berry_drop[i].x > 232 * 256) {
-            gcr_berry_drop[i].x = 232 * 256;
-            gcr_berry_drop[i].vx = -gcr_berry_drop[i].vx;
-        }
-        int dx = gcr_berry_drop[i].x - gcr_berry_bx;
-        if (dx < 0) dx = -dx;
-        if (prev_y < 136 * 256 && gcr_berry_drop[i].y >= 134 * 256
-            && dx <= 20 * 256) {
-            int kind = gcr_berry_drop[i].kind, sub = gcr_berry_drop[i].sub;
-            gcr_berry_drop[i].active = 0;
-            if (kind == BK_THORN) {
-                gcr_berry_combo = 0;
-                gcr_berry_score = gcr_berry_score > 50
-                                ? gcr_berry_score - 50 : 0;
-                gcr_berry_t -= 120;
-                gcr_berry_burst(gcr_berry_bx / 256, 132, RGB15(12, 18, 8), 6);
-            } else {
-                gcr_berry_combo++;
-                if (gcr_berry_combo > gcr_berry_best_combo)
-                    gcr_berry_best_combo = gcr_berry_combo;
-                gcr_berry_caught++;
-                gcr_berry_award(kind, sub);
-                if (gcr_berry_combo % 8 == 0) gcr_berry_t += 60;
-                gcr_berry_burst(gcr_berry_drop[i].x / 256, 132,
-                                gcr_berry_kind_col(kind, sub), 5);
-                /* Save the complete berry run once at finish/exit. Never
-                 * rebuild the full suspend snapshot inside the live frame: eggs,
-                 * coins and vault rewards can all arrive during active play. */
-            }
-            continue;
-        }
-        if (gcr_berry_drop[i].y >= 147 * 256) {
-            int kind = gcr_berry_drop[i].kind, sub = gcr_berry_drop[i].sub;
-            gcr_berry_drop[i].active = 0;
-            gcr_berry_burst(gcr_berry_drop[i].x / 256, 146,
-                            gcr_berry_kind_col(kind, sub), 5);
-            if (kind != BK_THORN) {
-                gcr_berry_missed++;
-                gcr_berry_combo = 0;
-            }
-        }
-    }
-    if (gcr_berry_t <= 0) { gcr_berry_finish(); return; }
-    gcr_berry_paint_frame(0);
-}
-
 static void gcr_cabin_draw(void) {
     char buf[72];
+    /* Migrate an old saved Berry Bush sub-screen to the cabin home. */
+    if (gcr_cabin_sub == 11) {
+        gcr_cabin_sub = 0;
+        gcr_cabin_sel = GCR_CABIN_HUB;
+    }
     /* Every cabin screen is painted hidden in the backbuffer and
      * presented at VBlank. Painting these straight into VRAM took
      * several frames, so each room visibly loaded top to bottom.
@@ -23685,7 +21383,6 @@ static void gcr_cabin_draw(void) {
     if (gcr_cabin_sub == 1) { gcr_cabin_trophy_paint(); return; }
     if (gcr_cabin_sub == 2) { gcr_cabin_lure_paint(); return; }
     if (gcr_cabin_sub == 3) { gcr_cabin_rod_paint(); return; }
-    if (gcr_cabin_sub == 11) { gcr_berry_paint(); return; }
     if (gcr_cabin_sub == 12) { gcr_cabin_dice_paint(); return; }
     if (gcr_cabin_sub == 13) { gcr_cabin_cheese_paint(); return; }
     if (gcr_cabin_sub == 14) { gcr_cabin_vault_paint(); return; }
@@ -24135,7 +21832,6 @@ static void gcr_cabin_enter_room(int sel) {
         gcr_state = GS_COOK;
         gcr_cook_draw();
     } else if (sel == 12) { gcr_cabin_sub = 5; gcr_cabin_draw(); }
-    else if (sel == 14) { gcr_berry_start(); }
     else if (sel == 15) { gcr_cabin_sub = 12; gcr_dice_roll_result = -1; gcr_cabin_draw(); }
     else if (sel == 16) { gcr_cabin_sub = 13; gcr_cabin_draw(); }
     else if (sel >= 17 && sel <= 31) {
@@ -24156,6 +21852,7 @@ static void gcr_cabin_enter_room(int sel) {
 
 /* ---- tick ---- */
 static void gcr_enter(void) {
+    gcr_found_return_to_fish = 0;
     gcr_tourney_active = 0;
     gcr_tourney_score = 0;
     gcr_fish_casts = -1;
@@ -24188,9 +21885,6 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
     gcr_frame++;
     if (gcr_input_lock > 0) gcr_input_lock--;
     gcr_weather_tick(); /* playtime seasons + day phase; may queue a popup */
-    if (gcr_popup_kind && gcr_state == GS_CABIN && gcr_cabin_sub == 11) {
-        gcr_popup_kind = 0; gcr_popup_drawn = 0; gcr_popup_lock = 0;
-    }
     if (gcr_popup_kind) {
         if (!gcr_popup_drawn) { gcr_popup_draw(); gcr_popup_drawn = 1; }
         gcr_popup_handle(pressed);
@@ -24210,7 +21904,6 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 else if (gcr_cabin_sub == 5) gcr_cabin_upgrade_paint(gcr_upgrade_sel);
                 else if (gcr_cabin_sub == 9) gcr_cabin_museum_paint();
                 else if (gcr_cabin_sub == 1) gcr_cabin_trophy_paint();
-                else if (gcr_cabin_sub == 11) { /* berry screen: nothing to restore */ }
                 else if (gcr_cabin_sub == 12) gcr_cabin_dice_paint();
                 else if (gcr_cabin_sub == 13) gcr_cabin_cheese_paint();
                 else if (gcr_cabin_sub == 14) gcr_cabin_vault_paint();
@@ -24290,8 +21983,19 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             gcr_cat(buf, (int)sizeof(buf), " XP");
             gcr_toast_set(buf);
         } else return 0;
-        gcr_state = GS_MAP;
-        gcr_draw_map_full();
+        if (gcr_found_return_to_fish) {
+            gcr_found_return_to_fish = 0;
+            if (gcr_tourney_live() && gcr_fish_casts == 0) {
+                gcr_tourney_finish();
+            } else {
+                gcr_state = GS_FISH;
+                gcr_fish_hold = 0;
+                gcr_fish_draw();
+            }
+        } else {
+            gcr_state = GS_MAP;
+            gcr_draw_map_full();
+        }
         return 0;
     }
     if (gcr_state == GS_FISH) {
@@ -24380,12 +22084,12 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
              * while the fishing scene was active. The run is snapshotted
              * once when fishing is exited (or the tournament is settled).
              * The live progress remains in RAM during the session. */
-            gcr_fish_draw();
+            if (gcr_state == GS_FISH) gcr_fish_draw();
             if (++gcr_season_casts >= 100) {
                 gcr_season_casts = 0;
                 gcr_season = (gcr_season + 1) % 4;
                 gcr_days_in_season = 0;
-                gcr_popup_show_season();
+                if (gcr_state == GS_FISH) gcr_popup_show_season();
             }
         } else if (pressed & KEY_SELECT) {
             if (gcr_tourney_live()) {
@@ -24441,7 +22145,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         return 0;
     }
     if (gcr_state == GS_CABIN) {
-        if (gcr_cabin_sub != 11 && gcr_cabin_sub != 8)
+        if (gcr_cabin_sub != 8)
             pressed = gcr_nav_repeat(keys, pressed);
         if (gcr_cabin_sub == 0) {
             gcr_cabin_normalize_main();
@@ -24463,15 +22167,8 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             } else if ((pressed & KEY_A) && !gcr_input_lock) {
                 gcr_input_lock = 12; /* bounce cannot confirm inside */
                 gcr_collect_from = 0;
-                if (gcr_cabin_sel == 14) {
-                    /* Berry Bush saves when its run finishes. The room we
-                     * just left already snapshots on exit, so skip a second
-                     * full run pack immediately before starting the bush. */
-                    gcr_cabin_enter_room(gcr_cabin_sel);
-                } else {
-                    gcr_snapshot_run(); /* room cursor + run, as left */
-                    gcr_cabin_enter_room(gcr_cabin_sel);
-                }
+                gcr_snapshot_run(); /* room cursor + run, as left */
+                gcr_cabin_enter_room(gcr_cabin_sel);
             }
             return 0;
         }
@@ -24511,7 +22208,6 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
             }
             return 0;
         }
-        if (gcr_cabin_sub == 11) { gcr_berry_tick(keys, pressed); return 0; }
         if (pressed & KEY_SELECT) {
             /* Back to the menu you came from: the collectibles
              * vault, or the main cabin (cabin_sel stays on the
@@ -44334,7 +42030,7 @@ static void draw_filled_circle(int cx, int cy, int r, uint16_t col) {
     /* Same pixels as the old per-pixel test (dx*dx <= r*r - dy*dy),
      * drawn as one span per row. The per-pixel version bounds-checked
      * and multiplied for every pixel in the bounding square, which
-     * made canopy/torch/berry-heavy screens miss their frame. */
+     * made canopy/torch-heavy screens miss their frame. */
     if (r < 0) return;
     for (int dy = -r; dy <= r; dy++) {
         int half = gcr_art_isqrt(r * r - dy * dy);
