@@ -19481,6 +19481,7 @@ static void gcr_tourney_finish(void) {
         gcr_fish_event = 0;
         gcr_fish_from_cabin = 0;
         gcr_cabin_sub = 0;
+        gcr_snapshot_run();
         gcr_state = GS_CABIN;
         gcr_cabin_draw();
         return;
@@ -19512,6 +19513,7 @@ static void gcr_tourney_finish(void) {
     gcr_fish_event = 0;
     gcr_fish_from_cabin = 0;
     gcr_cabin_sub = 10;
+    gcr_snapshot_run();
     gcr_state = GS_CABIN;
     gcr_cabin_draw();
 }
@@ -24347,12 +24349,12 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         } else if ((pressed & KEY_A) && !gcr_input_lock) {
             gcr_fish_catch();
             if (gcr_tourney_live() && gcr_fish_casts > 0) gcr_fish_casts--;
-            /* hold shows the catch first; leaving waits for the next A,
-             * even on the last cast. Present it before the snapshot and
-             * season-popup bookkeeping so a cast always advances off
-             * the needle frame. */
+            /* Keep the catch interaction responsive. Packing the complete
+             * suspend/menu snapshot here used to run on every single cast,
+             * while the fishing scene was active. The run is snapshotted
+             * once when fishing is exited (or the tournament is settled).
+             * The live progress remains in RAM during the session. */
             gcr_fish_draw();
-            gcr_snapshot_run();
             if (++gcr_season_casts >= 100) {
                 gcr_season_casts = 0;
                 gcr_season = (gcr_season + 1) % 4;
@@ -24377,6 +24379,7 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
                 gcr_tourney_score = 0;
                 gcr_fish_casts = -1;
                 gcr_fish_event = 0;
+                gcr_snapshot_run();
                 gcr_state = GS_MAP;
                 gcr_draw_map_full();
             }
