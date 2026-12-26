@@ -14509,84 +14509,253 @@ static void gcr_draw_player_sprite(int x, int y) {
     fill_rect(hx, y + 1, 1, 1, RGB15(31, 31, 31));
 }
 static uint16_t gcr_theme_col(void) { return gcr_palette[(gcr_floor - 1) % 12]; }
+/* ---- dungeon tiles: calm floor and walls, outlined 12x12 icons on a
+ * colour-coded plate so each kind of thing reads at a glance:
+ *   red    = something that fights or hurts you
+ *   gold   = loot to pick up
+ *   cyan   = healing and mana
+ *   violet = shrines and power-ups
+ *   green  = gathering and crafting spots
+ *   pink   = pets
+ *   white  = ways down                                            ---- */
+static uint16_t gcr_tbmp_col(char ch, uint16_t a, uint16_t A, uint16_t L) {
+    switch (ch) {
+        case 'k': return RGB15(1, 1, 3);   case 'w': return RGB15(31, 31, 31);
+        case 's': return RGB15(24, 24, 28); case 'S': return RGB15(13, 13, 18);
+        case 'n': return RGB15(20, 12, 5);  case 'N': return RGB15(10, 5, 2);
+        case 'y': return RGB15(31, 26, 8);  case 'Y': return RGB15(22, 15, 3);
+        case 'r': return RGB15(31, 8, 10);  case 'R': return RGB15(22, 3, 5);
+        case 't': return RGB15(28, 25, 19); case 'T': return RGB15(19, 15, 10);
+        case 'p': return RGB15(31, 16, 24); case 'v': return RGB15(20, 8, 28);
+        case 'c': return RGB15(8, 28, 31);  case 'g': return RGB15(10, 26, 12);
+        case 'G': return RGB15(4, 14, 7);
+        case 'a': return a; case 'A': return A; case 'L': return L;
+        default: return RGB15(31, 0, 31);
+    }
+}
+static void gcr_tbmp(int x, int y, const char *const *rows, uint16_t a, uint16_t A, uint16_t L) {
+    for (int r = 0; r < 12; r++) {
+        const char *s = rows[r];
+        for (int c = 0; c < 12;) {
+            if (s[c] == '.') { c++; continue; }
+            int e = c;
+            while (e < 12 && s[e] == s[c]) e++;
+            fill_rect(x + c, y + r, e - c, 1, gcr_tbmp_col(s[c], a, A, L));
+            c = e;
+        }
+    }
+}
+static void gcr_tile_plate(int x, int y, uint16_t bg, uint16_t bd) {
+    fill_rect(x + 2, y + 2, 12, 12, bg);
+    fill_rect(x + 2, y + 1, 12, 1, bd);  fill_rect(x + 2, y + 14, 12, 1, bd);
+    fill_rect(x + 1, y + 2, 1, 12, bd);  fill_rect(x + 14, y + 2, 1, 12, bd);
+}
+static const char *const gcr_bm_slime[12] = {
+    "............", "....kkkk....", "...kvvvvk...", "..kvpvvvvk..", "..kvpvvvvk..",
+    ".kvvvvvvvvk.", ".kvwkvvwkvk.", ".kvwkvvwkvk.", ".kvvvvvvvvk.", ".kvvkkkkvvk.",
+    "..kvvvvvvk..", "...kkkkkk..." };
+static const char *const gcr_bm_skull[12] = {
+    "............", "...kkkkkk...", "..kwwwwwwk..", ".kwwwwwwwwk.", ".kwwwwwwwwk.",
+    ".kwrrwwrrwk.", ".kwrrwwrrwk.", ".kwwwkkwwwk.", "..kwwwwwwk..", "...kwkwkwk..",
+    "...kkkkkkk..", "............" };
+static const char *const gcr_bm_chest[12] = {
+    "............", "..kkkkkkkk..", ".knnnnnnnnk.", ".knYnnnnYnk.", ".knYnnnnYnk.",
+    ".kkkkyykkkk.", ".knYnkknYnk.", ".knYnnnnYnk.", ".knYnnnnYnk.", ".kNNNNNNNNk.",
+    "..kkkkkkkk..", "............" };
+static const char *const gcr_bm_stairs[12] = {
+    "....kkkk....", "....kcck....", "....kcck....", "....kcck....", "kkkkkcckkkkk",
+    "kwccccccccck", ".kwcccccccck", "..kwccccccck", "...kwcccccck", "....kwcccck.",
+    ".....kwcck..", "......kk...." };
+static const char *const gcr_bm_drop[12] = {
+    ".....kk.....", ".....kak....", "....kaak....", "...kaaLak...", "...kaLaaak..",
+    "..kaLaaaaak.", "..kaLaaaaak.", "..kaaaaaaAk.", "..kaaaaAAAk.", "...kaaAAAk..",
+    "....kkkkk...", "............" };
+static const char *const gcr_bm_gem[12] = {
+    "............", "............", "..kkkkkkkk..", ".kLLwaaaAAk.", "kLLaaaaaAAAk",
+    "kkkkkkkkkkkk", ".kLaaaaaAAk.", "..kLaaaAAk..", "...kLaAAk...", "....kaAk....",
+    ".....kk.....", "............" };
+static const char *const gcr_bm_pillar[12] = {
+    ".....kk.....", "....kLLk....", "...kLaaAk...", "..kLaaaaAk..", "...kaaaAk...",
+    "....kaAk....", ".....kk.....", "..kkkkkkkk..", "..ksssssSk..", "...kssSSk...",
+    "..kkkkkkkk..", "............" };
+static const char *const gcr_bm_shroom[12] = {
+    "............", "....kkkk....", "..kkLLaakk..", ".kLLaawaaAk.", "kaaaaaaaaaAk",
+    "kaawaaaaAAAk", "kkkkkkkkkkkk", "....kttk....", "....kttk....", "....kttk....",
+    "...kkkkkk...", "............" };
+static const char *const gcr_bm_trap[12] = {
+    "............", ".k...k...k..", "kwk.kwk.kwk.", "kwk.kwk.kwk.", "kSk.kSk.kSk.",
+    "kSk.kSk.kSk.", "kSSkkSSkkSSk", "kkkkkkkkkkkk", "kssssssssssk", "kkkkkkkkkkkk",
+    "............", "............" };
+static const char *const gcr_bm_coin[12] = {
+    "............", "...kkkkkk...", "..kyyyyyyk..", ".kywyyyyyYk.", ".kywyYYyyYk.",
+    ".kyyyYyyyYk.", ".kyyyYyyyYk.", ".kyyyYYyyYk.", ".kyyyyyyyYk.", "..kyYYYYYk..",
+    "...kkkkkk...", "............" };
+static const char *const gcr_bm_bag[12] = {
+    "............", ".....kk.....", "....kttk....", "...kkRRkk...", "..kttttttk..",
+    ".kttwtttttk.", ".kttwttttTk.", ".kttttttttk.", ".kttttttTTk.", "..kTTTTTTk..",
+    "...kkkkkk...", "............" };
+static const char *const gcr_bm_potion[12] = {
+    "............", "....kkkk....", "....kNNk....", "....kwwk....", "....kwak....",
+    "...kkaakk...", "..kaLaaaak..", ".kaLaaaaaAk.", ".kaaaaaaaAk.", ".kaaaaaaAAk.",
+    "..kkAAAAkk..", "....kkkk...." };
+static const char *const gcr_bm_fairy[12] = {
+    "............", "............", ".kk......kk.", "kwwk.kk.kwwk", "kwwwkppkwwwk",
+    ".kwwkppkwwk.", "..kkkppkkk..", ".....kpk....", ".....kpk....", "....kkkk....",
+    "............", "............" };
+static const char *const gcr_bm_unicorn[12] = {
+    "............", ".......ky...", "..kk..kyk...", ".kppkkwwk...", ".kpwwwwwk...",
+    ".kpwwwwwwk..", "..kwwkwwwwk.", "..kwwwwwwwwk", "...kwwwwwpk.", "....kkkkkk..",
+    "............", "............" };
+static const char *const gcr_bm_egg[12] = {
+    "............", ".....kk.....", "....kLak....", "...kLaaak...", "..kLaaAaak..",
+    "..kLaAAaak..", "..kaaaAaaAk.", "..kaaaaaaAk.", "..kaAaaaAAk.", "...kaaAAAk..",
+    "....kkkkk...", "............" };
+
 static void gcr_draw_tile(int tx, int ty) {
     int x = tx * 16, y = GCR_MAP_Y + ty * 16;
     int t = gcr_map[ty * GCR_GRID_W + tx];
     uint16_t accent = gcr_theme_col();
     int h = (tx * 37 + ty * 91) ^ (gcr_floor * 13);
     if (t == GT_WALL || t == GT_HIDDEN) {
-        fill_rect(x, y, 16, 16, RGB15(2, 2, 6));
-        for (int r = 0; r < 3; r++) { /* bevelled stone blocks */
-            int by = y + r * 5 + 1, cut = 5 + ((h >> r) & 5);
-            uint16_t face = gcr_shade(accent, 1, 5) + RGB15(5, 5, 9);
-            fill_rect(x, by, cut, 4, face); fill_rect(x + cut + 1, by, 15 - cut, 4, face);
-            fill_rect(x, by, cut, 1, face + RGB15(4, 4, 5)); fill_rect(x + cut + 1, by, 15 - cut, 1, face + RGB15(4, 4, 5));
+        /* two courses of bricks, tinted by the floor's theme colour */
+        int ar = accent & 31, ag = (accent >> 5) & 31, ab = (accent >> 10) & 31;
+        uint16_t wc = RGB15(4 + ar / 7, 4 + ag / 7, 7 + ab / 7);
+        uint16_t hi = RGB15(7 + ar / 6, 7 + ag / 6, 11 + ab / 6);
+        uint16_t lo = RGB15(2 + ar / 10, 2 + ag / 10, 4 + ab / 10);
+        static const uint8_t bx[2][4] = { { 1, 8, 0, 0 }, { 1, 5, 12, 0 } };
+        static const uint8_t bw[2][4] = { { 6, 7, 0, 0 }, { 3, 6, 3, 0 } };
+        fill_rect(x, y, 16, 16, RGB15(1, 1, 3));
+        for (int c = 0; c < 2; c++) {
+            int by = y + (c ? 9 : 1), bh = c ? 6 : 7;
+            for (int i = 0; i < 3 && bw[c][i]; i++) {
+                fill_rect(x + bx[c][i], by, bw[c][i], bh, wc);
+                fill_rect(x + bx[c][i], by, bw[c][i], 1, hi);
+                fill_rect(x + bx[c][i], by + bh - 1, bw[c][i], 1, lo);
+            }
         }
-        if ((h & 7) == 0) { gcr_art_diamond(x + 11, y + 8, 5, 9, accent); fill_rect(x + 10, y + 6, 1, 2, RGB15(31, 31, 31)); }
-        else if ((h & 7) == 3) { fill_rect(x + 2, y, 7, 2, RGB15(5, 15, 7)); fill_rect(x + 4, y + 2, 2, 3, RGB15(4, 11, 6)); }
         if (t == GT_HIDDEN && ((tx * 7 + ty * 13) & 3) == 0) VRAM[(y + 8) * SCREEN_W + x + 8] = accent;
         return;
     }
-    fill_rect(x, y, 16, 16, RGB15(2, 2, 6)); /* flagstone floor */
-    fill_rect(x + 1, y + 1, 14, 14, (h & 1) ? RGB15(5, 5, 10) : RGB15(4, 4, 9));
-    fill_rect(x + 1, y + 1, 14, 1, RGB15(7, 7, 13));
-    fill_rect(x + 2 + (h & 7), y + 3 + ((h >> 3) & 7), 2, 1, RGB15(8, 8, 14));
-    if ((h & 15) == 5) { draw_line_15(x + 4, y + 4, x + 8, y + 9, RGB15(1, 1, 4)); draw_line_15(x + 8, y + 9, x + 12, y + 10, RGB15(1, 1, 4)); }
-    int cx = x + 8, cy = y + 8;
+    /* plain two-tone floor: the checker shows the grid, nothing else */
+    fill_rect(x, y, 16, 16, ((tx + ty) & 1) ? RGB15(5, 6, 12) : RGB15(6, 7, 13));
+    fill_rect(x, y + 15, 16, 1, RGB15(3, 3, 8));
+    fill_rect(x + 15, y, 1, 16, RGB15(3, 3, 8));
+    (void)h;
+    int cx = x + 8, cy = y + 8, ix = x + 2, iy = y + 2;
+    /* plate colours: background, border */
+    const uint16_t RED_B = RGB15(31, 8, 10), RED_G = RGB15(8, 1, 3);
+    const uint16_t GLD_B = RGB15(31, 24, 6), GLD_G = RGB15(8, 5, 1);
+    const uint16_t CYN_B = RGB15(10, 28, 31), CYN_G = RGB15(1, 5, 9);
+    const uint16_t VIO_B = RGB15(22, 10, 31), VIO_G = RGB15(5, 2, 9);
+    const uint16_t GRN_B = RGB15(12, 29, 12), GRN_G = RGB15(1, 6, 3);
+    const uint16_t PNK_B = RGB15(31, 16, 24), PNK_G = RGB15(8, 2, 6);
+    const uint16_t WHT_B = RGB15(31, 31, 31), WHT_G = RGB15(2, 7, 11);
+    const uint16_t none = 0;
     switch (t) {
         case GT_STAIRS:
-            gcr_art_door(cx, y + 1, 12, 14, 1 << (gcr_floor % 6));
-            break;
-        case GT_CHEST:
-            gcr_art_chest(cx, cy + 1, 14, 11, 0);
-            break;
-        case GT_ENCOUNTER: gcr_gem_shape(cx, cy, 7, 11, RGB15(28, 10, 16)); break;
-        case GT_DANGER: gcr_gem_shape(cx, cy, 8, 12, RGB15(31, 8, 10)); break;
-        case GT_FOUNTAIN: case GT_WELL:
-            draw_filled_circle(cx, cy, 6, RGB15(8, 18, 28));
-            draw_filled_circle(cx, cy, 4, RGB15(12, 26, 31));
-            VRAM[(cy - 2) * SCREEN_W + cx] = RGB15(31, 31, 31);
-            break;
-        case GT_SHRINE: case GT_ALTAR:
-            gcr_art_pedestal(x + 3, y + 10, 10, 5);
-            gcr_art_diamond(cx, cy - 3, 6, 9, accent);
-            break;
-        case GT_VEIN: gcr_art_cluster(cx, y + 14, tx + ty); break;
-        case GT_SHROOM:
-            fill_rect(cx - 1, cy, 3, 5, RGB15(28, 26, 22));
-            draw_filled_circle(cx, cy - 1, 5, RGB15(16, 28, 18));
-            break;
-        case GT_FISH:
-            fill_rect(x + 1, y + 4, 14, 9, RGB15(4, 14, 26));
-            gcr_art_icon(2, cx, cy, RGB15(16, 28, 31));
-            break;
-        case GT_FAIRY: case GT_RAINBOW:
-            gcr_gem_shape(cx, cy, 5, 8, RGB15(31, 24, 28));
-            VRAM[(cy - 6) * SCREEN_W + cx - 5] = RGB15(31, 31, 31);
-            VRAM[(cy - 6) * SCREEN_W + cx + 5] = RGB15(31, 31, 31);
+            gcr_tile_plate(x, y, WHT_G, WHT_B);
+            gcr_tbmp(ix, iy, gcr_bm_stairs, none, none, none);
             break;
         case GT_PORTAL:
-            gcr_art_portal(cx, cy, 7, 7);
+            gcr_tile_plate(x, y, WHT_G, WHT_B);
+            gcr_art_portal(cx, cy, 5, 5);
             break;
-        case GT_EGG: case GT_NEST:
-            gcr_art_egg(cx, cy + 1, 5, accent);
+        case GT_CHEST:
+            gcr_tile_plate(x, y, GLD_G, GLD_B);
+            gcr_tbmp(ix, iy, gcr_bm_chest, none, none, none);
             break;
-        case GT_KITCHEN:
-            gcr_art_icon(3, cx, cy, RGB15(31, 18, 6));
+        case GT_GOLD:
+            gcr_tile_plate(x, y, GLD_G, GLD_B);
+            gcr_tbmp(ix, iy, gcr_bm_coin, none, none, none);
             break;
-        case GT_UNICORN:
-            draw_filled_circle(cx, cy + 1, 5, RGB15(30, 30, 31));
-            draw_line_15(cx + 3, cy - 4, cx + 6, cy - 9, RGB15(31, 26, 8));
-            break;
-        case GT_BAG: case GT_GOLD:
-            gcr_art_icon(8, cx, cy, RGB15(31, 26, 10));
+        case GT_BAG:
+            gcr_tile_plate(x, y, GLD_G, GLD_B);
+            gcr_tbmp(ix, iy, gcr_bm_bag, none, none, none);
             break;
         case GT_POTION:
-            gcr_art_icon(0, cx, cy, RGB15(28, 10, 20));
+            gcr_tile_plate(x, y, GLD_G, GLD_B);
+            gcr_tbmp(ix, iy, gcr_bm_potion, RGB15(31, 10, 22), RGB15(20, 3, 13), RGB15(31, 24, 29));
+            break;
+        case GT_VEIN:
+            gcr_tile_plate(x, y, GLD_G, GLD_B);
+            gcr_tbmp(ix, iy, gcr_bm_gem, accent, gcr_shade(accent, 1, 2), gcr_shade(accent, 3, 2));
+            break;
+        case GT_ENCOUNTER:
+            gcr_tile_plate(x, y, RED_G, RED_B);
+            gcr_tbmp(ix, iy, gcr_bm_slime, none, none, none);
+            break;
+        case GT_DANGER:
+            gcr_tile_plate(x, y, RED_G, RED_B);
+            gcr_tbmp(ix, iy, gcr_bm_skull, none, none, none);
+            fill_rect(x + 1, y + 1, 2, 2, RED_B); fill_rect(x + 13, y + 1, 2, 2, RED_B);
             break;
         case GT_TRAP:
-            draw_line_15(x + 3, y + 12, cx, y + 4, RGB15(24, 24, 28));
-            draw_line_15(x + 13, y + 12, cx, y + 4, RGB15(24, 24, 28));
+            gcr_tile_plate(x, y, RED_G, RED_B);
+            gcr_tbmp(ix, iy + 1, gcr_bm_trap, none, none, none);
+            break;
+        case GT_FOUNTAIN:
+            gcr_tile_plate(x, y, CYN_G, CYN_B);
+            gcr_tbmp(ix, iy, gcr_bm_drop, RGB15(6, 27, 27), RGB15(2, 15, 18), RGB15(24, 31, 31));
+            break;
+        case GT_WELL:
+            gcr_tile_plate(x, y, CYN_G, CYN_B);
+            gcr_tbmp(ix, iy, gcr_bm_drop, RGB15(7, 13, 31), RGB15(3, 6, 20), RGB15(22, 26, 31));
+            fill_rect(ix + 9, iy + 1, 1, 3, RGB15(31, 31, 31));
+            fill_rect(ix + 8, iy + 2, 3, 1, RGB15(31, 31, 31));
+            break;
+        case GT_FAIRY:
+            gcr_tile_plate(x, y, CYN_G, CYN_B);
+            gcr_tbmp(ix, iy, gcr_bm_fairy, none, none, none);
+            break;
+        case GT_SHRINE:
+            gcr_tile_plate(x, y, VIO_G, VIO_B);
+            gcr_tbmp(ix, iy, gcr_bm_pillar, RGB15(22, 10, 31), RGB15(12, 4, 20), RGB15(29, 22, 31));
+            break;
+        case GT_ALTAR:
+            gcr_tile_plate(x, y, VIO_G, VIO_B);
+            gcr_tbmp(ix, iy, gcr_bm_pillar, RGB15(31, 8, 10), RGB15(18, 2, 5), RGB15(31, 22, 22));
+            break;
+        case GT_RAINBOW: {
+            static const uint16_t rb[7] = { RGB15(31, 6, 6), RGB15(31, 16, 3), RGB15(31, 28, 6),
+                RGB15(8, 28, 8), RGB15(6, 20, 31), RGB15(14, 8, 31), RGB15(28, 8, 28) };
+            gcr_tile_plate(x, y, VIO_G, VIO_B);
+            draw_filled_circle(cx, cy + 1, 5, RGB15(1, 1, 3));
+            for (int dy = -4; dy <= 4; dy++) {
+                int half = gcr_art_isqrt(18 - dy * dy + 1);
+                fill_rect(cx - half, cy + 1 + dy, half * 2 + 1, 1, rb[(dy + 4) * 7 / 9]);
+            }
+            fill_rect(cx, y + 2, 1, 2, RGB15(10, 6, 2));
+            fill_rect(cx + 1, y + 2, 2, 1, RGB15(8, 26, 8));
+            break;
+        }
+        case GT_SHROOM:
+            gcr_tile_plate(x, y, GRN_G, GRN_B);
+            gcr_tbmp(ix, iy, gcr_bm_shroom, RGB15(10, 26, 14), RGB15(4, 14, 8), RGB15(20, 31, 22));
+            break;
+        case GT_FISH:
+            gcr_tile_plate(x, y, GRN_G, GRN_B);
+            fill_rect(x + 3, y + 5, 10, 7, RGB15(4, 14, 26));
+            fill_rect(x + 3, y + 5, 10, 1, RGB15(12, 24, 31));
+            gcr_art_icon(2, cx, cy, RGB15(16, 28, 31));
+            break;
+        case GT_KITCHEN:
+            gcr_tile_plate(x, y, GRN_G, GRN_B);
+            gcr_art_icon(3, cx, cy, RGB15(31, 18, 6));
+            break;
+        case GT_EGG:
+            gcr_tile_plate(x, y, PNK_G, PNK_B);
+            gcr_tbmp(ix, iy, gcr_bm_egg, accent, gcr_shade(accent, 1, 2), gcr_shade(accent, 3, 2));
+            break;
+        case GT_NEST:
+            gcr_tile_plate(x, y, PNK_G, PNK_B);
+            gcr_tbmp(ix, iy - 1, gcr_bm_egg, accent, gcr_shade(accent, 1, 2), gcr_shade(accent, 3, 2));
+            fill_rect(x + 3, y + 11, 10, 2, RGB15(20, 12, 5));
+            fill_rect(x + 4, y + 13, 8, 1, RGB15(10, 5, 2));
+            fill_rect(x + 3, y + 11, 10, 1, RGB15(28, 20, 9));
+            break;
+        case GT_UNICORN:
+            gcr_tile_plate(x, y, PNK_G, PNK_B);
+            gcr_tbmp(ix, iy, gcr_bm_unicorn, none, none, none);
             break;
         default: break;
     }
@@ -23030,7 +23199,21 @@ static void gcr_berry_paint_frame(int full) {
      * to VRAM after restoring only the old mover rectangles. */
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
     if (gcr_berry_phase == 1) full = 1;
-    if (!full && !gcr_berry_prev_valid) full = 1;
+    /* The backdrop cache is immutable during play. When a complete
+     * backdrop has just been presented, there are no old movers to
+     * erase; initialize empty history and draw this first live frame
+     * directly to VRAM instead of forcing another full-buffer paint. */
+    if (!full && !gcr_berry_prev_valid) {
+        for (int i = 0; i < GCR_BERRY_MAX; i++)
+            gcr_berry_prev_drop[i][2] = 0;
+        for (int i = 0; i < GCR_BERRY_PARTS; i++)
+            gcr_berry_prev_part[i][0] = -999;
+        for (int i = 0; i < 10; i++)
+            gcr_berry_prev_season[i][0] = -1;
+        for (int i = 0; i < 4; i++) gcr_berry_prev_basket[i] = 0;
+        gcr_berry_prev_tilt = -99;
+        gcr_berry_prev_pile = -1;
+    }
     g_vofs = full ? (uint32_t)float_bg_snapshot - 0x06000000u : 0;
     int16_t new_season[10][2], new_part[GCR_BERRY_PARTS][2];
     int16_t new_drop[GCR_BERRY_MAX][4];
@@ -23248,11 +23431,23 @@ static void gcr_berry_paint_frame(int full) {
     if (full) gcr_present();
 }
 static void gcr_berry_paint(void) {
+    /* Keep inherited clipping/bezel state out of the cached scenery. */
+    g_band_on[0] = 0;
+    g_band_on[1] = 0;
+    g_menu_bezel_on_screen = 0;
     gcr_berry_bg_build();
     if (gcr_berry_phase == 2) { gcr_berry_review_paint(); return; }
-    /* No separate vsync here: the complete frame is composed offscreen;
-     * the presenter waits for a fresh VBlank before the one DMA copy. */
-    gcr_berry_paint_frame(1);
+    if (gcr_berry_phase == 1) {
+        gcr_berry_paint_frame(1);
+        return;
+    }
+    /* Present only the static scenery on entry/rebuild. The next game
+     * tick paints the basket, falling loot and season particles directly
+     * on screen. This avoids doing the full mover composition during the
+     * cabin transition and, importantly, leaves float_bg_snapshot as a
+     * clean backdrop for every later erase/restore. */
+    gcr_present();
+    gcr_berry_prev_valid = 0;
 }
 static void gcr_berry_start(void) {
     gcr_cabin_sub = 11;
