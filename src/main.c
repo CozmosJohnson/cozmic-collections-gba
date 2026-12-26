@@ -46424,9 +46424,12 @@ static void gc_exit_game_to_multi(void) {
 static int do_active=0, do_combat=0, do_boost_cd=0, do_boost_timer=0;
 static int do_thrust_dx=0, do_thrust_dy=0;
 static int do_counter_timer=0, do_counter_dx=0, do_counter_dy=0;
+static int do_counter_lock_x=0, do_counter_lock_y=0;
 static int do_face_dx=1, do_face_dy=0;
 static int do_paused=0, do_pause_page=0, do_pause_sel=0, do_exit_requested=0;
 static int32_t do_vx=0, do_vy=0, do_camx=0, do_camy=0;
+/* Fractional world travel lets even a one-tap nudge move the scenery over time. */
+static int32_t do_move_frac_x=0, do_move_frac_y=0;
 static int do_ore=0, do_credits=0, do_level=1, do_tick=0;
 static int do_station_x=0, do_station_y=0;
 static int do_rx[DO_ROCKS],do_ry[DO_ROCKS],do_rr[DO_ROCKS],do_rhp[DO_ROCKS];
@@ -46436,7 +46439,8 @@ static int do_wrap(int v,int lo,int hi){ int span=hi-lo; while(v<lo)v+=span; whi
 static void do_init(void){
  int i; do_active=1;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
- do_counter_timer=do_counter_dx=do_counter_dy=0;do_face_dx=1;do_face_dy=0;
+ do_counter_timer=do_counter_dx=do_counter_dy=0;do_counter_lock_x=do_counter_lock_y=0;
+ do_move_frac_x=do_move_frac_y=0;do_face_dx=1;do_face_dy=0;
  do_ore=0;do_credits=0;do_level=1;do_tick=0;do_seed=gc_rand()|1u;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
  do_station_x=174;do_station_y=106;
@@ -46465,20 +46469,22 @@ static int do_speed_value(void){
  return hi+(lo/2);
 }
 static void do_draw_speedometer(void){
- int speed=do_speed_value(),fill;
- int color=do_boost_timer>0?RGB15(31,5,5):RGB15(6,25,9);
+ int speed=do_speed_value(),fill,boosting;
  char b[8];int n=0,v=speed;
+ /* Compact gauge: normal acceleration sweeps green; R switches the sweep red. */
  if(v>270)v=270;
  if(v==0)b[n++]='0';
  else{char t[6];int k=0;while(v&&k<5){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}
  b[n]=0;
- draw_text_small(166,2,"SPD",1,do_boost_timer>0?RGB15(31,11,9):RGB15(17,23,18));
- draw_text_small(187,2,b,1,color);
- fill_rect(162,11,238,18,RGB15(3,5,7));
- draw_rect_outline(162,11,238,18,RGB15(12,16,19));
- fill=(speed*72)/270;if(fill<0)fill=0;if(fill>72)fill=72;
- if(fill>0)fill_rect(164,13,163+fill,16,color);
- if(do_boost_timer>0)draw_text_small(198,21,"BOOST",1,RGB15(31,9,7));
+ boosting=(do_boost_timer>0||speed>=180);
+ draw_text_small(166,2,"SPD",1,RGB15(17,23,18));
+ draw_text_small(187,2,b,1,boosting?RGB15(31,11,9):RGB15(21,27,25));
+ fill_rect(190,11,238,15,RGB15(3,5,7));
+ draw_rect_outline(190,11,238,15,RGB15(10,14,17));
+ fill=boosting?(v*44)/270:(v*44)/180;
+ if(fill>44)fill=44;
+ if(fill>0)fill_rect(192,12,191+fill,14,boosting?RGB15(31,6,5):RGB15(6,27,10));
+ if(do_boost_timer>0)draw_text_small(229,2,"R",1,RGB15(31,7,5));
 }
 static void do_draw(void){
  int i,x,y;
@@ -46551,7 +46557,7 @@ static void do_draw_pause(void){
   draw_text_small(55,72,"FRAME: ORB",1,RGB15(20,23,27));
   draw_text_small(55,86,"WEAPON: AUTO TURRET",1,RGB15(20,23,27));
   draw_text_small(55,100,"AMMO: INFINITE",1,RGB15(20,23,27));
-  draw_text_small(55,114,"R BOOST / TAP OPPOSITE",1,RGB15(20,23,27));
+  draw_text_small(55,114,"R BOOST / OPPOSITE TO STOP",1,RGB15(20,23,27));
  }
 }
 static void do_tick_game(uint16_t keys,uint16_t pressed){
@@ -46566,37 +46572,51 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_paused){do_draw();do_draw_pause();gc_present();}return;
  }
  if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();gc_present();return;}
- /* Direct screen-space flight controls remain unchanged: UP/DOWN are Y,
-  * LEFT/RIGHT are X. There is no brake button; an opposite-direction tap
-  * triggers a brief, self-limiting burst from the small forward thrusters. */
+ /* Direct screen-space controls. A tap adds a small permanent nudge; holding
+  * thrust keeps adding speed. Opposite input engages sustained counter-thrust
+  * until that axis reaches zero, never automatically reversing the ship. */
  {
   int ix=((keys&KEY_RIGHT)?1:0)-((keys&KEY_LEFT)?1:0);
   int iy=((keys&KEY_DOWN)?1:0)-((keys&KEY_UP)?1:0);
-  int accel=(ix&&iy)?4:6;
+  const int accel=2;
+  const int counter_accel=4;
   do_thrust_dx=ix;do_thrust_dy=iy;
 
-  /* A fresh opposite-direction tap starts a 12-frame counter-thrust pulse.
-   * The pulse stops at zero velocity, so it never slams the ship backwards. */
-  if((pressed&KEY_LEFT)&&do_vx>8){do_counter_dx=-1;do_counter_timer=12;}
-  else if((pressed&KEY_RIGHT)&&do_vx< -8){do_counter_dx=1;do_counter_timer=12;}
-  if((pressed&KEY_UP)&&do_vy>8){do_counter_dy=-1;do_counter_timer=12;}
-  else if((pressed&KEY_DOWN)&&do_vy< -8){do_counter_dy=1;do_counter_timer=12;}
+  /* Releasing an axis unlocks it for the next deliberate input. */
+  if(!((keys&KEY_LEFT)||(keys&KEY_RIGHT)))do_counter_lock_x=0;
+  if(!((keys&KEY_UP)||(keys&KEY_DOWN)))do_counter_lock_y=0;
 
-  if(do_counter_timer>0){
-   if(do_counter_dx<0&&do_vx>0){do_vx-=16;if(do_vx<0)do_vx=0;}
-   else if(do_counter_dx>0&&do_vx<0){do_vx+=16;if(do_vx>0)do_vx=0;}
-   else do_counter_dx=0;
-   if(do_counter_dy<0&&do_vy>0){do_vy-=16;if(do_vy<0)do_vy=0;}
-   else if(do_counter_dy>0&&do_vy<0){do_vy+=16;if(do_vy>0)do_vy=0;}
-   else do_counter_dy=0;
-   if(do_counter_dx==0&&do_counter_dy==0)do_counter_timer=0;
-   else do_counter_timer--;
+  /* Only a new opposite-direction press starts a coast-down pulse. */
+  if((pressed&KEY_LEFT)&&do_vx>0){do_counter_dx=-1;do_counter_lock_x=1;}
+  else if((pressed&KEY_RIGHT)&&do_vx<0){do_counter_dx=1;do_counter_lock_x=1;}
+  if((pressed&KEY_UP)&&do_vy>0){do_counter_dy=-1;do_counter_lock_y=1;}
+  else if((pressed&KEY_DOWN)&&do_vy<0){do_counter_dy=1;do_counter_lock_y=1;}
+
+  /* If the pilot deliberately thrusts with the current drift, cancel a
+   * pending counter pulse and resume accelerating in that direction. */
+  if(ix&&do_vx&&do_sign((int)do_vx)==ix){do_counter_dx=0;do_counter_lock_x=0;}
+  if(iy&&do_vy&&do_sign((int)do_vy)==iy){do_counter_dy=0;do_counter_lock_y=0;}
+
+  if(do_counter_dx<0&&do_vx>0){do_vx-=counter_accel;if(do_vx<0)do_vx=0;}
+  else if(do_counter_dx>0&&do_vx<0){do_vx+=counter_accel;if(do_vx>0)do_vx=0;}
+  else do_counter_dx=0;
+
+  if(do_counter_dy<0&&do_vy>0){do_vy-=counter_accel;if(do_vy<0)do_vy=0;}
+  else if(do_counter_dy>0&&do_vy<0){do_vy+=counter_accel;if(do_vy>0)do_vy=0;}
+  else do_counter_dy=0;
+
+  /* Normal thrust is deliberately gentle so taps are controllable. */
+  if(ix&&!do_counter_dx&&!do_counter_lock_x){
+   if(do_vx==0||do_sign((int)do_vx)==ix){
+    if(!((do_vx>=120&&ix>0)||(do_vx<=-120&&ix<0)))do_vx+=ix*accel;
+   }
   }
-
-  /* Ordinary steering force. Don't let normal thrust push past normal
-   * cruise speed after a booster burst has finished. */
-  if(!(do_boost_timer==0&&((do_vx>=120&&ix>0)||(do_vx<=-120&&ix<0))))do_vx+=ix*accel;
-  if(!(do_boost_timer==0&&((do_vy>=120&&iy>0)||(do_vy<=-120&&iy<0))))do_vy+=iy*accel;
+  if(iy&&!do_counter_dy&&!do_counter_lock_y){
+   if(do_vy==0||do_sign((int)do_vy)==iy){
+    if(!((do_vy>=120&&iy>0)||(do_vy<=-120&&iy<0)))do_vy+=iy*accel;
+   }
+  }
+  do_counter_timer=(do_counter_dx||do_counter_dy)?1:0;
  }
 
  /* R fires a two-second afterburner. It adds thrust along the current
@@ -46605,32 +46625,36 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  if(do_boost_timer>0){
   int bx=do_sign((int)do_vx),by=do_sign((int)do_vy);
   if(!bx&&!by){bx=do_face_dx;by=do_face_dy;}
-  if(bx)do_vx+=bx*4;
-  if(by)do_vy+=by*4;
+  if(bx&&!do_counter_dx)do_vx+=bx*4;
+  if(by&&!do_counter_dy)do_vy+=by*4;
   if(do_vx>180)do_vx=180;if(do_vx< -180)do_vx=-180;
   if(do_vy>180)do_vy=180;if(do_vy< -180)do_vy=-180;
- }else{
-  /* Softly bleed off booster-only overspeed after it expires. */
-  if(do_vx>120)do_vx-=2;else if(do_vx< -120)do_vx+=2;
-  if(do_vy>120)do_vy-=2;else if(do_vy< -120)do_vy+=2;
  }
- /* Space has inertia: very light background drag only. */
- do_vx=do_vx*254/256;do_vy=do_vy*254/256;
+ /* No passive drag or post-booster bleed: all speed is retained until the
+  * pilot applies opposite thrust and brings the ship back to zero. */
  if(do_vx>180)do_vx=180;if(do_vx< -180)do_vx=-180;
  if(do_vy>180)do_vy=180;if(do_vy< -180)do_vy=-180;
  if(do_vx||do_vy){int fx=do_sign((int)do_vx),fy=do_sign((int)do_vy);
   if(fx||fy){do_face_dx=fx;do_face_dy=fy;}
  }
- /* No station collision: fly freely over the visible station surface. */
- do_camx+=do_vx;do_camy+=do_vy;
- for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){do_rx[i]-=(int)(do_vx/10);do_ry[i]-=(int)(do_vy/10);
+ /* Fractional camera motion makes very low-speed taps visibly drift over time. */
+ {
+  int step_x,step_y;
+  do_camx+=do_vx;do_camy+=do_vy;
+  do_move_frac_x+=do_vx;do_move_frac_y+=do_vy;
+  step_x=(int)(do_move_frac_x/10);step_y=(int)(do_move_frac_y/10);
+  do_move_frac_x-=step_x*10;do_move_frac_y-=step_y*10;
+  /* No station collision: fly freely over the visible station surface. */
+  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){do_rx[i]-=step_x;do_ry[i]-=step_y;
   if(do_rx[i]<-24){do_rx[i]=264+(int)(do_rand()%100);do_ry[i]=18+(int)(do_rand()%124);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
   if(do_rx[i]>264){do_rx[i]=-24-(int)(do_rand()%100);do_ry[i]=18+(int)(do_rand()%124);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
   if(do_ry[i]<-20){do_ry[i]=180+(int)(do_rand()%90);do_rx[i]=8+(int)(do_rand()%224);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
   if(do_ry[i]>180){do_ry[i]=-20-(int)(do_rand()%90);do_rx[i]=8+(int)(do_rand()%224);do_rr[i]=5+(int)(do_rand()%11);do_rhp[i]=3+(int)(do_rand()%6);}
  }
- /* Camera travel makes the base recede; it remains behind the home-sector wall. */
- do_station_x-=(int)(do_vx/10);do_station_y-=(int)(do_vy/10);
+  /* Camera travel makes the base recede; it remains behind the home-sector wall. */
+  do_station_x-=step_x;do_station_y-=step_y;
+ }
+
  if(pressed&KEY_B)do_combat=!do_combat;
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){dx=do_rx[i]-120;dy=do_ry[i]-80;{int d=dx*dx+dy*dy;if(d<best){best=d;near=i;}}}
  if(pressed&KEY_A){dx=do_station_x-120;dy=do_station_y-80;
