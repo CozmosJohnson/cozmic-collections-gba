@@ -23447,8 +23447,15 @@ static void gcr_berry_paint(void) {
          * up. Present the untouched backdrop first, then draw the initial
          * movers directly on VRAM using the normal incremental path. */
         gcr_present();
+        /* Do not draw live movers into VRAM in the same call that starts
+         * the full-screen DMA3 transfer above. On real hardware and some
+         * emulators the transfer can still be in flight when gcr_present
+         * returns; immediate basket/fruit writes then race the DMA and can
+         * leave the berry scene stuck on its entry frame. Leave the clean
+         * scenery visible for this one frame. The normal cabin tick draws
+         * the basket and falling fruit on the next frame, after DMA has
+         * completed, using the immutable backdrop cache. */
         gcr_berry_prev_valid = 0;
-        gcr_berry_paint_frame(0);
         return;
     }
 
