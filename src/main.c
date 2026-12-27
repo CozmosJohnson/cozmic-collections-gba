@@ -44162,7 +44162,6 @@ static void do_draw_titan_ship(int cx,int cy,int ghost){
 static void do_draw_orb_ship(int cx,int cy,int ghost){
  uint16_t shadow=RGB15(1,2,4),shell=ghost?RGB15(7,13,18):RGB15(26,28,30);
  uint16_t edge=ghost?RGB15(8,20,27):RGB15(31,31,31),shade=ghost?RGB15(3,9,14):RGB15(16,20,24);
- uint16_t thr=ghost?RGB15(12,5,2):RGB15(31,12,3);
  draw_filled_circle(cx,cy+3,22,shadow);
  draw_filled_circle(cx,cy,20,edge);
  draw_filled_circle(cx,cy-1,18,shell);
@@ -44174,10 +44173,6 @@ static void do_draw_orb_ship(int cx,int cy,int ghost){
  draw_line_15(cx-16,cy,cx+16,cy,ghost?RGB15(8,18,24):RGB15(14,22,28));
  draw_line_15(cx-12,cy-10,cx-6,cy-16,edge);
  draw_line_15(cx+6,cy-16,cx+12,cy-10,edge);
- fill_rect(cx-8,cy+12,4,3,thr);fill_rect(cx-2,cy+14,4,3,thr);fill_rect(cx+4,cy+12,4,3,thr);
- draw_filled_circle(cx-6,cy+16,2,RGB15(31,20,6));
- draw_filled_circle(cx,cy+17,2,RGB15(31,28,14));
- draw_filled_circle(cx+6,cy+16,2,RGB15(31,20,6));
 }
 
 static void do_draw_roster_ship(int frame,int cx,int cy,int ghost){
@@ -45099,7 +45094,7 @@ static void do_draw_station_sell_menu(void){
   do_draw_u64_compact(xx+22,yy+4,do_minerals[m],50,RGB15(24,27,29));
  }
  do_draw_diamond_panel(182,36,48,68,"KEPT",0);
- draw_text_small(14,108,"PRICE EACH",1,RGB15(12,19,23));
+ draw_text_small(14,104,"PRICE EACH",1,RGB15(12,19,23));
  for(i=0;i<5;i++){
   int m=order[i],xx=14+i*30;
   do_draw_mineral_icon(xx+6,119,m);
