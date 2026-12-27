@@ -44363,13 +44363,20 @@ static void do_draw_frame_preview(int frame,int x,int y,int ghost){
  }
 }
 
-/* Infinity symbol, 13x7, for the Silver Core's hull: it cannot die. */
+/* Infinity symbol, 17x7, for the Silver Core's hull: it cannot die.
+ * Wide horizontal loops with the strands crossing at the centre, so it
+ * reads as a lemniscate instead of two round loops touching. */
 static void do_draw_infinity(int x,int y,uint16_t col){
  static const char *const rows[7]={
-  ".###.....###.","#...#...#...#","#....#.#....#",".#....#....#.",
-  "#....#.#....#","#...#...#...#",".###.....###."};
+  "..####.....####..",
+  ".#...##...##...#.",
+  "#.....##.##.....#",
+  "#.......#.......#",
+  "#.....##.##.....#",
+  ".#...##...##...#.",
+  "..####.....####.."};
  int px,py;
- for(py=0;py<7;py++)for(px=0;px<13;px++)
+ for(py=0;py<7;py++)for(px=0;px<17;px++)
   if(rows[py][px]=='#')fill_rect(x+px,y+py,1,1,col);
 }
 static void do_draw_coin_icon(int x,int y){
