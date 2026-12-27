@@ -41962,14 +41962,6 @@ static int do_prev_count=0,do_new_count=0,do_dirty_count=0;
 static int do_full_frame=1,do_present_full=1;
 static int do_prev_station_x=0,do_prev_station_y=0,do_prev_station_valid=0;
 static int do_moon_x=0,do_moon_y=0;
-/* Sparse background starfield: fixed in space, half-parallax scroll.
- * Changed star pixels are presented from this small list instead of
- * dirty rects, so they never merge into a big repaint. */
-#define DO_STARS 64
-static int16_t do_star_x[DO_STARS],do_star_y[DO_STARS];
-static int do_star_valid=0,do_star_cam_x=0,do_star_cam_y=0;
-static int16_t do_star_present_x[128],do_star_present_y[128];
-static int do_star_present_count=0;
 static int do_hud_xp_sig=-1,do_hud_cargo_sig=-1;
 static int do_suppress_draw=0,do_clock_valid=0,do_catchup_acc=0;
 static uint16_t do_last_clock=0;
@@ -41988,7 +41980,7 @@ static uint16_t do_last_clock=0;
  */
 /* Keep the home sector quiet and cheap to render. The active populations are
  * intentionally small; the player travels outward to find the resource field. */
-#define DO_ROCKS 5
+#define DO_ROCKS 3 /* fewer rocks on screen: less lag, still enough to mine */
 #define DO_ENEMIES 5
 #define DO_NORMAL_FIGHTERS 4
 #define DO_BOSS_SLOT DO_NORMAL_FIGHTERS
@@ -44349,7 +44341,8 @@ static void do_draw_diamond_panel(int x,int y,int w,int h,const char *foot,int s
 }
 static void do_draw_battery_icon(int x,int y,int type,int phase){
  if(type<0)type=0;if(type>5)type=5;
- uint16_t c=do_laser_color(type,phase); /* opal cycles prismatic */
+ /* Normal laser icon stays plain white; only its bolt cycles. */
+ uint16_t c=(type==0)?RGB15(24,27,29):do_laser_color(type,phase);
  int fill=(type==0)?9:((do_ammo[type]*9)/DO_AMMO_MAX);
  if(type>0&&do_ammo[type]>0&&fill<1)fill=1;if(fill>9)fill=9;
  fill_rect(x,y+1,14,9,RGB15(1,2,5));
@@ -44673,108 +44666,9 @@ static void do_moon_shift_update(void){
  do_moon_x=qx;do_moon_y=qy;
  do_draw_station();
 }
-/* Star layout in a 256x176 tile, one jittered star per grid cell so
- * they stay spread out and never clump. Positions are seeded from the
- * camera on full frames and shifted by the camera delta otherwise:
- * no per-star modulo or division in flight. */
-static const uint8_t do_star_base_x[DO_STARS]={
- 28,37,70,124,144,166,215,239,
- 22,47,75,112,155,177,197,243,
- 18,51,89,107,144,167,205,233,
- 22,45,69,105,146,164,220,239,
- 7,49,87,104,143,167,201,245,
- 28,59,92,120,143,167,215,236,
- 7,45,82,108,156,187,197,231,
- 15,58,84,111,144,171,197,236};
-static const uint8_t do_star_base_y[DO_STARS]={
- 5,13,9,10,10,9,11,9,
- 41,27,30,34,38,29,39,27,
- 57,46,53,63,63,53,56,62,
- 83,84,84,69,73,76,76,80,
- 101,98,105,99,91,104,93,91,
- 126,115,116,119,120,124,121,122,
- 146,138,137,137,141,141,148,135,
- 167,157,172,161,160,163,165,173};
-static uint16_t do_star_color(int i){
- static const uint16_t pal[4][4]={
-  {RGB15(7,10,16),RGB15(12,17,26),RGB15(20,26,31),RGB15(12,17,26)},
-  {RGB15(10,11,12),RGB15(18,19,20),RGB15(29,30,31),RGB15(18,19,20)},
-  {RGB15(14,10,6),RGB15(22,17,10),RGB15(31,26,17),RGB15(22,17,10)},
-  {RGB15(6,13,15),RGB15(10,21,24),RGB15(17,30,31),RGB15(10,21,24)}};
- return pal[((i*5)+(i>>3))&3][((do_tick>>3)+i)&3];
-}
-static int do_star_in_moon(int x,int y){
- int dx=x-(do_moon_x+76),dy=y-(do_moon_y+76);
- if(dx<-76||dx>76||dy<-76||dy>76)return 0;
- return dx*dx+dy*dy<=5776;
-}
-static void do_star_present_add(int x,int y){
- if(x<0||x>=SCREEN_W||y<0||y>=SCREEN_H)return;
- if(do_star_present_count<128){
-  do_star_present_x[do_star_present_count]=(int16_t)(x&~1);
-  do_star_present_y[do_star_present_count]=(int16_t)y;
-  do_star_present_count++;
- }
-}
-/* Background only: called after the moon/erase pass and before the
- * HUD and world objects, so everything flies over the stars and the
- * moon hides them. Half-parallax: the field shifts one pixel for
- * every two pixels of world travel, so most flight frames touch no
- * stars at all. When the ship is still, eight stars twinkle per
- * frame in rotation. Either way it is a handful of single pixels,
- * never a screen repaint. */
-static void do_draw_stars(int mode){
- int i,cam_x=(174-do_station_x)>>1,cam_y=(106-do_station_y)>>1;
- if(mode==1||!do_star_valid){
-  int mx=cam_x%256,my=cam_y%176;
-  if(mx<0)mx+=256;
-  if(my<0)my+=176;
-  for(i=0;i<DO_STARS;i++){
-   int x=do_star_base_x[i]-mx,y=do_star_base_y[i]-my;
-   if(x<-8)x+=256;
-   if(x>=248)x-=256;
-   if(y<-8)y+=176;
-   if(y>=168)y-=176;
-   do_star_x[i]=(int16_t)x;do_star_y[i]=(int16_t)y;
-   if(x>=0&&x<SCREEN_W&&y>=0&&y<SCREEN_H&&!do_star_in_moon(x,y))
-    VRAM[y*SCREEN_W+x]=do_star_color(i);
-  }
-  do_star_cam_x=cam_x;do_star_cam_y=cam_y;do_star_valid=1;
-  return;
- }
- {
-  int dx=do_star_cam_x-cam_x,dy=do_star_cam_y-cam_y;
-  if(dx||dy||mode==2){
-   do_star_cam_x=cam_x;do_star_cam_y=cam_y;
-   for(i=0;i<DO_STARS;i++){
-    int ox=do_star_x[i],oy=do_star_y[i],x=ox+dx,y=oy+dy;
-    if(x<-8)x+=256;else if(x>=248)x-=256;
-    if(y<-8)y+=176;else if(y>=168)y-=176;
-    do_star_x[i]=(int16_t)x;do_star_y[i]=(int16_t)y;
-    if(ox>=0&&ox<SCREEN_W&&oy>=0&&oy<SCREEN_H&&!do_star_in_moon(ox,oy)){
-     VRAM[oy*SCREEN_W+ox]=RGB15(0,0,0);
-     do_star_present_add(ox,oy);
-    }
-    if(x>=0&&x<SCREEN_W&&y>=0&&y<SCREEN_H&&!do_star_in_moon(x,y)){
-     VRAM[y*SCREEN_W+x]=do_star_color(i);
-     /* Old and new in the same pixel pair need only one present. */
-     if(y!=oy||(x&~1)!=(ox&~1))do_star_present_add(x,y);
-    }
-   }
-  }else{
-   for(i=do_tick&7;i<DO_STARS;i+=8){
-    int x=do_star_x[i],y=do_star_y[i];
-    if(x>=0&&x<SCREEN_W&&y>=0&&y<SCREEN_H&&!do_star_in_moon(x,y)){
-     VRAM[y*SCREEN_W+x]=do_star_color(i);
-     do_star_present_add(x,y);
-    }
-   }
-  }
- }
-}
 static void do_present(void){
  int i,y;
- if(do_present_full||do_dirty_count<=0){do_star_present_count=0;gcr_present();return;}
+ if(do_present_full||do_dirty_count<=0){gcr_present();return;}
  gcr_wait_fresh_vblank();
  g_vofs=0;
  for(i=0;i<do_dirty_count;i++){
@@ -44789,13 +44683,6 @@ static void do_present(void){
    *(volatile uint32_t *)0x040000DC=0x84000000u|(uint32_t)words;
   }
  }
- for(i=0;i<do_star_present_count;i++){
-  int off=do_star_present_y[i]*SCREEN_W+do_star_present_x[i];
-  *(volatile uint32_t *)0x040000D4=(uint32_t)(float_bg_snapshot+off);
-  *(volatile uint32_t *)0x040000D8=0x06000000u+(uint32_t)off*2u;
-  *(volatile uint32_t *)0x040000DC=0x84000000u|1u;
- }
- do_star_present_count=0;
 }
 static void do_clear_backbuffer_fast(void){
  /* Clear synchronously before drawing. An asynchronous DMA fill here can
@@ -44823,18 +44710,17 @@ static void do_draw_mode_lamp(void){
 }
 static void do_draw(void){
  int i,x=120,y=80;
- int xp_sig,cargo_sig,xp_dirty,cargo_dirty,full_frame,star_redraw=0;
+ int xp_sig,cargo_sig,xp_dirty,cargo_dirty,full_frame;
  title_star_prev_valid=0;
  if(bgs_on)bgs_off();
  gcr_backbuffer_begin();
  do_new_count=0;
- do_star_present_count=0;
  xp_sig=do_xp_bar_fill(48)*131+(int)(do_level&0x3FFu);
  cargo_sig=do_cargo_percent();
  xp_dirty=(xp_sig!=do_hud_xp_sig)||do_prev_overlaps(194,48,240,116);
  cargo_dirty=1;
  do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
- full_frame=(do_full_frame||!do_prev_station_valid||!do_star_valid||
+ full_frame=(do_full_frame||!do_prev_station_valid||
     do_abs_int(do_station_x-do_prev_station_x)>12||
     do_abs_int(do_station_y-do_prev_station_y)>12);
  if(full_frame){
@@ -44849,19 +44735,11 @@ static void do_draw(void){
   for(i=0;i<do_prev_count;i++)
    do_dirty_add(do_prev_rects[i][0],do_prev_rects[i][1],
                 do_prev_rects[i][2],do_prev_rects[i][3]);
-  {int omx=do_moon_x,omy=do_moon_y;
-   do_moon_shift_update();
-   /* The moon shift erase wipes stars near it; redraw the field
-    * that frame instead of letting them pop back via twinkle. */
-   if((omx!=do_moon_x||omy!=do_moon_y)&&
-      ((omx+155>=0&&omx<SCREEN_W&&omy+155>=0&&omy<SCREEN_H)||
-       (do_moon_x+155>=0&&do_moon_x<SCREEN_W&&do_moon_y+155>=0&&do_moon_y<SCREEN_H)))
-    star_redraw=1;}
+  do_moon_shift_update();
   for(i=0;i<do_prev_count;i++)
    do_restore_bg_rect(do_prev_rects[i][0],do_prev_rects[i][1],
                       do_prev_rects[i][2],do_prev_rects[i][3],1);
  }
- do_draw_stars(full_frame?1:(star_redraw?2:0));
  /* HUD first, world objects over it: the HUD erase rects can no
   * longer black out aliens, fighters or asteroids passing behind
   * the gauges. Objects fly over the readouts instead. */
@@ -45662,16 +45540,11 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   /* R is an edge-triggered brake command: one tap brakes the complete
    * velocity vector to rest, even during diagonal or circular flight. */
   if(pressed&KEY_R){
-   /* Any actual braking (or braking while the booster is still firing)
-    * kills the booster and restarts its recharge. This also applies after
-    * the boost flame expires while boosted momentum is still being carried. */
+   /* Braking only touches the booster if it is actually firing:
+    * cancelling a live boost starts its recharge. Braking with a
+    * ready, unused booster leaves it ready. */
    if(do_boost_timer>0){
-    /* Braking during boost cancels it and starts one full recharge. */
     do_boost_timer=0;
-    do_boost_cd=do_boost_cooldown();
-   }else if(speed>0 && do_boost_cd==0){
-    /* A brake tap consumes an otherwise-ready booster, but never refreshes
-     * a cooldown that is already counting down. This prevents L:COOL sticking. */
     do_boost_cd=do_boost_cooldown();
    }
    if(speed>0){
