@@ -41964,8 +41964,8 @@ static uint16_t do_last_clock=0;
 #define DO_AMMO_MAX 100000
 #define DO_WORLD_SPAN 320
 #define DO_STATION_SAFE_RADIUS 176
-#define DO_BOX_RESPAWN_MIN 480   /* 8 seconds at 60 Hz */
-#define DO_BOX_RESPAWN_JITTER 600 /* up to another 10 seconds */
+#define DO_BOX_RESPAWN_MIN 300   /* 5 seconds at 60 Hz */
+#define DO_BOX_RESPAWN_JITTER 300 /* up to another 5 seconds */
 /* Silver Core retains the starter 15% speed profile. Its defining passive is
  * INDESTRUCTIBLE: later damage systems must never reduce its hull to zero. */
 #define DO_SILVER_CORE_INDESTRUCTIBLE 1
@@ -42068,7 +42068,6 @@ static int do_auto_bolt_tx=120, do_auto_bolt_ty=80; /* immutable aim point per s
 static int do_supply_notice=0, do_ammo_notice=0, do_mine_prompt=0;
 static int do_bx[DO_SUPPLY_BOXES],do_by[DO_SUPPLY_BOXES],do_box_live[DO_SUPPLY_BOXES],do_box_phase[DO_SUPPLY_BOXES];
 static int do_box_respawn[DO_SUPPLY_BOXES];
-static int do_box_age[DO_SUPPLY_BOXES];
 /* Loot pods are smaller enemy drops, distinct from the larger BONUS BOXes. */
 static int do_lx[DO_LOOT_PODS],do_ly[DO_LOOT_PODS],do_loot_live[DO_LOOT_PODS],do_loot_phase[DO_LOOT_PODS],do_loot_next=0;
 static int do_loot_notice=0;
@@ -42214,11 +42213,11 @@ static void do_spawn_box(int i){
  else if(do_face_dx>0&&do_face_dy<0)base=7;
  else base=(int)(do_rand()&7u);
  for(tries=0;tries<16;tries++){
-  int d=(base+tries)&7,dist=118+(int)(do_rand()%38u);
+  int d=(base+tries)&7,dist=100+(int)(do_rand()%31u);
   int x=120+(dirx[d]*dist*((dirx[d]&&diry[d])?71:100))/100;
   int y=80+(diry[d]*dist*((dirx[d]&&diry[d])?71:100))/100;
   if(!do_spawn_position_clear(x,y,96))continue;
-  do_bx[i]=x;do_by[i]=y;do_box_live[i]=1;do_box_respawn[i]=0;do_box_age[i]=0;
+  do_bx[i]=x;do_by[i]=y;do_box_live[i]=1;do_box_respawn[i]=0;
   do_box_phase[i]=(int)(do_rand()&7u);
   return;
  }
@@ -42950,26 +42949,54 @@ static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint
 static void do_draw_enemy(int i){
  int x=(int)(do_ex_fp[i]>>8),y=(int)(do_ey_fp[i]>>8),w=(do_tick+i*5)>>2&3;
  uint16_t shell=RGB15(8,17,23),hi=RGB15(14,26,31),tent=RGB15(6,14,21);
- if(do_world_depth()>=1800){shell=RGB15(16,7,24);hi=RGB15(26,12,31);tent=RGB15(10,5,18);}
- if(do_ehit[i]>0){shell=RGB15(31,22,20);hi=RGB15(31,30,26);tent=RGB15(28,14,12);}
- draw_line_15(x-5,y+2,x-11,y+7+(w&1),tent);
- draw_line_15(x-11,y+7+(w&1),x-10,y+11,tent);
- draw_line_15(x+5,y+2,x+11,y+7+(w&1),tent);
- draw_line_15(x+11,y+7+(w&1),x+10,y+11,tent);
- draw_line_15(x-2,y+4,x-6,y+10-((w>>1)&1),tent);
- draw_line_15(x-6,y+10-((w>>1)&1),x-4,y+14,tent);
- draw_line_15(x+2,y+4,x+6,y+10-((w>>1)&1),tent);
- draw_line_15(x+6,y+10-((w>>1)&1),x+4,y+14,tent);
- draw_filled_circle(x,y+1,8,RGB15(2,5,9));
- draw_filled_circle(x,y,7,shell);
+ uint16_t core=RGB15(10,31,20);
+ int px=(120>x)?1:((120<x)?-1:0),py=(80>y)?1:((80<y)?-1:0);
+ if(do_world_depth()>=1800){shell=RGB15(16,7,24);hi=RGB15(26,12,31);tent=RGB15(10,5,18);core=RGB15(31,12,28);}
+ if(do_ehit[i]>0){shell=RGB15(31,22,20);hi=RGB15(31,30,26);tent=RGB15(28,14,12);core=RGB15(31,31,31);}
+ /* Thick tentacles with claw hooks, waving as it swims. */
+ draw_line_15(x-6,y+4,x-11,y+8+(w&1),tent);
+ draw_line_15(x-5,y+4,x-10,y+8+(w&1),tent);
+ draw_line_15(x-11,y+8+(w&1),x-10,y+12,tent);
+ draw_line_15(x-10,y+12,x-8,y+13,tent);
+ draw_line_15(x+6,y+4,x+11,y+8+(w&1),tent);
+ draw_line_15(x+5,y+4,x+10,y+8+(w&1),tent);
+ draw_line_15(x+11,y+8+(w&1),x+10,y+12,tent);
+ draw_line_15(x+10,y+12,x+8,y+13,tent);
+ draw_line_15(x-2,y+6,x-5,y+11-((w>>1)&1),tent);
+ draw_line_15(x-5,y+11-((w>>1)&1),x-3,y+14,tent);
+ draw_line_15(x+2,y+6,x+5,y+11-((w>>1)&1),tent);
+ draw_line_15(x+5,y+11-((w>>1)&1),x+3,y+14,tent);
+ /* Side pods with glowing cores. */
+ draw_filled_circle(x-9,y+3,3,RGB15(2,5,9));
+ draw_filled_circle(x-9,y+3,2,shell);
+ draw_filled_circle(x-9,y+3,1,core);
+ draw_filled_circle(x+9,y+3,3,RGB15(2,5,9));
+ draw_filled_circle(x+9,y+3,2,shell);
+ draw_filled_circle(x+9,y+3,1,core);
+ /* Crown spikes. */
+ do_fill_triangle_scan(x-6,y-6,x-8,y-11,x-3,y-8,tent);
+ do_fill_triangle_scan(x-2,y-8,x,y-12,x+2,y-8,tent);
+ do_fill_triangle_scan(x+6,y-6,x+8,y-11,x+3,y-8,tent);
+ /* Armored dome with plate seams. */
+ draw_filled_circle(x,y+1,9,RGB15(2,5,9));
+ draw_filled_circle(x,y,8,shell);
  draw_filled_circle(x,y-2,5,hi);
- draw_filled_circle(x-1,y-3,3,RGB15(20,28,31));
- draw_filled_circle(x-3,y-1,1,RGB15(2,3,6));
- draw_filled_circle(x+3,y-1,1,RGB15(2,3,6));
- do_fill_triangle_scan(x,y+6,x-3,y+11,x+3,y+11,RGB15(6,22,10));
- do_fill_triangle_scan(x,y+14,x-3,y+11,x+3,y+11,RGB15(12,30,14));
- draw_line_15(x,y+6,x+3,y+11,RGB15(18,31,16));
- if(do_abs_int(x-120)+do_abs_int(y-80)<100)draw_filled_circle(x,y-11,1,RGB15(10,31,24));
+ draw_line_15(x-8,y+1,x+8,y+1,tent);
+ draw_line_15(x-6,y-5,x-3,y+6,tent);
+ draw_line_15(x+6,y-5,x+3,y+6,tent);
+ draw_line_15(x-7,y-4,x-3,y-8,RGB15(22,29,31));
+ /* Cyclops core that watches the ship. */
+ draw_filled_circle(x,y-1,4,RGB15(2,5,9));
+ draw_filled_circle(x,y-1,3,core);
+ draw_filled_circle(x+px,y-1+py,1,RGB15(2,6,4));
+ draw_filled_circle(x-1,y-3,1,RGB15(31,31,31));
+ /* Harvested crystal gripped underneath. */
+ draw_line_15(x-10,y+12,x-3,y+11,tent);
+ draw_line_15(x+10,y+12,x+3,y+11,tent);
+ do_fill_triangle_scan(x,y+8,x-3,y+11,x+3,y+11,RGB15(6,22,10));
+ do_fill_triangle_scan(x,y+15,x-3,y+11,x+3,y+11,RGB15(12,30,14));
+ draw_line_15(x,y+8,x+3,y+11,RGB15(18,31,16));
+ draw_filled_circle(x,y+11,1,RGB15(24,31,24));
 }
 /* Draw a readable GBA-scale laser: colored side glow, white-hot center,
  * a moving bolt head and a short impact spark. The line is deliberately
@@ -43312,16 +43339,38 @@ static void do_init(void){
  for(i=0;i<DO_NORMAL_FIGHTERS;i++){do_fhp[i]=0;do_frespawn[i]=900+i*300;do_fhit[i]=0;}
  do_fhp[DO_BOSS_SLOT]=0;do_frespawn[DO_BOSS_SLOT]=0;do_boss_kind=-1;do_boss_spawn_timer=3600;
  do_fshot_live=0;do_fshot_ttl=0;do_fshot_damage=6;do_fshot_kind=0;
- for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=360+(int)(do_rand()%360u);do_box_age[i]=0;}
+ for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=180+(int)(do_rand()%180u);}
  for(i=0;i<DO_LOOT_PODS;i++){do_lx[i]=do_ly[i]=0;do_loot_live[i]=0;do_loot_phase[i]=0;}
  do_save_apply();
 }
-static void do_draw_moon_crater(int x,int y,int r){
+static void do_moon_circle(int x,int y,int r,uint16_t col,
+                           int x0,int y0,int x1,int y1){
+ int dy,top,bottom;
+ if(r<0||x+r<x0||x-r>=x1||y+r<y0||y-r>=y1)return;
+ if(x-r>=x0&&x+r<x1&&y-r>=y0&&y+r<y1){draw_filled_circle(x,y,r,col);return;}
+ top=y-r>y0?y-r:y0;bottom=y+r<y1-1?y+r:y1-1;
+ for(dy=top-y;dy<=bottom-y;dy++){
+  int half=gcr_art_isqrt(r*r-dy*dy);
+  int lx=x-half>x0?x-half:x0;
+  int rx=x+half<x1-1?x+half:x1-1;
+  if(rx>=lx)fill_rect_px(lx,y+dy,rx-lx+1,1,col);
+ }
+}
+static void do_moon_rect(int x,int y,int w,int h,uint16_t col,
+                         int x0,int y0,int x1,int y1){
+ int lx=x>x0?x:x0,ly=y>y0?y:y0;
+ int rx=x+w<x1?x+w:x1,ry=y+h<y1?y+h:y1;
+ if(rx>lx&&ry>ly)fill_rect_px(lx,ly,rx-lx,ry-ly,col);
+}
+static void do_draw_moon_crater(int x,int y,int r,
+                                int x0,int y0,int x1,int y1){
  if(r<3)return;
- draw_filled_circle(x+1,y+1,r,RGB15(7,8,10));
- draw_filled_circle(x-1,y-1,r-2,RGB15(12,13,15));
- draw_filled_circle(x-2,y-2,r-4,RGB15(16,17,19));
- draw_line_15(x-r+3,y-r/3,x-1,y-r+2,RGB15(22,23,24));
+ do_moon_circle(x,y,r,RGB15(11,12,14),x0,y0,x1,y1);
+ do_moon_circle(x,y-1,r-2,RGB15(13,14,16),x0,y0,x1,y1);
+ if(x-r+2>=x0&&x<x1&&y-r+1>=y0&&y<y1)
+  draw_line_15(x-r+2,y-1,x-1,y-r+1,RGB15(20,21,23));
+ if(x>=x0&&x+r-2<x1&&y>=y0&&y+r-1<y1)
+  draw_line_15(x+1,y+r-2,x+r-2,y+1,RGB15(8,9,11));
 }
 static void do_draw_moon_features(int cx,int cy);
 static void do_draw_station(void){
@@ -43344,14 +43393,9 @@ static void do_draw_station(void){
    while(half>0&&half*half+dy*dy>r*r)half--;
   }
   left=cx-half;right=cx+half;
-  if(dy<-42)surface=RGB15(19,20,22);
-  else if(dy<18)surface=RGB15(16,17,19);
-  else surface=RGB15(12,13,15);
+  surface=RGB15(15,16,18);
   fill_rect_px(left,py,right-left+1,1,surface);
-  {int hx1=left+2<right+1?left+2:right+1;
-   if(hx1>left)fill_rect_px(left,py,hx1-left,1,RGB15(6,7,9));
-   hx1=left+5<right+1?left+5:right+1;
-   if(hx1>left+3)fill_rect_px(left+3,py,hx1-(left+3),1,RGB15(23,23,24));}
+  if(left>=0&&left<SCREEN_W)fill_rect_px(left,py,1,1,RGB15(20,21,23));
  }}
  do_draw_moon_features(cx,cy);
 }
@@ -43827,7 +43871,7 @@ static void do_draw_compass(void){
  int dx=do_station_x-120,dy=do_station_y-80,mag=do_approx_len(dx,dy);
  int cx=216,cy=18,ax=0,ay=0;
  uint16_t rim=RGB15(12,23,29),needle=RGB15(7,29,31);
- do_restore_bg_rect(194,2,240,50,0);
+ do_restore_bg_rect(194,2,240,50,1);
  draw_filled_circle(cx,cy,12,RGB15(1,4,8));
  draw_filled_circle(cx,cy,10,RGB15(4,11,17));
  draw_line_15(cx,cy-10,cx,cy-7,rim);draw_line_15(cx+10,cy,cx+7,cy,rim);
@@ -43843,7 +43887,6 @@ static void do_draw_compass(void){
   }}
  draw_text_small(197,33,"BASE",1,RGB15(14,24,28));
  do_draw_u64_compact(197,41,(uint64_t)do_world_depth(),32,RGB15(20,27,29));
- draw_text_small(232,41,"M",1,RGB15(12,19,22));
 }
 static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features);
 static void do_draw_cargo_gauge(void){
@@ -43851,14 +43894,14 @@ static void do_draw_cargo_gauge(void){
  int digits=(pct>=100)?3:((pct>=10)?2:1);
  int px=232-digits*5;
  uint16_t col=(pct>=90)?RGB15(31,12,7):(pct>=70?RGB15(31,22,6):RGB15(22,29,20));
- do_restore_bg_rect(188,146,240,160,0);
+ do_restore_bg_rect(188,146,240,160,1);
  draw_text_small(190,149,"CARGO",1,RGB15(15,22,25));
  do_draw_number(px,149,pct,col);
  draw_text_small(px+digits*5,149,"%",1,col);
 }
 static void do_draw_xp_side_gauge(void){
  int fill=do_xp_bar_fill(48);
- do_restore_bg_rect(194,48,240,116,0);
+ do_restore_bg_rect(194,48,240,116,1);
  draw_text_small(214,51,"XP",1,RGB15(14,22,25));
  fill_rect(230,60,7,52,RGB15(1,4,8));
  fill_rect(232,62,3,48,RGB15(4,10,13));
@@ -43869,7 +43912,7 @@ static void do_draw_xp_side_gauge(void){
 }
 static void do_draw_ammo_hud(void){
  int t=do_active_laser_type();
- do_restore_bg_rect(2,2,128,18,0);
+ do_restore_bg_rect(2,2,128,18,1);
  do_draw_battery_icon(6,6,t,do_tick>>2);
  draw_text_small(24,6,t==0?"OPAL":(t==1?"RED":(t==2?"GREEN":(t==3?"BLUE":(t==4?"ORANGE":"PURPLE")))),1,
                  t==0?RGB15(24,27,29):do_laser_color(t,do_tick>>2));
@@ -43905,7 +43948,7 @@ static void do_draw_blueprint_icon(int x,int y,uint16_t col){
 static void do_draw_loot_popup(void){
  int i,row=0,any=0;
  for(i=0;i<4;i++)if(do_toast_timer[i]>0)any=1;
- if(any)do_restore_bg_rect(2,50,96,110,0);
+ if(any)do_restore_bg_rect(2,50,96,110,1);
  for(i=0;i<4;i++)if(do_toast_timer[i]>0){
   int y=58+row*13;uint32_t fade=(do_toast_timer[i]<30)?(uint32_t)(do_toast_timer[i]*100/30):100u;
   uint16_t col=scale_rgb15_pct(RGB15(27,29,27),fade);
@@ -43987,40 +44030,54 @@ static int do_prev_overlaps(int x0,int y0,int x1,int y1){
  return 0;
 }
 static uint16_t do_moon_surface(int dy){
- if(dy<-42)return RGB15(19,20,22);
- if(dy<18)return RGB15(16,17,19);
- return RGB15(12,13,15);
+ (void)dy;
+ return RGB15(15,16,18);
+}
+static void do_draw_moon_features_clip(int cx,int cy,
+                                       int x0,int y0,int x1,int y1){
+ /* Soft irregular maria, then shallow craters over them. */
+ do_moon_circle(cx-22,cy-18,13,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx-12,cy-24,9,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx-28,cy-8,8,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx+30,cy+8,11,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx+40,cy+2,7,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx+22,cy+16,7,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx-4,cy+40,10,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx+6,cy+34,7,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx+46,cy-28,8,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx+38,cy-34,6,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx-50,cy+30,9,RGB15(12,13,15),x0,y0,x1,y1);
+ do_moon_circle(cx-42,cy+24,6,RGB15(12,13,15),x0,y0,x1,y1);
+ do_draw_moon_crater(cx-51,cy-25,9,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-34,cy-56,7,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-45,cy-67,4,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-62,cy-18,5,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-12,cy-52,6,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+18,cy-34,8,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+42,cy-12,6,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-52,cy+8,7,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-18,cy+18,11,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+24,cy+28,9,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+52,cy+34,5,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-34,cy+48,6,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+6,cy+58,5,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+58,cy-38,4,x0,y0,x1,y1);
+ /* Small surface base: dome, hut, lit windows, beacon. This dome is
+  * the dock point the ship connects to. */
+ do_moon_circle(cx-29,cy-40,6,RGB15(9,12,15),x0,y0,x1,y1);
+ do_moon_circle(cx-29,cy-41,4,RGB15(13,17,20),x0,y0,x1,y1);
+ do_moon_rect(cx-38,cy-38,18,5,RGB15(7,9,12),x0,y0,x1,y1);
+ do_moon_rect(cx-38,cy-38,18,1,RGB15(18,20,22),x0,y0,x1,y1);
+ do_moon_rect(cx-35,cy-36,2,2,RGB15(14,31,16),x0,y0,x1,y1);
+ do_moon_rect(cx-30,cy-36,2,2,RGB15(10,28,31),x0,y0,x1,y1);
+ do_moon_rect(cx-25,cy-36,2,2,RGB15(14,31,16),x0,y0,x1,y1);
+ if(cx-29>=x0&&cx-29<x1&&cy-52>=y0&&cy-46<y1)
+  draw_line_15(cx-29,cy-46,cx-29,cy-52,RGB15(20,23,25));
+ do_moon_circle(cx-29,cy-53,1,
+  ((do_tick>>4)&1)?RGB15(16,31,18):RGB15(6,18,9),x0,y0,x1,y1);
 }
 static void do_draw_moon_features(int cx,int cy){
- /* Dark maria blotches first, then craters over them: a moon, not a
-  * smooth white sphere. Every feature sits inside the disc. */
- draw_filled_circle(cx-20,cy-20,16,RGB15(10,11,13));
- draw_filled_circle(cx+30,cy+6,13,RGB15(9,10,12));
- draw_filled_circle(cx-6,cy+38,12,RGB15(9,10,12));
- draw_filled_circle(cx+44,cy-30,9,RGB15(11,12,14));
- draw_filled_circle(cx-48,cy+28,10,RGB15(9,10,12));
- do_draw_moon_crater(cx-51,cy-25,9);
- do_draw_moon_crater(cx-34,cy-56,7);
- do_draw_moon_crater(cx-45,cy-67,4);
- do_draw_moon_crater(cx-62,cy-18,5);
- do_draw_moon_crater(cx-12,cy-52,6);
- do_draw_moon_crater(cx+18,cy-34,8);
- do_draw_moon_crater(cx+42,cy-12,6);
- do_draw_moon_crater(cx-52,cy+8,7);
- do_draw_moon_crater(cx-18,cy+18,11);
- do_draw_moon_crater(cx+24,cy+28,9);
- do_draw_moon_crater(cx+52,cy+34,5);
- do_draw_moon_crater(cx-34,cy+48,6);
- do_draw_moon_crater(cx+6,cy+58,5);
- do_draw_moon_crater(cx+58,cy-38,4);
- /* Tiny landing apron and beacon on the surface. */
- fill_rect(cx-48,cy-30,36,3,RGB15(5,7,9));
- fill_rect(cx-43,cy-36,27,6,RGB15(8,10,13));
- fill_rect(cx-36,cy-42,13,6,RGB15(10,13,16));
- draw_line_15(cx-36,cy-42,cx-30,cy-47,RGB15(20,23,25));
- draw_line_15(cx-30,cy-47,cx-23,cy-42,RGB15(20,23,25));
- draw_filled_circle(cx-29,cy-44,2,RGB15(7,24,31));
- draw_filled_circle(cx-29,cy-44,1,RGB15(23,31,31));
+ do_draw_moon_features_clip(cx,cy,0,0,SCREEN_W,SCREEN_H);
 }
 /* Restore one erased rect to background: black space plus the moon disc
  * clipped to the rect. Craters/apron paint a little outside the rect;
@@ -44047,16 +44104,11 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
     int rx=right<x1-1?right:x1-1;
     fill_rect_px(lx,py,rx-lx+1,1,do_moon_surface(dy));
    }
-   {int hx0=left>x0?left:x0,hx1=left+2<x1?left+2:x1;
-    if(hx1>right+1)hx1=right+1;
-    if(hx1>hx0)fill_rect_px(hx0,py,hx1-hx0,1,RGB15(6,7,9));
-    hx0=left+3>x0?left+3:x0;hx1=left+5<x1?left+5:x1;
-    if(hx1>right+1)hx1=right+1;
-    if(hx1>hx0)fill_rect_px(hx0,py,hx1-hx0,1,RGB15(23,23,24));}
+   if(left>=x0&&left<x1)fill_rect_px(left,py,1,1,RGB15(20,21,23));
   }
  }
  if(features&&x1>cx-76&&x0<cx+76&&y1>cy-76&&y0<cy+76)
-  do_draw_moon_features(cx,cy);
+  do_draw_moon_features_clip(cx,cy,x0,y0,x1,y1);
 }
 /* The moon moved a few pixels with the camera. Only the limb slivers,
  * the top/bottom caps, band-boundary rows and the crater/apron spots
@@ -44149,7 +44201,7 @@ static void do_draw(void){
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
  for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]&&do_bx[i]>-16&&do_bx[i]<256&&do_by[i]>-16&&do_by[i]<176){do_track(do_bx[i]-12,do_by[i]-12,do_bx[i]+13,do_by[i]+14);do_draw_supply_box(i);}
  for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){do_track(do_lx[i]-8,do_ly[i]-8,do_lx[i]+9,do_ly[i]+9);do_draw_loot_pod(i);}
- for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int ex=(int)(do_ex_fp[i]>>8),ey=(int)(do_ey_fp[i]>>8);if(ex>-18&&ex<258&&ey>-18&&ey<178){do_track(ex-12,ey-12,ex+13,ey+16);do_draw_enemy(i);}}
+ for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int ex=(int)(do_ex_fp[i]>>8),ey=(int)(do_ey_fp[i]>>8);if(ex>-18&&ex<258&&ey>-18&&ey<178){do_track(ex-13,ey-13,ex+14,ey+17);do_draw_enemy(i);}}
  for(i=0;i<DO_FIGHTERS;i++)if(do_fhp[i]>0&&do_frespawn[i]==0){int fx=(int)(do_fx_fp[i]>>8),fy=(int)(do_fy_fp[i]>>8);if(fx>-40&&fx<280&&fy>-36&&fy<196){
    if(i==DO_BOSS_SLOT){int bl=fx-17,bt=fy-32;if(bl<2)bl=2;if(bl>204)bl=204;if(bt<2)bt=2;
     do_track(fx-31,fy-33,fx+32,fy+26);do_track(bl-1,bt-1,bl+35,bt+5);do_draw_boss(i);}
@@ -44275,16 +44327,48 @@ static void do_draw(void){
   draw_filled_circle(mx,my,1,RGB15(31,31,31));
  }
  do_draw_ammo_hud();do_draw_compass();do_draw_xp_side_gauge();do_draw_cargo_gauge();do_draw_loot_popup();
- do_restore_bg_rect(2,146,132,160,0);
+ do_restore_bg_rect(2,146,132,160,1);
  draw_text_small(5,149,"SPD",1,RGB15(12,17,19));do_draw_number(23,149,do_speed_value(),(do_boost_timer>0||do_speed_value()>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
  /* Compact 35-pixel speed gauge: 27 pixels for cruise, 7 for booster overrun. */
  fill_rect(45,151,36,4,RGB15(2,4,6));draw_rect_outline(45,151,36,4,RGB15(9,13,16));
  {int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();if(speed<=cruise)green=(speed*27)/cruise;else{green=27;red=((speed-cruise)*7)/(boost-cruise);}if(green>27)green=27;if(red>7)red=7;if(green>0)fill_rect(46,152,green,2,RGB15(6,27,10));if(red>0)fill_rect(73,152,red,2,RGB15(31,6,5));}
  {uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);fill_rect(108,149,7,7,bc);draw_rect_outline(108,149,7,7,RGB15(2,5,6));}
  do_draw_mode_lamp();
- if(do_abs_int(do_station_x-120)<150&&do_abs_int(do_station_y-80)<150){
-  do_track(3,44,96,54);
-  draw_text_small(5,46,"A:SHIPYARD  B:SELL",1,RGB15(12,22,25));
+ {int dockx=do_station_x+47,docky=do_station_y+36;
+  int ddx=dockx-120,ddy=docky-80;
+  if(ddx*ddx+ddy*ddy<5625){
+   int pulse=(do_tick>>1)%34;
+   uint16_t glow=((do_tick>>3)&1)?RGB15(14,31,16):RGB15(8,24,12);
+   do_track(52,52,114,100);
+   /* Green docking cable sagging under a segmented arm that reaches
+    * left from the hull to a clamp ring. A connects. */
+   draw_line_15(104,84,94,90,RGB15(6,20,10));
+   draw_line_15(94,90,84,92,RGB15(6,20,10));
+   draw_line_15(84,92,74,88,RGB15(6,20,10));
+   draw_line_15(74,88,68,82,RGB15(6,20,10));
+   draw_line_15(104,83,94,89,glow);
+   draw_line_15(94,89,84,91,glow);
+   draw_line_15(84,91,74,87,glow);
+   draw_line_15(74,87,68,81,glow);
+   fill_rect(96,76,10,8,RGB15(10,14,16));draw_rect_outline(96,76,10,8,RGB15(20,28,24));
+   fill_rect(86,77,10,6,RGB15(8,12,14));draw_rect_outline(86,77,10,6,RGB15(16,24,20));
+   fill_rect(76,78,10,5,RGB15(10,14,16));draw_rect_outline(76,78,10,5,RGB15(20,28,24));
+   draw_filled_circle(101,80,1,glow);
+   draw_filled_circle(91,80,1,((do_tick>>3)&1)?RGB15(8,24,12):RGB15(14,31,16));
+   draw_filled_circle(81,80,1,glow);
+   draw_line_15(60,74,55,69,RGB15(16,22,20));
+   draw_line_15(68,74,73,69,RGB15(16,22,20));
+   draw_line_15(60,86,55,91,RGB15(16,22,20));
+   draw_line_15(68,86,73,91,RGB15(16,22,20));
+   draw_filled_circle(64,80,8,RGB15(6,22,10));
+   draw_filled_circle(64,80,6,RGB15(3,12,6));
+   draw_filled_circle(64,80,3,glow);
+   draw_filled_circle(64,80,1,RGB15(24,31,24));
+   draw_filled_circle(102-pulse,86+((pulse<17)?pulse/3:(34-pulse)/3),1,RGB15(24,31,24));
+   draw_filled_circle(64,62,6,RGB15(6,26,10));
+   draw_filled_circle(64,62,5,RGB15(2,10,5));
+   draw_text_small(62,59,"A",1,RGB15(16,31,18));
+  }
  }
  if(do_cloak_active){do_track(116,44,162,54);
   draw_text_small(118,46,"CLOAK ON",1,RGB15(8,26,31));}
@@ -44925,7 +45009,6 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    if(do_box_live[i]){
     int bdx,bdy;
     do_bx[i]-=step_x;do_by[i]-=step_y;
-    if(do_box_age[i]<20000)do_box_age[i]++;
     bdx=120-do_bx[i];bdy=80-do_by[i];
     /* Gentle magnet inside 70 px: the final approach connects instead
      * of orbiting past the pickup radius. */
@@ -44933,12 +45016,13 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
      if(do_abs_int(bdx)>do_abs_int(bdy))do_bx[i]+=bdx>0?1:-1;
      else do_by[i]+=bdy>0?1:-1;
     }
-    /* A live box never despawns for leaving the screen. It only
-     * retires after 90 seconds AND once it is far behind the ship,
-     * so a box the pilot is chasing cannot vanish on them. */
-    if(do_box_age[i]>5400&&bdx*bdx+bdy*bdy>90000){
+    /* No timer: a box stays until the ship is truly far from it
+     * (260 px, almost two screens). Then it is deleted and a fresh
+     * one spawns ahead a few seconds later, keeping the loop moving
+     * without adding more boxes. */
+    if(bdx*bdx+bdy*bdy>67600){
      do_box_live[i]=0;
-     do_box_respawn[i]=300+(int)(do_rand()%300u);
+     do_box_respawn[i]=150+(int)(do_rand()%150u);
     }
    }else if(do_box_respawn[i]>0){
     if(--do_box_respawn[i]==0)do_spawn_box(i);
@@ -44958,8 +45042,8 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  }
 
  if(pressed&KEY_B){
-  dx=do_station_x-120;dy=do_station_y-80;
-  if(dx*dx+dy*dy<22500){
+  dx=do_station_x+47-120;dy=do_station_y+36-80;
+  if(dx*dx+dy*dy<5625){
    do_station_menu=1;do_station_sell_menu=1;do_station_sell_notice=0;
    do_draw_station_menu();do_present();return;
   }
@@ -44973,8 +45057,8 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   }
  }
  do_mine_prompt=(near>=0);
- if(a_tap){dx=do_station_x-120;dy=do_station_y-80;
-  if(dx*dx+dy*dy<22500){
+ if(a_tap){dx=do_station_x+47-120;dy=do_station_y+36-80;
+  if(dx*dx+dy*dy<5625){
    do_station_menu=1;do_station_sell_menu=0;do_frame_cursor=do_frame_equipped;do_frame_notice=0;
    do_draw_station_menu();do_present();return;
   }else if(near>=0&&do_mining_laser_count()>0&&do_mining_laser_timer==0){
