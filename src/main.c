@@ -43353,23 +43353,6 @@ static void do_init(void){
  for(i=0;i<DO_LOOT_PODS;i++){do_lx[i]=do_ly[i]=0;do_loot_live[i]=0;do_loot_phase[i]=0;}
  do_save_apply();
 }
-/* Soft terminator shading across the disc, in narrow steps so no hard
- * band edges show. One helper for the full disc and every rect restore,
- * so restored patches always match the surrounding surface. */
-static void do_moon_row_fill(int cx,int py,int lx,int rx){
- static const int8_t edge[7]={-57,-38,-19,0,19,38,57};
- static const uint16_t shade[8]={RGB15(18,19,21),RGB15(17,18,20),
-  RGB15(16,17,19),RGB15(15,16,18),RGB15(14,15,17),RGB15(13,14,16),
-  RGB15(12,13,15),RGB15(11,12,14)};
- int s;
- for(s=0;s<8;s++){
-  int sx0=(s==0)?lx:cx+edge[s-1];
-  int sx1=(s==7)?rx:cx+edge[s]-1;
-  if(sx0<lx)sx0=lx;
-  if(sx1>rx)sx1=rx;
-  if(sx1>=sx0)fill_rect_px(sx0,py,sx1-sx0+1,1,shade[s]);
- }
-}
 static void do_moon_circle(int x,int y,int r,uint16_t col,
                            int x0,int y0,int x1,int y1){
  int dy,top,bottom;
@@ -43419,7 +43402,7 @@ static void do_draw_station(void){
    while(half>0&&half*half+dy*dy>r*r)half--;
   }
   left=cx-half;right=cx+half;
-  do_moon_row_fill(cx,py,left,right);
+  fill_rect_px(left,py,right-left+1,1,RGB15(15,16,18));
   if(left>=0&&left<SCREEN_W)fill_rect_px(left,py,1,1,RGB15(21,22,24));
   if(right>=0&&right<SCREEN_W)fill_rect_px(right,py,1,1,RGB15(8,9,11));
  }}
@@ -44055,35 +44038,21 @@ static int do_prev_overlaps(int x0,int y0,int x1,int y1){
 }
 static void do_draw_moon_features_clip(int cx,int cy,
                                        int x0,int y0,int x1,int y1){
- do_moon_circle(cx-22,cy-18,13,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx-12,cy-24,9,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx-30,cy-10,7,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx-16,cy-6,6,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx+30,cy+8,11,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx+40,cy+2,7,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx+22,cy+16,7,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx+36,cy+14,5,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx-4,cy+40,10,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx+6,cy+34,7,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx-12,cy+34,5,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx+42,cy-24,8,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx+34,cy-30,6,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx-44,cy+26,9,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx-36,cy+20,6,RGB15(13,14,16),x0,y0,x1,y1);
+ do_moon_circle(cx-20,cy-16,14,RGB15(13,14,16),x0,y0,x1,y1);
+ do_moon_circle(cx-10,cy-24,8,RGB15(13,14,16),x0,y0,x1,y1);
+ do_moon_circle(cx+30,cy+8,12,RGB15(13,14,16),x0,y0,x1,y1);
+ do_moon_circle(cx+22,cy+18,7,RGB15(13,14,16),x0,y0,x1,y1);
+ do_moon_circle(cx-2,cy+38,11,RGB15(13,14,16),x0,y0,x1,y1);
+ do_moon_circle(cx+40,cy-26,8,RGB15(13,14,16),x0,y0,x1,y1);
+ do_moon_circle(cx-42,cy+24,9,RGB15(13,14,16),x0,y0,x1,y1);
  do_draw_moon_crater(cx-46,cy-22,8,x0,y0,x1,y1);
- do_draw_moon_crater(cx-30,cy-50,6,x0,y0,x1,y1);
- do_draw_moon_crater(cx-38,cy-58,4,x0,y0,x1,y1);
- do_draw_moon_crater(cx-56,cy-16,5,x0,y0,x1,y1);
- do_draw_moon_crater(cx-12,cy-52,6,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-14,cy-50,6,x0,y0,x1,y1);
  do_draw_moon_crater(cx+18,cy-34,8,x0,y0,x1,y1);
- do_draw_moon_crater(cx+42,cy-12,6,x0,y0,x1,y1);
- do_draw_moon_crater(cx-47,cy+7,6,x0,y0,x1,y1);
- do_draw_moon_crater(cx-18,cy+18,11,x0,y0,x1,y1);
- do_draw_moon_crater(cx+24,cy+28,9,x0,y0,x1,y1);
- do_draw_moon_crater(cx+46,cy+30,5,x0,y0,x1,y1);
- do_draw_moon_crater(cx-34,cy+48,6,x0,y0,x1,y1);
- do_draw_moon_crater(cx+6,cy+58,5,x0,y0,x1,y1);
- do_draw_moon_crater(cx+50,cy-32,4,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+44,cy-10,6,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-48,cy+6,6,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-18,cy+16,10,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+26,cy+30,8,x0,y0,x1,y1);
+ do_draw_moon_crater(cx-32,cy+48,6,x0,y0,x1,y1);
  do_moon_rect(cx-35,cy-42,12,4,RGB15(9,12,15),x0,y0,x1,y1);
  do_moon_rect(cx-33,cy-44,8,2,RGB15(13,17,20),x0,y0,x1,y1);
  do_moon_rect(cx-38,cy-38,18,5,RGB15(7,9,12),x0,y0,x1,y1);
@@ -44122,7 +44091,7 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
    if(right>=x0&&left<x1){
     int lx=left>x0?left:x0;
     int rx=right<x1-1?right:x1-1;
-    do_moon_row_fill(cx,py,lx,rx);
+    fill_rect_px(lx,py,rx-lx+1,1,RGB15(15,16,18));
    }
    if(left>=x0&&left<x1)fill_rect_px(left,py,1,1,RGB15(21,22,24));
    if(right>=x0&&right<x1)fill_rect_px(right,py,1,1,RGB15(8,9,11));
@@ -44131,21 +44100,101 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
  if(features&&x1>cx-76&&x0<cx+76&&y1>cy-76&&y0<cy+76)
   do_draw_moon_features_clip(cx,cy,x0,y0,x1,y1);
 }
-/* The moon moved a few pixels with the camera. Only the limb slivers,
- * the top/bottom caps, band-boundary rows and the crater/apron spots
- * change; the disc interior is identical, so do not repaint it. */
+/* The moon moved a few pixels with the camera. Slide the disc pixels
+ * already in the backbuffer by the same offset and erase only the
+ * exposed limb sliver. Repainting the whole disc plus every crater and
+ * mare each frame was the lag near the base; a span copy is far cheaper
+ * and the surface stays one flat color. Anything else caught in the
+ * slide (ship, HUD, objects) is erased and redrawn later this frame. */
 static void do_moon_shift_update(void){
  int pcx=do_prev_station_x+76,pcy=do_prev_station_y+76;
  int cx=do_station_x+76,cy=do_station_y+76;
- int r=76;
+ int r=76,dx=cx-pcx,dy=cy-pcy;
  int mincx=pcx<cx?pcx:cx,maxcx=pcx>cx?pcx:cx;
  int mincy=pcy<cy?pcy:cy,maxcy=pcy>cy?pcy:cy;
- if(pcx==cx&&pcy==cy)return;
+ uint8_t halves[153];
+ int py,half=-1;
+ if(dx==0&&dy==0)return;
  if((pcx+r<0||pcx-r>=SCREEN_W||pcy+r<0||pcy-r>=SCREEN_H)&&
     (cx+r<0||cx-r>=SCREEN_W||cy+r<0||cy-r>=SCREEN_H))return;
  do_dirty_add(mincx-r-2,mincy-r-2,maxcx+r+3,maxcy+r+3);
- fill_rect_px(mincx-r-2,mincy-r-2,(maxcx-mincx)+2*r+5,(maxcy-mincy)+2*r+5,RGB15(0,0,0));
- do_draw_station();
+ if(dx>4||dx<-4||dy>4||dy<-4){
+  fill_rect_px(mincx-r-2,mincy-r-2,(maxcx-mincx)+2*r+5,(maxcy-mincy)+2*r+5,RGB15(0,0,0));
+  do_draw_station();
+  return;
+ }
+ for(py=-r;py<=r;py++){
+  if(half<0)half=gcr_art_isqrt(r*r-py*py);
+  else{
+   while((half+1)*(half+1)+py*py<=r*r)half++;
+   while(half>0&&half*half+py*py>r*r)half--;
+  }
+  halves[py+r]=(uint8_t)half;
+ }
+ {int step=(dy>0)?-1:1;
+  int start=(dy>0)?pcy+r:pcy-r;
+  int end=(dy>0)?pcy-r-1:pcy+r+1;
+  for(py=start;py!=end;py+=step){
+   int dest_y=py+dy,lx,rx,x;
+   if(py<0||py>=SCREEN_H||dest_y<0||dest_y>=SCREEN_H)continue;
+   half=halves[py-pcy+r];
+   lx=pcx-half;rx=pcx+half;
+   if(lx<0)lx=0;
+   if(rx>=SCREEN_W)rx=SCREEN_W-1;
+   if(lx+dx<0)lx=-dx;
+   if(rx+dx>=SCREEN_W)rx=SCREEN_W-1-dx;
+   if(rx<lx)continue;
+   if(dx>0){for(x=rx;x>=lx;x--)
+    float_bg_snapshot[dest_y*SCREEN_W+x+dx]=float_bg_snapshot[py*SCREEN_W+x];}
+   else{for(x=lx;x<=rx;x++)
+    float_bg_snapshot[dest_y*SCREEN_W+x+dx]=float_bg_snapshot[py*SCREEN_W+x];}
+  }
+ }
+ {int gx0=SCREEN_W,gy0=SCREEN_H,gx1=0,gy1=0;
+  for(py=mincy-r;py<=maxcy+r;py++){
+   int o_off=py-pcy,n_off=py-cy,ol,orr,nl,nr;
+   if(py<0||py>=SCREEN_H)continue;
+   if(o_off>=-r&&o_off<=r){
+    ol=pcx-halves[o_off+r];orr=pcx+halves[o_off+r];
+    if(n_off>=-r&&n_off<=r){
+     nl=cx-halves[n_off+r];nr=cx+halves[n_off+r];
+     if(ol<nl)fill_rect_px(ol,py,(nl-1<orr?nl-1:orr)-ol+1,1,RGB15(0,0,0));
+     if(orr>nr)fill_rect_px(nr+1>ol?nr+1:ol,py,orr-(nr+1>ol?nr+1:ol)+1,1,RGB15(0,0,0));
+    }else fill_rect_px(ol,py,orr-ol+1,1,RGB15(0,0,0));
+   }
+   if(n_off>=-r&&n_off<=r){
+    int sy=py-dy,cl=1,cr=0;
+    nl=cx-halves[n_off+r];nr=cx+halves[n_off+r];
+    if(sy>=0&&sy<SCREEN_H&&sy-pcy>=-r&&sy-pcy<=r){
+     int lx=pcx-halves[sy-pcy+r],rx=pcx+halves[sy-pcy+r];
+     if(lx<0)lx=0;
+     if(rx>=SCREEN_W)rx=SCREEN_W-1;
+     if(lx+dx<0)lx=-dx;
+     if(rx+dx>=SCREEN_W)rx=SCREEN_W-1-dx;
+     if(rx>=lx){cl=lx+dx;cr=rx+dx;}
+    }
+    if(nl<cl){
+     int fx1=cl-1<nr?cl-1:nr;
+     fill_rect_px(nl,py,fx1-nl+1,1,RGB15(15,16,18));
+     if(nl>=0&&nl<SCREEN_W)fill_rect_px(nl,py,1,1,RGB15(21,22,24));
+     if(nl<gx0)gx0=nl<0?0:nl;
+     if(fx1+1>gx1)gx1=fx1+1>SCREEN_W?SCREEN_W:fx1+1;
+     if(py<gy0)gy0=py;
+     if(py+1>gy1)gy1=py+1;
+    }
+    if(nr>cr){
+     int fx0=cr+1>nl?cr+1:nl;
+     fill_rect_px(fx0,py,nr-fx0+1,1,RGB15(15,16,18));
+     if(nr>=0&&nr<SCREEN_W)fill_rect_px(nr,py,1,1,RGB15(8,9,11));
+     if(fx0<gx0)gx0=fx0<0?0:fx0;
+     if(nr+1>gx1)gx1=nr+1>SCREEN_W?SCREEN_W:nr+1;
+     if(py<gy0)gy0=py;
+     if(py+1>gy1)gy1=py+1;
+    }
+   }
+  }
+  if(gx1>gx0&&gy1>gy0)do_draw_moon_features_clip(cx,cy,gx0,gy0,gx1,gy1);
+ }
 }
 static void do_present(void){
  int i,y;
@@ -44214,15 +44263,9 @@ static void do_draw(void){
    do_dirty_add(do_prev_rects[i][0],do_prev_rects[i][1],
                 do_prev_rects[i][2],do_prev_rects[i][3]);
   do_moon_shift_update();
-  {int feat=0,mcx=do_station_x+76,mcy=do_station_y+76;
-   for(i=0;i<do_prev_count;i++){
-    if(do_prev_rects[i][2]>mcx-76&&do_prev_rects[i][0]<mcx+76&&
-       do_prev_rects[i][3]>mcy-76&&do_prev_rects[i][1]<mcy+76)feat=1;
-    do_restore_bg_rect(do_prev_rects[i][0],do_prev_rects[i][1],
-                       do_prev_rects[i][2],do_prev_rects[i][3],0);
-   }
-   if(feat)do_draw_moon_features(mcx,mcy);
-  }
+  for(i=0;i<do_prev_count;i++)
+   do_restore_bg_rect(do_prev_rects[i][0],do_prev_rects[i][1],
+                      do_prev_rects[i][2],do_prev_rects[i][3],1);
  }
  /* HUD first, world objects over it: the HUD erase rects can no
   * longer black out aliens, fighters or asteroids passing behind
