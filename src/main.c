@@ -41960,10 +41960,12 @@ static int do_span_ready = 0;  /* do_draw just built a tracked frame */
 static void do_present(void) {
     if (!do_span_ready) { do_span_valid = 0; gcr_present(); return; }
     do_span_ready = 0;
-    /* Already early in VBlank is soon enough: the span DMA runs top to
-     * bottom far faster than scanout, so it stays ahead of the beam.
-     * Only wait for a fresh blank when mid-frame or nearly out of it. */
-    if (REG_VCOUNT < 160 || REG_VCOUNT > 200) gcr_wait_fresh_vblank();
+    /* Always wait for a fresh VBlank. Starting early in the blank let
+     * a fast frame present twice inside one blank, so the main loop
+     * (and the sim tick at the end of it) ran at ~120 Hz. One present
+     * per blank is what paces the loop to 60 Hz; the catch-up steps
+     * in the main loop make up any frames rendering overruns. */
+    gcr_wait_fresh_vblank();
     g_vofs = 0;
     for (int y = 0; y < SCREEN_H; y++) {
         int lo[DTRACK_SPANS * 2], hi[DTRACK_SPANS * 2], n = 0;
