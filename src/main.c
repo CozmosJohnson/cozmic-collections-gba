@@ -46416,22 +46416,27 @@ static void gc_exit_game_to_multi(void) {
  * landmark, deliberately much larger than the viewport. Asteroids recycle
  * beyond the camera edges to create continuous travel without loading screens.
  * Controls: D-pad vector steering/thrust, R tap full-vector brake, L booster,
- * B mode, A mine/dock. Supply boxes carry XP, credits and colored laser ammo;
+ * B mode, A mine/dock. Bonus Boxes carry XP, credits and colored laser ammo;
  * collectors roam and become curious nearby, but are unarmed.
- * D-pad input always steers through an arc;
- * it never triggers braking. START pause. SELECT is intentionally unused.
+ * D-pad input applies direct screen-space thrust to each axis, countering an
+ * opposite component before reversing it; releasing preserves momentum.
+ * R tap engages the whole-vector brake; L is the booster. START pause.
+ * SELECT is intentionally unused.
  */
 #define DO_ROCKS 8
 #define DO_ENEMIES 4
 #define DO_SUPPLY_BOXES 3
+#define DO_LOOT_PODS 4
 #define DO_WORLD_SPAN 320
-/* The Silver Orb is the starter core: 15% of the eventual best frame's
- * cruise and booster ceilings. The old proven flight build defines the game
- * ceiling (180 cruise / 270 with the strongest booster); no ship may exceed it. */
+/* Silver Core retains the starter 15% speed profile. Its defining passive is
+ * INDESTRUCTIBLE: later damage systems must never reduce its hull to zero. */
+#define DO_SILVER_CORE_INDESTRUCTIBLE 1
+/* The fastest future frame remains capped at the original proven ceiling
+ * (180 cruise / 270 with the strongest booster). */
 #define DO_BEST_FRAME_SPEED 180
 #define DO_BEST_FRAME_BOOST_SPEED 270
-#define DO_SILVER_ORB_SPEED ((DO_BEST_FRAME_SPEED * 15) / 100)
-#define DO_SILVER_ORB_BOOST_SPEED ((DO_BEST_FRAME_BOOST_SPEED * 15) / 100)
+#define DO_SILVER_CORE_SPEED ((DO_BEST_FRAME_SPEED * 15) / 100)
+#define DO_SILVER_CORE_BOOST_SPEED ((DO_BEST_FRAME_BOOST_SPEED * 15) / 100)
 #define DO_FRAME_SLOTS 3
 static int do_active=0, do_combat=0, do_boost_cd=0, do_boost_timer=0;
 static int do_thrust_dx=0, do_thrust_dy=0;
@@ -46443,16 +46448,23 @@ static int do_station_menu=0, do_frame_cursor=0, do_frame_equipped=0, do_frame_n
 static int32_t do_vx=0, do_vy=0, do_camx=0, do_camy=0;
 /* Fractional world travel lets even a one-tap nudge move the scenery over time. */
 static int32_t do_move_frac_x=0, do_move_frac_y=0;
-static int do_ore=0, do_credits=0, do_xp=0, do_level=1, do_tick=0;
+/* Gold is the spendable currency. Materials are separate crafting resources:
+ * Copper, Iron, Ruby, Emerald, Sapphire and exceptionally rare Diamonds. */
+static int do_minerals[6]={0,0,0,0,0,0};
+static int do_gold=0, do_xp=0, do_level=1, do_tick=0;
 static int do_station_x=0, do_station_y=0;
 static int do_rx[DO_ROCKS],do_ry[DO_ROCKS],do_rr[DO_ROCKS],do_rhp[DO_ROCKS],do_rshape[DO_ROCKS];
 /* Base opalescent laser is unlimited. Red, green and blue ammo are capped
  * independently at 10,000 shots and can be selected from the pause menu. */
 static int do_ammo[4]={0,0,0,0}, do_ammo_equipped=0, do_ammo_cursor=0;
 static int do_mining_laser_timer=0, do_mining_laser_x=0, do_mining_laser_y=0;
-static int do_auto_laser_timer=0, do_auto_laser_target=-1, do_auto_laser_type=0, do_auto_fire_cd=0;
+static int do_auto_laser_timer=0, do_auto_laser_total=0, do_auto_laser_target=-1, do_auto_laser_type=0, do_auto_fire_cd=0;
+static int do_auto_bolt_sx=120, do_auto_bolt_sy=80;
 static int do_supply_notice=0, do_ammo_notice=0, do_mine_prompt=0;
 static int do_bx[DO_SUPPLY_BOXES],do_by[DO_SUPPLY_BOXES],do_box_live[DO_SUPPLY_BOXES],do_box_phase[DO_SUPPLY_BOXES];
+/* Loot pods are smaller enemy drops, distinct from the larger BONUS BOXes. */
+static int do_lx[DO_LOOT_PODS],do_ly[DO_LOOT_PODS],do_loot_live[DO_LOOT_PODS],do_loot_phase[DO_LOOT_PODS],do_loot_next=0;
+static int do_loot_notice=0;
 /* Collectors use 8.8 screen-space positions so their slow curiosity motion
  * does not stutter one whole pixel at a time. They have no weapons. */
 static int32_t do_ex_fp[DO_ENEMIES],do_ey_fp[DO_ENEMIES];
@@ -46496,6 +46508,13 @@ static void do_spawn_box(int i){
  }
  do_bx[i]=x;do_by[i]=y;do_box_live[i]=1;do_box_phase[i]=(int)(do_rand()&7u);
 }
+static void do_spawn_loot_pod(int x,int y){
+ int slot=-1,k;
+ for(k=0;k<DO_LOOT_PODS;k++){int q=(do_loot_next+k)%DO_LOOT_PODS;if(!do_loot_live[q]){slot=q;break;}}
+ if(slot<0){slot=do_loot_next;}
+ do_loot_next=(slot+1)%DO_LOOT_PODS;
+ do_lx[slot]=x;do_ly[slot]=y;do_loot_live[slot]=1;do_loot_phase[slot]=(int)(do_rand()&31u);
+}
 static void do_spawn_enemy(int i){
  int edge=(int)(do_rand()&3u),x,y;
  if(edge==0){x=8;y=24+(int)(do_rand()%112u);}
@@ -46503,7 +46522,7 @@ static void do_spawn_enemy(int i){
  else if(edge==2){x=18+(int)(do_rand()%204u);y=20;}
  else{x=18+(int)(do_rand()%204u);y=138;}
  do_ex_fp[i]=x*256;do_ey_fp[i]=y*256;
- do_ehp[i]=6;do_erespawn[i]=0;do_eroam_timer[i]=25+(int)(do_rand()%70u);
+ do_ehp[i]=1000;do_erespawn[i]=0;do_eroam_timer[i]=25+(int)(do_rand()%70u);
  do_eroam_dx[i]=(int)(do_rand()%5u)-2;do_eroam_dy[i]=(int)(do_rand()%5u)-2;
  if(!do_eroam_dx[i]&&!do_eroam_dy[i])do_eroam_dx[i]=1;
  do_ehit[i]=0;
@@ -46537,7 +46556,10 @@ static int do_active_laser_type(void){
  if(do_ammo_equipped>0 && do_ammo_equipped<4 && do_ammo[do_ammo_equipped]>0)return do_ammo_equipped;
  return 0;
 }
-static int do_laser_damage(int type){return type==1?2:(type==2?3:(type==3?4:1));}
+/* Ammo tiers add exactly 15 percentage points per upgrade over Opal.
+ * Damage is stored in hundredths so the 15% steps are not rounded away. */
+static int do_laser_damage(int type){if(type<0)type=0;if(type>3)type=3;return 100+15*type;}
+static int do_laser_speed100(int type){if(type<0)type=0;if(type>3)type=3;return 600+90*type;}
 static uint16_t do_laser_color(int type,int phase){
  static const uint16_t opal[4]={RGB15(10,27,31),RGB15(28,15,31),RGB15(8,31,22),RGB15(31,29,15)};
  if(type==1)return RGB15(31,5,4);
@@ -46550,6 +46572,33 @@ static void do_draw_number(int x,int y,int value,uint16_t color){
  do{b[n++]=(char)('0'+value%10);value/=10;}while(value&&n<9);
  while(n){char c[2];c[0]=b[--n];c[1]=0;draw_text_small(x,y,c,1,color);x+=5;}
 }
+static int do_total_minerals(void){int i,total=0;for(i=0;i<6;i++)total+=do_minerals[i];return total;}
+/* Mining yields common metals often, gems less often, and diamonds only
+ * about once per 1,250 successful resource rolls (0.08%). */
+static int do_add_random_mineral(int amount){
+ unsigned roll=do_rand()%10000u;
+ int type;
+ if(roll<8u)type=5;
+ else if(roll<308u)type=4;
+ else if(roll<908u)type=3;
+ else if(roll<2108u)type=2;
+ else if(roll<5108u)type=1;
+ else type=0;
+ if(type==5)amount=1;
+ if(amount<1)amount=1;
+ do_minerals[type]+=amount;
+ if(do_minerals[type]>999999)do_minerals[type]=999999;
+ return type;
+}
+static void do_collect_loot_pod(int i){
+ int kind=1+(int)(do_rand()%3u),ammo=1+(int)(do_rand()%3u);
+ int gold=1+(int)(do_rand()%4u),resource=1+(int)(do_rand()%2u);
+ do_gold+=gold;if(do_gold>999999)do_gold=999999;
+ do_ammo[kind]+=ammo;if(do_ammo[kind]>10000)do_ammo[kind]=10000;
+ do_add_random_mineral(resource);
+ do_xp+=1;do_level=1+do_xp/100;
+ do_loot_live[i]=0;do_loot_notice=90;
+}
 static void do_collect_box(int i){
  int dx=do_bx[i]-do_station_x,dy=do_by[i]-do_station_y;
  int d2=dx*dx+dy*dy,tier=1,kind,qty,xp,gold;
@@ -46558,19 +46607,75 @@ static void do_collect_box(int i){
  gold=(2+(int)(do_rand()%4u))*tier;
  kind=1+(int)(do_rand()%3u);
  qty=(1+(int)(do_rand()%4u))*tier;
- do_xp+=xp;do_credits+=gold;do_ammo[kind]+=qty;
+ do_xp+=xp;do_gold+=gold;if(do_gold>999999)do_gold=999999;do_ammo[kind]+=qty;
  if(do_ammo[kind]>10000)do_ammo[kind]=10000;
  do_level=1+do_xp/100;do_supply_notice=90;
  do_spawn_box(i);
 }
+/* The classic DarkOrbit bonus pickup is a small blue cube spinning in space.
+ * This GBA version makes it a more dramatic exploded-nebula crate: four
+ * detached armor shards orbit a luminous central energy cube. A 32-step
+ * lookup keeps the rotation smooth without floating point or trig per frame. */
+static void do_draw_bonus_shard(int x,int y,int phase){
+ uint16_t edge=(phase&1)?RGB15(8,25,31):RGB15(17,15,31);
+ uint16_t face=(phase&1)?RGB15(5,15,24):RGB15(13,9,25);
+ draw_line_15(x,y-3,x+3,y,edge);draw_line_15(x+3,y,x,y+3,edge);
+ draw_line_15(x,y+3,x-3,y,edge);draw_line_15(x-3,y,x,y-3,edge);
+ draw_line_15(x-1,y-1,x+1,y-1,face);
+ draw_line_15(x-1,y,x+1,y,RGB15(20,27,31));
+ draw_filled_circle(x,y,1,(phase&1)?RGB15(16,31,31):RGB15(24,18,31));
+}
 static void do_draw_supply_box(int i){
- int x=do_bx[i],y=do_by[i],p=(do_tick+do_box_phase[i])&7;
- uint16_t gold=RGB15(28,20,5),edge=RGB15(31,28,12);
- draw_filled_circle(x,y+3,6,RGB15(1,3,5));
- fill_rect(x-5,y-4,10,9,gold);draw_rect_outline(x-5,y-4,10,9,edge);
- draw_line_15(x-4,y-1,x+4,y-1,RGB15(17,12,3));
- draw_line_15(x,y-3,x,y+4,RGB15(17,12,3));
- if(p<4)fill_rect(x-1,y-5,2,2,RGB15(31,31,24));
+ static const int8_t orbit_x[32]={0,2,3,5,6,7,8,8,8,8,7,6,5,3,2,0,-2,-3,-5,-6,-7,-8,-8,-8,-8,-8,-7,-6,-5,-3,-2,0};
+ static const int8_t orbit_y[32]={-8,-8,-7,-6,-5,-3,-2,0,2,3,5,6,7,8,8,8,8,8,7,6,5,3,2,0,-2,-3,-5,-6,-7,-8,-8,-8};
+ int x=do_bx[i],y=do_by[i],p=((do_tick>>1)+do_box_phase[i])&31;
+ int w=3+(do_abs_int(orbit_x[p])/3),spin=(p+8)&31;
+ uint16_t cyan=RGB15(8,27,31),ice=RGB15(20,31,31),violet=RGB15(18,10,29);
+ /* Nebula halo and the central rotating cube. */
+ draw_filled_circle(x,y+2,10,RGB15(1,4,9));
+ draw_filled_circle(x,y,7,RGB15(3,9,18));
+ draw_filled_circle(x,y,4,RGB15(5,17,24));
+ draw_line_15(x,y-6,x+w,y,ice);
+ draw_line_15(x+w,y,x,y+6,cyan);
+ draw_line_15(x,y+6,x-w,y,violet);
+ draw_line_15(x-w,y,x,y-6,cyan);
+ draw_line_15(x,y-6,x,y+6,RGB15(13,24,31));
+ draw_line_15(x-w,y,x+w,y,RGB15(13,23,31));
+ draw_line_15(x,y-4,x+w-1,y,RGB15(25,18,31));
+ draw_line_15(x+w-1,y,x,y+4,RGB15(4,24,31));
+ draw_filled_circle(x,y,3,RGB15(7,22,30));
+ draw_filled_circle(x,y,2,(p&2)?RGB15(20,31,31):RGB15(16,23,31));
+ draw_filled_circle(x,y,1,RGB15(31,31,31));
+ /* Four floating panels orbit independently around the core. */
+ {
+  int k;
+  for(k=0;k<4;k++){
+   int q=(spin+k*8)&31;
+   int sx=x+orbit_x[q],sy=y+orbit_y[q];
+   draw_line_15(x,y,sx,sy,RGB15(4,12,20));
+   do_draw_bonus_shard(sx,sy,k+p);
+  }
+ }
+ /* Tiny rotating glints make the box read as an animated pickup at GBA scale. */
+ if((p&7)==0)draw_filled_circle(x+orbit_x[p],y+orbit_y[p],1,RGB15(31,31,31));
+ if((p&7)==4)draw_filled_circle(x-orbit_x[p],y-orbit_y[p],1,RGB15(8,31,27));
+}
+static void do_draw_loot_pod(int i){
+ int x=do_lx[i],y=do_ly[i],p=(do_tick+do_loot_phase[i])&15;
+ int a=3+(p&3),b=2+((p+2)&3);
+ uint16_t cyan=RGB15(8,27,31),violet=RGB15(19,10,29);
+ /* Small captured-resource capsule with four rotating energy fins. */
+ draw_filled_circle(x,y,7,RGB15(1,4,10));
+ draw_filled_circle(x,y,5,RGB15(4,13,22));
+ draw_line_15(x-a,y-b,x+b,y-a,cyan);
+ draw_line_15(x+b,y-a,x+a,y+b,violet);
+ draw_line_15(x+a,y+b,x-b,y+a,cyan);
+ draw_line_15(x-b,y+a,x-a,y-b,violet);
+ draw_line_15(x-a,y-b,x+a,y+b,RGB15(11,21,31));
+ draw_line_15(x+a,y-b,x-a,y+b,RGB15(11,21,31));
+ draw_filled_circle(x,y,3,RGB15(9,22,29));
+ draw_filled_circle(x,y,2,(p&4)?RGB15(23,31,31):RGB15(19,14,31));
+ draw_filled_circle(x,y,1,RGB15(31,31,31));
 }
 static void do_draw_enemy(int i){
  int x=(int)(do_ex_fp[i]>>8),y=(int)(do_ey_fp[i]>>8),w=(do_tick+i*5)>>2&3;
@@ -46636,12 +46741,43 @@ static void do_draw_laser_shot(int tx,int ty,int type,int timer,int duration){
  }
 }
 static void do_draw_mining_beam(void){
+ /* Mining keeps its long opalescent cutting beam; combat uses discrete bolts. */
  if(do_mining_laser_timer>0)
   do_draw_laser_shot(do_mining_laser_x,do_mining_laser_y,0,do_mining_laser_timer,18);
- if(do_auto_laser_timer>0 && do_auto_laser_target>=0 && do_auto_laser_target<DO_ENEMIES){
-  int t=do_auto_laser_target;
-  int x=(int)(do_ex_fp[t]>>8),y=(int)(do_ey_fp[t]>>8);
-  do_draw_laser_shot(x,y,do_auto_laser_type,do_auto_laser_timer,18);
+}
+static void do_draw_blaster_bolt(void){
+ int t,tx,ty,dx,dy,major,elapsed,travel,bx,by,trail_x,trail_y,phase;
+ uint16_t glow,core,trail;
+ if(do_auto_laser_timer<=0||do_auto_laser_total<=0)return;
+ t=do_auto_laser_target;
+ if(t<0||t>=DO_ENEMIES||do_erespawn[t]>0||do_ehp[t]<=0)return;
+ tx=(int)(do_ex_fp[t]>>8);ty=(int)(do_ey_fp[t]>>8);
+ dx=tx-do_auto_bolt_sx;dy=ty-do_auto_bolt_sy;
+ major=do_abs_int(dx)>do_abs_int(dy)?do_abs_int(dx):do_abs_int(dy);
+ if(major<1)return;
+ elapsed=do_auto_laser_total-do_auto_laser_timer;
+ if(elapsed<0)elapsed=0;
+ travel=(elapsed*do_laser_speed100(do_auto_laser_type))/100;
+ if(travel>major)travel=major;
+ bx=do_auto_bolt_sx+(dx*travel)/major;
+ by=do_auto_bolt_sy+(dy*travel)/major;
+ /* A short streak behind a bright moving bolt reads as a projectile, not a
+  * beam. The opalescent standard round cycles through pearlescent colors. */
+ trail_x=bx-(dx*5)/major;trail_y=by-(dy*5)/major;
+ phase=(do_tick>>1)&3;
+ glow=do_laser_color(do_auto_laser_type,phase);
+ trail=dim_rgb15(glow,1);core=RGB15(31,31,31);
+ draw_line_15(trail_x,trail_y,bx,by,trail);
+ draw_line_15(trail_x+1,trail_y,bx+1,by,glow);
+ draw_line_15(trail_x-1,trail_y,bx-1,by,glow);
+ draw_filled_circle(bx,by,3,dim_rgb15(glow,1));
+ draw_filled_circle(bx,by,2,glow);
+ draw_filled_circle(bx,by,1,core);
+ if(do_auto_laser_timer<=1){
+  draw_filled_circle(tx,ty,3,glow);
+  draw_filled_circle(tx,ty,1,core);
+  draw_line_15(tx-4,ty,tx-2,ty,glow);draw_line_15(tx+2,ty,tx+4,ty,glow);
+  draw_line_15(tx,ty-4,tx,ty-2,glow);draw_line_15(tx,ty+2,tx,ty+4,glow);
  }
 }
 static void do_init(void){
@@ -46650,14 +46786,15 @@ static void do_init(void){
  do_braking=do_brake_latched=do_brake_wait_release=do_turn_fx=0;do_turn_sign=1;
  do_station_menu=0;do_frame_cursor=do_frame_equipped=do_frame_notice=0;
  do_move_frac_x=do_move_frac_y=0;do_face_dx=1;do_face_dy=0;
- do_ore=0;do_credits=0;do_xp=0;do_level=1;do_tick=0;do_seed=gc_rand()|1u;
+ for(i=0;i<6;i++)do_minerals[i]=0;do_gold=0;do_xp=0;do_level=1;do_tick=0;do_seed=gc_rand()|1u;
  do_ammo[0]=0;do_ammo[1]=do_ammo[2]=do_ammo[3]=0;do_ammo_equipped=0;do_ammo_cursor=0;
- do_mining_laser_timer=do_auto_laser_timer=do_auto_fire_cd=0;do_auto_laser_target=-1;do_auto_laser_type=0;do_supply_notice=0;do_ammo_notice=0;
+ do_mining_laser_timer=do_auto_laser_timer=do_auto_laser_total=do_auto_fire_cd=0;do_auto_laser_target=-1;do_auto_laser_type=0;do_auto_bolt_sx=120;do_auto_bolt_sy=80;do_supply_notice=0;do_ammo_notice=0;do_loot_notice=0;do_loot_next=0;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
  do_station_x=174;do_station_y=106;
  for(i=0;i<DO_ROCKS;i++){do_rx[i]=35+(int)(do_rand()%330);do_ry[i]=20+(int)(do_rand()%230);do_rr[i]=7+(int)(do_rand()%9);do_rhp[i]=3+(int)(do_rand()%6);do_rshape[i]=(int)(do_rand()%4);do_prepare_asteroid(i);}
  for(i=0;i<DO_ENEMIES;i++)do_spawn_enemy(i);
  for(i=0;i<DO_SUPPLY_BOXES;i++)do_spawn_box(i);
+ for(i=0;i<DO_LOOT_PODS;i++){do_lx[i]=do_ly[i]=0;do_loot_live[i]=0;do_loot_phase[i]=0;}
 }
 static void do_draw_station(void){
  int x=do_station_x,y=do_station_y;
@@ -46742,8 +46879,8 @@ static void do_draw_hangar_ship(int cx,int cy,int ghost){
 static void do_draw_speedometer(void){
  int speed=do_speed_value(),green_fill=0,red_fill=0,boosting;
  char b[8];int n=0,v=speed;
- int cruise=DO_SILVER_ORB_SPEED,boost=DO_SILVER_ORB_BOOST_SPEED;
- /* The green sweep is linear from zero to the Silver Orb's cruise ceiling;
+ int cruise=DO_SILVER_CORE_SPEED,boost=DO_SILVER_CORE_BOOST_SPEED;
+ /* The green sweep is linear from zero to the Silver Core's cruise ceiling;
   * the red tail is reserved for the starter core's small booster overspeed. */
  if(v>boost)v=boost;
  if(v==0)b[n++]='0';
@@ -46762,8 +46899,11 @@ static void do_draw_speedometer(void){
  if(red_fill>0)fill_rect(111,152,red_fill,4,RGB15(31,6,5));
  draw_line_15(111,152,111,155,RGB15(15,11,8));
  if(do_boost_timer>0)draw_text_small(132,150,"L:BOOST",1,RGB15(31,8,6));
- else if(do_boost_cd>0)draw_text_small(132,150,"L:COOL",1,RGB15(25,10,7));
- else draw_text_small(132,150,"L:READY",1,RGB15(8,25,12));
+ else if(do_boost_cd>0){
+  int secs=(do_boost_cd+59)/60;
+  draw_text_small(132,150,"L:COOL",1,RGB15(25,10,7));
+  do_draw_number(164,150,secs,RGB15(25,18,10));
+ }else draw_text_small(132,150,"L:READY",1,RGB15(8,25,12));
 }
 static void do_draw(void){
  int i,x,y;
@@ -46779,12 +46919,23 @@ static void do_draw(void){
   if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H)do_draw_asteroid(i);
  }
  do_draw_station();
- for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i])do_draw_supply_box(i);
+ for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]){
+  int bx=do_bx[i],by=do_by[i];
+  do_draw_supply_box(i);
+  if((bx-120)*(bx-120)+(by-80)*(by-80)<900)
+   draw_text_small(bx-20,by-15,"BONUS BOX",1,RGB15(13,25,29));
+ }
+ for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){
+  int lx=do_lx[i],ly=do_ly[i];
+  do_draw_loot_pod(i);
+  if((lx-120)*(lx-120)+(ly-80)*(ly-80)<625)
+   draw_text_small(lx-16,ly-13,"LOOT POD",1,RGB15(13,25,29));
+ }
  for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){
   int ex=(int)(do_ex_fp[i]>>8),ey=(int)(do_ey_fp[i]>>8);
   if(ex>-18&&ex<258&&ey>-18&&ey<178)do_draw_enemy(i);
  }
- /* Player vessel: polished silver orb with a dark glass cockpit. */
+ /* Player vessel: the indestructible Silver Core with a dark glass cockpit. */
  x=120;y=80;
  if(do_boost_timer>0&&!do_braking){
   int tx=-do_face_dx,ty=-do_face_dy;
@@ -46830,10 +46981,11 @@ static void do_draw(void){
  draw_line_15(x+1,y-3,x+4,y-2,RGB15(17,25,30));
  draw_line_15(x-5,y-5,x-2,y-7,RGB15(31,31,31));
  do_draw_mining_beam();
+ do_draw_blaster_bolt();
  draw_text_small(3,2,"DARKORBIT // MOON SECTOR",1,RGB15(24,27,31));
  draw_text_small(3,13,do_combat?"COMBAT / AUTO LASER":"FLIGHT / LOOT MODE",1,do_combat?RGB15(31,12,9):RGB15(9,24,19));
  draw_text_small(3,25,"XP",1,RGB15(11,23,27));do_draw_number(14,25,do_xp,RGB15(20,25,29));
- draw_text_small(48,25,"CR",1,RGB15(23,19,9));do_draw_number(59,25,do_credits,RGB15(29,24,13));
+ draw_text_small(48,25,"GOLD",1,RGB15(23,19,9));do_draw_number(70,25,do_gold,RGB15(29,24,13));
  draw_text_small(3,36,"LASER",1,RGB15(10,22,26));
  {static const char *const laser_names[4]={"OPAL","RED","GREEN","BLUE"};int lt=do_active_laser_type();
   draw_text_small(34,36,laser_names[lt],1,do_laser_color(lt,do_tick>>2));
@@ -46841,42 +46993,50 @@ static void do_draw(void){
  }
  do_draw_compass();
  do_draw_speedometer();
- if(do_supply_notice>0)draw_text_small(3,125,"SUPPLY BOX COLLECTED",1,RGB15(31,25,9));
- draw_text_small(3,137,"ORE:",1,RGB15(20,23,27));
- {char b[12];int n=0,v=do_ore;if(v==0)b[n++]='0';else{char t[8];int k=0;while(v&&k<7){t[k++]=(char)('0'+v%10);v/=10;}while(k)b[n++]=t[--k];}b[n]=0;draw_text_small(29,137,b,1,RGB15(23,25,29));}
+ if(do_supply_notice>0)draw_text_small(3,125,"BONUS BOX COLLECTED",1,RGB15(31,25,9));
+ else if(do_loot_notice>0)draw_text_small(3,125,"LOOT POD COLLECTED",1,RGB15(15,27,31));
+ draw_text_small(3,137,"MAT:",1,RGB15(20,23,27));do_draw_number(27,137,do_total_minerals(),RGB15(23,25,29));
  {int dx=do_station_x-120,dy=do_station_y-80;if(dx*dx+dy*dy<22500)draw_text_small(171,139,"A: DOCK",1,RGB15(8,25,27));else if(do_mine_prompt)draw_text_small(171,139,"A: MINE",1,RGB15(8,25,27));}
  /* Controls remain unobtrusive; the compass always points to the home station. */
 }
 static void do_draw_station_menu(void){
  int owned=(do_frame_cursor==0);
- /* Compact shipyard presentation with the live frame selector centered on
-  * the ship, leaving a visible empty slot ready for the first secondary frame. */
+ /* Re-spaced shipyard: ship and ability occupy the middle, while the lower
+  * panel is reserved for a readable two-row materials + gold wallet. */
  title_star_prev_valid=0;
  if(bgs_on)bgs_off();
  gcr_backbuffer_begin();
  clear_vram_fast(RGB15(0,0,0));
  fill_rect(8,5,224,149,RGB15(2,5,9));
  draw_rect_outline(8,5,224,149,RGB15(9,19,25));
- draw_text_small(62,11,"MOON UNIVERSAL STATION",1,RGB15(18,27,31));
- draw_text_small(82,23,"SHIPYARD / FRAME BAY",1,RGB15(10,22,27));
- draw_line_15(18,34,222,34,RGB15(10,18,23));
- draw_text_small(18,41,"FRAME SELECTOR",1,RGB15(18,24,28));
- draw_filled_circle(120,78,30,RGB15(3,8,13));
- draw_filled_circle(120,78,27,RGB15(5,11,16));
- if(owned)do_draw_hangar_ship(120,77,0);
- else do_draw_hangar_ship(120,77,1);
+ draw_text_small(62,10,"MOON UNIVERSAL STATION",1,RGB15(18,27,31));
+ draw_text_small(82,21,"SHIPYARD / FRAME BAY",1,RGB15(10,22,27));
+ draw_line_15(18,31,222,31,RGB15(10,18,23));
+ draw_text_small(18,35,"FRAME SELECTOR",1,RGB15(18,24,28));
+ draw_filled_circle(120,63,27,RGB15(3,8,13));
+ draw_filled_circle(120,63,24,RGB15(5,11,16));
+ if(owned)do_draw_hangar_ship(120,63,0);
+ else do_draw_hangar_ship(120,63,1);
  if(owned){
-  draw_text_small(71,111,"SILVER ORB",1,RGB15(27,29,30));
-  draw_text_small(77,122,"EQUIPPED / OWNED",1,RGB15(8,26,17));
-  draw_text_small(29,135,"STARTER CORE / 15% SPEED",1,RGB15(13,18,22));
+  draw_text_small(91,91,"SILVER CORE",1,RGB15(27,29,30));
+  draw_text_small(77,101,"EQUIPPED / OWNED",1,RGB15(8,26,17));
+  draw_text_small(65,111,DO_SILVER_CORE_INDESTRUCTIBLE?"SPECIAL: INDESTRUCTIBLE":"SPECIAL: NONE",1,RGB15(17,27,23));
  }else{
-  draw_text_small(65,111,do_frame_cursor==1?"FRAME SLOT 02":"FRAME SLOT 03",1,RGB15(15,19,22));
-  draw_text_small(85,122,"EMPTY BAY",1,RGB15(10,13,16));
-  draw_text_small(42,135,"NO SECONDARY FRAME INSTALLED",1,RGB15(13,16,19));
+  draw_text_small(90,91,do_frame_cursor==1?"FRAME SLOT 02":"FRAME SLOT 03",1,RGB15(15,19,22));
+  draw_text_small(99,101,"EMPTY BAY",1,RGB15(10,13,16));
+  draw_text_small(55,111,"NO SECONDARY FRAME INSTALLED",1,RGB15(13,16,19));
  }
- if(do_frame_notice>0)draw_text_small(82,95,owned?"SILVER ORB READY":"FRAME NOT ACQUIRED",1,RGB15(31,22,8));
- draw_line_15(18,146,222,146,RGB15(10,18,23));
- draw_text_small(15,151,"LEFT/RIGHT SELECT   A EQUIP   B LAUNCH",1,RGB15(15,20,23));
+ if(do_frame_notice>0)draw_text_small(181,35,owned?"READY":"LOCKED",1,RGB15(31,22,8));
+ draw_line_15(18,119,222,119,RGB15(10,18,23));
+ draw_text_small(16,122,"CU",1,RGB15(21,13,8));do_draw_number(29,122,do_minerals[0],RGB15(27,22,15));
+ draw_text_small(68,122,"IR",1,RGB15(19,21,24));do_draw_number(81,122,do_minerals[1],RGB15(27,22,15));
+ draw_text_small(120,122,"RU",1,RGB15(31,8,12));do_draw_number(133,122,do_minerals[2],RGB15(27,22,15));
+ draw_text_small(172,122,"EM",1,RGB15(8,25,13));do_draw_number(185,122,do_minerals[3],RGB15(27,22,15));
+ draw_text_small(16,134,"SA",1,RGB15(8,16,30));do_draw_number(29,134,do_minerals[4],RGB15(27,22,15));
+ draw_text_small(82,134,"DI",1,RGB15(26,29,31));do_draw_number(95,134,do_minerals[5],RGB15(27,22,15));
+ draw_text_small(148,134,"GOLD",1,RGB15(25,19,7));do_draw_number(174,134,do_gold,RGB15(29,24,13));
+ draw_line_15(18,143,222,143,RGB15(10,18,23));
+ draw_text_small(23,147,"L/R SELECT  A EQUIP  B LAUNCH",1,RGB15(15,20,23));
 }
 static void do_draw_pause(void){
  int i;
@@ -46943,18 +47103,19 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_paused){do_draw();do_draw_pause();gc_present();}return;
  }
  if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();gc_present();return;}
- /* Inertial vector flight. D-pad directions steer the velocity heading in
-  * smooth increments while preserving momentum, so cycling UP/RIGHT/DOWN/LEFT
-  * can sustain a wide orbit instead of accidentally triggering counter-thrust.
-  * Only an R tap engages the whole-vector brake; L is the booster. */
+ /* Inertial flight with direct-axis steering. A directional input changes
+  * only that axis: pressing RIGHT while drifting LEFT first cancels vx and
+  * then builds rightward speed. It cannot swing the velocity through an
+  * accidental vertical semicircle. Releasing preserves momentum; R brakes
+  * the full vector and L remains the booster. */
  {
   const uint16_t dir_mask=(uint16_t)(KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT);
   int ix=((keys&KEY_RIGHT)?1:0)-((keys&KEY_LEFT)?1:0);
   int iy=((keys&KEY_DOWN)?1:0)-((keys&KEY_UP)?1:0);
   int speed=do_speed_value();
   int input_down=(ix||iy);
-  flight_speed_limit=(speed>DO_SILVER_ORB_SPEED)?speed:DO_SILVER_ORB_SPEED;
-  if(do_boost_timer>0 || ((pressed&KEY_L)&&do_boost_cd==0))flight_speed_limit=DO_SILVER_ORB_BOOST_SPEED;
+  flight_speed_limit=(speed>DO_SILVER_CORE_SPEED)?speed:DO_SILVER_CORE_SPEED;
+  if(do_boost_timer>0 || ((pressed&KEY_L)&&do_boost_cd==0))flight_speed_limit=DO_SILVER_CORE_BOOST_SPEED;
   do_thrust_dx=do_thrust_dy=0;
   do_braking=0;
   do_turn_fx=0;
@@ -46965,8 +47126,13 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    /* Any actual braking (or braking while the booster is still firing)
     * kills the booster and restarts its recharge. This also applies after
     * the boost flame expires while boosted momentum is still being carried. */
-   if(speed>0 || do_boost_timer>0){
+   if(do_boost_timer>0){
+    /* Braking during boost cancels it and starts one full recharge. */
     do_boost_timer=0;
+    do_boost_cd=300;
+   }else if(speed>0 && do_boost_cd==0){
+    /* A brake tap consumes an otherwise-ready booster, but never refreshes
+     * a cooldown that is already counting down. This prevents L:COOL sticking. */
     do_boost_cd=300;
    }
    if(speed>0){
@@ -46994,64 +47160,31 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    do_vx=0;do_vy=0;do_brake_latched=0;
    do_brake_wait_release=(keys&dir_mask)?1:0;
   }else if(!do_brake_wait_release && input_down){
+   /* Direct-axis inertial thrust replaces the old rotate-the-whole-vector
+    * steering. Each D-pad axis changes only its matching velocity component:
+    * LEFT->RIGHT cancels horizontal travel and then accelerates right, without
+    * injecting an unwanted vertical arc. Orthogonal input still bends the
+    * flight path naturally, and releasing the pad keeps the current glide. */
+   int old_vx=do_vx,old_vy=do_vy;
+   int accel_x=0,accel_y=0;
+   int32_t cross=(int32_t)old_vx*iy-(int32_t)old_vy*ix;
    do_thrust_dx=ix;do_thrust_dy=iy;
-   speed=do_speed_value();
-   if(speed==0){
-    /* From a standstill, the requested direction is the initial thrust axis. */
-    do_vx=ix*((ix&&iy)?2:3);
-    do_vy=iy*((ix&&iy)?2:3);
-   }else if(speed<12){
-    /* At walking speed, let the orb reorient cleanly without losing its
-     * tiny glide. The target vector is normalized to the existing speed. */
-    if(ix&&iy){
-     int component=(speed*2+1)/3;
-     if(component<1)component=1;
-     do_vx=ix*component;do_vy=iy*component;
-    }else{
-     do_vx=ix*speed;do_vy=iy*speed;
-    }
-    do_vx+=ix*((ix&&iy)?2:3);
-    do_vy+=iy*((ix&&iy)?2:3);
-   }else{
-    int32_t cross=(int32_t)do_vx*iy-(int32_t)do_vy*ix;
-    int32_t dot=(int32_t)do_vx*ix+(int32_t)do_vy*iy;
-    int32_t abs_cross=(cross<0)?-cross:cross;
-    int target_scale=(ix&&iy)?362:256;
-    int turn_threshold=(speed*target_scale*18)/(256*256);
-    int turn=0;
-    int32_t old_vx=do_vx,old_vy=do_vy;
-    if(turn_threshold<1)turn_threshold=1;
 
-    /* Follow the shortest side toward the requested heading. For an exactly
-     * opposite heading, retain the last turn side so the orb takes a smooth
-     * half-circle rather than stopping or snapping around. */
-    if(cross>0)do_turn_sign=1;
-    else if(cross<0)do_turn_sign=-1;
-    if(abs_cross>turn_threshold || dot<0)turn=do_turn_sign;
+   /* Lateral RCS is only a visual cue for a genuine heading change; it no
+    * longer rotates or otherwise modifies the velocity vector. */
+   if(cross>0)do_turn_fx=1;
+   else if(cross<0)do_turn_fx=-1;
 
-    if(turn>0){
-     /* Approximately +4 degrees in screen-space (clockwise). */
-     do_vx=(old_vx*255-old_vy*18)/256;
-     do_vy=(old_vy*255+old_vx*18)/256;
-    }else if(turn<0){
-     /* Approximately -4 degrees in screen-space (counter-clockwise). */
-     do_vx=(old_vx*255+old_vy*18)/256;
-     do_vy=(old_vy*255-old_vx*18)/256;
-    }
-    if(turn)do_turn_fx=turn;
-
-    /* Thrust follows the new travel vector instead of pushing against it.
-     * This keeps speed up while the D-pad bends the ship through a circle. */
-    speed=do_speed_value();
-    if(speed>0){
-     int accel=(ix&&iy)?2:3;
-     int addx=(int)(do_vx*accel)/speed;
-     int addy=(int)(do_vy*accel)/speed;
-     if(!addx && do_vx)addx=do_sign((int)do_vx);
-     if(!addy && do_vy)addy=do_sign((int)do_vy);
-     do_vx+=addx;do_vy+=addy;
-    }
+   if(ix){
+    if(old_vx==0)accel_x=(ix&&iy)?2:3;
+    else accel_x=(do_sign(old_vx)!=ix)?5:2;
    }
+   if(iy){
+    if(old_vy==0)accel_y=(ix&&iy)?2:3;
+    else accel_y=(do_sign(old_vy)!=iy)?5:2;
+   }
+   do_vx+=ix*accel_x;
+   do_vy+=iy*accel_y;
   }
 
   /* Bound the complete vector, not independent axes. Existing booster
@@ -47062,10 +47195,10 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    do_vy=(do_vy*flight_speed_limit)/speed;
   }
  }
- /* L fires the starter core's deliberately modest two-second booster.
-  * Stronger future frames can use the game's locked 270-speed boost ceiling. */
- if(do_braking && do_boost_timer>0){do_boost_timer=0;do_boost_cd=300;}
- if((pressed&KEY_L)&&do_boost_cd==0&&!do_braking&&!do_brake_latched){do_boost_timer=120;do_boost_cd=300;}
+ /* L fires the starter core's two-second booster. Cooldown begins only
+  * when the boost expires, or immediately when R cancels it. */
+ if((pressed&KEY_L)&&do_boost_cd==0&&do_boost_timer==0&&!do_braking&&!do_brake_latched)
+  do_boost_timer=120;
  if(do_boost_timer>0 && !do_braking && !do_brake_latched){
   int speed=do_speed_value();
   const int boost_accel=1;
@@ -47135,6 +47268,10 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    do_bx[i]-=step_x;do_by[i]-=step_y;
    if(do_bx[i]<-12||do_bx[i]>252||do_by[i]<-12||do_by[i]>172)do_spawn_box(i);
   }
+  for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){
+   do_lx[i]-=step_x;do_ly[i]-=step_y;
+   if(do_lx[i]<-12||do_lx[i]>252||do_ly[i]<-12||do_ly[i]>172)do_loot_live[i]=0;
+  }
   for(i=0;i<DO_ENEMIES;i++)if(do_erespawn[i]==0&&do_ehp[i]>0){
    do_ex_fp[i]-=step_x*256;do_ey_fp[i]-=step_y*256;
   }
@@ -47148,18 +47285,40 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  do_mine_prompt=(near>=0&&best<4096);
  if(pressed&KEY_A){dx=do_station_x-120;dy=do_station_y-80;
   if(dx*dx+dy*dy<22500){
-   do_credits+=do_ore*2;do_ore=0;do_level=1+do_xp/100;
+   do_level=1+do_xp/100;
    do_station_menu=1;do_frame_cursor=do_frame_equipped;do_frame_notice=0;
    do_draw_station_menu();gc_present();return;
   }else if(near>=0&&best<4096){
    do_mining_laser_timer=18;do_mining_laser_x=do_rx[near];do_mining_laser_y=do_ry[near];
-   do_rhp[near]--;do_ore+=2+(int)(do_rand()%4);
-   if(do_rhp[near]<=0){do_ore+=5;do_rx[near]=264+(int)(do_rand()%100);do_ry[near]=18+(int)(do_rand()%124);do_rr[near]=7+(int)(do_rand()%9);do_rhp[near]=3+(int)(do_rand()%6);do_rshape[near]=(int)(do_rand()%4);do_prepare_asteroid(near);}
+   do_rhp[near]--;do_add_random_mineral(1+(int)(do_rand()%2u));
+   if(do_rhp[near]<=0){do_add_random_mineral(2+(int)(do_rand()%2u));do_rx[near]=264+(int)(do_rand()%100);do_ry[near]=18+(int)(do_rand()%124);do_rr[near]=7+(int)(do_rand()%9);do_rhp[near]=3+(int)(do_rand()%6);do_rshape[near]=(int)(do_rand()%4);do_prepare_asteroid(near);}
   }
  }
  /* Supply boxes are proximity pickups, so the pilot can stay in motion. */
  for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]){dx=do_bx[i]-120;dy=do_by[i]-80;if(dx*dx+dy*dy<196)do_collect_box(i);}
+ for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){dx=do_lx[i]-120;dy=do_ly[i]-80;if(dx*dx+dy*dy<196)do_collect_loot_pod(i);}
  do_update_enemies();
+ /* Resolve a blaster bolt only when its travel animation completes. This
+  * keeps projectile speed upgrades meaningful rather than applying damage
+  * instantly while the visual bolt is still in flight. */
+ if(do_auto_laser_timer>0){
+  do_auto_laser_timer--;
+  if(do_auto_laser_timer==0){
+   int t=do_auto_laser_target;
+   if(t>=0&&t<DO_ENEMIES&&do_erespawn[t]==0&&do_ehp[t]>0){
+    do_ehp[t]-=do_laser_damage(do_auto_laser_type);
+    do_ehit[t]=5;
+    if(do_ehp[t]<=0){
+     int ex=(int)(do_ex_fp[t]>>8),ey=(int)(do_ey_fp[t]>>8);
+     do_xp+=2;do_gold+=1+(int)(do_rand()%3u);if(do_gold>999999)do_gold=999999;
+     do_level=1+do_xp/100;
+     /* Every kill pays a small gold bounty; roughly one in three leaves a pod. */
+     if((do_rand()%100u)<33u)do_spawn_loot_pod(ex,ey);
+     do_erespawn[t]=100;
+    }
+   }
+  }
+ }
  /* Base turret mock-up: combat mode automatically shoots the closest
   * curious collector inside its 78-pixel range. Collectors never shoot back. */
  if(do_combat){
@@ -47169,19 +47328,31 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    {int d=dx*dx+dy*dy;if(d<td){td=d;target=i;}}
   }
   if(do_auto_fire_cd>0)do_auto_fire_cd--;
-  if(target>=0&&do_auto_fire_cd==0){
+  if(target>=0&&do_auto_fire_cd==0&&do_auto_laser_timer==0){
    int lt=do_active_laser_type();
-   do_auto_laser_target=target;do_auto_laser_type=lt;do_auto_laser_timer=18;do_auto_fire_cd=22;
+   int tx=(int)(do_ex_fp[target]>>8),ty=(int)(do_ey_fp[target]>>8);
+   int dx,dy,major,speed100,duration;
+   do_auto_laser_target=target;do_auto_laser_type=lt;
+   do_auto_bolt_sx=120+do_face_dx*8;do_auto_bolt_sy=80+do_face_dy*8;
+   dx=tx-do_auto_bolt_sx;dy=ty-do_auto_bolt_sy;
+   major=do_abs_int(dx)>do_abs_int(dy)?do_abs_int(dx):do_abs_int(dy);
+   speed100=do_laser_speed100(lt);
+   duration=(major*100+speed100-1)/speed100;
+   if(duration<2)duration=2;
+   if(duration>24)duration=24;
+   do_auto_laser_total=duration;do_auto_laser_timer=duration;do_auto_fire_cd=22;
    if(lt>0&&do_ammo[lt]>0)do_ammo[lt]--;
-   do_ehp[target]-=do_laser_damage(lt);do_ehit[target]=5;
-   if(do_ehp[target]<=0){do_xp+=2;do_credits+=1;do_level=1+do_xp/100;do_erespawn[target]=100;}
   }
  }else if(do_auto_fire_cd>0)do_auto_fire_cd--;
  if(do_mining_laser_timer>0)do_mining_laser_timer--;
- if(do_auto_laser_timer>0)do_auto_laser_timer--;
  if(do_supply_notice>0)do_supply_notice--;
- if(do_boost_timer>0)do_boost_timer--;
- if(do_boost_cd>0)do_boost_cd--;
+ if(do_loot_notice>0)do_loot_notice--;
+ /* The active booster and its recharge are mutually exclusive phases.
+  * Cooldown therefore cannot tick down invisibly while boost is active. */
+ if(do_boost_timer>0){
+  do_boost_timer--;
+  if(do_boost_timer==0)do_boost_cd=300;
+ }else if(do_boost_cd>0)do_boost_cd--;
  do_tick++;do_draw();gc_present();
 }
 
