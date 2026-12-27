@@ -535,9 +535,20 @@ static int g_float_fairy_dust = 0;
 EWRAM_BSS static __attribute__((aligned(4))) uint16_t float_bg_snapshot[SCREEN_W * SCREEN_H];
 
 static uint32_t udiv_u32(uint32_t num, uint32_t den) {
+    /* Exact result, but only loops (bits(num) - bits(den) + 1) times instead
+     * of always 32. Game math divides small numbers, so this is a few steps. */
     if (den == 0) return 0;
-    uint32_t q = 0, r = 0;
-    for (int i = 31; i >= 0; i--) { r = (r << 1) | ((num >> i) & 1u); if (r >= den) { r -= den; q |= (1u << i); } }
+    if (num < den) return 0;
+    if (den == 1) return num;
+    int sh = 0;
+    while (sh < 31 && (den << 1) <= num && !(den & 0x80000000u)) { den <<= 1; sh++; }
+    uint32_t q = 0;
+    for (;;) {
+        q <<= 1;
+        if (num >= den) { num -= den; q |= 1u; }
+        if (sh == 0) break;
+        den >>= 1; sh--;
+    }
     return q;
 }
 static uint32_t umod_u32(uint32_t num, uint32_t den) {
@@ -558,6 +569,12 @@ static int32_t idiv_s32(int32_t num, int32_t den) {
 void *memcpy(void *dst, const void *src, unsigned int n) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
+    if ((((uintptr_t)d | (uintptr_t)s) & 3u) == 0) {
+        uint32_t *d32 = (uint32_t *)(void *)d;
+        const uint32_t *s32 = (const uint32_t *)(const void *)s;
+        while (n >= 4) { *d32++ = *s32++; n -= 4; }
+        d = (unsigned char *)d32; s = (const unsigned char *)s32;
+    }
     while (n--) *d++ = *s++;
     return dst;
 }
@@ -566,6 +583,12 @@ void *memcpy(void *dst, const void *src, unsigned int n) {
 void *memset(void *dst, int c, unsigned int n) {
     unsigned char *d = (unsigned char *)dst;
     unsigned char v = (unsigned char)c;
+    if (((uintptr_t)d & 3u) == 0 && n >= 4) {
+        uint32_t w = v * 0x01010101u;
+        uint32_t *d32 = (uint32_t *)(void *)d;
+        while (n >= 4) { *d32++ = w; n -= 4; }
+        d = (unsigned char *)d32;
+    }
     while (n--) *d++ = v;
     return dst;
 }
@@ -649,7 +672,10 @@ static void uldivmod64_core(uint32_t nlo, uint32_t nhi,
                             uint32_t *qlo, uint32_t *qhi,
                             uint32_t *rlo, uint32_t *rhi) {
     uint32_t ql = 0, qh = 0, rl = 0, rh = 0;
-    if (dlo || dhi) {
+    if (!nhi && !dhi && dlo) {
+        ql = udiv_u32(nlo, dlo);
+        rl = nlo - ql * dlo;
+    } else if (dlo || dhi) {
         for (int i = 63; i >= 0; i--) {
             uint32_t bit = (i >= 32) ? ((nhi >> (i - 32)) & 1u)
                                      : ((nlo >> i) & 1u);
@@ -1207,6 +1233,12 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
         if (cx + 4 * scale > text_clip_x0) {
             const uint8_t *rows = glyph_4x6(str[i]);
             uint16_t ink = candy_ink(color, cx);
+            if (g_dtrack) {
+                int gx0 = cx < 0 ? 0 : cx, gx1 = cx + 4 * scale - 1;
+                if (gx1 >= SCREEN_W) gx1 = SCREEN_W - 1;
+                for (int gy = y; gy < y + 6 * scale; gy++)
+                    if (gy >= 0 && gy < SCREEN_H && gx0 <= gx1) dtrack_span(gy, gx0, gx1);
+            }
             for (int r = 0; r < 6; r++) {
                 uint8_t bits = rows[r];
                 if (!bits) continue;
@@ -1216,10 +1248,8 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
                         if (py < 0 || py >= SCREEN_H) continue;
                         for (int sx = 0; sx < scale; sx++) {
                             int px = cx + c * scale + sx;
-                            if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W) {
+                            if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W)
                                 VRAM[py * SCREEN_W + px] = ink;
-                                if (g_dtrack) dtrack_span(py, px, px);
-                            }
                         }
                     }
             }
@@ -6766,7 +6796,7 @@ static int play_menu_sel = 0;
 static int play_menu_drawn_sel = -1;
 static void draw_play_menu(int full) {
     static const char *const labels[PLAY_MENU_COUNT] = {
-        "DARKORBIT", "GEM CRYPT", "DUEL", "CASINO", "SHOP"
+        "DARK ORBIT", "GEM CRYPT", "DUEL", "CASINO", "SHOP"
     };
     if (full) {
         menu_shell_begin();
@@ -41892,6 +41922,7 @@ static void draw_slots_screen(void) {
 /* DarkOrbit presents. A flight frame (do_draw) only touches a small part of
  * the screen, so it erases and copies just the scanline spans it and the
  * previous frame drew. Menus/pause still do a full copy. */
+static int do_skip_draw = 0;   /* catch-up sim step: advance the game, draw nothing */
 static int do_span_valid = 0;  /* backbuffer is black outside g_pmin/g_pmax, and VRAM matches it */
 static int do_span_ready = 0;  /* do_draw just built a tracked frame */
 static void do_present(void) {
@@ -42856,109 +42887,131 @@ static void do_draw_loot_pod(int i){
  draw_filled_circle(x,y,2,(p&4)?RGB15(23,31,31):RGB15(19,14,31));
  draw_filled_circle(x,y,1,RGB15(31,31,31));
 }
+static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col);
 static void do_draw_enemy(int i){
  int x=(int)(do_ex_fp[i]>>8),y=(int)(do_ey_fp[i]>>8),w=(do_tick+i*5)>>2&3;
- uint16_t shell=RGB15(9,18,24),hi=RGB15(14,27,31),tent=RGB15(7,15,23);
- if(do_ehit[i]>0){shell=RGB15(31,23,22);hi=RGB15(31,31,28);}
- /* A tiny squid-like collector: domed mantle, bright eyes and four
-  * independently wiggling feelers. No weapon mounts or attack animation. */
- draw_line_15(x-4,y+3,x-9,y+8+(w&1),tent);
- draw_line_15(x-2,y+4,x-5,y+11-((w>>1)&1),tent);
- draw_line_15(x+2,y+4,x+5,y+11-((w>>1)&1),tent);
- draw_line_15(x+4,y+3,x+9,y+8+(w&1),tent);
- draw_filled_circle(x,y,7,RGB15(2,6,10));
- draw_filled_circle(x,y-1,6,shell);
- draw_filled_circle(x-1,y-3,4,hi);
- draw_filled_circle(x-2,y,1,RGB15(2,4,8));draw_filled_circle(x+2,y,1,RGB15(2,4,8));
- draw_line_15(x-2,y+5,x-4,y+8,RGB15(12,23,25));
- /* A tiny green mineral nugget marks it as a collector rather than a fighter. */
- draw_line_15(x,y+7,x-2,y+10,RGB15(10,25,9));
- draw_line_15(x-2,y+10,x,y+13,RGB15(15,31,12));
- draw_line_15(x,y+13,x+2,y+10,RGB15(10,25,9));
- draw_line_15(x+2,y+10,x,y+7,RGB15(20,31,14));
- if(do_abs_int(x-120)+do_abs_int(y-80)<100)draw_filled_circle(x,y-10,1,RGB15(10,31,24));
+ uint16_t shell=RGB15(8,17,23),hi=RGB15(14,26,31),tent=RGB15(6,14,21);
+ if(do_ehit[i]>0){shell=RGB15(31,22,20);hi=RGB15(31,30,26);tent=RGB15(28,14,12);}
+ draw_line_15(x-5,y+2,x-11,y+7+(w&1),tent);
+ draw_line_15(x-11,y+7+(w&1),x-10,y+11,tent);
+ draw_line_15(x+5,y+2,x+11,y+7+(w&1),tent);
+ draw_line_15(x+11,y+7+(w&1),x+10,y+11,tent);
+ draw_line_15(x-2,y+4,x-6,y+10-((w>>1)&1),tent);
+ draw_line_15(x-6,y+10-((w>>1)&1),x-4,y+14,tent);
+ draw_line_15(x+2,y+4,x+6,y+10-((w>>1)&1),tent);
+ draw_line_15(x+6,y+10-((w>>1)&1),x+4,y+14,tent);
+ draw_filled_circle(x,y+1,8,RGB15(2,5,9));
+ draw_filled_circle(x,y,7,shell);
+ draw_filled_circle(x,y-2,5,hi);
+ draw_filled_circle(x-1,y-3,3,RGB15(20,28,31));
+ draw_filled_circle(x-3,y-1,1,RGB15(2,3,6));
+ draw_filled_circle(x+3,y-1,1,RGB15(2,3,6));
+ do_fill_triangle_scan(x,y+6,x-3,y+11,x+3,y+11,RGB15(6,22,10));
+ do_fill_triangle_scan(x,y+14,x-3,y+11,x+3,y+11,RGB15(12,30,14));
+ draw_line_15(x,y+6,x+3,y+11,RGB15(18,31,16));
+ if(do_abs_int(x-120)+do_abs_int(y-80)<100)draw_filled_circle(x,y-11,1,RGB15(10,31,24));
 }
 /* Draw a readable GBA-scale laser: colored side glow, white-hot center,
  * a moving bolt head and a short impact spark. The line is deliberately
  * drawn after the ship so the shot visibly leaves the hull instead of
  * disappearing underneath the player sprite. */
-static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col);
 static void do_draw_fighter(int i){
  int x=(int)(do_fx_fp[i]>>8),y=(int)(do_fy_fp[i]>>8),kind=do_fkind[i];
- uint16_t hull=do_fhit[i]?RGB15(31,24,17):RGB15(10,16,25);
- uint16_t edge=do_fhit[i]?RGB15(31,31,25):RGB15(18,25,31);
- uint16_t wing=(kind==1)?RGB15(8,17,26):(kind==2?RGB15(16,7,23):RGB15(5,9,16));
- if(kind==3){
-  /* Heavy raider: broad armored body and twin side fins. */
-  do_fill_triangle_scan(x,y-11,x-9,y-3,x-8,y+10,hull);
-  do_fill_triangle_scan(x,y-11,x+9,y-3,x+8,y+10,wing);
-  do_fill_triangle_scan(x-8,y+1,x-18,y+4,x-14,y+12,wing);
-  do_fill_triangle_scan(x+8,y+1,x+18,y+4,x+14,y+12,wing);
-  draw_line_15(x,y-11,x-9,y-3,edge);draw_line_15(x,y-11,x+9,y-3,edge);
-  draw_line_15(x-9,y-3,x-8,y+10,edge);draw_line_15(x+9,y-3,x+8,y+10,edge);
-  draw_line_15(x-18,y+4,x-14,y+12,edge);draw_line_15(x+18,y+4,x+14,y+12,edge);
-  draw_filled_circle(x,y,5,RGB15(20,5,7));draw_filled_circle(x,y,2,RGB15(31,25,10));
+ int hit=do_fhit[i]>0;
+ uint16_t hull=hit?RGB15(31,22,14):RGB15(9,14,22);
+ uint16_t edge=hit?RGB15(31,30,22):RGB15(18,24,30);
+ uint16_t wing,cock,thr;
+ if(kind==0){
+  wing=hit?RGB15(28,16,10):RGB15(5,9,15);cock=RGB15(28,6,4);thr=RGB15(31,14,4);
+  do_fill_triangle_scan(x,y-12,x-5,y+7,x+5,y+7,hull);
+  do_fill_triangle_scan(x-4,y+0,x-16,y+5,x-9,y+11,wing);
+  do_fill_triangle_scan(x+4,y+0,x+16,y+5,x+9,y+11,wing);
+  draw_line_15(x,y-12,x-5,y+8,edge);draw_line_15(x,y-12,x+5,y+8,edge);
+  draw_line_15(x-16,y+5,x-9,y+11,edge);draw_line_15(x+16,y+5,x+9,y+11,edge);
+  draw_filled_circle(x,y-4,2,cock);
+  fill_rect(x-3,y+6,2,3,thr);fill_rect(x+1,y+6,2,3,thr);
+  draw_filled_circle(x-2,y+9,1,RGB15(31,26,10));draw_filled_circle(x+2,y+9,1,RGB15(31,26,10));
+ }else if(kind==1){
+  wing=hit?RGB15(24,18,12):RGB15(7,15,24);cock=RGB15(31,16,4);thr=RGB15(31,18,5);
+  do_fill_triangle_scan(x,y-11,x-6,y+6,x+6,y+6,hull);
+  do_fill_triangle_scan(x-5,y-1,x-18,y-7,x-12,y+5,wing);
+  do_fill_triangle_scan(x+5,y-1,x+18,y-7,x+12,y+5,wing);
+  draw_line_15(x,y-11,x-6,y+7,edge);draw_line_15(x,y-11,x+6,y+7,edge);
+  draw_line_15(x-18,y-7,x-12,y+5,edge);draw_line_15(x+18,y-7,x+12,y+5,edge);
+  draw_filled_circle(x,y-3,2,cock);
+  fill_rect(x-4,y+5,3,3,thr);fill_rect(x+1,y+5,3,3,thr);
+  draw_filled_circle(x-2,y+8,1,RGB15(31,28,12));draw_filled_circle(x+3,y+8,1,RGB15(31,28,12));
+ }else if(kind==2){
+  wing=hit?RGB15(26,12,22):RGB15(14,6,20);cock=RGB15(22,8,31);thr=RGB15(20,8,28);
+  do_fill_triangle_scan(x,y-10,x-7,y+5,x+7,y+5,hull);
+  do_fill_triangle_scan(x-4,y+2,x-15,y+10,x-6,y+12,wing);
+  do_fill_triangle_scan(x+4,y+2,x+15,y+10,x+6,y+12,wing);
+  draw_line_15(x,y-10,x-7,y+6,edge);draw_line_15(x,y-10,x+7,y+6,edge);
+  draw_line_15(x-15,y+10,x-6,y+12,edge);draw_line_15(x+15,y+10,x+6,y+12,edge);
+  draw_filled_circle(x,y-2,3,cock);draw_filled_circle(x,y-2,1,RGB15(28,22,31));
+  fill_rect(x-3,y+5,2,3,thr);fill_rect(x+1,y+5,2,3,thr);
+  draw_filled_circle(x-2,y+8,1,RGB15(24,14,31));draw_filled_circle(x+2,y+8,1,RGB15(24,14,31));
  }else{
-  /* Four variants share the same target silhouette size but have different
-   * wing plans, cockpit shapes and accent colours for quick recognition. */
-  draw_line_15(x,y-9,x+6,y-2,edge);draw_line_15(x+6,y-2,x+12,y,edge);
-  draw_line_15(x+12,y,x+5,y+5,edge);draw_line_15(x+5,y+5,x,y+8,edge);
-  draw_line_15(x,y+8,x-5,y+5,edge);draw_line_15(x-5,y+5,x-12,y,edge);
-  draw_line_15(x-12,y,x-6,y-2,edge);draw_line_15(x-6,y-2,x,y-9,edge);
-  if(kind==1){
-   draw_line_15(x-8,y+1,x-17,y-5,edge);draw_line_15(x+8,y+1,x+17,y-5,edge);
-   draw_line_15(x-17,y-5,x-12,y+6,edge);draw_line_15(x+17,y-5,x+12,y+6,edge);
-  }else if(kind==2){
-   draw_line_15(x-5,y+3,x-14,y+11,edge);draw_line_15(x+5,y+3,x+14,y+11,edge);
-   draw_line_15(x-14,y+11,x-3,y+9,edge);draw_line_15(x+14,y+11,x+3,y+9,edge);
-  }else{
-   draw_line_15(x-6,y+2,x-15,y+8,edge);draw_line_15(x+6,y+2,x+15,y+8,edge);
-   draw_line_15(x-15,y+8,x-9,y+12,edge);draw_line_15(x+15,y+8,x+9,y+12,edge);
-  }
-  draw_line_15(x,y-7,x+4,y-1,hull);draw_line_15(x+4,y-1,x,y+6,hull);
-  draw_line_15(x,y+6,x-4,y-1,hull);draw_line_15(x-4,y-1,x,y-7,hull);
-  draw_filled_circle(x,y-1,kind==2?3:2,(kind==2)?RGB15(22,8,31):RGB15(28,8,5));
+  wing=hit?RGB15(28,14,10):RGB15(6,10,16);cock=RGB15(31,22,8);thr=RGB15(28,8,4);
+  do_fill_triangle_scan(x,y-12,x-10,y-2,x-8,y+9,hull);
+  do_fill_triangle_scan(x,y-12,x+10,y-2,x+8,y+9,hull);
+  do_fill_triangle_scan(x-8,y+0,x-19,y+3,x-14,y+11,wing);
+  do_fill_triangle_scan(x+8,y+0,x+19,y+3,x+14,y+11,wing);
+  draw_line_15(x,y-12,x-10,y-2,edge);draw_line_15(x,y-12,x+10,y-2,edge);
+  draw_line_15(x-10,y-2,x-8,y+9,edge);draw_line_15(x+10,y-2,x+8,y+9,edge);
+  draw_line_15(x-19,y+3,x-14,y+11,edge);draw_line_15(x+19,y+3,x+14,y+11,edge);
+  draw_filled_circle(x,y-1,4,RGB15(18,4,6));draw_filled_circle(x,y-1,2,cock);
+  fill_rect(x-6,y+7,3,3,thr);fill_rect(x+3,y+7,3,3,thr);
+  draw_filled_circle(x-4,y+10,1,RGB15(31,20,6));draw_filled_circle(x+5,y+10,1,RGB15(31,20,6));
  }
- draw_line_15(x-8,y+1,x-3,y+2,(kind==1)?RGB15(31,18,5):RGB15(5,22,31));
- draw_line_15(x+8,y+1,x+3,y+2,(kind==1)?RGB15(31,18,5):RGB15(5,22,31));
 }
 static void do_draw_boss(int i){
  int x=(int)(do_fx_fp[i]>>8),y=(int)(do_fy_fp[i]>>8),kind=do_boss_kind;
- uint16_t shell,edge,core;
- if(kind==0){shell=RGB15(22,8,2);edge=RGB15(31,17,4);core=RGB15(31,28,8);}
- else if(kind==1){shell=RGB15(10,4,18);edge=RGB15(25,9,31);core=RGB15(20,5,31);}
- else{shell=RGB15(5,13,22);edge=RGB15(22,30,31);core=RGB15(31,31,31);}
- /* Large, readable silhouettes: each boss has a different outline and core. */
+ uint16_t shell,edge,core,plate,thr;
+ if(kind==0){shell=RGB15(20,7,2);edge=RGB15(31,16,4);core=RGB15(31,26,8);plate=RGB15(14,5,2);thr=RGB15(31,12,3);}
+ else if(kind==1){shell=RGB15(9,3,16);edge=RGB15(24,8,31);core=RGB15(18,4,28);plate=RGB15(5,2,10);thr=RGB15(20,6,28);}
+ else{shell=RGB15(4,12,20);edge=RGB15(20,28,31);core=RGB15(28,30,31);plate=RGB15(3,8,14);thr=RGB15(10,22,31);}
  if(kind==0){
-  do_fill_triangle_scan(x,y-21,x-28,y-5,x-20,y+15,shell);
-  do_fill_triangle_scan(x,y-21,x+28,y-5,x+20,y+15,shell);
-  do_fill_triangle_scan(x-20,y+15,x,y+22,x,y-1,shell);
-  do_fill_triangle_scan(x+20,y+15,x,y+22,x,y-1,shell);
-  draw_line_15(x,y-21,x-28,y-5,edge);draw_line_15(x,y-21,x+28,y-5,edge);
-  draw_line_15(x-28,y-5,x-20,y+15,edge);draw_line_15(x+28,y-5,x+20,y+15,edge);
-  draw_line_15(x-20,y+15,x,y+22,edge);draw_line_15(x+20,y+15,x,y+22,edge);
-  draw_line_15(x-13,y-6,x-24,y-15,core);draw_line_15(x+13,y-6,x+24,y-15,core);
+  do_fill_triangle_scan(x,y-22,x-28,y-6,x-20,y+14,shell);
+  do_fill_triangle_scan(x,y-22,x+28,y-6,x+20,y+14,shell);
+  do_fill_triangle_scan(x-20,y+14,x,y+22,x,y-2,shell);
+  do_fill_triangle_scan(x+20,y+14,x,y+22,x,y-2,shell);
+  fill_rect(x-10,y-8,20,16,plate);
+  draw_line_15(x,y-22,x-28,y-6,edge);draw_line_15(x,y-22,x+28,y-6,edge);
+  draw_line_15(x-28,y-6,x-20,y+14,edge);draw_line_15(x+28,y-6,x+20,y+14,edge);
+  draw_line_15(x-20,y+14,x,y+22,edge);draw_line_15(x+20,y+14,x,y+22,edge);
+  draw_line_15(x-12,y-8,x-26,y-16,core);draw_line_15(x+12,y-8,x+26,y-16,core);
+  fill_rect(x-12,y+16,5,3,thr);fill_rect(x-4,y+18,4,3,thr);
+  fill_rect(x+1,y+18,4,3,thr);fill_rect(x+8,y+16,5,3,thr);
+  draw_filled_circle(x-9,y+19,1,RGB15(31,24,8));draw_filled_circle(x+10,y+19,1,RGB15(31,24,8));
  }else if(kind==1){
-  draw_filled_circle(x,y,23,RGB15(1,2,5));draw_filled_circle(x,y,20,shell);
-  draw_filled_circle(x,y,13,RGB15(3,2,9));
-  for(int k=-1;k<=1;k++){draw_line_15(x-25,y+k*8,x-12,y+k*4,edge);draw_line_15(x+25,y+k*8,x+12,y+k*4,edge);}
-  draw_line_15(x-18,y-16,x-6,y-4,edge);draw_line_15(x+18,y-16,x+6,y-4,edge);
-  draw_line_15(x-18,y+16,x-6,y+4,edge);draw_line_15(x+18,y+16,x+6,y+4,edge);
+  draw_filled_circle(x,y+2,24,RGB15(1,1,4));
+  draw_filled_circle(x,y,21,shell);
+  draw_filled_circle(x,y,14,plate);
+  for(int k=-1;k<=1;k++){
+   draw_line_15(x-26,y+k*9,x-13,y+k*4,edge);
+   draw_line_15(x+26,y+k*9,x+13,y+k*4,edge);
+  }
+  draw_line_15(x-18,y-17,x-7,y-5,edge);draw_line_15(x+18,y-17,x+7,y-5,edge);
+  draw_line_15(x-18,y+17,x-7,y+5,edge);draw_line_15(x+18,y+17,x+7,y+5,edge);
+  draw_filled_circle(x-20,y,2,thr);draw_filled_circle(x+20,y,2,thr);
+  draw_filled_circle(x,y-18,2,thr);draw_filled_circle(x,y+18,2,thr);
  }else{
-  do_fill_triangle_scan(x,y-24,x-31,y+3,x-16,y+20,shell);
-  do_fill_triangle_scan(x,y-24,x+31,y+3,x+16,y+20,shell);
-  do_fill_triangle_scan(x-16,y+20,x,y+25,x,y-2,shell);
-  do_fill_triangle_scan(x+16,y+20,x,y+25,x,y-2,shell);
+  do_fill_triangle_scan(x,y-24,x-30,y+2,x-16,y+18,shell);
+  do_fill_triangle_scan(x,y-24,x+30,y+2,x+16,y+18,shell);
+  do_fill_triangle_scan(x-16,y+18,x,y+24,x,y-2,shell);
+  do_fill_triangle_scan(x+16,y+18,x,y+24,x,y-2,shell);
   for(int k=0;k<6;k++){
    static const uint16_t pr[6]={RGB15(7,28,31),RGB15(31,7,22),RGB15(13,31,8),RGB15(31,21,4),RGB15(13,8,31),RGB15(31,31,31)};
-   draw_line_15(x,y-24,x-31+(k*10),y+3,pr[k]);
-   draw_line_15(x,y-24,x+31-(k*10),y+3,pr[(k+3)%6]);
+   draw_line_15(x,y-24,x-30+(k*10),y+2,pr[k]);
+   draw_line_15(x,y-24,x+30-(k*10),y+2,pr[(k+3)%6]);
   }
+  fill_rect(x-14,y+16,6,3,thr);fill_rect(x-5,y+18,4,3,thr);
+  fill_rect(x+1,y+18,4,3,thr);fill_rect(x+8,y+16,6,3,thr);
  }
- draw_filled_circle(x,y,10,RGB15(1,3,7));draw_filled_circle(x,y,7,core);
- draw_filled_circle(x,y,3,RGB15(31,31,31));
- /* Boss identity and health are anchored to the craft, not the global HUD. */
- {int left=x-17,top=y-31;if(left<2)left=2;if(left>204)left=204;if(top<2)top=2;
+ draw_filled_circle(x,y,9,RGB15(1,2,6));draw_filled_circle(x,y,6,core);
+ draw_filled_circle(x,y,2,RGB15(31,31,31));
+ {int left=x-17,top=y-32;if(left<2)left=2;if(left>204)left=204;if(top<2)top=2;
   fill_rect(left,top,34,4,RGB15(1,2,5));
   {int fill=(do_fhp[i]*30)/do_boss_max_hp(kind);if(fill<0)fill=0;if(fill>30)fill=30;if(fill>0)fill_rect(left+2,top+1,fill,2,edge);}
  }
@@ -43228,27 +43281,31 @@ static int do_speed_value(void){
  return hi+(lo/2);
 }
 static void do_draw_asteroid(int i){
- static const uint8_t span[4][3]={{68,100,62},{82,96,70},{62,100,82},{74,94,58}};
- static const uint16_t base[5]={RGB15(8,10,13),RGB15(4,11,22),RGB15(20,8,2),RGB15(13,5,22),RGB15(5,12,20)};
- static const uint16_t edge[5]={RGB15(16,18,20),RGB15(8,21,31),RGB15(31,17,5),RGB15(23,10,31),RGB15(22,28,31)};
- static const uint16_t facet[5]={RGB15(21,22,23),RGB15(13,27,31),RGB15(31,25,12),RGB15(28,16,31),RGB15(31,31,31)};
+ static const uint16_t base[5]={RGB15(7,9,11),RGB15(3,10,20),RGB15(18,7,2),RGB15(11,4,18),RGB15(4,10,16)};
+ static const uint16_t mid[5]={RGB15(12,14,16),RGB15(6,16,26),RGB15(24,12,4),RGB15(18,8,26),RGB15(10,18,24)};
+ static const uint16_t edge[5]={RGB15(18,20,22),RGB15(10,24,31),RGB15(31,18,6),RGB15(26,12,31),RGB15(24,30,31)};
+ static const uint16_t facet[5]={RGB15(22,23,24),RGB15(14,28,31),RGB15(31,26,14),RGB15(30,18,31),RGB15(31,31,31)};
  static const uint16_t prism[4]={RGB15(6,27,31),RGB15(31,9,25),RGB15(15,31,8),RGB15(31,22,5)};
- int cx=do_rx[i],cy=do_ry[i],r=do_rr[i],shape=do_rshape[i]&3,tier=do_rarity[i];
- uint16_t dark=base[tier],rim=edge[tier],hi=facet[tier];
- for(int row=0;row<3;row++){
-  int y0=cy-r+((2*r*row)/3),y1=cy-r+((2*r*(row+1))/3);
-  int half=(r*span[shape][row])/100,h=y1-y0+1;if(h<1)h=1;
-  fill_rect(cx-half,y0,half*2+1,h,dark);
+ int cx=do_rx[i],cy=do_ry[i],r=do_rr[i],tier=do_rarity[i];
+ uint16_t dark=base[tier],body=mid[tier],rim=edge[tier],hi=facet[tier];
+ for(int j=0;j<8;j++){
+  int j2=(j+1)&7;
+  do_fill_triangle_scan(cx,cy,cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][j2],cy+do_rpy[i][j2],(j&1)?body:dark);
  }
  for(int j=0;j<8;j++){
   uint16_t c=(tier==4)?prism[j&3]:rim;
   draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][(j+1)&7],cy+do_rpy[i][(j+1)&7],c);
  }
- draw_line_15(cx+do_rpx[i][0]+1,cy+do_rpy[i][0]+1,cx-1,cy-1,hi);
- draw_line_15(cx+do_rpx[i][1],cy+do_rpy[i][1]+1,cx+1,cy-2,(tier==4)?prism[1]:rim);
- draw_line_15(cx+2,cy+2,cx+do_rpx[i][4]-1,cy+do_rpy[i][4]-1,(tier==4)?prism[2]:base[tier]);
+ draw_line_15(cx+do_rpx[i][0],cy+do_rpy[i][0],cx-1,cy-2,hi);
+ draw_line_15(cx+do_rpx[i][1],cy+do_rpy[i][1],cx+2,cy-1,(tier==4)?prism[1]:rim);
+ if(r>=8){
+  int crx=cx-r/3,cry=cy+r/4;
+  draw_filled_circle(crx,cry,r/5,dark);
+  draw_filled_circle(crx+1,cry-1,r/7,body);
+  if(r>=11){crx=cx+r/4;cry=cy-r/5;draw_filled_circle(crx,cry,r/6,dark);}
+ }
  if(tier>0){
-  draw_filled_circle(cx,cy,2,(tier==4)?prism[1]:hi);
+  draw_filled_circle(cx,cy,2+(tier>=3),(tier==4)?prism[1]:hi);
   draw_filled_circle(cx,cy,1,RGB15(31,31,31));
  }
 }
@@ -43293,13 +43350,19 @@ static void do_draw_mining_cube(int cx,int cy,int scale,int ghost){
  draw_filled_circle(cx+5*scale,cy+1*scale,scale,ghost?RGB15(8,22,28):RGB15(20,22,24));
  draw_filled_circle(cx+10*scale,cy+4*scale,scale,ghost?RGB15(8,22,28):RGB15(20,22,24));
  draw_filled_circle(cx+6*scale,cy+7*scale,scale,ghost?RGB15(8,22,28):RGB15(20,22,24));
- /* The Silver Core sits in a protected central cradle. */
+ /* Protected core cradle. */
  draw_filled_circle(cx,cy+2*scale,6*scale,ghost?RGB15(2,10,16):RGB15(1,2,4));
  draw_filled_circle(cx,cy+2*scale,5*scale,ghost?RGB15(6,17,22):RGB15(20,23,25));
  draw_filled_circle(cx-1*scale,cy+1*scale,3*scale,ghost?RGB15(7,18,23):RGB15(29,30,31));
  draw_filled_circle(cx+1*scale,cy+2*scale,2*scale,ghost?RGB15(3,12,18):RGB15(5,15,22));
  draw_line_15(cx-4*scale,cy-2*scale,cx-1*scale,cy-4*scale,shine);
  draw_line_15(cx-6*scale,cy+8*scale,cx+6*scale,cy+8*scale,edge);
+ fill_rect(cx-5*scale,cy+10*scale,3*scale,3*scale,ghost?RGB15(10,4,2):RGB15(28,12,3));
+ fill_rect(cx-1*scale,cy+11*scale,3*scale,3*scale,ghost?RGB15(10,4,2):RGB15(28,12,3));
+ fill_rect(cx+3*scale,cy+10*scale,3*scale,3*scale,ghost?RGB15(10,4,2):RGB15(28,12,3));
+ draw_filled_circle(cx-3*scale,cy+13*scale,scale,RGB15(31,22,6));
+ draw_filled_circle(cx,cy+14*scale,scale,RGB15(31,28,12));
+ draw_filled_circle(cx+4*scale,cy+13*scale,scale,RGB15(31,22,6));
 }
 
 static void do_draw_frame_blowout(void){
@@ -43335,138 +43398,202 @@ static void do_draw_hangar_ship(int cx,int cy,int ghost){
  }
 }
 static void do_draw_fighter_ship(int cx,int cy,int ghost){
- uint16_t hull=ghost?RGB15(4,8,15):RGB15(12,18,27),edge=ghost?RGB15(5,17,27):RGB15(24,29,31),wing=ghost?RGB15(2,6,12):RGB15(5,9,16);
- do_fill_triangle_scan(cx,cy-13,cx-8,cy+7,cx+8,cy+7,hull);
- do_fill_triangle_scan(cx-5,cy+1,cx-20,cy+10,cx-10,cy+12,wing);
- do_fill_triangle_scan(cx+5,cy+1,cx+20,cy+10,cx+10,cy+12,wing);
- draw_line_15(cx,cy-14,cx-8,cy+8,edge);draw_line_15(cx,cy-14,cx+8,cy+8,edge);
- draw_line_15(cx-8,cy+8,cx-20,cy+10,edge);draw_line_15(cx+8,cy+8,cx+20,cy+10,edge);
- draw_line_15(cx-20,cy+10,cx-10,cy+13,edge);draw_line_15(cx+20,cy+10,cx+10,cy+13,edge);
- draw_filled_circle(cx,cy-2,3,ghost?RGB15(4,13,20):RGB15(8,25,31));
- draw_line_15(cx-2,cy+8,cx-4,cy+13,RGB15(31,13,4));draw_line_15(cx+2,cy+8,cx+4,cy+13,RGB15(31,13,4));
+ uint16_t hull=ghost?RGB15(4,8,15):RGB15(11,17,26);
+ uint16_t edge=ghost?RGB15(5,17,27):RGB15(24,29,31);
+ uint16_t wing=ghost?RGB15(2,6,12):RGB15(4,8,15);
+ uint16_t glass=ghost?RGB15(3,10,16):RGB15(6,22,31);
+ uint16_t thr=ghost?RGB15(12,4,2):RGB15(31,14,4);
+ do_fill_triangle_scan(cx,cy-16,cx-6,cy+8,cx+6,cy+8,hull);
+ do_fill_triangle_scan(cx-3,cy-2,cx-21,cy+6,cx-11,cy+12,wing);
+ do_fill_triangle_scan(cx+3,cy-2,cx+21,cy+6,cx+11,cy+12,wing);
+ draw_line_15(cx,cy-16,cx-6,cy+9,edge);draw_line_15(cx,cy-16,cx+6,cy+9,edge);
+ draw_line_15(cx-6,cy+9,cx-21,cy+6,edge);draw_line_15(cx+6,cy+9,cx+21,cy+6,edge);
+ draw_line_15(cx-21,cy+6,cx-11,cy+12,edge);draw_line_15(cx+21,cy+6,cx+11,cy+12,edge);
+ draw_filled_circle(cx,cy-6,3,glass);draw_filled_circle(cx,cy-6,1,RGB15(28,31,31));
+ fill_rect(cx-1,cy-10,3,14,ghost?RGB15(6,12,18):RGB15(16,22,28));
+ fill_rect(cx-5,cy+7,3,4,thr);fill_rect(cx+2,cy+7,3,4,thr);
+ draw_filled_circle(cx-3,cy+11,2,ghost?RGB15(16,8,2):RGB15(31,22,6));
+ draw_filled_circle(cx+4,cy+11,2,ghost?RGB15(16,8,2):RGB15(31,22,6));
+ draw_filled_circle(cx-3,cy+11,1,RGB15(31,31,20));
+ draw_filled_circle(cx+4,cy+11,1,RGB15(31,31,20));
 }
 static void do_draw_hauler_ship(int cx,int cy,int ghost){
- uint16_t edge=ghost?RGB15(4,13,18):RGB15(18,24,29),face=ghost?RGB15(2,7,11):RGB15(8,13,18),shine=ghost?RGB15(5,15,20):RGB15(24,28,29);
- do_fill_triangle_scan(cx,cy-12,cx-16,cy-3,cx-13,cy+10,face);
- do_fill_triangle_scan(cx,cy-12,cx+16,cy-3,cx+13,cy+10,face);
- do_fill_triangle_scan(cx-16,cy-3,cx,cy+14,cx,cy-4,face);
- do_fill_triangle_scan(cx+16,cy-3,cx,cy+14,cx,cy-4,RGB15(5,8,12));
- draw_line_15(cx,cy-12,cx-16,cy-3,edge);draw_line_15(cx,cy-12,cx+16,cy-3,shine);
- draw_line_15(cx-16,cy-3,cx,cy+14,edge);draw_line_15(cx+16,cy-3,cx,cy+14,shine);
- draw_line_15(cx-7,cy-7,cx-7,cy+6,shine);draw_line_15(cx+7,cy-7,cx+7,cy+6,edge);
- draw_filled_circle(cx,cy,5,ghost?RGB15(2,13,18):RGB15(22,26,28));
- draw_filled_circle(cx,cy,2,ghost?RGB15(4,18,24):RGB15(30,31,31));
+ uint16_t edge=ghost?RGB15(4,13,18):RGB15(18,24,29);
+ uint16_t face=ghost?RGB15(2,7,11):RGB15(7,12,17);
+ uint16_t face2=ghost?RGB15(3,9,14):RGB15(11,16,20);
+ uint16_t shine=ghost?RGB15(5,15,20):RGB15(24,28,29);
+ uint16_t thr=ghost?RGB15(10,4,2):RGB15(31,12,3);
+ do_fill_triangle_scan(cx,cy-14,cx-17,cy-4,cx-14,cy+11,face);
+ do_fill_triangle_scan(cx,cy-14,cx+17,cy-4,cx+14,cy+11,face2);
+ do_fill_triangle_scan(cx-17,cy-4,cx,cy+16,cx,cy-2,face);
+ do_fill_triangle_scan(cx+17,cy-4,cx,cy+16,cx,cy-2,RGB15(4,7,11));
+ draw_line_15(cx,cy-14,cx-17,cy-4,edge);draw_line_15(cx,cy-14,cx+17,cy-4,shine);
+ draw_line_15(cx-17,cy-4,cx,cy+16,edge);draw_line_15(cx+17,cy-4,cx,cy+16,shine);
+ draw_line_15(cx-8,cy-8,cx-8,cy+8,shine);draw_line_15(cx+8,cy-8,cx+8,cy+8,edge);
+ draw_line_15(cx-12,cy+2,cx+12,cy+2,RGB15(12,16,20));
+ draw_filled_circle(cx,cy-6,4,ghost?RGB15(3,14,20):RGB15(20,26,30));
+ draw_filled_circle(cx,cy-6,2,ghost?RGB15(5,18,24):RGB15(30,31,31));
+ fill_rect(cx-8,cy+12,4,4,thr);fill_rect(cx-2,cy+13,4,4,thr);fill_rect(cx+4,cy+12,4,4,thr);
+ draw_filled_circle(cx-6,cy+16,2,RGB15(31,22,6));
+ draw_filled_circle(cx,cy+17,2,RGB15(31,28,12));
+ draw_filled_circle(cx+6,cy+16,2,RGB15(31,22,6));
 }
 static void do_draw_phantom_ship(int cx,int cy,int ghost){
- uint16_t edge=ghost?RGB15(6,14,25):RGB15(23,28,31);
- uint16_t hull=ghost?RGB15(3,8,18):RGB15(12,17,29);
- uint16_t wing=ghost?RGB15(3,10,19):RGB15(6,9,20);
- do_fill_triangle_scan(cx,cy-17,cx-6,cy+9,cx+6,cy+9,hull);
- do_fill_triangle_scan(cx-3,cy-2,cx-21,cy+11,cx-8,cy+13,wing);
- do_fill_triangle_scan(cx+3,cy-2,cx+21,cy+11,cx+8,cy+13,wing);
- do_fill_triangle_scan(cx-4,cy+4,cx-11,cy+16,cx-1,cy+12,wing);
- do_fill_triangle_scan(cx+4,cy+4,cx+11,cy+16,cx+1,cy+12,wing);
- draw_line_15(cx,cy-17,cx-6,cy+9,edge);draw_line_15(cx,cy-17,cx+6,cy+9,edge);
- draw_line_15(cx-6,cy+9,cx-21,cy+11,edge);draw_line_15(cx+6,cy+9,cx+21,cy+11,edge);
- draw_line_15(cx-21,cy+11,cx-8,cy+13,edge);draw_line_15(cx+21,cy+11,cx+8,cy+13,edge);
- draw_filled_circle(cx,cy-5,3,ghost?RGB15(5,16,27):RGB15(9,25,31));
- draw_line_15(cx-3,cy+11,cx-5,cy+16,RGB15(31,13,5));draw_line_15(cx+3,cy+11,cx+5,cy+16,RGB15(31,13,5));
+ uint16_t edge=ghost?RGB15(6,14,25):RGB15(20,26,31);
+ uint16_t hull=ghost?RGB15(3,8,18):RGB15(8,14,24);
+ uint16_t dark=ghost?RGB15(2,5,12):RGB15(3,6,12);
+ uint16_t thr=ghost?RGB15(4,10,18):RGB15(10,22,31);
+ do_fill_triangle_scan(cx,cy-15,cx-14,cy+4,cx+14,cy+4,hull);
+ do_fill_triangle_scan(cx-14,cy+4,cx-8,cy+14,cx,cy+8,dark);
+ do_fill_triangle_scan(cx+14,cy+4,cx+8,cy+14,cx,cy+8,dark);
+ do_fill_triangle_scan(cx-14,cy+4,cx,cy+8,cx+14,cy+4,hull);
+ draw_line_15(cx,cy-15,cx-14,cy+4,edge);draw_line_15(cx,cy-15,cx+14,cy+4,edge);
+ draw_line_15(cx-14,cy+4,cx-8,cy+14,edge);draw_line_15(cx+14,cy+4,cx+8,cy+14,edge);
+ draw_line_15(cx-8,cy+14,cx,cy+8,edge);draw_line_15(cx+8,cy+14,cx,cy+8,edge);
+ fill_rect(cx-3,cy-8,7,3,ghost?RGB15(4,12,20):RGB15(12,24,31));
+ draw_line_15(cx-10,cy-2,cx+10,cy-2,RGB15(14,20,28));
+ fill_rect(cx-9,cy+10,4,3,thr);fill_rect(cx+5,cy+10,4,3,thr);
+ draw_filled_circle(cx-7,cy+14,2,ghost?RGB15(6,14,22):RGB15(18,28,31));
+ draw_filled_circle(cx+7,cy+14,2,ghost?RGB15(6,14,22):RGB15(18,28,31));
 }
 static void do_draw_titan_ship(int cx,int cy,int ghost){
- uint16_t edge=ghost?RGB15(5,17,22):RGB15(21,27,29);
- uint16_t left=ghost?RGB15(2,8,13):RGB15(7,12,17);
- uint16_t right=ghost?RGB15(4,12,18):RGB15(15,19,23);
- do_fill_triangle_scan(cx,cy-16,cx-19,cy-4,cx-15,cy+13,left);
- do_fill_triangle_scan(cx,cy-16,cx+19,cy-4,cx+15,cy+13,right);
- do_fill_triangle_scan(cx-15,cy+13,cx,cy+17,cx,cy-2,left);
- do_fill_triangle_scan(cx+15,cy+13,cx,cy+17,cx,cy-2,right);
- fill_rect(cx-7,cy-7,14,18,ghost?RGB15(3,12,17):RGB15(20,23,25));
- draw_line_15(cx,cy-16,cx-19,cy-4,edge);draw_line_15(cx,cy-16,cx+19,cy-4,edge);
- draw_line_15(cx-19,cy-4,cx-15,cy+13,edge);draw_line_15(cx+19,cy-4,cx+15,cy+13,edge);
- draw_line_15(cx-15,cy+13,cx,cy+17,edge);draw_line_15(cx+15,cy+13,cx,cy+17,edge);
- draw_line_15(cx-7,cy-6,cx-7,cy+10,RGB15(25,28,28));draw_line_15(cx+7,cy-6,cx+7,cy+10,RGB15(25,28,28));
- draw_filled_circle(cx,cy-1,4,ghost?RGB15(5,17,22):RGB15(11,26,31));
- draw_filled_circle(cx,cy-1,2,ghost?RGB15(3,10,14):RGB15(31,31,31));
+ uint16_t edge=ghost?RGB15(6,14,20):RGB15(22,27,30);
+ uint16_t left=ghost?RGB15(2,8,13):RGB15(6,11,16);
+ uint16_t right=ghost?RGB15(4,12,18):RGB15(14,18,22);
+ uint16_t plate=ghost?RGB15(3,12,17):RGB15(18,22,24);
+ uint16_t thr=ghost?RGB15(12,5,2):RGB15(31,11,3);
+ do_fill_triangle_scan(cx,cy-17,cx-20,cy-5,cx-16,cy+12,left);
+ do_fill_triangle_scan(cx,cy-17,cx+20,cy-5,cx+16,cy+12,right);
+ do_fill_triangle_scan(cx-16,cy+12,cx,cy+18,cx,cy-2,left);
+ do_fill_triangle_scan(cx+16,cy+12,cx,cy+18,cx,cy-2,right);
+ fill_rect(cx-8,cy-8,16,18,plate);
+ draw_line_15(cx,cy-17,cx-20,cy-5,edge);draw_line_15(cx,cy-17,cx+20,cy-5,edge);
+ draw_line_15(cx-20,cy-5,cx-16,cy+12,edge);draw_line_15(cx+20,cy-5,cx+16,cy+12,edge);
+ draw_line_15(cx-16,cy+12,cx,cy+18,edge);draw_line_15(cx+16,cy+12,cx,cy+18,edge);
+ draw_line_15(cx-8,cy-7,cx-8,cy+9,RGB15(24,28,28));draw_line_15(cx+8,cy-7,cx+8,cy+9,RGB15(24,28,28));
+ draw_filled_circle(cx,cy-2,4,ghost?RGB15(5,17,22):RGB15(10,24,30));
+ draw_filled_circle(cx,cy-2,2,ghost?RGB15(3,10,14):RGB15(30,31,31));
+ fill_rect(cx-14,cy-1,4,3,RGB15(20,10,6));fill_rect(cx+10,cy-1,4,3,RGB15(20,10,6));
+ fill_rect(cx-10,cy+14,4,3,thr);fill_rect(cx-4,cy+15,3,3,thr);
+ fill_rect(cx+1,cy+15,3,3,thr);fill_rect(cx+6,cy+14,4,3,thr);
+ draw_filled_circle(cx-8,cy+18,1,RGB15(31,24,8));
+ draw_filled_circle(cx-2,cy+18,1,RGB15(31,28,14));
+ draw_filled_circle(cx+3,cy+18,1,RGB15(31,28,14));
+ draw_filled_circle(cx+8,cy+18,1,RGB15(31,24,8));
 }
 static void do_draw_orb_ship(int cx,int cy,int ghost){
- uint16_t shadow=RGB15(1,2,4),shell=ghost?RGB15(7,13,18):RGB15(28,29,30);
- uint16_t edge=ghost?RGB15(8,20,27):RGB15(31,31,31),shade=ghost?RGB15(3,9,14):RGB15(19,22,25);
- draw_filled_circle(cx,cy+3,23,shadow);
- draw_filled_circle(cx,cy,22,edge);
- draw_filled_circle(cx-1,cy-1,20,shell);
- draw_filled_circle(cx+3,cy+4,15,shade);
- draw_filled_circle(cx-4,cy-5,9,ghost?RGB15(9,17,22):RGB15(31,31,31));
- draw_filled_circle(cx+1,cy+2,7,ghost?RGB15(3,12,18):RGB15(5,11,17));
- draw_filled_circle(cx+1,cy+2,5,ghost?RGB15(7,17,22):RGB15(22,27,30));
- draw_filled_circle(cx,cy+1,3,ghost?RGB15(5,14,20):RGB15(31,31,31));
- draw_line_15(cx-15,cy-8,cx-8,cy-15,edge);
- draw_line_15(cx+9,cy-15,cx+16,cy-8,edge);
- draw_line_15(cx-16,cy+8,cx-10,cy+15,shade);
- draw_line_15(cx+10,cy+15,cx+16,cy+8,edge);
- draw_line_15(cx-12,cy,cx-7,cy+2,ghost?RGB15(9,24,31):RGB15(14,22,27));
- draw_line_15(cx+12,cy,cx+7,cy+2,ghost?RGB15(9,24,31):RGB15(14,22,27));
+ uint16_t shadow=RGB15(1,2,4),shell=ghost?RGB15(7,13,18):RGB15(26,28,30);
+ uint16_t edge=ghost?RGB15(8,20,27):RGB15(31,31,31),shade=ghost?RGB15(3,9,14):RGB15(16,20,24);
+ uint16_t thr=ghost?RGB15(8,14,20):RGB15(20,26,31);
+ draw_filled_circle(cx,cy+3,22,shadow);
+ draw_filled_circle(cx,cy,20,edge);
+ draw_filled_circle(cx,cy-1,18,shell);
+ draw_filled_circle(cx+3,cy+3,13,shade);
+ draw_filled_circle(cx-5,cy-6,7,ghost?RGB15(10,18,23):RGB15(31,31,31));
+ draw_filled_circle(cx+1,cy+1,6,ghost?RGB15(3,12,18):RGB15(4,10,16));
+ draw_filled_circle(cx+1,cy+1,4,ghost?RGB15(7,17,22):RGB15(18,26,30));
+ draw_filled_circle(cx,cy,2,ghost?RGB15(5,14,20):RGB15(31,31,31));
+ draw_line_15(cx-16,cy,cx+16,cy,ghost?RGB15(8,18,24):RGB15(14,22,28));
+ draw_line_15(cx-12,cy-10,cx-6,cy-16,edge);
+ draw_line_15(cx+6,cy-16,cx+12,cy-10,edge);
+ fill_rect(cx-8,cy+12,4,3,thr);fill_rect(cx-2,cy+14,4,3,thr);fill_rect(cx+4,cy+12,4,3,thr);
+ draw_filled_circle(cx-6,cy+16,2,RGB15(31,20,6));
+ draw_filled_circle(cx,cy+17,2,RGB15(31,28,14));
+ draw_filled_circle(cx+6,cy+16,2,RGB15(31,20,6));
 }
 
 static void do_draw_roster_ship(int frame,int cx,int cy,int ghost){
  uint16_t hull=ghost?RGB15(3,8,14):RGB15(10,17,23);
  uint16_t edge=ghost?RGB15(6,17,24):RGB15(22,28,31);
  uint16_t accent=ghost?RGB15(4,15,22):RGB15(12,27,31);
+ uint16_t thr=ghost?RGB15(12,5,2):RGB15(31,12,3);
+ uint16_t thr_c=RGB15(31,26,10);
  switch(frame){
-  case 7: /* Viper: needle-fast interceptor with swept twin fins. */
-   do_fill_triangle_scan(cx,cy-18,cx-5,cy+9,cx+5,cy+9,hull);
-   do_fill_triangle_scan(cx-4,cy-1,cx-23,cy+5,cx-12,cy+13,hull);
-   do_fill_triangle_scan(cx+4,cy-1,cx+23,cy+5,cx+12,cy+13,hull);
-   draw_line_15(cx,cy-18,cx-5,cy+9,edge);draw_line_15(cx,cy-18,cx+5,cy+9,edge);
-   draw_line_15(cx-23,cy+5,cx-12,cy+13,edge);draw_line_15(cx+23,cy+5,cx+12,cy+13,edge);
-   draw_filled_circle(cx,cy-4,3,accent);break;
-  case 8: /* Bastion Ark: broad freight carrier with visible cargo pods. */
-   do_fill_triangle_scan(cx,cy-14,cx-23,cy-4,cx-19,cy+15,hull);
-   do_fill_triangle_scan(cx,cy-14,cx+23,cy-4,cx+19,cy+15,hull);
-   fill_rect(cx-12,cy-2,24,17,ghost?RGB15(2,7,11):RGB15(15,20,23));
-   draw_line_15(cx-23,cy-4,cx-19,cy+15,edge);draw_line_15(cx+23,cy-4,cx+19,cy+15,edge);
-   draw_line_15(cx-19,cy+15,cx+19,cy+15,edge);
-   for(int k=-1;k<=1;k++)draw_rect_outline(cx+k*7-2,cy+1,5,8,accent);
-   draw_filled_circle(cx,cy-7,4,edge);break;
-  case 9: /* Wraith: forked stealth scout. */
-   do_fill_triangle_scan(cx,cy-18,cx-9,cy+12,cx,cy+7,hull);
-   do_fill_triangle_scan(cx,cy-18,cx+9,cy+12,cx,cy+7,hull);
-   draw_line_15(cx-2,cy+3,cx-20,cy+17,edge);draw_line_15(cx+2,cy+3,cx+20,cy+17,edge);
-   draw_line_15(cx-20,cy+17,cx-10,cy+13,edge);draw_line_15(cx+20,cy+17,cx+10,cy+13,edge);
-   draw_filled_circle(cx,cy-5,3,accent);break;
-  case 10: /* Tempest: rapid strike craft with crossed stabilizers. */
-   do_fill_triangle_scan(cx,cy-16,cx-10,cy+11,cx+10,cy+11,hull);
-   do_fill_triangle_scan(cx-5,cy-1,cx-22,cy+7,cx-14,cy+14,hull);
-   do_fill_triangle_scan(cx+5,cy-1,cx+22,cy+7,cx+14,cy+14,hull);
-   draw_line_15(cx-19,cy-1,cx-8,cy+10,edge);draw_line_15(cx+19,cy-1,cx+8,cy+10,edge);
-   draw_line_15(cx-22,cy+7,cx-14,cy+14,edge);draw_line_15(cx+22,cy+7,cx+14,cy+14,edge);
-   draw_filled_circle(cx,cy-4,4,accent);break;
-  case 11: /* Atlas Freighter: chunky armored rectangular hauler. */
-   fill_rect(cx-17,cy-10,34,25,hull);fill_rect(cx-10,cy-16,20,8,hull);
-   draw_rect_outline(cx-17,cy-10,34,25,edge);draw_rect_outline(cx-10,cy-16,20,8,edge);
-   fill_rect(cx-13,cy-5,8,12,accent);fill_rect(cx+5,cy-5,8,12,accent);
-   draw_line_15(cx-17,cy+7,cx-24,cy+15,edge);draw_line_15(cx+17,cy+7,cx+24,cy+15,edge);
-   draw_filled_circle(cx,cy-3,4,edge);break;
-  case 12: /* Seraph Guardian: protective winged frame. */
-   draw_filled_circle(cx,cy+1,11,hull);
-   do_fill_triangle_scan(cx-7,cy-3,cx-25,cy-18,cx-19,cy+10,hull);
-   do_fill_triangle_scan(cx+7,cy-3,cx+25,cy-18,cx+19,cy+10,hull);
-   draw_line_15(cx-25,cy-18,cx-19,cy+10,edge);draw_line_15(cx+25,cy-18,cx+19,cy+10,edge);
-   draw_line_15(cx-19,cy+10,cx-6,cy+5,edge);draw_line_15(cx+19,cy+10,cx+6,cy+5,edge);
-   draw_filled_circle(cx,cy,5,accent);break;
-  case 13: /* Nova Scythe: crescent blades around a thin body. */
-   do_fill_triangle_scan(cx,cy-18,cx-5,cy+13,cx+5,cy+13,hull);
-   draw_line_15(cx-5,cy-3,cx-24,cy-16,edge);draw_line_15(cx-24,cy-16,cx-17,cy+12,edge);
-   draw_line_15(cx-17,cy+12,cx-5,cy+8,edge);draw_line_15(cx+5,cy-3,cx+24,cy-16,edge);
-   draw_line_15(cx+24,cy-16,cx+17,cy+12,edge);draw_line_15(cx+17,cy+12,cx+5,cy+8,edge);
-   draw_filled_circle(cx,cy-6,3,accent);break;
-  case 14: /* Singularity Crown: capital hull with a ringed reactor. */
-   do_fill_triangle_scan(cx,cy-18,cx-22,cy-7,cx-18,cy+14,hull);
-   do_fill_triangle_scan(cx,cy-18,cx+22,cy-7,cx+18,cy+14,hull);
-   do_fill_triangle_scan(cx-18,cy+14,cx,cy+18,cx,cy-4,hull);
-   do_fill_triangle_scan(cx+18,cy+14,cx,cy+18,cx,cy-4,hull);
-   draw_line_15(cx,cy-18,cx-22,cy-7,edge);draw_line_15(cx,cy-18,cx+22,cy-7,edge);
-   draw_line_15(cx-22,cy-7,cx-18,cy+14,edge);draw_line_15(cx+22,cy-7,cx+18,cy+14,edge);
-   draw_filled_circle(cx,cy+1,9,edge);draw_filled_circle(cx,cy+1,5,accent);draw_filled_circle(cx,cy+1,2,RGB15(31,31,31));break;
+  case 7:
+   do_fill_triangle_scan(cx,cy-19,cx-4,cy+8,cx+4,cy+8,hull);
+   do_fill_triangle_scan(cx-3,cy-2,cx-22,cy+4,cx-12,cy+12,hull);
+   do_fill_triangle_scan(cx+3,cy-2,cx+22,cy+4,cx+12,cy+12,hull);
+   draw_line_15(cx,cy-19,cx-4,cy+9,edge);draw_line_15(cx,cy-19,cx+4,cy+9,edge);
+   draw_line_15(cx-22,cy+4,cx-12,cy+12,edge);draw_line_15(cx+22,cy+4,cx+12,cy+12,edge);
+   draw_filled_circle(cx,cy-8,2,accent);
+   fill_rect(cx-4,cy+7,3,3,thr);fill_rect(cx+1,cy+7,3,3,thr);
+   draw_filled_circle(cx-2,cy+11,1,thr_c);draw_filled_circle(cx+3,cy+11,1,thr_c);
+   break;
+  case 8:
+   do_fill_triangle_scan(cx,cy-15,cx-24,cy-5,cx-20,cy+14,hull);
+   do_fill_triangle_scan(cx,cy-15,cx+24,cy-5,cx+20,cy+14,hull);
+   fill_rect(cx-13,cy-3,26,16,ghost?RGB15(2,7,11):RGB15(14,19,22));
+   draw_line_15(cx-24,cy-5,cx-20,cy+14,edge);draw_line_15(cx+24,cy-5,cx+20,cy+14,edge);
+   draw_line_15(cx-20,cy+14,cx+20,cy+14,edge);
+   for(int k=-1;k<=1;k++)draw_rect_outline(cx+k*8-3,cy+0,6,9,accent);
+   draw_filled_circle(cx,cy-8,3,edge);
+   fill_rect(cx-10,cy+12,5,3,thr);fill_rect(cx-2,cy+13,5,3,thr);fill_rect(cx+6,cy+12,5,3,thr);
+   draw_filled_circle(cx-7,cy+16,1,thr_c);draw_filled_circle(cx,cy+17,1,thr_c);draw_filled_circle(cx+8,cy+16,1,thr_c);
+   break;
+  case 9:
+   do_fill_triangle_scan(cx,cy-18,cx-8,cy+10,cx,cy+5,hull);
+   do_fill_triangle_scan(cx,cy-18,cx+8,cy+10,cx,cy+5,hull);
+   draw_line_15(cx-2,cy+2,cx-18,cy+15,edge);draw_line_15(cx+2,cy+2,cx+18,cy+15,edge);
+   draw_line_15(cx-18,cy+15,cx-9,cy+11,edge);draw_line_15(cx+18,cy+15,cx+9,cy+11,edge);
+   draw_filled_circle(cx,cy-7,2,accent);
+   fill_rect(cx-10,cy+11,3,3,RGB15(8,18,28));fill_rect(cx+7,cy+11,3,3,RGB15(8,18,28));
+   draw_filled_circle(cx-8,cy+15,1,RGB15(16,26,31));draw_filled_circle(cx+9,cy+15,1,RGB15(16,26,31));
+   break;
+  case 10:
+   do_fill_triangle_scan(cx,cy-17,cx-9,cy+10,cx+9,cy+10,hull);
+   do_fill_triangle_scan(cx-4,cy-2,cx-21,cy+5,cx-13,cy+13,hull);
+   do_fill_triangle_scan(cx+4,cy-2,cx+21,cy+5,cx+13,cy+13,hull);
+   draw_line_15(cx-18,cy-2,cx-7,cy+9,edge);draw_line_15(cx+18,cy-2,cx+7,cy+9,edge);
+   draw_line_15(cx-21,cy+5,cx-13,cy+13,edge);draw_line_15(cx+21,cy+5,cx+13,cy+13,edge);
+   draw_filled_circle(cx,cy-6,3,accent);
+   fill_rect(cx-5,cy+9,3,3,thr);fill_rect(cx+2,cy+9,3,3,thr);
+   draw_filled_circle(cx-3,cy+13,1,thr_c);draw_filled_circle(cx+4,cy+13,1,thr_c);
+   break;
+  case 11:
+   fill_rect(cx-18,cy-9,36,24,hull);fill_rect(cx-11,cy-16,22,8,hull);
+   draw_rect_outline(cx-18,cy-9,36,24,edge);draw_rect_outline(cx-11,cy-16,22,8,edge);
+   fill_rect(cx-14,cy-4,9,11,accent);fill_rect(cx+5,cy-4,9,11,accent);
+   draw_filled_circle(cx,cy-12,3,edge);
+   fill_rect(cx-20,cy+6,4,6,thr);fill_rect(cx+16,cy+6,4,6,thr);
+   fill_rect(cx-6,cy+13,5,3,thr);fill_rect(cx+1,cy+13,5,3,thr);
+   draw_filled_circle(cx-18,cy+13,1,thr_c);draw_filled_circle(cx+18,cy+13,1,thr_c);
+   draw_filled_circle(cx-3,cy+16,1,thr_c);draw_filled_circle(cx+4,cy+16,1,thr_c);
+   break;
+  case 12:
+   draw_filled_circle(cx,cy+1,10,hull);
+   do_fill_triangle_scan(cx-6,cy-4,cx-24,cy-17,cx-18,cy+9,hull);
+   do_fill_triangle_scan(cx+6,cy-4,cx+24,cy-17,cx+18,cy+9,hull);
+   draw_line_15(cx-24,cy-17,cx-18,cy+9,edge);draw_line_15(cx+24,cy-17,cx+18,cy+9,edge);
+   draw_line_15(cx-18,cy+9,cx-5,cy+4,edge);draw_line_15(cx+18,cy+9,cx+5,cy+4,edge);
+   draw_filled_circle(cx,cy-1,4,accent);
+   fill_rect(cx-16,cy+6,4,3,thr);fill_rect(cx+12,cy+6,4,3,thr);
+   fill_rect(cx-3,cy+9,6,3,thr);
+   draw_filled_circle(cx-14,cy+10,1,thr_c);draw_filled_circle(cx+14,cy+10,1,thr_c);
+   draw_filled_circle(cx,cy+12,1,thr_c);
+   break;
+  case 13:
+   do_fill_triangle_scan(cx,cy-18,cx-4,cy+12,cx+4,cy+12,hull);
+   draw_line_15(cx-4,cy-4,cx-23,cy-15,edge);draw_line_15(cx-23,cy-15,cx-16,cy+11,edge);
+   draw_line_15(cx-16,cy+11,cx-4,cy+7,edge);
+   draw_line_15(cx+4,cy-4,cx+23,cy-15,edge);draw_line_15(cx+23,cy-15,cx+16,cy+11,edge);
+   draw_line_15(cx+16,cy+11,cx+4,cy+7,edge);
+   draw_filled_circle(cx,cy-8,2,accent);
+   fill_rect(cx-4,cy+10,3,3,thr);fill_rect(cx+1,cy+10,3,3,thr);
+   draw_filled_circle(cx-2,cy+14,1,thr_c);draw_filled_circle(cx+3,cy+14,1,thr_c);
+   break;
+  case 14:
+   do_fill_triangle_scan(cx,cy-18,cx-22,cy-8,cx-18,cy+13,hull);
+   do_fill_triangle_scan(cx,cy-18,cx+22,cy-8,cx+18,cy+13,hull);
+   do_fill_triangle_scan(cx-18,cy+13,cx,cy+18,cx,cy-3,hull);
+   do_fill_triangle_scan(cx+18,cy+13,cx,cy+18,cx,cy-3,hull);
+   draw_line_15(cx,cy-18,cx-22,cy-8,edge);draw_line_15(cx,cy-18,cx+22,cy-8,edge);
+   draw_line_15(cx-22,cy-8,cx-18,cy+13,edge);draw_line_15(cx+22,cy-8,cx+18,cy+13,edge);
+   draw_filled_circle(cx,cy,8,edge);draw_filled_circle(cx,cy,5,accent);draw_filled_circle(cx,cy,2,RGB15(31,31,31));
+   fill_rect(cx-12,cy+12,5,3,thr);fill_rect(cx-5,cy+14,4,3,thr);
+   fill_rect(cx+1,cy+14,4,3,thr);fill_rect(cx+7,cy+12,5,3,thr);
+   draw_filled_circle(cx-9,cy+16,1,thr_c);draw_filled_circle(cx-2,cy+17,1,thr_c);
+   draw_filled_circle(cx+4,cy+17,1,thr_c);draw_filled_circle(cx+10,cy+16,1,thr_c);
+   break;
   default: do_draw_hangar_ship(cx,cy,ghost);break;
  }
 }
@@ -43484,51 +43611,83 @@ static void do_draw_frame_preview(int frame,int x,int y,int ghost){
 }
 
 static void do_draw_mineral_icon(int x,int y,int type){
- static const uint16_t colors[8]={RGB15(31,17,5),RGB15(24,27,29),RGB15(31,8,13),RGB15(9,31,13),RGB15(8,18,31),RGB15(31,31,31),RGB15(31,17,3),RGB15(25,8,31)};
- static const uint16_t shadows[8]={RGB15(16,7,2),RGB15(10,14,17),RGB15(16,2,5),RGB15(2,15,5),RGB15(2,8,17),RGB15(14,17,20),RGB15(18,8,1),RGB15(13,2,17)};
+ static const uint16_t colors[8]={RGB15(31,17,5),RGB15(22,24,26),RGB15(31,6,10),RGB15(6,28,12),RGB15(6,14,31),RGB15(30,31,31),RGB15(31,18,2),RGB15(24,6,31)};
+ static const uint16_t shades[8]={RGB15(18,8,2),RGB15(10,12,14),RGB15(16,1,3),RGB15(1,14,4),RGB15(1,5,16),RGB15(12,16,20),RGB15(18,8,0),RGB15(12,1,16)};
  int t=(type<0||type>7)?0:type;
- uint16_t c=colors[t],shade=shadows[t];
- /* Chunky silhouette with a dark body, bright crown and one broad facet. */
- do_fill_triangle_scan(x,y-7,x-6,y-2,x-4,y+5,shade);
- do_fill_triangle_scan(x,y-7,x-4,y+5,x+5,y+4,c);
- do_fill_triangle_scan(x,y-7,x+5,y+4,x+6,y-2,dim_rgb15(c,1));
- draw_line_15(x,y-7,x+6,y-2,RGB15(31,31,31));
- draw_line_15(x+6,y-2,x+5,y+4,c);
- draw_line_15(x+5,y+4,x-1,y+7,shade);
- draw_line_15(x-1,y+7,x-6,y-2,shade);
- draw_line_15(x-2,y-3,x,y+3,RGB15(31,31,31));
- draw_line_15(x+1,y-4,x+4,y-1,dim_rgb15(c,1));
+ uint16_t c=colors[t],sh=shades[t],hi=RGB15(31,31,31);
+ switch(t){
+ case 0:
+  fill_rect(x-5,y-3,10,8,sh);fill_rect(x-4,y-2,8,6,c);
+  draw_line_15(x-4,y-2,x+3,y-2,hi);draw_filled_circle(x+2,y+1,2,dim_rgb15(c,1));
+  break;
+ case 1:
+  fill_rect(x-6,y-2,12,6,sh);fill_rect(x-5,y-1,10,4,c);
+  draw_line_15(x-5,y-1,x+4,y-1,hi);draw_line_15(x-3,y+1,x+2,y+1,sh);
+  break;
+ case 2:
+  do_fill_triangle_scan(x,y-7,x-5,y,x+5,y,c);
+  do_fill_triangle_scan(x-5,y,x,y+6,x+5,y,sh);
+  draw_line_15(x,y-7,x+5,y,hi);draw_line_15(x-2,y-1,x,y+3,hi);
+  break;
+ case 3:
+  do_fill_triangle_scan(x,y-6,x-5,y-1,x-3,y+5,sh);
+  do_fill_triangle_scan(x,y-6,x-3,y+5,x+4,y+4,c);
+  do_fill_triangle_scan(x,y-6,x+4,y+4,x+5,y-1,dim_rgb15(c,1));
+  draw_line_15(x,y-6,x+5,y-1,hi);draw_line_15(x-1,y-2,x+1,y+3,hi);
+  break;
+ case 4:
+  do_fill_triangle_scan(x,y-7,x-6,y-1,x-4,y+5,sh);
+  do_fill_triangle_scan(x,y-7,x-4,y+5,x+5,y+4,c);
+  do_fill_triangle_scan(x,y-7,x+5,y+4,x+6,y-1,dim_rgb15(c,1));
+  draw_line_15(x,y-7,x+6,y-1,hi);draw_line_15(x+1,y-3,x+3,y+1,hi);
+  break;
+ case 5:
+  do_fill_triangle_scan(x,y-7,x-6,y,x+6,y,c);
+  do_fill_triangle_scan(x-6,y,x,y+7,x+6,y,sh);
+  draw_line_15(x,y-7,x+6,y,hi);draw_line_15(x-2,y,x+2,y,hi);
+  draw_line_15(x,y-3,x,y+4,dim_rgb15(c,1));
+  break;
+ case 6:
+  do_fill_triangle_scan(x,y-6,x-5,y+1,x+5,y+1,c);
+  do_fill_triangle_scan(x-5,y+1,x,y+6,x+5,y+1,sh);
+  draw_line_15(x,y-6,x+4,y,hi);draw_filled_circle(x-1,y+1,1,hi);
+  break;
+ default:
+  do_fill_triangle_scan(x,y-7,x-5,y-2,x-3,y+5,sh);
+  do_fill_triangle_scan(x,y-7,x-3,y+5,x+4,y+5,c);
+  do_fill_triangle_scan(x,y-7,x+4,y+5,x+5,y-2,dim_rgb15(c,1));
+  draw_line_15(x,y-7,x+5,y-2,hi);draw_line_15(x-1,y-2,x+1,y+3,hi);
+  break;
+ }
 }
 static void do_draw_battery_icon(int x,int y,int type,int phase){
- if(type<0)type=0;if(type>5)type=5;uint16_t c=(type==0)?RGB15(24,27,29):do_laser_color(type,phase);int fill=(type==0)?9:((do_ammo[type]*9)/DO_AMMO_MAX);if(type>0&&do_ammo[type]>0&&fill<1)fill=1;if(fill>9)fill=9;
- fill_rect(x,y+2,13,7,RGB15(1,3,6));draw_rect_outline(x,y+2,13,7,RGB15(12,18,23));
- fill_rect(x+13,y+4,2,3,RGB15(16,20,24));
- if(fill>0)fill_rect(x+2,y+4,fill,3,c);
- draw_line_15(x+2,y+3,x+10,y+3,dim_rgb15(c,1));
+ if(type<0)type=0;if(type>5)type=5;
+ uint16_t c=(type==0)?RGB15(24,27,29):do_laser_color(type,phase);
+ int fill=(type==0)?9:((do_ammo[type]*9)/DO_AMMO_MAX);
+ if(type>0&&do_ammo[type]>0&&fill<1)fill=1;if(fill>9)fill=9;
+ fill_rect(x,y+1,14,9,RGB15(1,2,5));
+ draw_rect_outline(x,y+1,14,9,RGB15(14,20,25));
+ fill_rect(x+14,y+3,2,5,RGB15(18,22,26));
+ fill_rect(x+1,y+2,12,7,RGB15(2,5,9));
+ if(fill>0){fill_rect(x+2,y+3,fill,5,c);draw_line_15(x+2,y+3,x+1+fill,y+3,dim_rgb15(c,1));}
 }
 static void do_draw_loadout_icon(int x,int y,int cat,int slot){
- uint16_t dark=RGB15(2,6,10),edge=RGB15(15,24,29),bright=RGB15(23,29,31);
+ uint16_t edge=RGB15(15,24,29),bright=RGB15(24,30,31);
  if(!do_inventory_owned[cat][slot]){draw_rect_outline(x,y,14,12,RGB15(7,11,15));return;}
- if(cat==0){ /* weapon: thick barrel and muzzle */
-  fill_rect(x+1,y+4,10,4,RGB15(8,20,27));fill_rect(x+4,y+2,5,8,RGB15(15,27,31));
-  fill_rect(x+10,y+5,4,2,bright);fill_rect(x+3,y+8,3,3,edge);
- }else if(cat==1){ /* mining laser: crossed pick / beam */
-  fill_rect(x+6,y,3,12,RGB15(8,22,29));
-  fill_rect(x+1,y+2,12,3,RGB15(12,25,30));
-  draw_line_15(x+2,y+1,x+11,y+10,bright);draw_line_15(x+11,y+1,x+2,y+10,edge);
- }else if(cat==2){ /* shield: filled hex shield */
-  do_fill_triangle_scan(x+6,y,x+1,y+3,x+2,y+8,RGB15(5,18,28));
-  do_fill_triangle_scan(x+6,y,x+2,y+8,x+6,y+11,RGB15(10,25,31));
-  do_fill_triangle_scan(x+6,y,x+6,y+11,x+12,y+8,RGB15(5,14,25));
-  draw_line_15(x+6,y,x+12,y+3,bright);draw_line_15(x+12,y+3,x+12,y+8,edge);
-  draw_line_15(x+12,y+8,x+6,y+11,bright);draw_line_15(x+6,y+11,x+1,y+3,edge);
- }else if(do_inventory_owned[3][slot]==2){ /* cloak / stealth */
-  draw_filled_circle(x+7,y+6,6,dark);draw_filled_circle(x+7,y+6,4,RGB15(5,18,26));
-  draw_line_15(x+1,y+6,x+7,y,bright);draw_line_15(x+7,y,x+13,y+6,bright);
-  draw_line_15(x+13,y+6,x+7,y+11,edge);draw_line_15(x+7,y+11,x+1,y+6,edge);
- }else{ /* equipment: bold lightning / power cell */
-  fill_rect(x+2,y+1,9,2,RGB15(27,18,4));fill_rect(x+5,y+3,5,3,RGB15(31,23,7));
-  fill_rect(x+3,y+6,7,3,RGB15(31,19,5));fill_rect(x+4,y+9,4,2,RGB15(24,12,2));
+ if(cat==0){
+  fill_rect(x+1,y+5,9,3,RGB15(6,16,22));fill_rect(x+3,y+2,5,9,RGB15(12,24,30));
+  fill_rect(x+10,y+5,4,3,bright);fill_rect(x+2,y+9,4,2,edge);
+ }else if(cat==1){
+  fill_rect(x+5,y,4,12,RGB15(6,20,27));fill_rect(x+1,y+4,12,3,RGB15(10,24,29));
+  draw_line_15(x+2,y+2,x+11,y+9,bright);draw_line_15(x+11,y+2,x+2,y+9,edge);
+ }else if(cat==2){
+  do_fill_triangle_scan(x+7,y,x+1,y+4,x+7,y+11,RGB15(4,16,26));
+  do_fill_triangle_scan(x+7,y,x+7,y+11,x+13,y+4,RGB15(8,22,30));
+  draw_line_15(x+7,y,x+13,y+4,bright);draw_line_15(x+13,y+4,x+7,y+11,edge);
+  draw_line_15(x+7,y+11,x+1,y+4,edge);draw_line_15(x+1,y+4,x+7,y,bright);
+ }else{
+  fill_rect(x+3,y+1,8,2,RGB15(28,18,4));fill_rect(x+5,y+3,5,3,RGB15(31,24,8));
+  fill_rect(x+3,y+6,7,3,RGB15(31,18,4));fill_rect(x+5,y+9,4,2,RGB15(22,10,2));
  }
 }
 static __attribute__((unused)) void do_draw_minimap(void){
@@ -43571,17 +43730,13 @@ static void do_draw_compass(void){
  draw_text_small(232,41,"M",1,RGB15(12,19,22));
 }
 static void do_draw_cargo_box_icon(int x,int y){
- uint16_t dark=RGB15(9,6,3),box=RGB15(22,13,5),light=RGB15(30,22,10),tape=RGB15(31,26,13);
- /* Small open-flap cardboard carton, readable at GBA HUD scale. */
- draw_line_15(x-6,y-3,x-2,y-6,light);draw_line_15(x-2,y-6,x+5,y-4,light);
- draw_line_15(x+5,y-4,x+7,y-1,light);
- fill_rect(x-6,y-2,12,8,dark);
- fill_rect(x-5,y-1,10,6,box);
- draw_line_15(x-5,y-1,x,y+2,light);draw_line_15(x+5,y-1,x,y+2,dark);
- draw_line_15(x,y+2,x,y+5,tape);
- draw_line_15(x-6,y-2,x,y+1,light);draw_line_15(x+6,y-2,x,y+1,light);
- fill_rect(x-1,y-2,2,4,tape);
- draw_line_15(x-6,y+4,x+6,y+4,light);
+ uint16_t dark=RGB15(8,5,2),box=RGB15(22,14,5),light=RGB15(30,24,12),rim=RGB15(16,10,3);
+ fill_rect(x-6,y-1,12,8,dark);
+ fill_rect(x-5,y,10,6,box);
+ draw_rect_outline(x-6,y-1,12,8,rim);
+ draw_line_15(x-5,y,x+4,y,light);
+ fill_rect(x-1,y-1,2,7,RGB15(31,26,12));
+ draw_line_15(x-6,y+3,x+5,y+3,rim);
 }
 static void do_draw_cargo_gauge(void){
  int pct=do_cargo_percent();
@@ -43610,26 +43765,29 @@ static void do_draw_ammo_hud(void){
  if(do_combat&&do_splitter_active&&do_bonus_equipped(4))draw_text_small(91,6,"SPLIT",1,RGB15(20,12,30));
 }
 static void do_draw_gold_icon(int x,int y,uint16_t col){
- fill_rect(x-5,y-3,10,6,RGB15(13,9,2));fill_rect(x-4,y-2,8,4,col);
- draw_line_15(x-4,y-2,x+4,y-2,RGB15(31,30,17));draw_line_15(x-2,y,x+2,y,RGB15(22,14,3));
+ draw_filled_circle(x,y,5,RGB15(12,8,1));
+ draw_filled_circle(x,y,4,col);
+ draw_line_15(x-2,y-3,x+2,y-3,RGB15(31,30,18));
+ draw_filled_circle(x,y,1,RGB15(18,12,2));
 }
 static void do_draw_xp_icon(int x,int y,uint16_t col){
- draw_line_15(x,y-5,x+2,y-1,col);draw_line_15(x+2,y-1,x+5,y,col);
- draw_line_15(x+5,y,x+1,y+2,col);draw_line_15(x+1,y+2,x,y+5,col);
- draw_line_15(x,y+5,x-2,y+2,col);draw_line_15(x-2,y+2,x-5,y,col);
- draw_line_15(x-5,y,x-2,y-1,col);draw_line_15(x-2,y-1,x,y-5,col);
+ draw_line_15(x,y-5,x,y+5,col);draw_line_15(x-5,y,x+5,y,col);
+ draw_line_15(x-3,y-3,x+3,y+3,col);draw_line_15(x+3,y-3,x-3,y+3,col);
+ draw_filled_circle(x,y,1,RGB15(31,31,31));
 }
 static void do_draw_mana_icon(int x,int y,uint16_t col){
- draw_line_15(x,y-5,x+4,y-1,col);draw_line_15(x+4,y-1,x+2,y+4,col);
- draw_line_15(x+2,y+4,x-3,y+4,col);draw_line_15(x-3,y+4,x-5,y-1,col);
- draw_line_15(x-5,y-1,x,y-5,RGB15(31,31,31));draw_line_15(x,y-3,x,y+3,RGB15(26,23,31));
+ do_fill_triangle_scan(x,y-5,x-4,y,x+4,y,col);
+ do_fill_triangle_scan(x-4,y,x,y+5,x+4,y,dim_rgb15(col,1));
+ draw_line_15(x,y-5,x+4,y,RGB15(31,31,31));
+ draw_line_15(x,y-2,x,y+3,RGB15(28,24,31));
 }
 static void do_draw_blueprint_icon(int x,int y,uint16_t col){
- fill_rect(x-5,y-5,10,10,RGB15(2,5,12));draw_rect_outline(x-5,y-5,10,10,col);
+ fill_rect(x-5,y-5,10,10,RGB15(2,5,12));
+ draw_rect_outline(x-5,y-5,10,10,col);
  draw_line_15(x-3,y-2,x+3,y-2,RGB15(26,29,31));
- draw_line_15(x-3,y,x+1,y,RGB15(26,29,31));
- draw_line_15(x-3,y+2,x+2,y+2,RGB15(26,29,31));
- draw_line_15(x+2,y+3,x+5,y,RGB15(31,19,31));
+ draw_line_15(x-3,y,x+2,y,RGB15(26,29,31));
+ draw_line_15(x-3,y+2,x+1,y+2,RGB15(26,29,31));
+ do_fill_triangle_scan(x+2,y+5,x+5,y+5,x+5,y+2,RGB15(20,8,28));
 }
 static void do_draw_loot_popup(void){
  int i,row=0;
@@ -43694,19 +43852,41 @@ static void do_draw(void){
  for(i=0;i<DO_FIGHTERS;i++)if(do_fhp[i]>0&&do_frespawn[i]==0){int fx=(int)(do_fx_fp[i]>>8),fy=(int)(do_fy_fp[i]>>8);if(fx>-40&&fx<280&&fy>-36&&fy<196){if(i==DO_BOSS_SLOT)do_draw_boss(i);else do_draw_fighter(i);}}
  do_draw_target_marker();
  do_draw_fighter_shot();
- /* A compact flame is always drawn behind the ship's nose direction. It
-  * does not follow counter-steer input, so reverse thrust cannot leave stray
-  * blue streaks across the hull. */
- if((do_boost_timer>0||do_thrust_dx||do_thrust_dy)&&!do_braking){
-  int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;
-  int base=do_boost_timer>0?9:7,tip=do_boost_timer>0?18:12;
-  int bx=x-fx*base,by=y-fy*base,tx=x-fx*tip,ty=y-fy*tip;
-  draw_line_15(bx+px*2,by+py*2,tx,ty,RGB15(31,11,3));
-  draw_line_15(bx-px*2,by-py*2,tx,ty,RGB15(31,21,5));
-  draw_line_15(bx,by,tx,ty,RGB15(31,30,17));
+ /* Exhaust starts at the rear of the active frame so nozzle art is never
+  * buried under the flame core. Length scales with hull size / boost. */
+ {
+  static const int8_t exhaust_base[DO_FRAME_SLOTS]={8,14,11,13,16,12,17,12,16,11,12,18,13,12,17};
+  int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;
+  int ebase=exhaust_base[f];
+  if((do_boost_timer>0||do_thrust_dx||do_thrust_dy)&&!do_braking){
+   int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;
+   int boost=do_boost_timer>0;
+   int base=ebase+(boost?2:0);
+   int tip=base+(boost?12:7);
+   int bx=x-fx*base,by=y-fy*base,tx=x-fx*tip,ty=y-fy*tip;
+   int spread=boost?3:2;
+   draw_line_15(bx+px*(spread+1),by+py*(spread+1),tx+px,ty+py,RGB15(18,6,2));
+   draw_line_15(bx-px*(spread+1),by-py*(spread+1),tx-px,ty-py,RGB15(18,6,2));
+   draw_line_15(bx+px*spread,by+py*spread,tx,ty,RGB15(31,10,2));
+   draw_line_15(bx-px*spread,by-py*spread,tx,ty,RGB15(31,18,4));
+   draw_line_15(bx,by,tx,ty,boost?RGB15(31,31,22):RGB15(31,28,14));
+   if(boost){
+    draw_filled_circle(tx,ty,1,RGB15(31,31,28));
+    draw_filled_circle(bx,by,1,RGB15(31,20,6));
+   }
+  }
+  if(do_turn_fx&&!do_braking){
+   int px=-do_face_dy,py=do_face_dx,side=do_turn_fx>0?-1:1;
+   int ox=x+px*side*(ebase-2),oy=y+py*side*(ebase-2);
+   draw_line_15(ox,oy,ox+px*side*5,oy+py*side*5,RGB15(7,18,29));
+  }
+  if(do_braking){
+   int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;
+   int bx=x+fx*ebase,by=y+fy*ebase;
+   draw_line_15(bx+px*2,by+py*2,bx+fx*5+px*2,by+fy*5+py*2,RGB15(8,20,31));
+   draw_line_15(bx-px*2,by-py*2,bx+fx*5-px*2,by+fy*5-py*2,RGB15(11,27,31));
+  }
  }
- if(do_turn_fx&&!do_braking){int px=-do_face_dy,py=do_face_dx,side=do_turn_fx>0?-1:1;draw_line_15(x+px*side*6,y+py*side*6,x+px*side*10,y+py*side*10,RGB15(7,18,29));}
- if(do_braking){int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;draw_line_15(x+fx*7+px*2,y+fy*7+py*2,x+fx*11+px*2,y+fy*11+py*2,RGB15(8,20,31));draw_line_15(x+fx*7-px*2,y+fy*7-py*2,x+fx*11-px*2,y+fy*11-py*2,RGB15(11,27,31));}
  if(do_frame_equipped==1)do_draw_mining_cube(x,y,1,do_cloak_active);
  else if(do_frame_equipped==2)do_draw_fighter_ship(x,y,do_cloak_active);
  else if(do_frame_equipped==3)do_draw_hauler_ship(x,y,do_cloak_active);
@@ -44514,7 +44694,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   do_boost_timer--;
   if(do_boost_timer==0)do_boost_cd=300;
  }else if(do_boost_cd>0)do_boost_cd--;
- do_tick++;do_draw();do_present();
+ do_tick++;if(!do_skip_draw){do_draw();do_present();}
 }
 
 /* All Game Console arcade, multiplayer, and adventure implementations removed. */
@@ -44608,6 +44788,10 @@ int main(void) {
      * improve sequential ROM fetch timing for the remaining procedural
      * visuals and game screens. */
     REG_WAITCNT = (uint16_t)((REG_WAITCNT & ~0x001Fu) | 0x4017u); /* 0x3 = safe SRAM timing */
+    /* External RAM wait states 2 -> 1 (internal memory control register).
+     * The DarkOrbit frame buffer lives in EWRAM, so this speeds every draw
+     * and the frame copy. */
+    *(volatile uint32_t *)0x04000800 = 0x0E000020u;
     star_clock_init();
     bgs_init_tables();
     /* Crystal frame facets are deterministic and require no LUT prewarm. */
@@ -45889,7 +46073,31 @@ reset_duel:
 
         if (duel_phase == PHASE_DARKORBIT) {
             if (do_active) {
-                do_tick_game(keys, pressed);
+                /* Game speed follows real time. If a frame takes longer than
+                 * 1/60 s, run extra simulation steps (no drawing) so mining,
+                 * flying and cooldowns keep their real-time length. TM0 runs
+                 * at 16384 Hz, so one frame is about 274 ticks. */
+                static uint16_t clk_last = 0;
+                static int clk_acc = 0;
+                uint16_t clk_now = star_clock_now();
+                int clk_dt = (int)(uint16_t)(clk_now - clk_last);
+                clk_last = clk_now;
+                if (clk_dt > 900) clk_dt = 274;
+                clk_acc += clk_dt;
+                if (!do_paused && !do_station_menu) {
+                    int extra = 0;
+                    while (clk_acc >= 411 && extra < 3 && do_active && !do_exit_requested) {
+                        do_skip_draw = 1;
+                        do_tick_game(keys, extra ? 0 : pressed);
+                        do_skip_draw = 0;
+                        if (!extra) pressed = 0;
+                        extra++; clk_acc -= 274;
+                    }
+                    if (clk_acc >= 411) clk_acc = 0;
+                } else clk_acc = 0;
+                clk_acc -= 274;
+                if (clk_acc < -274) clk_acc = -274;
+                if (do_active && !do_exit_requested) do_tick_game(keys, pressed);
                 if (do_exit_requested) {
                     do_exit_requested = 0;
                     do_save_capture();autosave_tick();do_autosave_frames=0;
