@@ -43982,10 +43982,10 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
     int rx=right<x1-1?right:x1-1;
     fill_rect_px(lx,py,rx-lx+1,1,do_moon_surface(dy));
    }
-   if(left>=0&&left<SCREEN_W){
-    fill_rect_px(left,py,2,1,RGB15(6,7,9));
-    fill_rect_px(left+3,py,2,1,RGB15(23,23,24));
-   }
+   {int hx0=left>x0?left:x0,hx1=left+2<x1?left+2:x1;
+    if(hx1>hx0)fill_rect_px(hx0,py,hx1-hx0,1,RGB15(6,7,9));
+    hx0=left+3>x0?left+3:x0;hx1=left+5<x1?left+5:x1;
+    if(hx1>hx0)fill_rect_px(hx0,py,hx1-hx0,1,RGB15(23,23,24));}
   }
  }
  if(features&&x1>cx-76&&x0<cx-11&&y1>cy-72&&y0<cy-14)
@@ -44003,16 +44003,7 @@ static void do_moon_shift_update(void){
  if(pcx==cx&&pcy==cy)return;
  if((pcx+r<0||pcx-r>=SCREEN_W||pcy+r<0||pcy-r>=SCREEN_H)&&
     (cx+r<0||cx-r>=SCREEN_W||cy+r<0||cy-r>=SCREEN_H))return;
- do_dirty_add(mincx-r-2,mincy-r,mincx-r+10,maxcy+r+1);
- do_dirty_add(maxcx+r-8,mincy-r,maxcx+r+3,maxcy+r+1);
- if(pcy!=cy){
-  do_dirty_add(mincx-r,mincy-r-2,maxcx+r+1,mincy-r+10);
-  do_dirty_add(mincx-r,maxcy+r-8,maxcx+r+1,maxcy+r+3);
-  do_dirty_add(cx-r,cy-44,cx+r+1,cy-40);
-  do_dirty_add(cx-r,cy+16,cx+r+1,cy+20);
- }
- do_dirty_add(pcx-76,pcy-72,pcx-11,pcy-14);
- do_dirty_add(cx-76,cy-72,cx-11,cy-14);
+ do_dirty_add(mincx-r-2,mincy-r-2,maxcx+r+3,maxcy+r+3);
  top=mincy-r;if(top<0)top=0;
  bottom=maxcy+r;if(bottom>=SCREEN_H)bottom=SCREEN_H-1;
  for(py=top;py<=bottom;py++){
