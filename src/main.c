@@ -42183,6 +42183,14 @@ static int do_in_station_safe_zone(int x,int y){
     dy<=-DO_STATION_SAFE_RADIUS||dy>=DO_STATION_SAFE_RADIUS)return 0;
  return dx*dx+dy*dy<DO_STATION_SAFE_RADIUS*DO_STATION_SAFE_RADIUS;
 }
+/* Docking point is the station building on the moon (anchor +47,+36).
+ * One shared range test for the A prompt, A docking and B sell docking,
+ * so the prompt can never show somewhere the buttons will not work. */
+static int do_station_in_dock_range(void){
+ int dx=do_station_x+47-120,dy=do_station_y+36-80;
+ if(dx<=-75||dx>=75||dy<=-75||dy>=75)return 0;
+ return dx*dx+dy*dy<5625;
+}
 static int do_spawn_position_clear(int x,int y,int player_clearance){
  int dx=x-120,dy=y-80;
  if(do_in_station_safe_zone(x,y))return 0;
@@ -43874,19 +43882,6 @@ static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint
   x01+=s01;x12+=s12;x20+=s20;
  }
 }
-/* Little candlelight thruster: orange outer flame, yellow body, pale core.
- * Used for side/braking jets so they match the rear exhaust instead of
- * reading as thin blue lines. Direction is a unit axis/diagonal step. */
-static void do_draw_candle_flame(int x,int y,int dx,int dy,int len){
- int flick=((do_tick>>2)&1)?1:0;
- int mx=x+dx*(len/2),my=y+dy*(len/2);
- int tx=x+dx*(len+flick),ty=y+dy*(len+flick);
- draw_line_15(x,y,tx,ty,RGB15(31,12,3));
- draw_filled_circle(x,y,2,RGB15(31,16,4));
- draw_filled_circle(mx,my,2,RGB15(31,22,6));
- draw_line_15(x,y,mx,my,RGB15(31,28,12));
- draw_filled_circle(tx,ty,1,RGB15(31,31,22));
-}
 static void do_draw_mining_cube(int cx,int cy,int scale,int ghost){
  int ax=cx,ay=cy-13*scale,bx=cx-14*scale,by=cy-6*scale;
  int cx0=cx,cy0=cy+2*scale,dx=cx+14*scale,dy=cy-6*scale;
@@ -43958,7 +43953,6 @@ static void do_draw_hangar_ship(int cx,int cy,int ghost){
  draw_filled_circle(cx+5,cy-3,7,glass);
  draw_line_15(cx-11,cy+7,cx-5,cy+12,ghost?RGB15(6,8,11):RGB15(16,18,20));
  draw_line_15(cx+10,cy+6,cx+5,cy+12,ghost?RGB15(6,8,11):RGB15(16,18,20));
- if(!ghost){do_draw_candle_flame(cx-13,cy+10,0,1,5);do_draw_candle_flame(cx+13,cy+10,0,1,5);}
  if(!ghost){
   draw_line_15(cx-2,cy-15,cx+5,cy-13,RGB15(31,31,31));
   draw_line_15(cx+2,cy+10,cx+7,cy+8,RGB15(18,23,27));
@@ -44790,27 +44784,12 @@ static void do_draw(void){
    draw_line_15(bx+px*spread,by+py*spread,tx,ty,RGB15(31,10,2));
    draw_line_15(bx-px*spread,by-py*spread,tx,ty,RGB15(31,18,4));
    draw_line_15(bx,by,tx,ty,boost?RGB15(31,31,22):RGB15(31,28,14));
-   /* Little side candle thrusters, matching the rear flame. */
-   {int soff=ebase-1;if(soff<6)soff=6;
-    int sx=x-fx*(base-2),sy=y-fy*(base-2);
-    do_draw_candle_flame(sx+px*soff,sy+py*soff,-fx,-fy,boost?8:5);
-    do_draw_candle_flame(sx-px*soff,sy-py*soff,-fx,-fy,boost?8:5);}
    if(boost){
     draw_filled_circle(tx,ty,1,RGB15(31,31,28));
     draw_filled_circle(bx,by,1,RGB15(31,20,6));
    }
   }
-  if(do_turn_fx&&!do_braking){
-   int px=-do_face_dy,py=do_face_dx,side=do_turn_fx>0?-1:1;
-   int ox=x+px*side*(ebase-2),oy=y+py*side*(ebase-2);
-   do_draw_candle_flame(ox,oy,px*side,py*side,6);
-  }
-  if(do_braking){
-   int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;
-   int bx=x+fx*ebase,by=y+fy*ebase;
-   do_draw_candle_flame(bx+px*3,by+py*3,fx,fy,6);
-   do_draw_candle_flame(bx-px*3,by-py*3,fx,fy,6);
-  }
+  /* One main rear thruster only: no side, turning or braking jets. */
  }
  if(do_frame_equipped==1)do_draw_mining_cube(x,y,1,do_cloak_active);
  else if(do_frame_equipped==2)do_draw_fighter_ship(x,y,do_cloak_active);
@@ -44883,9 +44862,8 @@ static void do_draw(void){
   draw_line_15(mx,my+5,mx-5,my,mc);draw_line_15(mx-5,my,mx,my-5,mc);
   draw_filled_circle(mx,my,1,RGB15(31,31,31));
  }
- {int dockx=do_station_x+47,docky=do_station_y+36;
-  int ddx=dockx-120,ddy=docky-80;
-  if(ddx*ddx+ddy*ddy<5625){
+ {
+  if(do_station_in_dock_range()){
    int pulse=(do_tick>>1)%34;
    uint16_t glow=((do_tick>>3)&1)?RGB15(14,31,16):RGB15(8,24,12);
    do_track(52,52,114,100);
@@ -45520,7 +45498,11 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  }
  if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw_pause();do_present();return;}
  /* In combat, hold A for one second to advance one slot through the
-  * strongest-to-weakest target list. Outside combat A remains a normal tap. */
+  * strongest-to-weakest target list. A tap still registers in combat:
+  * docking at the station must work whatever mode the ship is in, or
+  * the green A dock prompt shows but pressing A does nothing. Mining
+  * stays gated to non-combat at the tap handler below. */
+ if(pressed&KEY_A)a_tap=1;
  if(do_combat){
   if(keys&KEY_A){
    if(!do_a_hold_active){do_a_hold_active=1;do_a_hold_frames=0;do_a_hold_consumed=0;}
@@ -45529,7 +45511,6 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   }else if(do_a_hold_active){do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;}
  }else{
   do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
-  if(pressed&KEY_A)a_tap=1;
  }
  /* SELECT toggles the equipped cloak. There is no timer or cooldown; it
   * remains active while the pilot mines and turns off only on the next tap. */
@@ -45742,9 +45723,9 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     * no docking until the mining cycle finishes on its own. */
    do_mode_lock_timer=45;do_mode_flash_combat=0;do_mode_flash_timer=54;
   }else{
-   dx=do_station_x+47-120;dy=do_station_y+36-80;
-   if(dx*dx+dy*dy<5625){
+   if(do_station_in_dock_range()){
     do_station_menu=1;do_station_sell_menu=1;do_station_sell_notice=0;
+    do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
     do_draw_station_menu();do_present();return;
    }
    do_combat=!do_combat;do_mode_flash_combat=do_combat;do_mode_flash_timer=54;
@@ -45758,13 +45739,14 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   }
  }
  do_mine_prompt=(near>=0);
- if(a_tap){dx=do_station_x+47-120;dy=do_station_y+36-80;
-  if(dx*dx+dy*dy<5625&&do_mining_laser_timer>0){
+ if(a_tap){
+  if(do_station_in_dock_range()&&do_mining_laser_timer>0){
    do_mode_lock_timer=45;do_mode_flash_combat=0;do_mode_flash_timer=54;
-  }else if(dx*dx+dy*dy<5625){
+  }else if(do_station_in_dock_range()){
    do_station_menu=1;do_station_sell_menu=0;do_frame_cursor=do_frame_equipped;do_frame_notice=0;
+   do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
    do_draw_station_menu();do_present();return;
-  }else if(near>=0&&do_mining_laser_count()>0&&do_mining_laser_timer==0){
+  }else if(!do_combat&&near>=0&&do_mining_laser_count()>0&&do_mining_laser_timer==0){
    do_combat=0;do_current_target=-1;do_mining_target=near;do_mining_laser_total=do_mining_cycle_frames();
    do_mining_laser_timer=do_mining_laser_total;do_mining_laser_x=do_rx[near];do_mining_laser_y=do_ry[near];
   }
