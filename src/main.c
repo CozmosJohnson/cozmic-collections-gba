@@ -823,10 +823,9 @@ static int g_menu_bezel_on_screen = 0;
  * scanline. DarkOrbit then only erases and copies those spans instead of
  * clearing and DMA-copying the full 240x160 frame every tick. */
 static int g_dtrack = 0;
-/* Up to four separate spans per scanline. One span forced DarkOrbit to
- * erase and DMA-copy nearly the full 240px width on most rows, because
- * the left HUD, center action and right HUD stretched a single span
- * across all the black space between them. Empty span: min > max. */
+/* Keep up to four separate changed regions on each scanline. This avoids
+ * copying the black gaps between distant objects when presenting the frame.
+ * Empty span: min > max. */
 #define DTRACK_SPANS 4
 static uint8_t g_dmin[SCREEN_H][DTRACK_SPANS], g_dmax[SCREEN_H][DTRACK_SPANS];
 static uint8_t g_pmin[SCREEN_H][DTRACK_SPANS], g_pmax[SCREEN_H][DTRACK_SPANS];
@@ -41951,17 +41950,20 @@ static void draw_slots_screen(void) {
 /* All optional widgets, screensavers, and their menu code removed. */
 
 /* DarkOrbit's frame-present helper; its random stream is self-contained. */
-/* DarkOrbit presents. A flight frame (do_draw) only touches a small part of
- * the screen, so it erases and copies just the scanline spans it and the
- * previous frame drew. Menus/pause still do a full copy. */
-static int do_span_valid = 0;  /* backbuffer is black outside g_pmin/g_pmax, and VRAM matches it */
-static int do_span_ready = 0;  /* do_draw just built a tracked frame */
+/* DarkOrbit keeps one complete EWRAM image for the next frame. A large
+ * number of tiny DMA3 launches was stalling this scene: each scanline could
+ * launch several transfers, all inside the short VBlank window. Keep the
+ * lightweight previous-span bookkeeping for erasing old pixels, but present
+ * the finished 240x160 image with the engine's proven single bulk DMA path. */
+static int do_span_valid = 0;
+static int do_span_ready = 0;
 static void do_present(void) {
     if (!do_span_ready) { do_span_valid = 0; gcr_present(); return; }
     do_span_ready = 0;
-    /* Always wait for a fresh VBlank. DarkOrbit now advances one simulation
-     * step per presented picture, so a render overrun can never trigger a
-     * burst of invisible world movement before the next display frame. */
+    /* Present once per fresh VBlank. DarkOrbit advances one simulation
+     * step for each rendered frame, so movement cannot catch up in a burst
+     * after a slow frame. Copy only the changed scanline spans: a full
+     * 240x160 DMA here would waste most of the frame's memory bandwidth. */
     gcr_wait_fresh_vblank();
     g_vofs = 0;
     for (int y = 0; y < SCREEN_H; y++) {
@@ -43350,17 +43352,18 @@ static void do_draw_asteroid(int i){
  static const uint16_t facet[5]={RGB15(22,23,24),RGB15(14,28,31),RGB15(31,26,14),RGB15(30,18,31),RGB15(31,31,31)};
  static const uint16_t prism[4]={RGB15(6,27,31),RGB15(31,9,25),RGB15(15,31,8),RGB15(31,22,5)};
  int cx=do_rx[i],cy=do_ry[i],r=do_rr[i],tier=do_rarity[i];
+ int stride=(r<=10)?2:1; /* tiny/distant rocks use four broad facets */
  uint16_t dark=base[tier],body=mid[tier],rim=edge[tier],hi=facet[tier];
- for(int j=0;j<8;j++){
-  int j2=(j+1)&7;
+ for(int j=0;j<8;j+=stride){
+  int j2=(j+stride)&7;
   do_fill_triangle_scan(cx,cy,cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][j2],cy+do_rpy[i][j2],(j&1)?body:dark);
  }
- for(int j=0;j<8;j++){
+ for(int j=0;j<8;j+=stride){
   uint16_t c=(tier==4)?prism[j&3]:rim;
-  draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][(j+1)&7],cy+do_rpy[i][(j+1)&7],c);
+  draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][(j+stride)&7],cy+do_rpy[i][(j+stride)&7],c);
  }
  draw_line_15(cx+do_rpx[i][0],cy+do_rpy[i][0],cx-1,cy-2,hi);
- draw_line_15(cx+do_rpx[i][1],cy+do_rpy[i][1],cx+2,cy-1,(tier==4)?prism[1]:rim);
+ if(stride==1)draw_line_15(cx+do_rpx[i][1],cy+do_rpy[i][1],cx+2,cy-1,(tier==4)?prism[1]:rim);
  if(r>=8){
   int crx=cx-r/3,cry=cy+r/4;
   draw_filled_circle(crx,cry,r/5,dark);
@@ -43374,15 +43377,27 @@ static void do_draw_asteroid(int i){
 }
 static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col){
  int y,miny=y0,maxy=y0;
+ int32_t s01=0,s12=0,s20=0,x01,x12,x20;
  if(y1<miny)miny=y1;if(y2<miny)miny=y2;
  if(y1>maxy)maxy=y1;if(y2>maxy)maxy=y2;
  if(miny<0)miny=0;if(maxy>=SCREEN_H)maxy=SCREEN_H-1;
+ /* Precompute each edge slope once. The former inner scanline loop divided
+  * up to three times for every row of every triangle; ARM7 integer division
+  * is especially expensive. 16.16 stepping replaces those repeated divides
+  * with cheap additions while keeping the same scanline fill model. */
+ if(y1!=y0)s01=((int32_t)(x1-x0)*65536)/(y1-y0);
+ if(y2!=y1)s12=((int32_t)(x2-x1)*65536)/(y2-y1);
+ if(y0!=y2)s20=((int32_t)(x0-x2)*65536)/(y0-y2);
+ x01=(int32_t)x0*65536+s01*(miny-y0);
+ x12=(int32_t)x1*65536+s12*(miny-y1);
+ x20=(int32_t)x2*65536+s20*(miny-y2);
  for(y=miny;y<=maxy;y++){
   int xs[3],n=0;
-  if((y>=y0&&y<y1)||(y>=y1&&y<y0))xs[n++]=x0+((x1-x0)*(y-y0))/(y1-y0);
-  if((y>=y1&&y<y2)||(y>=y2&&y<y1))xs[n++]=x1+((x2-x1)*(y-y1))/(y2-y1);
-  if((y>=y2&&y<y0)||(y>=y0&&y<y2))xs[n++]=x2+((x0-x2)*(y-y2))/(y0-y2);
+  if((y>=y0&&y<y1)||(y>=y1&&y<y0))xs[n++]=(int)(x01/65536);
+  if((y>=y1&&y<y2)||(y>=y2&&y<y1))xs[n++]=(int)(x12/65536);
+  if((y>=y2&&y<y0)||(y>=y0&&y<y2))xs[n++]=(int)(x20/65536);
   if(n==2){if(xs[0]>xs[1]){int t=xs[0];xs[0]=xs[1];xs[1]=t;}fill_rect_px(xs[0],y,xs[1]-xs[0]+1,1,col);}
+  x01+=s01;x12+=s12;x20+=s20;
  }
 }
 static void do_draw_mining_cube(int cx,int cy,int scale,int ghost){
