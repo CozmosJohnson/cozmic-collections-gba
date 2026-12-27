@@ -44593,20 +44593,21 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   /* Rear exhaust stays behind the ship's actual velocity, not the raw key. */
   do_thrust_dx=do_face_dx;do_thrust_dy=do_face_dy;
  }
- /* Pixel motion is remapped only at very low speeds. The starter orb's
-  * first 3-unit nudge now advances the view by one pixel per frame instead
-  * of waiting three or four frames and jumping; at full cruise the original
-  * 10:1 world-motion scale is preserved. This is a visual interpolation,
-  * not a change to ship velocity or its locked speed ceiling. */
+ /* Keep camera travel deliberately restrained. The old remap let the
+  * starter frame move 2.7 pixels per simulation step at cruise, which looked
+  * especially jumpy when a slow render needed catch-up steps. Preserve the
+  * gentle 1-pixel nudge, but cap normal cruise near 1.4 px/step and boosted /
+  * endgame flight near 1.6 px/step. Ship velocity and frame stats are intact;
+  * only visible world travel is scaled down. */
  {
   int step_x,step_y,speed_now=do_speed_value();
   int screen_speed100=100;
   do_camx+=do_vx;do_camy+=do_vy;
-  if(speed_now>3)screen_speed100+=((speed_now-3)*170)/24;
-  if(screen_speed100>270)screen_speed100=270;
+  if(speed_now>3)screen_speed100+=((speed_now-3)*40)/24;
+  if(screen_speed100>160)screen_speed100=160;
   if(speed_now>0){
-   /* Scale the vector proportionally: 3 speed units become 1 pixel/frame,
-    * while the 27-unit cruise speed retains the original 2.7 px/frame. */
+   /* 3 speed units remain 1 pixel/step; Silver Core cruise is about
+    * 1.4 px/step, while the fastest frames top out around 1.6. */
    do_move_frac_x+=(do_vx*screen_speed100)/speed_now;
    do_move_frac_y+=(do_vy*screen_speed100)/speed_now;
   }
