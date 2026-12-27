@@ -43305,10 +43305,10 @@ static void do_draw_station(void){
   else if(dy<18)surface=RGB15(16,17,19);
   else surface=RGB15(12,13,15);
   fill_rect_px(left,py,right-left+1,1,surface);
-  if(left>=0&&left<SCREEN_W){
-   fill_rect_px(left,py,2,1,RGB15(6,7,9));
-   fill_rect_px(left+3,py,2,1,RGB15(23,23,24));
-  }
+  {int hx1=left+2<right+1?left+2:right+1;
+   if(hx1>left)fill_rect_px(left,py,hx1-left,1,RGB15(6,7,9));
+   hx1=left+5<right+1?left+5:right+1;
+   if(hx1>left+3)fill_rect_px(left+3,py,hx1-(left+3),1,RGB15(23,23,24));}
  }}
  /* Broad, shallow craters give the moon an unmistakable rocky surface. */
  do_draw_moon_crater(cx-51,cy-25,9);
@@ -43796,22 +43796,16 @@ static void do_draw_compass(void){
  do_draw_u64_compact(197,41,(uint64_t)do_world_depth(),32,RGB15(20,27,29));
  draw_text_small(232,41,"M",1,RGB15(12,19,22));
 }
-static void do_draw_cargo_box_icon(int x,int y){
- uint16_t dark=RGB15(8,5,2),box=RGB15(22,14,5),light=RGB15(30,24,12),rim=RGB15(16,10,3);
- fill_rect(x-6,y-1,12,8,dark);
- fill_rect(x-5,y,10,6,box);
- draw_rect_outline(x-6,y-1,12,8,rim);
- draw_line_15(x-5,y,x+4,y,light);
- fill_rect(x-1,y-1,2,7,RGB15(31,26,12));
- draw_line_15(x-6,y+3,x+5,y+3,rim);
-}
+static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features);
 static void do_draw_cargo_gauge(void){
  int pct=do_cargo_percent();
  int digits=(pct>=100)?3:((pct>=10)?2:1);
+ int px=232-digits*5;
  uint16_t col=(pct>=90)?RGB15(31,12,7):(pct>=70?RGB15(31,22,6):RGB15(22,29,20));
- do_draw_cargo_box_icon(205,133);
- do_draw_number(214,129,pct,col);
- draw_text_small(214+digits*5,129,"%",1,col);
+ do_restore_bg_rect(188,146,240,160,0);
+ draw_text_small(190,149,"CARGO",1,RGB15(15,22,25));
+ do_draw_number(px,149,pct,col);
+ draw_text_small(px+digits*5,149,"%",1,col);
 }
 static void do_draw_xp_side_gauge(void){
  int fill=do_xp_bar_fill(48);
@@ -43983,8 +43977,10 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
     fill_rect_px(lx,py,rx-lx+1,1,do_moon_surface(dy));
    }
    {int hx0=left>x0?left:x0,hx1=left+2<x1?left+2:x1;
+    if(hx1>right+1)hx1=right+1;
     if(hx1>hx0)fill_rect_px(hx0,py,hx1-hx0,1,RGB15(6,7,9));
     hx0=left+3>x0?left+3:x0;hx1=left+5<x1?left+5:x1;
+    if(hx1>right+1)hx1=right+1;
     if(hx1>hx0)fill_rect_px(hx0,py,hx1-hx0,1,RGB15(23,23,24));}
   }
  }
@@ -44050,14 +44046,17 @@ static void do_moon_shift_update(void){
       int sx=orx+1>nl?orx+1:nl;
       fill_rect_px(sx,py,nrx-sx+1,1,surface);
      }
-     if(nl<ol)fill_rect_px(nl,py,6+(ol-nl),1,surface);
-     else if(nl>ol)fill_rect_px(nl,py,6,1,surface);
+     {int ew=(nl<ol)?6+(ol-nl):((nl>ol)?6:0);
+      if(ew>nrx-nl+1)ew=nrx-nl+1;
+      if(ew>0)fill_rect_px(nl,py,ew,1,surface);}
     }
    }
   }
-  if(have_new&&nl>=0&&nl<SCREEN_W){
-   fill_rect_px(nl,py,2,1,RGB15(6,7,9));
-   fill_rect_px(nl+3,py,2,1,RGB15(23,23,24));
+  if(have_new){
+   int hx1=nl+2<nrx+1?nl+2:nrx+1;
+   if(hx1>nl)fill_rect_px(nl,py,hx1-nl,1,RGB15(6,7,9));
+   hx1=nl+5<nrx+1?nl+5:nrx+1;
+   if(hx1>nl+3)fill_rect_px(nl+3,py,hx1-(nl+3),1,RGB15(23,23,24));
   }
  }
  do_restore_bg_rect(pcx-61,pcy-35,pcx-40,pcy-14,0);
@@ -44115,7 +44114,7 @@ static void do_draw(void){
  xp_sig=do_xp_bar_fill(48)*131+(int)(do_level&0x3FFu);
  cargo_sig=do_cargo_percent();
  xp_dirty=(xp_sig!=do_hud_xp_sig)||do_prev_overlaps(194,48,240,116);
- cargo_dirty=(cargo_sig!=do_hud_cargo_sig)||do_prev_overlaps(188,112,240,144);
+ cargo_dirty=1;
  do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
  if(do_full_frame||!do_prev_station_valid||
     do_abs_int(do_station_x-do_prev_station_x)>4||
@@ -44276,7 +44275,7 @@ static void do_draw(void){
  do_dirty_add(188,0,240,50);
  do_dirty_add(2,146,132,160);
  if(xp_dirty)do_dirty_add(194,48,240,116);
- if(cargo_dirty)do_dirty_add(188,112,240,144);
+ if(cargo_dirty)do_dirty_add(188,146,240,160);
  do_prev_count=do_new_count;
  for(i=0;i<do_new_count;i++){
   do_prev_rects[i][0]=do_new_rects[i][0];
