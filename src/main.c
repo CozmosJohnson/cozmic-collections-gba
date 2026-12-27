@@ -41840,6 +41840,11 @@ static int do_face_dx=1, do_face_dy=0;
 static int do_paused=0, do_pause_page=0, do_pause_sel=0, do_exit_requested=0;
 static int do_station_menu=0, do_station_sell_menu=0, do_station_sell_notice=0;
 static int do_frame_cursor=0, do_frame_equipped=0, do_frame_notice=0;
+#define DO_MINING_FRAME_HULL_MAX 600
+static int do_frame_hull=DO_MINING_FRAME_HULL_MAX;
+static int do_frame_blowout_timer=0;
+static uint32_t do_enemies_destroyed=0, do_asteroids_mined=0, do_hits_taken=0;
+static int do_last_mineral_gained=0;
 static int do_craft_type=1, do_craft_batch=0, do_craft_notice=0;
 static int do_mode_flash_timer=0, do_mode_flash_combat=0;
 /* Inventory pages: 0 materials, 1 laser ammo, 2 guns, 3 equipment,
@@ -41847,10 +41852,11 @@ static int do_mode_flash_timer=0, do_mode_flash_combat=0;
 static int do_inv_tab=0, do_inv_cursor=0, do_inv_notice=0;
 static uint8_t do_inventory_owned[4][10];
 static uint8_t do_inventory_equipped[4][10];
-static int do_shield_charge=40, do_shield_max=40;
+static int do_shield_charge=100, do_shield_max=100;
 static int do_shield_flash_timer=0, do_shield_flash_x=120, do_shield_flash_y=80;
 static int do_shield_recharge_timer=0;
-static int do_cloak_timer=0, do_cloak_cd=0;
+/* Cloak is a manual toggle: it stays active until SELECT is pressed again. */
+static int do_cloak_active=0;
 /* Compact temporary loot toast. It only appears after a reward event. */
 static int do_popup_timer=0, do_popup_type=0, do_popup_a=0, do_popup_b=0;
 static int do_popup_c=0, do_popup_d=0, do_popup_e=0;
@@ -41859,8 +41865,24 @@ static int32_t do_vx=0, do_vy=0, do_camx=0, do_camy=0;
 static int32_t do_move_frac_x=0, do_move_frac_y=0;
 /* Gold is the spendable currency. Materials are separate crafting resources:
  * Copper, Iron, Ruby, Emerald, Sapphire and exceptionally rare Diamonds. */
-static int do_minerals[6]={0,0,0,0,0,0};
-static int do_gold=0, do_xp=0, do_level=1, do_tick=0;
+static uint64_t do_minerals[6]={0,0,0,0,0,0};
+static int do_gold=0, do_tick=0;
+static uint64_t do_xp=0, do_xp_next=100, do_xp_level_start=0;
+static uint64_t do_level=1;
+static void do_award_xp(uint32_t amount){
+ if(UINT64_MAX-do_xp<(uint64_t)amount)do_xp=UINT64_MAX;
+ else do_xp+=(uint64_t)amount;
+ while(do_level<UINT64_MAX && do_xp_next<UINT64_MAX && do_xp>=do_xp_next){
+  uint64_t step;
+  do_xp_level_start=do_xp_next;
+  do_level++;
+  /* Each new level costs more than the previous one: 150, 200, 250...
+   * XP for levels after the first. Saturate safely at the 64-bit ceiling. */
+  step=(do_level>(UINT64_MAX-50u)/50u)?UINT64_MAX:(50u+do_level*50u);
+  if(step==UINT64_MAX || UINT64_MAX-do_xp_next<step){do_xp_next=UINT64_MAX;break;}
+  do_xp_next+=step;
+ }
+}
 static int do_station_x=0, do_station_y=0;
 static int do_rx[DO_ROCKS],do_ry[DO_ROCKS],do_rr[DO_ROCKS],do_rhp[DO_ROCKS],do_rshape[DO_ROCKS];
 /* Base opalescent laser is unlimited. Red, green and blue ammo are capped
@@ -41887,6 +41909,9 @@ static int do_fhp[DO_FIGHTERS],do_frespawn[DO_FIGHTERS],do_ffire_cd[DO_FIGHTERS]
 static int do_fshot_live=0, do_fshot_ttl=0;
 static int32_t do_fshot_x_fp=0,do_fshot_y_fp=0,do_fshot_vx_fp=0,do_fshot_vy_fp=0;
 static unsigned do_seed=1;
+static void do_mining_frame_eject(void);
+static void do_apply_cargo_capacity(void);
+static int do_cargo_capacity_each(void);
 static int8_t do_rpx[DO_ROCKS][8],do_rpy[DO_ROCKS][8];
 static const int8_t do_rock_x[4][8]={
  {-68,-28,34,82,100,52,-18,-88},
@@ -41997,7 +42022,7 @@ static void do_update_enemies(void){
   dx=120-x;dy=80-y;mag=do_approx_len(dx,dy);
   /* Collectors become curious inside 100 pixels and gently drift toward
    * the player, stopping short instead of colliding with the ship. */
-  if(do_cloak_timer==0 && dx*dx+dy*dy<10000 && dx*dx+dy*dy>625 && mag>0){
+  if(do_cloak_active==0 && dx*dx+dy*dy<10000 && dx*dx+dy*dy>625 && mag>0){
    do_ex_fp[i]+=(dx*44)/mag;do_ey_fp[i]+=(dy*44)/mag;
   }else{
    if(do_eroam_timer[i]>0)do_eroam_timer[i]--;
@@ -42046,25 +42071,38 @@ static void do_update_fighters(void){
   if(x<-24||x>264||y<-24||y>184){do_fhp[i]=0;do_frespawn[i]=120;continue;}
   if(do_fhit[i]>0)do_fhit[i]--;
   if(do_ffire_cd[i]>0)do_ffire_cd[i]--;
-  if(do_ffire_cd[i]==0 && !do_fshot_live && d2<150*150 && mag>0){
+  if(!do_cloak_active && do_ffire_cd[i]==0 && !do_fshot_live && d2<150*150 && mag>0){
    do_fshot_live=1;do_fshot_ttl=90;
    do_fshot_x_fp=do_fx_fp[i];do_fshot_y_fp=do_fy_fp[i];
-   do_fshot_vx_fp=(dx*512)/mag;do_fshot_vy_fp=(dy*512)/mag;
+   do_fshot_vx_fp=(dx*768)/mag;do_fshot_vy_fp=(dy*768)/mag;
    do_ffire_cd[i]=210; /* weak gun: one slow bolt about every 3.5 seconds */
   }
  }
+ if(do_cloak_active)do_fshot_live=0; /* stealth breaks the hostile lock */
  if(do_fshot_live){
-  int sx,sy,dx,dy;
-  do_fshot_x_fp+=do_fshot_vx_fp;do_fshot_y_fp+=do_fshot_vy_fp;
+  int sx,sy,dx,dy,mag;
+  sx=(int)(do_fshot_x_fp>>8);sy=(int)(do_fshot_y_fp>>8);
+  dx=120-sx;dy=80-sy;mag=do_approx_len(dx,dy);
+  /* Continuously lead the ship rather than preserving the launch heading.
+   * The final short step snaps onto the hull, so a bolt cannot skip past it. */
+  if(mag<=768){do_fshot_x_fp=120*256;do_fshot_y_fp=80*256;}
+  else{
+   do_fshot_vx_fp=(dx*768)/mag;do_fshot_vy_fp=(dy*768)/mag;
+   do_fshot_x_fp+=do_fshot_vx_fp;do_fshot_y_fp+=do_fshot_vy_fp;
+  }
   if(do_fshot_ttl>0)do_fshot_ttl--;
   sx=(int)(do_fshot_x_fp>>8);sy=(int)(do_fshot_y_fp>>8);
   dx=sx-120;dy=sy-80;
   if(dx*dx+dy*dy<100){
+   do_hits_taken++;
    if(do_inventory_equipped[2][0] && do_shield_charge>0){
     do_shield_charge-=6;if(do_shield_charge<0)do_shield_charge=0;
     do_shield_flash_x=120-(((int)do_fshot_vx_fp>0)-((int)do_fshot_vx_fp<0))*9;
     do_shield_flash_y=80-(((int)do_fshot_vy_fp>0)-((int)do_fshot_vy_fp<0))*9;
-    do_shield_flash_timer=8;do_shield_recharge_timer=300;
+    do_shield_flash_timer=8;do_shield_recharge_timer=60;
+   }else if(do_frame_equipped==1){
+    do_frame_hull-=6;if(do_frame_hull<0)do_frame_hull=0;
+    if(do_frame_hull==0)do_mining_frame_eject();
    }
    do_fshot_live=0;
   }else if(do_fshot_ttl<=0||sx<-10||sx>250||sy<-10||sy>170)do_fshot_live=0;
@@ -42095,7 +42133,35 @@ static void do_draw_number_big(int x,int y,int value,uint16_t color){
  do{b[n++]=(char)('0'+value%10);value/=10;}while(value&&n<9);
  while(n){char c[2];c[0]=b[--n];c[1]=0;draw_text_5x7(x,y,c,2,color);x+=12;}
 }
-static int do_total_minerals(void){int i,total=0;for(i=0;i<6;i++)total+=do_minerals[i];return total;}
+static void do_draw_u32(int x,int y,uint32_t value,uint16_t color){
+ char b[11];int n=0;
+ do{b[n++]=(char)('0'+(value%10u));value/=10u;}while(value&&n<10);
+ while(n){char c[2];c[0]=b[--n];c[1]=0;draw_text_small(x,y,c,1,color);x+=5;}
+}
+static void do_draw_u64(int x,int y,uint64_t value,uint16_t color){
+ char b[21];int n=0;
+ do{b[n++]=(char)('0'+(value%10u));value/=10u;}while(value&&n<20);
+ while(n){char c[2];c[0]=b[--n];c[1]=0;draw_text_small(x,y,c,1,color);x+=5;}
+}
+static int do_xp_bar_fill(int width){
+ uint64_t need,progress,q,r;
+ int n;
+ if(width<1||do_xp_next<=do_xp_level_start)return 0;
+ need=do_xp_next-do_xp_level_start;
+ progress=(do_xp>do_xp_level_start)?do_xp-do_xp_level_start:0;
+ if(progress>=need)return width;
+ q=need/(uint64_t)width;r=need%(uint64_t)width;
+ for(n=width;n>0;n--){
+  uint64_t mark=q*(uint64_t)n+(r*(uint64_t)n)/(uint64_t)width;
+  if(progress>=mark)return n;
+ }
+ return 0;
+}
+static uint64_t do_total_minerals(void){
+ int i;uint64_t total=0;
+ for(i=0;i<6;i++){if(UINT64_MAX-total<do_minerals[i])return UINT64_MAX;total+=do_minerals[i];}
+ return total;
+}
 static void do_show_popup(int type,int a,int b,int c,int d){
  do_popup_type=type;do_popup_a=a;do_popup_b=b;do_popup_c=c;do_popup_d=d;do_popup_e=0;do_popup_timer=120;
 }
@@ -42123,21 +42189,52 @@ static const char *do_loadout_item_name(int cat,int slot){
  return names[cat][0];
 }
 static int do_bonus_equipped(int item){return item>=0&&item<10&&do_inventory_equipped[3][item];}
+static void do_toggle_cloak(void){
+ if(!do_bonus_equipped(1)&&!do_cloak_active)return;
+ do_cloak_active=!do_cloak_active;
+ do_show_popup(do_cloak_active?5:7,0,0,0,0);
+}
+static int do_cargo_capacity_each(void){return do_frame_equipped==1?1000:100;}
+static void do_apply_cargo_capacity(void){
+ int i,cap=do_cargo_capacity_each();
+ /* Diamonds are premium currency and are never constrained by ship cargo. */
+ for(i=0;i<5;i++)if(do_minerals[i]>cap)do_minerals[i]=cap;
+}
+static void do_mining_frame_eject(void){
+ if(do_frame_equipped!=1)return;
+ do_frame_equipped=0;
+ do_frame_hull=0;
+ do_frame_blowout_timer=30;
+ do_apply_cargo_capacity(); /* the Core keeps what fits in its 100-unit holds */
+ do_show_popup(8,0,0,0,0);
+}
 /* Mining yields common metals often, gems less often, and diamonds only
- * about once per 1,250 successful resource rolls (0.08%). */
+ * about once per 1,250 successful resource rolls (0.08%). Diamonds have no
+ * ship-capacity limit; the integer storage ceiling is only a technical bound. */
 static int do_add_random_mineral(int amount){
  unsigned roll=do_rand()%10000u;
- int type;
+ int type,cap,gained;
  if(roll<8u)type=5;
  else if(roll<308u)type=4;
  else if(roll<908u)type=3;
  else if(roll<2108u)type=2;
  else if(roll<5108u)type=1;
  else type=0;
- if(type==5)amount=1;
+ if(type==5){
+  /* Diamonds have a 64-bit counter and no ship hold limit. */
+  if(amount<1)amount=1;
+  if(UINT64_MAX-do_minerals[5]<(uint64_t)1)do_minerals[5]=UINT64_MAX;
+  else do_minerals[5]++;
+  do_last_mineral_gained=1;
+  return type;
+ }
  if(amount<1)amount=1;
- do_minerals[type]+=amount;
- if(do_minerals[type]>999999)do_minerals[type]=999999;
+ cap=do_cargo_capacity_each();
+ gained=cap-(int)do_minerals[type];
+ if(gained<0)gained=0;
+ if(gained>amount)gained=amount;
+ do_minerals[type]+=(uint64_t)gained;
+ do_last_mineral_gained=gained;
  return type;
 }
 static void do_collect_loot_pod(int i){
@@ -42145,8 +42242,8 @@ static void do_collect_loot_pod(int i){
  int gold=1+(int)(do_rand()%4u),resource=1+(int)(do_rand()%2u);
  do_gold+=gold;if(do_gold>999999)do_gold=999999;
  do_ammo[kind]+=ammo;if(do_ammo[kind]>DO_AMMO_MAX)do_ammo[kind]=DO_AMMO_MAX;
- {int mat=do_add_random_mineral(resource);do_show_popup(3,gold,kind,ammo,mat);do_popup_e=(mat==5?1:resource);}
- do_xp+=1;do_level=1+do_xp/100;
+ {int mat=do_add_random_mineral(resource);do_show_popup(3,gold,kind,ammo,mat);do_popup_e=do_last_mineral_gained;}
+ do_award_xp(1);
  do_loot_live[i]=0;do_loot_notice=90;
 }
 static void do_collect_box(int i){
@@ -42157,9 +42254,9 @@ static void do_collect_box(int i){
  gold=(2+(int)(do_rand()%4u))*tier;
  kind=1+(int)(do_rand()%3u);
  qty=(1+(int)(do_rand()%4u))*tier;
- do_xp+=xp;do_gold+=gold;if(do_gold>999999)do_gold=999999;do_ammo[kind]+=qty;
+ do_award_xp((uint32_t)xp);do_gold+=gold;if(do_gold>999999)do_gold=999999;do_ammo[kind]+=qty;
  if(do_ammo[kind]>DO_AMMO_MAX)do_ammo[kind]=DO_AMMO_MAX;
- do_level=1+do_xp/100;do_supply_notice=90;do_show_popup(2,xp,gold,kind,qty);
+ do_supply_notice=90;do_show_popup(2,xp,gold,kind,qty);
  /* A BONUS BOX is a rare find: never replace it immediately after pickup. */
  do_box_live[i]=0;
  do_box_respawn[i]=DO_BOX_RESPAWN_MIN+(int)(do_rand()%DO_BOX_RESPAWN_JITTER);
@@ -42198,15 +42295,12 @@ static void do_draw_supply_box(int i){
  draw_filled_circle(x,y,3,RGB15(7,22,30));
  draw_filled_circle(x,y,2,(p&2)?RGB15(20,31,31):RGB15(16,23,31));
  draw_filled_circle(x,y,1,RGB15(31,31,31));
- /* Four floating panels orbit independently around the core. */
+ /* Two floating fragments retain the bonus-box motion with fewer per-frame
+  * primitive draws; the full orbiting shard cage was expensive at 60 Hz. */
  {
-  int k;
-  for(k=0;k<4;k++){
-   int q=(spin+k*8)&31;
-   int sx=x+orbit_x[q],sy=y+orbit_y[q];
-   draw_line_15(x,y,sx,sy,RGB15(4,12,20));
-   do_draw_bonus_shard(sx,sy,k+p);
-  }
+  int q0=(spin)&31,q1=(spin+16)&31;
+  do_draw_bonus_shard(x+orbit_x[q0],y+orbit_y[q0],p);
+  do_draw_bonus_shard(x+orbit_x[q1],y+orbit_y[q1],p+4);
  }
  /* Tiny rotating glints make the box read as an animated pickup at GBA scale. */
  if((p&7)==0)draw_filled_circle(x+orbit_x[p],y+orbit_y[p],1,RGB15(31,31,31));
@@ -42296,8 +42390,8 @@ static void do_draw_laser_shot(int tx,int ty,int type,int timer,int duration){
  draw_line_15(sx+ox,sy+oy,tx+ox,ty+oy,glow);
  draw_line_15(sx-ox,sy-oy,tx-ox,ty-oy,glow);
  draw_line_15(sx,sy,tx,ty,core);
- /* A bright pulse travels along the beam during the shot animation. */
- travel=duration-timer+1;
+ /* Mining's pulse runs in reverse: it starts at the rock and reaches the hull. */
+ travel=timer;
  if(travel<0)travel=0;if(travel>duration)travel=duration;
  bolt_x=sx+(dx*(travel*100/duration))/100;
  bolt_y=sy+(dy*(travel*100/duration))/100;
@@ -42317,9 +42411,31 @@ static void do_draw_laser_shot(int tx,int ty,int type,int timer,int duration){
  }
 }
 static void do_draw_mining_beam(void){
- /* Mining keeps its long opalescent cutting beam; combat uses discrete bolts. */
- if(do_mining_laser_timer>0)
-  do_draw_laser_shot(do_mining_laser_x,do_mining_laser_y,0,do_mining_laser_timer,18);
+ int i,elapsed,tx=do_mining_laser_x,ty=do_mining_laser_y;
+ if(do_mining_laser_timer<=0)return;
+ /* The beam remains opalescent, but its moving energy now runs from the
+  * asteroid back into the Core instead of firing outward from the ship. */
+ do_draw_laser_shot(tx,ty,0,do_mining_laser_timer,18);
+ elapsed=18-do_mining_laser_timer;
+ for(i=0;i<4;i++){
+  int step=(elapsed*2+i*5)%18;
+  int px=tx+((120-tx)*step)/18;
+  int py=ty+((80-ty)*step)/18;
+  uint16_t peb=(i&1)?RGB15(22,25,27):RGB15(15,20,23);
+  draw_filled_circle(px,py,(i==3)?2:1,peb);
+  if(i==1||i==3)draw_filled_circle(px-1,py-1,1,RGB15(31,31,31));
+ }
+ /* A denser mined core follows the loose fragments and is pulled into the
+  * nose of the ship, giving the beam a clear tractor/mining direction. */
+ {
+  int step=(elapsed*2+11)%18;
+  int px=tx+((120-tx)*step)/18;
+  int py=ty+((80-ty)*step)/18;
+  draw_filled_circle(px,py,3,RGB15(13,19,23));
+  draw_line_15(px-2,py,px,py-2,RGB15(26,29,29));
+  draw_line_15(px,py-2,px+2,py,RGB15(31,31,31));
+  draw_line_15(px+2,py,px,py+2,RGB15(18,23,26));
+ }
 }
 static void do_draw_blaster_bolt(void){
  int t,tx,ty,dx,dy,major,elapsed,travel,bx,by,trail_x,trail_y,phase;
@@ -42364,7 +42480,7 @@ static void do_init(void){
  int i; do_active=1;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
  do_inv_tab=0;do_inv_cursor=0;do_inv_notice=0;
- do_shield_charge=do_shield_max=40;do_shield_flash_timer=0;do_shield_flash_x=120;do_shield_flash_y=80;do_shield_recharge_timer=0;do_cloak_timer=do_cloak_cd=0;
+ do_shield_charge=do_shield_max=100;do_shield_flash_timer=0;do_shield_flash_x=120;do_shield_flash_y=80;do_shield_recharge_timer=0;do_cloak_active=0;
  do_popup_timer=do_popup_type=do_popup_a=do_popup_b=do_popup_c=do_popup_d=do_popup_e=0;
  {int c,j;for(c=0;c<4;c++)for(j=0;j<10;j++){do_inventory_owned[c][j]=0;do_inventory_equipped[c][j]=0;}
   /* Starter loadout: one item in each core category, plus a test cloak. */
@@ -42375,10 +42491,10 @@ static void do_init(void){
   do_inventory_owned[3][1]=2;do_inventory_equipped[3][1]=1; /* Basic Cloak */
  }
  do_braking=do_brake_latched=do_brake_wait_release=do_turn_fx=0;do_turn_sign=1;
- do_station_menu=do_station_sell_menu=do_station_sell_notice=0;do_frame_cursor=do_frame_equipped=do_frame_notice=0;
+ do_station_menu=do_station_sell_menu=do_station_sell_notice=0;do_frame_cursor=do_frame_equipped=do_frame_notice=0;do_frame_hull=DO_MINING_FRAME_HULL_MAX;do_frame_blowout_timer=0;do_enemies_destroyed=do_asteroids_mined=do_hits_taken=0;
  do_craft_type=1;do_craft_batch=0;do_craft_notice=0;do_mode_flash_timer=0;do_mode_flash_combat=0;
  do_move_frac_x=do_move_frac_y=0;do_face_dx=1;do_face_dy=0;
- for(i=0;i<6;i++)do_minerals[i]=0;do_gold=0;do_xp=0;do_level=1;do_tick=0;do_seed=do_rand()|1u;
+ for(i=0;i<6;i++)do_minerals[i]=0;do_gold=0;do_xp=0;do_xp_next=100;do_xp_level_start=0;do_level=1;do_tick=0;do_seed=do_rand()|1u;
  do_ammo[0]=0;do_ammo[1]=do_ammo[2]=do_ammo[3]=0;do_ammo_equipped=0;do_ammo_cursor=0;
  do_mining_laser_timer=do_auto_laser_timer=do_auto_laser_total=do_auto_fire_cd=0;do_auto_laser_target=-1;do_auto_laser_type=0;do_auto_bolt_sx=120;do_auto_bolt_sy=80;do_supply_notice=0;do_ammo_notice=0;do_loot_notice=0;do_loot_next=0;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
@@ -42436,6 +42552,72 @@ static void do_draw_asteroid(int i){
  draw_line_15(cx+do_rpx[i][1],cy+do_rpy[i][1]+1,cx+1,cy-2,RGB15(13,15,17));
  draw_line_15(cx+2,cy+2,cx+do_rpx[i][4]-1,cy+do_rpy[i][4]-1,RGB15(4,5,7));
 }
+static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col){
+ int y,miny=y0,maxy=y0;
+ if(y1<miny)miny=y1;if(y2<miny)miny=y2;
+ if(y1>maxy)maxy=y1;if(y2>maxy)maxy=y2;
+ for(y=miny;y<=maxy;y++){
+  int xs[3],n=0;
+  if((y>=y0&&y<y1)||(y>=y1&&y<y0))xs[n++]=x0+((x1-x0)*(y-y0))/(y1-y0);
+  if((y>=y1&&y<y2)||(y>=y2&&y<y1))xs[n++]=x1+((x2-x1)*(y-y1))/(y2-y1);
+  if((y>=y2&&y<y0)||(y>=y0&&y<y2))xs[n++]=x2+((x0-x2)*(y-y2))/(y0-y2);
+  if(n==2){if(xs[0]>xs[1]){int t=xs[0];xs[0]=xs[1];xs[1]=t;}draw_line_15(xs[0],y,xs[1],y,col);}
+ }
+}
+static void do_draw_mining_cube(int cx,int cy,int scale,int ghost){
+ int ax=cx,ay=cy-13*scale,bx=cx-14*scale,by=cy-6*scale;
+ int cx0=cx,cy0=cy+2*scale,dx=cx+14*scale,dy=cy-6*scale;
+ int ex=cx-14*scale,ey=cy+7*scale,fx=cx,fy=cy+15*scale,gx=cx+14*scale,gy=cy+7*scale;
+ uint16_t top=ghost?RGB15(2,7,12):RGB15(9,10,12);
+ uint16_t left=ghost?RGB15(2,9,15):RGB15(2,3,5);
+ uint16_t right=ghost?RGB15(3,11,16):RGB15(5,6,8);
+ uint16_t edge=ghost?RGB15(7,20,26):RGB15(17,20,23);
+ uint16_t shine=ghost?RGB15(5,16,22):RGB15(25,27,29);
+ /* Six-sided isometric shell, split into three visible armor faces. */
+ do_fill_triangle_scan(ax,ay,bx,by,cx0,cy0,top);
+ do_fill_triangle_scan(ax,ay,cx0,cy0,dx,dy,top);
+ do_fill_triangle_scan(bx,by,ex,ey,fx,fy,left);
+ do_fill_triangle_scan(bx,by,fx,fy,cx0,cy0,left);
+ do_fill_triangle_scan(cx0,cy0,fx,fy,gx,gy,right);
+ do_fill_triangle_scan(cx0,cy0,gx,gy,dx,dy,right);
+ draw_line_15(ax,ay,bx,by,edge);draw_line_15(ax,ay,dx,dy,shine);
+ draw_line_15(bx,by,cx0,cy0,edge);draw_line_15(cx0,cy0,dx,dy,shine);
+ draw_line_15(bx,by,ex,ey,edge);draw_line_15(ex,ey,fx,fy,edge);
+ draw_line_15(fx,fy,gx,gy,edge);draw_line_15(gx,gy,dx,dy,shine);
+ draw_line_15(bx+2*scale,by+2*scale,cx0-2*scale,cy0-2*scale,RGB15(9,12,15));
+ draw_line_15(cx0+2*scale,cy0-2*scale,dx-2*scale,dy+2*scale,RGB15(12,14,17));
+ /* Die pips on the three exposed faces (1 + 2 + 3 = six sides represented). */
+ draw_filled_circle(cx,cy-6*scale,scale,ghost?RGB15(8,22,28):RGB15(22,24,26));
+ draw_filled_circle(cx-7*scale,cy+2*scale,scale,ghost?RGB15(6,17,22):RGB15(15,17,19));
+ draw_filled_circle(cx-4*scale,cy+7*scale,scale,ghost?RGB15(6,17,22):RGB15(15,17,19));
+ draw_filled_circle(cx+5*scale,cy+1*scale,scale,ghost?RGB15(8,22,28):RGB15(20,22,24));
+ draw_filled_circle(cx+10*scale,cy+4*scale,scale,ghost?RGB15(8,22,28):RGB15(20,22,24));
+ draw_filled_circle(cx+6*scale,cy+7*scale,scale,ghost?RGB15(8,22,28):RGB15(20,22,24));
+ /* The Silver Core sits in a protected central cradle. */
+ draw_filled_circle(cx,cy+2*scale,6*scale,ghost?RGB15(2,10,16):RGB15(1,2,4));
+ draw_filled_circle(cx,cy+2*scale,5*scale,ghost?RGB15(6,17,22):RGB15(20,23,25));
+ draw_filled_circle(cx-1*scale,cy+1*scale,3*scale,ghost?RGB15(7,18,23):RGB15(29,30,31));
+ draw_filled_circle(cx+1*scale,cy+2*scale,2*scale,ghost?RGB15(3,12,18):RGB15(5,15,22));
+ draw_line_15(cx-4*scale,cy-2*scale,cx-1*scale,cy-4*scale,shine);
+ draw_line_15(cx-6*scale,cy+8*scale,cx+6*scale,cy+8*scale,edge);
+}
+
+static void do_draw_frame_blowout(void){
+ static const int8_t dirs[6][2]={{0,-1},{-1,-1},{1,-1},{-1,1},{1,1},{0,1}};
+ int age,i;
+ if(do_frame_blowout_timer<=0)return;
+ age=30-do_frame_blowout_timer;
+ for(i=0;i<6;i++){
+  int dx=dirs[i][0],dy=dirs[i][1];
+  int x=120+dx*(5+age),y=80+dy*(4+age);
+  uint16_t edge=(i&1)?RGB15(12,15,18):RGB15(21,23,25);
+  draw_line_15(x,y-2,x+2,y,edge);draw_line_15(x+2,y,x,y+2,RGB15(2,3,5));
+  draw_line_15(x,y+2,x-2,y,RGB15(4,5,7));draw_line_15(x-2,y,x,y-2,edge);
+  if((i&1)==0)draw_line_15(x-1,y-1,x+1,y+1,RGB15(22,25,27));
+ }
+ if(do_frame_blowout_timer>20)draw_filled_circle(120,80,2,RGB15(24,26,27));
+}
+
 static void do_draw_hangar_ship(int cx,int cy,int ghost){
  uint16_t hull=ghost?RGB15(8,10,13):RGB15(25,27,29);
  uint16_t edge=ghost?RGB15(5,7,10):RGB15(31,31,31);
@@ -42462,7 +42644,7 @@ static void do_draw_mineral_icon(int x,int y,int type){
  draw_line_15(x-3,y-1,x+3,y-1,c);
 }
 static void do_draw_battery_icon(int x,int y,int type,int phase){
- uint16_t c=do_laser_color(type,phase);int fill=(type==0)?9:((do_ammo[type]*9)/DO_AMMO_MAX);if(type>0&&do_ammo[type]>0&&fill<1)fill=1;if(fill>9)fill=9;
+ uint16_t c=(type==0)?RGB15(24,27,29):do_laser_color(type,phase);int fill=(type==0)?9:((do_ammo[type]*9)/DO_AMMO_MAX);if(type>0&&do_ammo[type]>0&&fill<1)fill=1;if(fill>9)fill=9;
  fill_rect(x,y+2,13,7,RGB15(1,3,6));draw_rect_outline(x,y+2,13,7,RGB15(12,18,23));
  fill_rect(x+13,y+4,2,3,RGB15(16,20,24));
  if(fill>0)fill_rect(x+2,y+4,fill,3,c);
@@ -42481,8 +42663,19 @@ static void do_draw_minimap(void){
  int i,cx=208,cy=24;
  fill_rect(180,2,56,44,RGB15(1,3,7));draw_rect_outline(180,2,56,44,RGB15(9,17,22));
  draw_line_15(cx-22,cy,cx+22,cy,RGB15(4,8,12));draw_line_15(cx,cy-17,cx,cy+17,RGB15(4,8,12));
- /* Slightly larger radar; a six-pixel world scale gives a useful local sector. */
- {int dx=do_station_x-120,dy=do_station_y-80;if(do_abs_int(dx)<150&&do_abs_int(dy)<115){int px=cx+dx/6,py=cy+dy/6;if(px<182)px=182;if(px>233)px=233;if(py<4)py=4;if(py>43)py=43;draw_filled_circle(px,py,2,RGB15(5,28,31));}}
+ /* Moon base is clamped to the radar edge; the tiny cyan arrow always
+  * points toward it, even when the station is far beyond the map window. */
+ {int dx=do_station_x-120,dy=do_station_y-80,mag=do_approx_len(dx,dy);
+  if(mag>0){
+   int ax=(dx*8)/mag,ay=(dy*8)/mag;
+   int tx=cx+ax,ty=cy+ay;
+   draw_line_15(cx,cy,tx,ty,RGB15(5,18,23));
+   draw_line_15(tx,ty,tx-ax/2-ay/2,ty-ay/2+ax/2,RGB15(8,29,31));
+   draw_line_15(tx,ty,tx-ax/2+ay/2,ty-ay/2-ax/2,RGB15(8,29,31));
+   draw_filled_circle(tx,ty,1,RGB15(18,31,31));
+   if(do_abs_int(dx)<150&&do_abs_int(dy)<115){int px=cx+dx/6,py=cy+dy/6;if(px<182)px=182;if(px>233)px=233;if(py<4)py=4;if(py>43)py=43;draw_filled_circle(px,py,2,RGB15(5,28,31));}
+  }
+ }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int dx=do_rx[i]-120,dy=do_ry[i]-80;if(do_abs_int(dx)<150&&do_abs_int(dy)<115)fill_rect(cx+dx/6,cy+dy/6,2,2,RGB15(18,19,17));}
  for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int dx=(int)(do_ex_fp[i]>>8)-120,dy=(int)(do_ey_fp[i]>>8)-80;if(do_abs_int(dx)<150&&do_abs_int(dy)<115)draw_filled_circle(cx+dx/6,cy+dy/6,1,RGB15(31,10,8));}
  for(i=0;i<DO_FIGHTERS;i++)if(do_fhp[i]>0&&do_frespawn[i]==0){int dx=(int)(do_fx_fp[i]>>8)-120,dy=(int)(do_fy_fp[i]>>8)-80;if(do_abs_int(dx)<150&&do_abs_int(dy)<115)draw_filled_circle(cx+dx/6,cy+dy/6,2,RGB15(31,8,5));}
@@ -42493,29 +42686,61 @@ static void do_draw_minimap(void){
 static void do_draw_ammo_hud(void){
  int t=do_active_laser_type();
  do_draw_battery_icon(6,6,t,do_tick>>2);
- draw_text_small(24,6,t==0?"OPAL":(t==1?"RED":(t==2?"GREEN":"BLUE")),1,do_laser_color(t,do_tick>>2));
+ draw_text_small(24,6,t==0?"OPAL":(t==1?"RED":(t==2?"GREEN":"BLUE")),1,
+                 t==0?RGB15(24,27,29):do_laser_color(t,do_tick>>2));
  if(t==0)draw_text_small(60,6,"INF",1,RGB15(12,27,17));
  else do_draw_number(60,6,do_ammo[t],RGB15(24,27,29));
 }
 static void do_draw_loot_popup(void){
  static const char *const mat_names[6]={"COPPER","IRON","RUBY","EMERALD","SAPPHIRE","DIAMOND"};
  static const char *const ammo_names[4]={"OPAL","RED","GREEN","BLUE"};
+ uint32_t fade=100u;
  if(do_popup_timer<=0)return;
- if(do_popup_type==1){
-  fill_rect(4,54,96,57,RGB15(2,7,11));draw_rect_outline(4,54,96,57,RGB15(9,21,27));
-  draw_text_small(10,59,"MINED",1,RGB15(15,26,29));
-  do_draw_mineral_icon(17,84,do_popup_a);
-  draw_text_small(29,76,mat_names[do_popup_a<0||do_popup_a>5?0:do_popup_a],1,RGB15(25,26,23));
-  draw_text_small(29,88,"+",1,RGB15(21,29,21));
-  do_draw_number_big(41,84,do_popup_b,RGB15(23,31,25));
-  return;
+ if(do_popup_timer<24)fade=(uint32_t)(do_popup_timer*100/24);
+ {
+  uint16_t head=scale_rgb15_pct(RGB15(17,27,30),fade);
+  uint16_t body=scale_rgb15_pct(RGB15(27,29,27),fade);
+  uint16_t gold=scale_rgb15_pct(RGB15(31,25,8),fade);
+  uint16_t green=scale_rgb15_pct(RGB15(12,31,17),fade);
+  uint16_t cyan=scale_rgb15_pct(RGB15(8,27,31),fade);
+  if(do_popup_type==1){
+   int m=(do_popup_a<0||do_popup_a>5)?0:do_popup_a;
+   draw_text_small(5,57,"MINED",1,head);
+   draw_text_small(37,57,mat_names[m],1,body);
+   draw_text_5x7(5,68,"+",2,green);do_draw_number_big(17,68,do_popup_b,green);
+  }else if(do_popup_type==2){
+   int a=(do_popup_c<0||do_popup_c>3)?0:do_popup_c;
+   draw_text_small(5,57,"BONUS BOX",1,head);
+   draw_text_small(5,69,"XP +",1,body);do_draw_number(30,69,do_popup_a,body);
+   draw_text_small(5,80,"GOLD +",1,gold);do_draw_number(35,80,do_popup_b,gold);
+   draw_text_small(5,91,ammo_names[a],1,a==0?body:do_laser_color(a,0));
+   draw_text_small(34,91,"+",1,body);do_draw_number(43,91,do_popup_d,body);
+  }else if(do_popup_type==3){
+   int a=(do_popup_b<0||do_popup_b>3)?0:do_popup_b;
+   int m=(do_popup_d<0||do_popup_d>5)?0:do_popup_d;
+   draw_text_small(5,57,"LOOT POD",1,head);
+   draw_text_small(5,69,"GOLD +",1,gold);do_draw_number(35,69,do_popup_a,gold);
+   draw_text_small(5,80,ammo_names[a],1,a==0?body:do_laser_color(a,0));draw_text_small(34,80,"+",1,body);do_draw_number(43,80,do_popup_c,body);
+   draw_text_small(5,91,mat_names[m],1,body);draw_text_small(43,91,"+",1,body);do_draw_number(52,91,do_popup_e,body);
+  }else if(do_popup_type==4){
+   draw_text_small(5,57,"BOUNTY PAID",1,head);
+   draw_text_small(5,69,"GOLD +",1,gold);do_draw_number_big(41,66,do_popup_a,gold);
+  }else if(do_popup_type==5){
+   draw_text_small(5,57,"CLOAK ACTIVE",1,cyan);
+   draw_text_small(5,69,"STEALTH ONLINE",1,body);
+  }else if(do_popup_type==6){
+   draw_text_small(5,57,"AMMO CRAFTED",1,head);
+   draw_text_small(5,69,do_ammo_name(do_popup_a),1,do_popup_a==0?body:do_laser_color(do_popup_a,0));
+   draw_text_small(5,80,"+",1,green);do_draw_number_big(11,77,do_popup_b,green);
+  }else if(do_popup_type==7){
+   draw_text_small(5,57,"CLOAK OFF",1,head);
+   draw_text_small(5,69,"VISIBILITY RESTORED",1,body);
+  }else if(do_popup_type==8){
+   draw_text_small(5,57,"MINING FRAME LOST",1,head);
+   draw_text_small(5,69,"SILVER CORE EJECTED",1,body);
+   draw_text_small(5,80,"CORE HOLD: 100 EACH",1,cyan);
+  }
  }
- fill_rect(4,54,82,57,RGB15(2,7,11));draw_rect_outline(4,54,82,57,RGB15(9,21,27));
- if(do_popup_type==2){draw_text_small(9,59,"BONUS BOX",1,RGB15(13,27,31));draw_text_small(9,72,"XP +",1,RGB15(17,23,25));do_draw_number(34,72,do_popup_a,RGB15(17,23,25));draw_text_small(9,83,"GOLD +",1,RGB15(27,22,9));do_draw_number(39,83,do_popup_b,RGB15(27,22,9));draw_text_small(9,94,ammo_names[do_popup_c<0||do_popup_c>3?0:do_popup_c],1,do_laser_color(do_popup_c,do_tick>>2));do_draw_number(40,94,do_popup_d,RGB15(25,27,29));}
- else if(do_popup_type==3){draw_text_small(9,59,"LOOT POD",1,RGB15(13,27,31));draw_text_small(9,72,"GOLD +",1,RGB15(27,22,9));do_draw_number(39,72,do_popup_a,RGB15(27,22,9));draw_text_small(9,83,ammo_names[do_popup_b<0||do_popup_b>3?0:do_popup_b],1,do_laser_color(do_popup_b,do_tick>>2));draw_text_small(39,83,"+",1,RGB15(25,27,29));do_draw_number(45,83,do_popup_c,RGB15(25,27,29));draw_text_small(9,94,mat_names[do_popup_d<0||do_popup_d>5?0:do_popup_d],1,RGB15(25,26,23));draw_text_small(57,94,"+",1,RGB15(21,29,21));do_draw_number(63,94,do_popup_e,RGB15(21,29,21));}
- else if(do_popup_type==4){draw_text_small(9,66,"BOUNTY PAID",1,RGB15(25,22,10));draw_text_small(9,82,"GOLD +",1,RGB15(27,22,9));do_draw_number(39,82,do_popup_a,RGB15(27,22,9));}
- else if(do_popup_type==5){draw_text_small(9,66,"CLOAK ACTIVE",1,RGB15(10,28,31));draw_text_small(9,82,"STEALTH ONLINE",1,RGB15(15,24,29));}
- else if(do_popup_type==6){draw_text_small(9,66,"AMMO CRAFTED",1,RGB15(12,28,27));draw_text_small(9,82,do_ammo_name(do_popup_a),1,do_laser_color(do_popup_a,do_tick>>2));do_draw_number(40,82,do_popup_b,RGB15(24,27,29));}
 }
 static void do_clear_backbuffer_fast(void){
  /* Clear synchronously before drawing. An asynchronous DMA fill here can
@@ -42556,8 +42781,10 @@ static void do_draw(void){
  else if(do_thrust_dx||do_thrust_dy){int tx=-do_thrust_dx,ty=-do_thrust_dy;int flick=do_tick&1;draw_line_15(x+tx*7,y+ty*7,x+tx*(14+flick*2),y+ty*(14+flick*2),RGB15(28,13,4));draw_line_15(x+tx*8-ty*2,y+ty*8+tx*2,x+tx*13,y+ty*13,RGB15(31,23,8));}
  if(do_turn_fx&&!do_braking){int px=-do_face_dy,py=do_face_dx,side=do_turn_fx>0?-1:1;draw_line_15(x+px*side*6,y+py*side*6,x+px*side*13,y+py*side*13,RGB15(7,18,29));}
  if(do_braking){int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx,len=13+((do_tick>>1)&2);draw_line_15(x+fx*7+px*3,y+fy*7+py*3,x+fx*len+px*3,y+fy*len+py*3,RGB15(8,20,31));draw_line_15(x+fx*7-px*3,y+fy*7-py*3,x+fx*len-px*3,y+fy*len-py*3,RGB15(11,27,31));}
- if(do_cloak_timer>0){draw_filled_circle(x,y,10,RGB15(2,11,18));draw_filled_circle(x,y,8,RGB15(4,21,27));draw_filled_circle(x,y,5,RGB15(3,13,20));draw_line_15(x-8,y,x,y-9,RGB15(9,29,31));draw_line_15(x,y-9,x+8,y,RGB15(9,29,31));draw_line_15(x+8,y,x,y+9,RGB15(9,29,31));draw_line_15(x,y+9,x-8,y,RGB15(9,29,31));}
+ if(do_frame_equipped==1)do_draw_mining_cube(x,y,1,do_cloak_active);
+ else if(do_cloak_active){draw_filled_circle(x,y,10,RGB15(2,11,18));draw_filled_circle(x,y,8,RGB15(4,21,27));draw_filled_circle(x,y,5,RGB15(3,13,20));draw_line_15(x-8,y,x,y-9,RGB15(9,29,31));draw_line_15(x,y-9,x+8,y,RGB15(9,29,31));draw_line_15(x+8,y,x,y+9,RGB15(9,29,31));draw_line_15(x,y+9,x-8,y,RGB15(9,29,31));}
  else{draw_filled_circle(x,y,9,RGB15(12,14,17));draw_filled_circle(x,y,8,RGB15(25,27,29));draw_filled_circle(x-2,y-2,5,RGB15(29,30,31));draw_filled_circle(x+2,y-1,3,RGB15(5,14,22));draw_line_15(x+1,y-3,x+4,y-2,RGB15(17,25,30));draw_line_15(x-5,y-5,x-2,y-7,RGB15(31,31,31));}
+ do_draw_frame_blowout();
  /* Shields are normally invisible. Only a brief blue impact flash appears
   * at the actual struck side, like an energy membrane forming on contact. */
  if(do_shield_flash_timer>0){
@@ -42571,6 +42798,9 @@ static void do_draw(void){
  do_draw_mining_beam();do_draw_blaster_bolt();
  /* Minimal flight HUD: ammo battery, larger minimap, transient loot toast. */
  do_draw_ammo_hud();do_draw_minimap();do_draw_loot_popup();
+ draw_text_small(5,18,"XP",1,RGB15(15,22,25));
+ fill_rect(22,18,88,7,RGB15(1,3,6));draw_rect_outline(22,18,88,7,RGB15(8,14,18));
+ {int xpw=do_xp_bar_fill(82);if(xpw>0)fill_rect(25,20,xpw,3,RGB15(9,25,17));}
  draw_text_small(5,149,"SPD",1,RGB15(12,17,19));do_draw_number(23,149,do_speed_value(),(do_boost_timer>0||do_speed_value()>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
  /* Compact 35-pixel speed gauge: 27 pixels for cruise, 7 for booster overrun. */
  fill_rect(45,151,36,4,RGB15(2,4,6));draw_rect_outline(45,151,36,4,RGB15(9,13,16));
@@ -42579,13 +42809,13 @@ static void do_draw(void){
  do_draw_mode_lamp();
  if(do_abs_int(do_station_x-120)<150&&do_abs_int(do_station_y-80)<150)
   draw_text_small(5,46,"A:SHIPYARD  B:SELL",1,RGB15(12,22,25));
- if(do_cloak_timer>0)draw_text_small(186,49,"CLOAK",1,RGB15(8,26,31));
+ if(do_cloak_active)draw_text_small(186,49,"CLOAK ON",1,RGB15(8,26,31));
 }
 static void do_draw_mineral_icon(int x,int y,int type);
 static int do_cargo_sell_value(void){
  /* Diamonds are premium currency: they are never included in cargo sales. */
  static const int rate[5]={1,2,5,8,12};
- int i,total=0;for(i=0;i<5;i++)total+=do_minerals[i]*rate[i];return total;
+ int i,total=0;for(i=0;i<5;i++)total+=(int)do_minerals[i]*rate[i];return total;
 }
 static void do_sell_all_cargo(void){
  int value=do_cargo_sell_value(),i;
@@ -42596,32 +42826,32 @@ static void do_sell_all_cargo(void){
  do_station_sell_notice=90;
 }
 static void do_draw_station_sell_menu(void){
- static const int rate[5]={1,2,5,8,12};
  int i,value=do_cargo_sell_value();
  title_star_prev_valid=0;if(bgs_on)bgs_off();gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
  fill_rect(8,5,224,149,RGB15(2,5,9));draw_rect_outline(8,5,224,149,RGB15(9,19,25));
  draw_text_small(85,11,"CARGO EXCHANGE",1,RGB15(18,27,31));
- draw_text_small(72,25,"SELL CARGO FOR GOLD",1,RGB15(14,22,26));
+ draw_text_small(72,23,"SELL CARGO FOR GOLD",1,RGB15(14,22,26));
  for(i=0;i<6;i++){
-  int col=i%3,row=i/3,xx=38+col*72,yy=55+row*28;
-  do_draw_mineral_icon(xx-12,yy+3,i);draw_text_small(xx-2,yy-3,do_mineral_name(i),1,RGB15(21,24,26));
-  do_draw_number(xx-2,yy+7,do_minerals[i],RGB15(24,27,29));
-  if(i<5){draw_text_small(xx+29,yy+7,"x",1,RGB15(15,19,21));do_draw_number(xx+35,yy+7,rate[i],RGB15(25,21,9));}
+  int col=i&1,row=i>>1,xx=27+col*108,yy=40+row*19;
+  do_draw_mineral_icon(xx,yy+4,i);
+  draw_text_small(xx+10,yy-1,do_mineral_name(i),1,RGB15(21,24,26));
+  draw_text_small(xx+10,yy+9,"QTY",1,RGB15(11,16,19));
+  do_draw_u64(xx+28,yy+9,do_minerals[i],RGB15(24,27,29));
+  if(i==5)draw_text_small(xx+67,yy+9,"KEEP",1,RGB15(10,26,29));
  }
- draw_line_15(18,112,222,112,RGB15(10,18,23));
- draw_text_small(25,117,"TOTAL GOLD",1,RGB15(27,22,9));do_draw_number(91,117,value,RGB15(31,26,10));
- draw_text_small(37,128,"DIAMONDS ARE PREMIUM - NEVER SOLD",1,RGB15(10,23,29));
+ draw_text_small(54,98,"RATES  CU1 IR2 RU5 EM8 SA12",1,RGB15(11,18,22));
+ draw_line_15(18,107,222,107,RGB15(10,18,23));
+ draw_text_small(25,113,"TOTAL GOLD",1,RGB15(27,22,9));do_draw_number_big(103,110,value,RGB15(31,26,10));
+ if(do_station_sell_notice>0){
+  if(value>0)draw_text_small(25,128,"CARGO SOLD - DIAMONDS KEPT",1,RGB15(10,28,16));
+  else if(do_minerals[5]>0)draw_text_small(25,128,"DIAMONDS KEPT - NOTHING ELSE TO SELL",1,RGB15(10,28,31));
+  else draw_text_small(25,128,"NO SELLABLE CARGO",1,RGB15(10,28,16));
+ }
  fill_rect(62,138,116,12,RGB15(5,16,18));draw_rect_outline(62,138,116,12,RGB15(10,27,30));
  draw_text_small(91,141,"A: SELL ALL",1,RGB15(21,30,28));
- if(do_station_sell_notice>0){
-  if(value>0)draw_text_small(55,104,"CARGO SOLD - DIAMONDS KEPT",1,RGB15(10,28,16));
-  else if(do_minerals[5]>0)draw_text_small(85,104,"DIAMONDS KEPT",1,RGB15(10,28,31));
-  else draw_text_small(71,104,"NO SELLABLE CARGO",1,RGB15(10,28,16));
- }
- draw_text_small(97,153,"B: LAUNCH",1,RGB15(15,20,23));
 }
 static void do_draw_station_menu(void){
- int owned=(do_frame_cursor==0);
+ int owned=(do_frame_cursor<2);
  if(do_station_sell_menu){do_draw_station_sell_menu();return;}
  /* Re-spaced shipyard: ship and ability occupy the middle, while the lower
   * panel is reserved for a readable two-row materials + gold wallet. */
@@ -42637,40 +42867,48 @@ static void do_draw_station_menu(void){
  draw_text_small(18,35,"FRAME SELECTOR",1,RGB15(18,24,28));
  draw_filled_circle(120,63,27,RGB15(3,8,13));
  draw_filled_circle(120,63,24,RGB15(5,11,16));
- if(owned)do_draw_hangar_ship(120,63,0);
- else do_draw_hangar_ship(120,63,1);
- if(owned){
+ if(do_frame_cursor==1)do_draw_mining_cube(120,63,1,0);
+ else if(do_frame_cursor==0)do_draw_hangar_ship(120,63,0);
+ else do_draw_mining_cube(120,63,1,1);
+ if(do_frame_cursor==0){
   draw_text_small(91,91,"SILVER CORE",1,RGB15(27,29,30));
-  draw_text_small(77,101,"EQUIPPED / OWNED",1,RGB15(8,26,17));
-  draw_text_small(62,111,DO_SILVER_CORE_INDESTRUCTIBLE?"SPECIAL: INDESTRUCTIBLE":"SPECIAL: NONE",1,RGB15(17,27,23));
+  draw_text_small(77,101,do_frame_equipped==0?"EQUIPPED / OWNED":"OWNED / READY",1,RGB15(8,26,17));
+  draw_text_small(62,111,"SPECIAL: INDESTRUCTIBLE",1,RGB15(17,27,23));
+  draw_text_small(62,116,"HOLD: 100 EACH RESOURCE",1,RGB15(12,19,22));
+ }else if(do_frame_cursor==1){
+  draw_text_small(82,91,"OBSIDIAN MINER",1,RGB15(27,29,30));
+  draw_text_small(77,101,do_frame_equipped==1?"EQUIPPED / OWNED":"OWNED / READY",1,RGB15(8,26,17));
+  draw_text_small(68,111,"HULL",1,RGB15(12,19,22));do_draw_number(93,111,do_frame_hull,RGB15(24,27,29));
+  draw_text_small(119,111,"/ 600",1,RGB15(12,19,22));
+  draw_text_small(62,116,"DEFENSIVE MINER / HOLD: 1000 EACH",1,RGB15(12,19,22));
  }else{
-  draw_text_small(90,91,do_frame_cursor==1?"FRAME SLOT 02":"FRAME SLOT 03",1,RGB15(15,19,22));
-  draw_text_small(99,101,"EMPTY BAY",1,RGB15(10,13,16));
-  draw_text_small(50,111,"NO SECONDARY FRAME INSTALLED",1,RGB15(13,16,19));
+  draw_text_small(90,91,"FRAME SLOT 03",1,RGB15(15,19,22));
+  draw_text_small(99,101,"LOCKED BAY",1,RGB15(10,13,16));
+  draw_text_small(50,111,"NO THIRD FRAME INSTALLED",1,RGB15(13,16,19));
  }
- if(do_frame_notice>0)draw_text_small(181,35,owned?"READY":"LOCKED",1,RGB15(31,22,8));
+ if(do_frame_notice>0)draw_text_small(177,35,owned?"OWNED":"LOCKED",1,RGB15(31,22,8));
  draw_line_15(18,119,222,119,RGB15(10,18,23));
- draw_text_small(16,122,"CU",1,RGB15(21,13,8));do_draw_number(29,122,do_minerals[0],RGB15(27,22,15));
- draw_text_small(68,122,"IR",1,RGB15(19,21,24));do_draw_number(81,122,do_minerals[1],RGB15(27,22,15));
- draw_text_small(120,122,"RU",1,RGB15(31,8,12));do_draw_number(133,122,do_minerals[2],RGB15(27,22,15));
- draw_text_small(172,122,"EM",1,RGB15(8,25,13));do_draw_number(185,122,do_minerals[3],RGB15(27,22,15));
- draw_text_small(16,134,"SA",1,RGB15(8,16,30));do_draw_number(29,134,do_minerals[4],RGB15(27,22,15));
- draw_text_small(82,134,"DI",1,RGB15(26,29,31));do_draw_number(95,134,do_minerals[5],RGB15(27,22,15));
+ draw_text_small(16,122,"CU",1,RGB15(21,13,8));do_draw_u64(29,122,do_minerals[0],RGB15(27,22,15));
+ draw_text_small(68,122,"IR",1,RGB15(19,21,24));do_draw_u64(81,122,do_minerals[1],RGB15(27,22,15));
+ draw_text_small(120,122,"RU",1,RGB15(31,8,12));do_draw_u64(133,122,do_minerals[2],RGB15(27,22,15));
+ draw_text_small(172,122,"EM",1,RGB15(8,25,13));do_draw_u64(185,122,do_minerals[3],RGB15(27,22,15));
+ draw_text_small(16,134,"SA",1,RGB15(8,16,30));do_draw_u64(29,134,do_minerals[4],RGB15(27,22,15));
+ draw_text_small(82,134,"DI",1,RGB15(26,29,31));do_draw_u64(95,134,do_minerals[5],RGB15(27,22,15));
  draw_text_small(148,134,"GOLD",1,RGB15(25,19,7));do_draw_number(174,134,do_gold,RGB15(29,24,13));
  draw_line_15(18,143,222,143,RGB15(10,18,23));
  draw_text_small(47,147,"L/R SELECT  A EQUIP  B LAUNCH",1,RGB15(15,20,23));
 }
 static void do_draw_pause(void){
  int i,title_len=0,title_x;
- const char *ptitle=do_pause_page==1?"LASER AMMO":(do_pause_page==2?"INVENTORY":(do_pause_page==3?"LASER FABRICATOR":"PAUSED"));
- if(do_pause_page==2){fill_rect(4,4,232,152,RGB15(2,4,8));draw_rect_outline(4,4,232,152,RGB15(13,18,23));}
+ const char *ptitle=do_pause_page==1?"LASER AMMO":(do_pause_page==2?"INVENTORY":(do_pause_page==3?"LASER FABRICATOR":(do_pause_page==4?"PILOT PROFILE":"PAUSED")));
+ if(do_pause_page==2||do_pause_page==4){fill_rect(4,4,232,152,RGB15(2,4,8));draw_rect_outline(4,4,232,152,RGB15(13,18,23));}
  else{fill_rect(22,25,196,135,RGB15(2,4,8));draw_rect_outline(22,25,196,135,RGB15(13,18,23));}
  while(ptitle[title_len])title_len++;
  title_x=(SCREEN_W-title_len*5)/2;
  draw_text_small(title_x,32,ptitle,1,RGB15(27,29,31));
  if(do_pause_page==0){
-  const char *items[5]={"RESUME","INVENTORY","LASER AMMO","CRAFT LASERS","EXIT TO PLAY"};
-  for(i=0;i<5;i++){int yy=50+i*17;if(i==do_pause_sel)draw_text_small(56,yy,">",1,RGB15(31,25,8));draw_text_small(70,yy,items[i],1,i==do_pause_sel?RGB15(29,29,25):RGB15(16,20,24));}
+  const char *items[6]={"RESUME","PILOT PROFILE","INVENTORY","LASER AMMO","CRAFT LASERS","EXIT TO PLAY"};
+  for(i=0;i<6;i++){int yy=46+i*15;if(i==do_pause_sel)draw_text_small(56,yy,">",1,RGB15(31,25,8));draw_text_small(70,yy,items[i],1,i==do_pause_sel?RGB15(29,29,25):RGB15(16,20,24));}
   draw_text_small(57,139,"A SELECT   B CLOSE",1,RGB15(16,22,25));
  }else if(do_pause_page==1){
   static const char *const names[4]={"OPALESCENT","RED LASER","GREEN LASER","BLUE LASER"};
@@ -42680,7 +42918,7 @@ static void do_draw_pause(void){
  }else if(do_pause_page==2){
   for(i=0;i<6;i++){int xx=13+i*36;const char *tabs[6]={"MATS","AMMO","GUNS","EQUIP","SHLD","BONUS"};if(i==do_inv_tab){fill_rect(xx-2,59,34,13,RGB15(6,16,21));draw_rect_outline(xx-2,59,34,13,RGB15(9,25,29));}draw_text_small(xx,62,tabs[i],1,i==do_inv_tab?RGB15(22,30,31):RGB15(12,17,20));}
   if(do_inv_tab==0){
-   for(i=0;i<6;i++){int col=i%3,row=i/3,xx=30+col*68,yy=85+row*35;if(i==do_inv_cursor)draw_rect_outline(xx-25,yy-13,62,25,RGB15(11,25,29));do_draw_mineral_icon(xx,yy,i);draw_text_small(xx+10,yy-5,do_mineral_name(i),1,RGB15(23,25,26));do_draw_number(xx+10,yy+6,do_minerals[i],RGB15(24,27,28));}
+   for(i=0;i<6;i++){int col=i%3,row=i/3,xx=30+col*68,yy=85+row*35;if(i==do_inv_cursor)draw_rect_outline(xx-25,yy-13,62,25,RGB15(11,25,29));do_draw_mineral_icon(xx,yy,i);draw_text_small(xx+10,yy-5,do_mineral_name(i),1,RGB15(23,25,26));do_draw_u64(xx+10,yy+6,do_minerals[i],RGB15(24,27,28));}
    draw_text_small(15,138,"GOLD",1,RGB15(27,22,9));do_draw_number(40,138,do_gold,RGB15(27,22,9));
   }else if(do_inv_tab==1){
    for(i=0;i<4;i++){int yy=83+i*14;if(i==do_inv_cursor)draw_text_small(9,yy," >",1,RGB15(31,25,8));do_draw_battery_icon(20,yy-3,i,do_tick>>2);draw_text_small(42,yy,do_ammo_name(i),1,do_laser_color(i,do_tick>>2));if(i==0)draw_text_small(105,yy,"INFINITE",1,RGB15(10,26,16));else do_draw_number(112,yy,do_ammo[i],RGB15(24,27,29));if(i==do_ammo_equipped)draw_text_small(173,yy,"EQUIPPED",1,RGB15(10,26,16));}
@@ -42693,7 +42931,7 @@ static void do_draw_pause(void){
    }
    if(do_inv_tab==4){draw_text_small(15,140,do_inventory_equipped[2][0]?"SHIELD":"NO SHIELD",1,RGB15(10,23,31));if(do_inventory_equipped[2][0]){do_draw_number(58,140,do_shield_charge,RGB15(22,27,29));draw_text_small(71,140,"/",1,RGB15(15,18,20));do_draw_number(77,140,do_shield_max,RGB15(22,27,29));}}
   }
-  draw_text_small(8,151,do_inv_tab==5?"L/R TAB A TOGGLE B BACK  SELECT CLOAK":"L/R TAB  A EQUIP  B BACK",1,RGB15(15,20,23));
+  draw_text_small(8,151,"L/R TAB  A EQUIP/TOGGLE  B BACK  SELECT CLOAK",1,RGB15(15,20,23));
   if(do_inv_notice>0){if(do_inv_tab==1&&do_inv_cursor>0&&do_ammo[do_inv_cursor]==0)draw_text_small(169,151,"NO STOCK",1,RGB15(31,12,8));else draw_text_small(169,151,"EQUIPPED",1,RGB15(9,27,14));}
  }else if(do_pause_page==3){
   static const char *const colors[4]={"OPAL BASE","RED LASER","GREEN LASER","BLUE LASER"};
@@ -42707,12 +42945,27 @@ static void do_draw_pause(void){
   draw_text_small(32,91,"BATCH",1,RGB15(15,20,24));
   draw_text_small(73,91,do_craft_batch==0?"1,000":(do_craft_batch==1?"5,000":"10,000"),1,RGB15(27,28,24));
   draw_text_small(32,108,"COST",1,RGB15(15,20,24));
-  if(gem>=0){do_draw_mineral_icon(68,111,gem);do_draw_number(82,107,cost,RGB15(25,26,22));draw_text_small(98,107,gems[do_craft_type],1,RGB15(23,25,26));do_draw_number(172,107,do_minerals[gem],RGB15(22,26,29));}
+  if(gem>=0){do_draw_mineral_icon(68,111,gem);do_draw_number(82,107,cost,RGB15(25,26,22));draw_text_small(98,107,gems[do_craft_type],1,RGB15(23,25,26));do_draw_u64(172,107,do_minerals[gem],RGB15(22,26,29));}
   else draw_text_small(70,107,"UNLIMITED",1,RGB15(10,26,16));
   draw_text_small(32,124,"AMMO",1,RGB15(15,20,24));do_draw_number(68,124,do_ammo[do_craft_type],RGB15(24,27,29));draw_text_small(103,124,"/ 100000",1,RGB15(15,20,24));
   draw_text_small(10,143,"UP/DN COLOR  L/R BATCH  A CRAFT",1,RGB15(15,22,25));
   draw_text_small(57,153,"B BACK  DIAMONDS NOT USED",1,RGB15(15,20,23));
   if(do_craft_notice>0)draw_text_small(150,143,"NEED GEMS / SPACE",1,RGB15(31,12,8));
+ }else if(do_pause_page==4){
+  uint64_t to_next=(do_xp_next>do_xp)?(do_xp_next-do_xp):0;
+  const char *frame_name=(do_frame_equipped==1)?"OBSIDIAN MINER":"SILVER CORE";
+  draw_text_small(196,32,"B BACK",1,RGB15(12,19,22));
+  draw_text_small(18,51,"LEVEL",1,RGB15(13,20,24));do_draw_u64(62,51,do_level,RGB15(27,29,30));
+  draw_text_small(18,65,"TOTAL XP",1,RGB15(13,20,24));do_draw_u64(62,65,do_xp,RGB15(24,27,29));
+  draw_text_small(18,79,"NEXT LEVEL IN",1,RGB15(13,20,24));do_draw_u64(91,79,to_next,RGB15(24,27,29));
+  draw_text_small(18,93,"FRAME",1,RGB15(13,20,24));draw_text_small(62,93,frame_name,1,RGB15(24,27,29));
+  draw_text_small(18,107,"HULL",1,RGB15(13,20,24));
+  if(do_frame_equipped==1){do_draw_number(62,107,do_frame_hull,RGB15(24,27,29));draw_text_small(77,107,"/ 600",1,RGB15(16,21,24));}
+  else draw_text_small(62,107,"INDESTRUCTIBLE",1,RGB15(10,26,17));
+  draw_text_small(18,121,"KILLS",1,RGB15(13,20,24));do_draw_u32(62,121,do_enemies_destroyed,RGB15(24,27,29));
+  draw_text_small(18,135,"ROCKS MINED",1,RGB15(13,20,24));do_draw_u32(92,135,do_asteroids_mined,RGB15(24,27,29));
+  draw_text_small(135,135,"HITS",1,RGB15(13,20,24));do_draw_u32(160,135,do_hits_taken,RGB15(24,27,29));
+  draw_text_small(18,149,do_frame_equipped==1?"HOLD: 1000 EACH (DIAMONDS UNLIMITED)":"HOLD: 100 EACH (DIAMONDS UNLIMITED)",1,RGB15(12,19,22));
  }
 }
 static void do_tick_game(uint16_t keys,uint16_t pressed){
@@ -42734,19 +42987,25 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    do_frame_cursor=(do_frame_cursor+1)%DO_FRAME_SLOTS;do_frame_notice=0;
   }else if(pressed&KEY_A){
    do_frame_notice=45;
-   if(do_frame_cursor==0)do_frame_equipped=0;
+   if(do_frame_cursor==0){do_frame_equipped=0;do_apply_cargo_capacity();}
+   else if(do_frame_cursor==1){
+    if(do_frame_hull<=0){do_frame_hull=DO_MINING_FRAME_HULL_MAX;do_frame_blowout_timer=0;} /* station repair */
+    do_frame_equipped=1;
+   }
   }
   if(do_frame_notice>0)do_frame_notice--;
   do_draw_station_menu();do_present();return;
  }
  if(do_paused){
   if(do_pause_page==1){
-   if(pressed&(KEY_B|KEY_START)){do_pause_page=0;do_pause_sel=2;}
+   if(pressed&(KEY_B|KEY_START)){do_pause_page=0;do_pause_sel=3;}
    else if(pressed&KEY_UP)do_ammo_cursor=(do_ammo_cursor+3)&3;
    else if(pressed&KEY_DOWN)do_ammo_cursor=(do_ammo_cursor+1)&3;
    else if(pressed&KEY_A){if(do_ammo_cursor==0||do_ammo[do_ammo_cursor]>0)do_ammo_equipped=do_ammo_cursor;else do_ammo_notice=45;}
+  }else if(do_pause_page==4){
+   if(pressed&(KEY_B|KEY_START)){do_pause_page=0;do_pause_sel=1;}
   }else if(do_pause_page==3){
-   if(pressed&(KEY_B|KEY_START)){do_pause_page=0;do_pause_sel=3;do_craft_notice=0;}
+   if(pressed&(KEY_B|KEY_START)){do_pause_page=0;do_pause_sel=4;do_craft_notice=0;}
    else if(pressed&KEY_UP){do_craft_type--;if(do_craft_type<1)do_craft_type=3;do_craft_notice=0;}
    else if(pressed&KEY_DOWN){do_craft_type++;if(do_craft_type>3)do_craft_type=1;do_craft_notice=0;}
    else if(pressed&KEY_LEFT){do_craft_batch=(do_craft_batch+2)%3;do_craft_notice=0;}
@@ -42760,7 +43019,8 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     }else do_craft_notice=60;
    }
   }else if(do_pause_page==2){
-   if(pressed&(KEY_B|KEY_START)){do_pause_page=0;do_pause_sel=1;}
+   if(pressed&(KEY_B|KEY_START)){do_pause_page=0;do_pause_sel=2;}
+   else if(pressed&KEY_SELECT){do_toggle_cloak();}
    else if(pressed&KEY_L){do_inv_tab=(do_inv_tab+5)%6;do_inv_cursor=0;}
    else if(pressed&KEY_R){do_inv_tab=(do_inv_tab+1)%6;do_inv_cursor=0;}
    else if(pressed&KEY_LEFT){
@@ -42792,13 +43052,14 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     else if(do_inv_tab>=2){int cat=do_inv_tab-2;if(do_inventory_owned[cat][do_inv_cursor]){if(cat==3)do_inventory_equipped[cat][do_inv_cursor]^=1;else{int j;for(j=0;j<10;j++)do_inventory_equipped[cat][j]=0;do_inventory_equipped[cat][do_inv_cursor]=1;}do_inv_notice=35;}}
    }
   }else{
-   if(pressed&KEY_UP)do_pause_sel=(do_pause_sel+4)%5;else if(pressed&KEY_DOWN)do_pause_sel=(do_pause_sel+1)%5;
+   if(pressed&KEY_UP)do_pause_sel=(do_pause_sel+5)%6;else if(pressed&KEY_DOWN)do_pause_sel=(do_pause_sel+1)%6;
    else if(pressed&(KEY_B|KEY_START)){do_paused=0;}
    else if(pressed&KEY_A){
     if(do_pause_sel==0)do_paused=0;
-    else if(do_pause_sel==1){do_pause_page=2;do_inv_tab=0;do_inv_cursor=0;}
-    else if(do_pause_sel==2){do_pause_page=1;do_ammo_cursor=do_ammo_equipped;}
-    else if(do_pause_sel==3){do_pause_page=3;do_craft_notice=0;}
+    else if(do_pause_sel==1){do_pause_page=4;}
+    else if(do_pause_sel==2){do_pause_page=2;do_inv_tab=0;do_inv_cursor=0;}
+    else if(do_pause_sel==3){do_pause_page=1;do_ammo_cursor=do_ammo_equipped;}
+    else if(do_pause_sel==4){do_pause_page=3;do_craft_notice=0;}
     else{do_paused=0;do_active=0;do_exit_requested=1;}
    }
   }
@@ -42806,9 +43067,9 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_paused){do_draw();do_draw_pause();do_present();}return;
  }
  if(pressed&KEY_START){do_paused=1;do_pause_page=0;do_pause_sel=0;do_draw();do_draw_pause();do_present();return;}
- /* SELECT activates the equipped test cloaking module. It masks the Core from
-  * curious collectors for three seconds, then has a ten-second recharge. */
- if((pressed&KEY_SELECT)&&do_bonus_equipped(1)&&do_cloak_timer==0&&do_cloak_cd==0){do_cloak_timer=180;do_cloak_cd=600;do_show_popup(5,0,0,0,0);}
+ /* SELECT toggles the equipped cloak. There is no timer or cooldown; it
+  * remains active while the pilot mines and turns off only on the next tap. */
+ if(pressed&KEY_SELECT)do_toggle_cloak();
  /* Inertial flight with direct-axis steering. A directional input changes
   * only that axis: pressing RIGHT while drifting LEFT first cancels vx and
   * then builds rightward speed. It cannot swing the velocity through an
@@ -43016,14 +43277,13 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  do_mine_prompt=(near>=0&&best<4096);
  if(pressed&KEY_A){dx=do_station_x-120;dy=do_station_y-80;
   if(dx*dx+dy*dy<22500){
-   do_level=1+do_xp/100;
    do_station_menu=1;do_station_sell_menu=0;do_frame_cursor=do_frame_equipped;do_frame_notice=0;
    do_draw_station_menu();do_present();return;
   }else if(near>=0&&best<4096&&do_inventory_equipped[1][0]){
    int amount=1+(int)(do_rand()%2u),mat;
    do_mining_laser_timer=18;do_mining_laser_x=do_rx[near];do_mining_laser_y=do_ry[near];
-   do_rhp[near]--;mat=do_add_random_mineral(amount);do_show_popup(1,mat,mat==5?1:amount,0,0);
-   if(do_rhp[near]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_random_mineral(bonus);do_show_popup(1,mat,mat==5?1:bonus,0,0);do_spawn_asteroid(near);}
+   do_rhp[near]--;mat=do_add_random_mineral(amount);do_show_popup(1,mat,do_last_mineral_gained,0,0);
+   if(do_rhp[near]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_random_mineral(bonus);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_asteroids_mined++;do_spawn_asteroid(near);}
   }
  }
  /* Supply boxes are proximity pickups, so the pilot can stay in motion. */
@@ -43033,7 +43293,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  do_update_fighters();
  if(do_shield_flash_timer>0)do_shield_flash_timer--;
  if(do_shield_recharge_timer>0)do_shield_recharge_timer--;
- else if(do_shield_charge<do_shield_max&&do_inventory_equipped[2][0]){do_shield_charge++;do_shield_recharge_timer=90;}
+ else if(do_shield_charge<do_shield_max&&do_inventory_equipped[2][0]){do_shield_charge++;do_shield_recharge_timer=30;}
  /* Resolve a blaster bolt only when its travel animation completes. This
   * keeps projectile speed upgrades meaningful rather than applying damage
   * instantly while the visual bolt is still in flight. */
@@ -43054,9 +43314,9 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     }
    }
    if(dead){
+    do_enemies_destroyed++;
     int bounty=(xp_reward>2)?(3+(int)(do_rand()%4u)):(1+(int)(do_rand()%3u));
-    do_xp+=xp_reward;do_gold+=bounty;if(do_gold>999999)do_gold=999999;do_show_popup(4,bounty,0,0,0);
-    do_level=1+do_xp/100;
+    do_award_xp((uint32_t)xp_reward);do_gold+=bounty;if(do_gold>999999)do_gold=999999;do_show_popup(4,bounty,0,0,0);
     if((do_rand()%100u)<(xp_reward>2?40u:33u))do_spawn_loot_pod(ex,ey);
    }
   }
@@ -43094,8 +43354,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  if(do_supply_notice>0)do_supply_notice--;
  if(do_loot_notice>0)do_loot_notice--;
  if(do_popup_timer>0)do_popup_timer--;
- if(do_cloak_timer>0)do_cloak_timer--;
- else if(do_cloak_cd>0)do_cloak_cd--;
+ if(do_frame_blowout_timer>0)do_frame_blowout_timer--;
  if(do_mode_flash_timer>0)do_mode_flash_timer--;
  /* The active booster and its recharge are mutually exclusive phases.
   * Cooldown therefore cannot tick down invisibly while boost is active. */
