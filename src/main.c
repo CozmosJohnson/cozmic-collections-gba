@@ -41964,8 +41964,8 @@ static uint16_t do_last_clock=0;
 #define DO_AMMO_MAX 100000
 #define DO_WORLD_SPAN 320
 #define DO_STATION_SAFE_RADIUS 176
-#define DO_BOX_RESPAWN_MIN 900   /* 15 seconds at 60 Hz */
-#define DO_BOX_RESPAWN_JITTER 900 /* up to another 15 seconds */
+#define DO_BOX_RESPAWN_MIN 480   /* 8 seconds at 60 Hz */
+#define DO_BOX_RESPAWN_JITTER 600 /* up to another 10 seconds */
 /* Silver Core retains the starter 15% speed profile. Its defining passive is
  * INDESTRUCTIBLE: later damage systems must never reduce its hull to zero. */
 #define DO_SILVER_CORE_INDESTRUCTIBLE 1
@@ -42068,6 +42068,7 @@ static int do_auto_bolt_tx=120, do_auto_bolt_ty=80; /* immutable aim point per s
 static int do_supply_notice=0, do_ammo_notice=0, do_mine_prompt=0;
 static int do_bx[DO_SUPPLY_BOXES],do_by[DO_SUPPLY_BOXES],do_box_live[DO_SUPPLY_BOXES],do_box_phase[DO_SUPPLY_BOXES];
 static int do_box_respawn[DO_SUPPLY_BOXES];
+static int do_box_age[DO_SUPPLY_BOXES];
 /* Loot pods are smaller enemy drops, distinct from the larger BONUS BOXes. */
 static int do_lx[DO_LOOT_PODS],do_ly[DO_LOOT_PODS],do_loot_live[DO_LOOT_PODS],do_loot_phase[DO_LOOT_PODS],do_loot_next=0;
 static int do_loot_notice=0;
@@ -42197,19 +42198,32 @@ static void do_spawn_asteroid(int i){
  do_prepare_asteroid(i);
 }
 static void do_spawn_box(int i){
- int tries,x=0,y=0;
- for(tries=0;tries<64;tries++){
-  x=8+(int)(do_rand()%224u);y=18+(int)(do_rand()%124u);
+ /* Spawn just off-screen ahead of the ship's facing so the box is a
+  * chase the pilot flies into, not a random screen point that exits
+  * the opposite edge while they turn around. */
+ static const int8_t dirx[8]={1,1,0,-1,-1,-1,0,1};
+ static const int8_t diry[8]={0,1,1,1,0,-1,-1,-1};
+ int tries,base;
+ if(do_face_dx>0&&do_face_dy==0)base=0;
+ else if(do_face_dx>0&&do_face_dy>0)base=1;
+ else if(do_face_dx==0&&do_face_dy>0)base=2;
+ else if(do_face_dx<0&&do_face_dy>0)base=3;
+ else if(do_face_dx<0&&do_face_dy==0)base=4;
+ else if(do_face_dx<0&&do_face_dy<0)base=5;
+ else if(do_face_dx==0&&do_face_dy<0)base=6;
+ else if(do_face_dx>0&&do_face_dy<0)base=7;
+ else base=(int)(do_rand()&7u);
+ for(tries=0;tries<16;tries++){
+  int d=(base+tries)&7,dist=118+(int)(do_rand()%38u);
+  int x=120+(dirx[d]*dist*((dirx[d]&&diry[d])?71:100))/100;
+  int y=80+(diry[d]*dist*((dirx[d]&&diry[d])?71:100))/100;
   if(!do_spawn_position_clear(x,y,96))continue;
-  break;
- }
- if(tries>=64){
-  do_box_live[i]=0;
-  do_box_respawn[i]=240;
+  do_bx[i]=x;do_by[i]=y;do_box_live[i]=1;do_box_respawn[i]=0;do_box_age[i]=0;
+  do_box_phase[i]=(int)(do_rand()&7u);
   return;
  }
- do_bx[i]=x;do_by[i]=y;do_box_live[i]=1;do_box_respawn[i]=0;
- do_box_phase[i]=(int)(do_rand()&7u);
+ do_box_live[i]=0;
+ do_box_respawn[i]=240;
 }
 static void do_spawn_loot_pod(int x,int y){
  int slot=-1,k;
@@ -42301,11 +42315,13 @@ static void do_spawn_fighter(int i){
  if(tries>=96){do_fhp[i]=0;do_frespawn[i]=900;return;}
  do_enemy_spawn_cd=600+(int)(do_rand()%420u);
  do_fx_fp[i]=x*256;do_fy_fp[i]=y*256;
- if(depth>=1700)kind=2+(int)(do_rand()%2u);
+ if(depth>=2600){int q=(int)(do_rand()%3u);kind=(q==0)?3:((q==1)?4:5);}
+ else if(depth>=2100)kind=2+(int)(do_rand()%3u);
+ else if(depth>=1700)kind=2+(int)(do_rand()%2u);
  else if(depth>=1250)kind=1+(int)(do_rand()%2u);
  else if(depth>=850)kind=1;
  do_fkind[i]=kind;do_fdepth_band[i]=depth/500;
- {static const int base_hp[4]={400,620,900,1280};int hp=base_hp[kind]+(depth/100)*22;if(hp>3200)hp=3200;do_fhp[i]=hp;do_fmaxhp[i]=hp;}
+ {static const int base_hp[6]={400,620,900,1280,950,2100};int hp=base_hp[kind]+(depth/100)*22;if(hp>3200)hp=3200;do_fhp[i]=hp;do_fmaxhp[i]=hp;}
  do_frespawn[i]=0;do_ffire_cd[i]=180+(int)(do_rand()%120u)+(3-kind)*20;do_fhit[i]=0;
 }
 static int do_add_random_mineral(int amount);
@@ -42456,7 +42472,7 @@ static void do_update_fighters(void){
     do_fdepth_band[i]=depth/500;
    }
    if(promote>do_fkind[i]){
-    static const int base_hp[4]={400,620,900,1280};
+    static const int base_hp[6]={400,620,900,1280,950,2100};
     int old_kind=do_fkind[i],extra=base_hp[promote]-base_hp[old_kind];
     do_fkind[i]=promote;do_fhp[i]+=extra;do_fmaxhp[i]+=extra;
     if(do_fhp[i]>3200)do_fhp[i]=3200;if(do_fmaxhp[i]>3200)do_fmaxhp[i]=3200;
@@ -42479,8 +42495,8 @@ static void do_update_fighters(void){
     if(d2>36100){do_fhp[i]=0;do_frespawn[i]=1200;continue;}
     do_fx_fp[i]-=(dx*64)/mag;do_fy_fp[i]-=(dy*64)/mag;
     do_ffire_cd[i]=240;
-   }else if(d2>(46+i*10)*(46+i*10)){int speed=kind==0?52:(kind==1?60:(kind==2?66:72));do_fx_fp[i]+=(dx*speed)/mag;do_fy_fp[i]+=(dy*speed)/mag;}
-   else{int turn=(i&1)?-1:1;int speed=kind==0?34:(kind==1?38:(kind==2?42:46));do_fx_fp[i]+=((-dy*speed)/mag)*turn;do_fy_fp[i]+=((dx*speed)/mag)*turn;}
+   }else if(d2>(kind==4?34:(kind==5?62:46+i*10))*(kind==4?34:(kind==5?62:46+i*10))){int speed=kind==0?52:(kind==1?60:(kind==2?66:(kind==4?88:(kind==5?46:72))));do_fx_fp[i]+=(dx*speed)/mag;do_fy_fp[i]+=(dy*speed)/mag;}
+   else{int turn=(i&1)?-1:1;int speed=kind==0?34:(kind==1?38:(kind==2?42:(kind==4?58:(kind==5?30:46))));do_fx_fp[i]+=((-dy*speed)/mag)*turn;do_fy_fp[i]+=((dx*speed)/mag)*turn;}
   }
   {int j;for(j=0;j<DO_NORMAL_FIGHTERS;j++)if(j!=i&&do_frespawn[j]==0&&do_fhp[j]>0){
     int sx=(int)(do_fx_fp[i]>>8)-(int)(do_fx_fp[j]>>8);
@@ -42501,7 +42517,7 @@ static void do_update_fighters(void){
    do_fshot_x_fp=do_fx_fp[i];do_fshot_y_fp=do_fy_fp[i];
    do_fshot_vx_fp=(dx*768)/mag;do_fshot_vy_fp=(dy*768)/mag;
    do_fshot_damage=base_damage;do_fshot_kind=(i==DO_BOSS_SLOT)?(kind+1):kind;
-   do_ffire_cd[i]=(i==DO_BOSS_SLOT)?(kind==2?105:(kind==1?135:165)):(kind==3?150:(kind==2?175:(kind==1?195:220)));
+   do_ffire_cd[i]=(i==DO_BOSS_SLOT)?(kind==2?105:(kind==1?135:165)):(kind==4?130:(kind==5?240:(kind==3?150:(kind==2?175:(kind==1?195:220)))));
   }
  }
  if(do_cloak_active)do_fshot_live=0;
@@ -42934,6 +42950,7 @@ static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint
 static void do_draw_enemy(int i){
  int x=(int)(do_ex_fp[i]>>8),y=(int)(do_ey_fp[i]>>8),w=(do_tick+i*5)>>2&3;
  uint16_t shell=RGB15(8,17,23),hi=RGB15(14,26,31),tent=RGB15(6,14,21);
+ if(do_world_depth()>=1800){shell=RGB15(16,7,24);hi=RGB15(26,12,31);tent=RGB15(10,5,18);}
  if(do_ehit[i]>0){shell=RGB15(31,22,20);hi=RGB15(31,30,26);tent=RGB15(28,14,12);}
  draw_line_15(x-5,y+2,x-11,y+7+(w&1),tent);
  draw_line_15(x-11,y+7+(w&1),x-10,y+11,tent);
@@ -42994,7 +43011,7 @@ static void do_draw_fighter(int i){
   draw_filled_circle(x,y-2,3,cock);draw_filled_circle(x,y-2,1,RGB15(28,22,31));
   fill_rect(x-3,y+5,2,3,thr);fill_rect(x+1,y+5,2,3,thr);
   draw_filled_circle(x-2,y+8,1,RGB15(24,14,31));draw_filled_circle(x+2,y+8,1,RGB15(24,14,31));
- }else{
+ }else if(kind==3){
   wing=hit?RGB15(28,14,10):RGB15(6,10,16);cock=RGB15(31,22,8);thr=RGB15(28,8,4);
   do_fill_triangle_scan(x,y-12,x-10,y-2,x-8,y+9,hull);
   do_fill_triangle_scan(x,y-12,x+10,y-2,x+8,y+9,hull);
@@ -43006,6 +43023,31 @@ static void do_draw_fighter(int i){
   draw_filled_circle(x,y-1,4,RGB15(18,4,6));draw_filled_circle(x,y-1,2,cock);
   fill_rect(x-6,y+7,3,3,thr);fill_rect(x+3,y+7,3,3,thr);
   draw_filled_circle(x-4,y+10,1,RGB15(31,20,6));draw_filled_circle(x+5,y+10,1,RGB15(31,20,6));
+ }else if(kind==4){
+  /* Lancer: long dart hull, swept fins, fast and fragile. */
+  wing=hit?RGB15(28,18,12):RGB15(6,16,22);cock=RGB15(8,28,31);thr=RGB15(10,24,31);
+  do_fill_triangle_scan(x,y-16,x-4,y+9,x+4,y+9,hull);
+  do_fill_triangle_scan(x-3,y+1,x-15,y+12,x-5,y+12,wing);
+  do_fill_triangle_scan(x+3,y+1,x+15,y+12,x+5,y+12,wing);
+  draw_line_15(x,y-16,x-4,y+9,edge);draw_line_15(x,y-16,x+4,y+9,edge);
+  draw_line_15(x-15,y+12,x-5,y+12,cock);draw_line_15(x+15,y+12,x+5,y+12,cock);
+  draw_line_15(x,y-13,x,y+6,cock);
+  draw_filled_circle(x,y-5,2,cock);draw_filled_circle(x,y-5,1,RGB15(31,31,31));
+  fill_rect(x-2,y+8,4,3,thr);draw_filled_circle(x,y+12,1,RGB15(20,31,31));
+ }else{
+  /* Bulwark: wide armored hex, slow, heavy guns. */
+  wing=hit?RGB15(28,16,10):RGB15(16,10,6);cock=RGB15(31,18,4);thr=RGB15(31,14,4);
+  do_fill_triangle_scan(x-12,y-11,x+12,y-11,x+20,y+2,hull);
+  do_fill_triangle_scan(x-12,y-11,x+20,y+2,x-20,y+2,hull);
+  do_fill_triangle_scan(x-20,y+2,x+20,y+2,x+12,y+11,wing);
+  do_fill_triangle_scan(x-20,y+2,x+12,y+11,x-12,y+11,wing);
+  draw_line_15(x-12,y-11,x+12,y-11,edge);
+  draw_line_15(x-12,y-11,x-20,y+2,edge);draw_line_15(x+12,y-11,x+20,y+2,edge);
+  draw_line_15(x-20,y+2,x-12,y+11,edge);draw_line_15(x+20,y+2,x+12,y+11,edge);
+  fill_rect(x-8,y-6,16,9,wing);draw_rect_outline(x-8,y-6,16,9,edge);
+  draw_filled_circle(x,y-2,3,cock);draw_filled_circle(x,y-2,1,RGB15(31,28,16));
+  draw_filled_circle(x-15,y+4,2,cock);draw_filled_circle(x+15,y+4,2,cock);
+  fill_rect(x-9,y+10,3,3,thr);fill_rect(x-2,y+11,4,3,thr);fill_rect(x+6,y+10,3,3,thr);
  }
 }
 static void do_draw_boss(int i){
@@ -43270,7 +43312,7 @@ static void do_init(void){
  for(i=0;i<DO_NORMAL_FIGHTERS;i++){do_fhp[i]=0;do_frespawn[i]=900+i*300;do_fhit[i]=0;}
  do_fhp[DO_BOSS_SLOT]=0;do_frespawn[DO_BOSS_SLOT]=0;do_boss_kind=-1;do_boss_spawn_timer=3600;
  do_fshot_live=0;do_fshot_ttl=0;do_fshot_damage=6;do_fshot_kind=0;
- for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=900+(int)(do_rand()%900u);}
+ for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=360+(int)(do_rand()%360u);do_box_age[i]=0;}
  for(i=0;i<DO_LOOT_PODS;i++){do_lx[i]=do_ly[i]=0;do_loot_live[i]=0;do_loot_phase[i]=0;}
  do_save_apply();
 }
@@ -43281,6 +43323,7 @@ static void do_draw_moon_crater(int x,int y,int r){
  draw_filled_circle(x-2,y-2,r-4,RGB15(16,17,19));
  draw_line_15(x-r+3,y-r/3,x-1,y-r+2,RGB15(22,23,24));
 }
+static void do_draw_moon_features(int cx,int cy);
 static void do_draw_station(void){
  int x=do_station_x,y=do_station_y;
  /* A huge, softly lit lunar limb rises behind the flight field. Its curved
@@ -43310,20 +43353,7 @@ static void do_draw_station(void){
    hx1=left+5<right+1?left+5:right+1;
    if(hx1>left+3)fill_rect_px(left+3,py,hx1-(left+3),1,RGB15(23,23,24));}
  }}
- /* Broad, shallow craters give the moon an unmistakable rocky surface. */
- do_draw_moon_crater(cx-51,cy-25,9);
- do_draw_moon_crater(cx-34,cy-56,7);
- do_draw_moon_crater(cx-69,cy-41,6);
- do_draw_moon_crater(cx-45,cy-67,4);
- /* Tiny landing apron and beacon: the landmark remains readable without
-  * turning the moon into the old bright wireframe grid. */
- fill_rect(cx-48,cy-30,36,3,RGB15(5,7,9));
- fill_rect(cx-43,cy-36,27,6,RGB15(8,10,13));
- fill_rect(cx-36,cy-42,13,6,RGB15(10,13,16));
- draw_line_15(cx-36,cy-42,cx-30,cy-47,RGB15(20,23,25));
- draw_line_15(cx-30,cy-47,cx-23,cy-42,RGB15(20,23,25));
- draw_filled_circle(cx-29,cy-44,2,RGB15(7,24,31));
- draw_filled_circle(cx-29,cy-44,1,RGB15(23,31,31));
+ do_draw_moon_features(cx,cy);
 }
 static int do_sign(int v){ return (v>0)-(v<0); }
 static int do_speed_value(void){
@@ -43334,33 +43364,46 @@ static int do_speed_value(void){
  return hi+(lo/2);
 }
 static void do_draw_asteroid(int i){
- static const uint16_t base[5]={RGB15(7,9,11),RGB15(3,10,20),RGB15(18,7,2),RGB15(11,4,18),RGB15(4,10,16)};
- static const uint16_t mid[5]={RGB15(12,14,16),RGB15(6,16,26),RGB15(24,12,4),RGB15(18,8,26),RGB15(10,18,24)};
- static const uint16_t edge[5]={RGB15(18,20,22),RGB15(10,24,31),RGB15(31,18,6),RGB15(26,12,31),RGB15(24,30,31)};
- static const uint16_t facet[5]={RGB15(22,23,24),RGB15(14,28,31),RGB15(31,26,14),RGB15(30,18,31),RGB15(31,31,31)};
+ static const uint16_t base[5]={RGB15(6,7,9),RGB15(3,10,20),RGB15(18,7,2),RGB15(11,4,18),RGB15(4,10,16)};
+ static const uint16_t mid[5]={RGB15(11,12,14),RGB15(6,16,26),RGB15(24,12,4),RGB15(18,8,26),RGB15(10,18,24)};
+ static const uint16_t edge[5]={RGB15(17,18,20),RGB15(10,24,31),RGB15(31,18,6),RGB15(26,12,31),RGB15(24,30,31)};
+ static const uint16_t facet[5]={RGB15(21,22,23),RGB15(14,28,31),RGB15(31,26,14),RGB15(30,18,31),RGB15(31,31,31)};
  static const uint16_t prism[4]={RGB15(6,27,31),RGB15(31,9,25),RGB15(15,31,8),RGB15(31,22,5)};
- int cx=do_rx[i],cy=do_ry[i],r=do_rr[i],tier=do_rarity[i];
- int stride=(r<=10)?2:1; /* tiny/distant rocks use four broad facets */
+ int cx=do_rx[i],cy=do_ry[i],r=do_rr[i],tier=do_rarity[i],shape=do_rshape[i]&3,j,k;
  uint16_t dark=base[tier],body=mid[tier],rim=edge[tier],hi=facet[tier];
- for(int j=0;j<8;j+=stride){
-  int j2=(j+stride)&7;
-  do_fill_triangle_scan(cx,cy,cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][j2],cy+do_rpy[i][j2],(j&1)?body:dark);
+ uint16_t shade[8];
+ /* Light falls from the upper left: top facets catch it, the lower
+  * half falls into shadow instead of alternating like a cut gem. */
+ shade[0]=body;shade[1]=rim;shade[2]=body;shade[3]=dark;
+ shade[4]=dark;shade[5]=dark;shade[6]=body;shade[7]=rim;
+ for(j=0;j<8;j++){
+  int j2=(j+1)&7;
+  do_fill_triangle_scan(cx,cy,cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][j2],cy+do_rpy[i][j2],shade[j]);
  }
- for(int j=0;j<8;j+=stride){
-  uint16_t c=(tier==4)?prism[j&3]:rim;
-  draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][(j+stride)&7],cy+do_rpy[i][(j+stride)&7],c);
+ for(j=0;j<8;j++){
+  uint16_t c=(tier==4)?prism[j&3]:((j==0||j==1||j==7)?rim:dark);
+  draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][(j+1)&7],cy+do_rpy[i][(j+1)&7],c);
  }
  draw_line_15(cx+do_rpx[i][0],cy+do_rpy[i][0],cx-1,cy-2,hi);
- if(stride==1)draw_line_15(cx+do_rpx[i][1],cy+do_rpy[i][1],cx+2,cy-1,(tier==4)?prism[1]:rim);
+ draw_line_15(cx+do_rpx[i][2],cy+do_rpy[i][2],cx+1,cy-1,dark);
+ draw_line_15(cx+do_rpx[i][5],cy+do_rpy[i][5],cx,cy+2,dark);
  if(r>=8){
-  int crx=cx-r/3,cry=cy+r/4;
+  int crx=cx+((shape&1)?r/3:-r/3),cry=cy+r/4;
   draw_filled_circle(crx,cry,r/5,dark);
-  draw_filled_circle(crx+1,cry-1,r/7,body);
-  if(r>=11){crx=cx+r/4;cry=cy-r/5;draw_filled_circle(crx,cry,r/6,dark);}
+  draw_line_15(crx-r/5,cry-1,crx,cry-r/5,body);
+  if(r>=11){crx=cx-r/4;cry=cy-r/5;draw_filled_circle(crx,cry,r/6,dark);
+   draw_line_15(crx-r/6,cry,crx,cry-r/6,body);}
+ }
+ /* Stable surface speckle, seeded by slot and shape so it does not
+  * crawl while the rock drifts. */
+ for(k=0;k<6;k++){
+  int h=i*41+shape*17+k*29;
+  int sx=cx+((h%(r+1))-r/2),sy=cy+(((h>>3)%(r+1))-r/2);
+  fill_rect(sx,sy,1,1,(k&1)?dark:hi);
  }
  if(tier>0){
-  draw_filled_circle(cx,cy,2+(tier>=3),(tier==4)?prism[1]:hi);
-  draw_filled_circle(cx,cy,1,RGB15(31,31,31));
+  draw_filled_circle(cx+r/4,cy-r/4,2,(tier==4)?prism[1]:hi);
+  draw_filled_circle(cx+r/4,cy-r/4,1,RGB15(31,31,31));
  }
 }
 static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col){
@@ -43779,10 +43822,12 @@ static __attribute__((unused)) void do_draw_minimap(void){
  for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){int dx=do_lx[i]-120,dy=do_ly[i]-80;if(do_abs_int(dx)<160&&do_abs_int(dy)<125)draw_filled_circle(cx+dx/5,cy+dy/5,2,RGB15(24,13,31));}
  draw_filled_circle(cx,cy,2,RGB15(31,31,31));
 }
+static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features);
 static void do_draw_compass(void){
  int dx=do_station_x-120,dy=do_station_y-80,mag=do_approx_len(dx,dy);
  int cx=216,cy=18,ax=0,ay=0;
  uint16_t rim=RGB15(12,23,29),needle=RGB15(7,29,31);
+ do_restore_bg_rect(194,2,240,50,0);
  draw_filled_circle(cx,cy,12,RGB15(1,4,8));
  draw_filled_circle(cx,cy,10,RGB15(4,11,17));
  draw_line_15(cx,cy-10,cx,cy-7,rim);draw_line_15(cx+10,cy,cx+7,cy,rim);
@@ -43792,6 +43837,10 @@ static void do_draw_compass(void){
  draw_line_15(cx+ax,cy+ay,cx+ax-ay/2,cy+ay+ax/2,needle);
  draw_line_15(cx+ax,cy+ay,cx+ax+ay/2,cy+ay-ax/2,needle);
  draw_filled_circle(cx,cy,2,RGB15(26,29,31));
+ {int bi;for(bi=0;bi<DO_SUPPLY_BOXES;bi++)if(do_box_live[bi]){
+   int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
+   if(bmag>0)draw_filled_circle(cx+(bdx*9)/bmag,cy+(bdy*9)/bmag,((do_tick>>3)&1)?2:1,RGB15(8,28,31));
+  }}
  draw_text_small(197,33,"BASE",1,RGB15(14,24,28));
  do_draw_u64_compact(197,41,(uint64_t)do_world_depth(),32,RGB15(20,27,29));
  draw_text_small(232,41,"M",1,RGB15(12,19,22));
@@ -43809,6 +43858,7 @@ static void do_draw_cargo_gauge(void){
 }
 static void do_draw_xp_side_gauge(void){
  int fill=do_xp_bar_fill(48);
+ do_restore_bg_rect(194,48,240,116,0);
  draw_text_small(214,51,"XP",1,RGB15(14,22,25));
  fill_rect(230,60,7,52,RGB15(1,4,8));
  fill_rect(232,62,3,48,RGB15(4,10,13));
@@ -43819,6 +43869,7 @@ static void do_draw_xp_side_gauge(void){
 }
 static void do_draw_ammo_hud(void){
  int t=do_active_laser_type();
+ do_restore_bg_rect(2,2,128,18,0);
  do_draw_battery_icon(6,6,t,do_tick>>2);
  draw_text_small(24,6,t==0?"OPAL":(t==1?"RED":(t==2?"GREEN":(t==3?"BLUE":(t==4?"ORANGE":"PURPLE")))),1,
                  t==0?RGB15(24,27,29):do_laser_color(t,do_tick>>2));
@@ -43852,7 +43903,9 @@ static void do_draw_blueprint_icon(int x,int y,uint16_t col){
  do_fill_triangle_scan(x+2,y+5,x+5,y+5,x+5,y+2,RGB15(20,8,28));
 }
 static void do_draw_loot_popup(void){
- int i,row=0;
+ int i,row=0,any=0;
+ for(i=0;i<4;i++)if(do_toast_timer[i]>0)any=1;
+ if(any)do_restore_bg_rect(2,50,96,110,0);
  for(i=0;i<4;i++)if(do_toast_timer[i]>0){
   int y=58+row*13;uint32_t fade=(do_toast_timer[i]<30)?(uint32_t)(do_toast_timer[i]*100/30):100u;
   uint16_t col=scale_rgb15_pct(RGB15(27,29,27),fade);
@@ -43939,10 +43992,28 @@ static uint16_t do_moon_surface(int dy){
  return RGB15(12,13,15);
 }
 static void do_draw_moon_features(int cx,int cy){
+ /* Dark maria blotches first, then craters over them: a moon, not a
+  * smooth white sphere. Every feature sits inside the disc. */
+ draw_filled_circle(cx-20,cy-20,16,RGB15(10,11,13));
+ draw_filled_circle(cx+30,cy+6,13,RGB15(9,10,12));
+ draw_filled_circle(cx-6,cy+38,12,RGB15(9,10,12));
+ draw_filled_circle(cx+44,cy-30,9,RGB15(11,12,14));
+ draw_filled_circle(cx-48,cy+28,10,RGB15(9,10,12));
  do_draw_moon_crater(cx-51,cy-25,9);
  do_draw_moon_crater(cx-34,cy-56,7);
- do_draw_moon_crater(cx-69,cy-41,6);
  do_draw_moon_crater(cx-45,cy-67,4);
+ do_draw_moon_crater(cx-62,cy-18,5);
+ do_draw_moon_crater(cx-12,cy-52,6);
+ do_draw_moon_crater(cx+18,cy-34,8);
+ do_draw_moon_crater(cx+42,cy-12,6);
+ do_draw_moon_crater(cx-52,cy+8,7);
+ do_draw_moon_crater(cx-18,cy+18,11);
+ do_draw_moon_crater(cx+24,cy+28,9);
+ do_draw_moon_crater(cx+52,cy+34,5);
+ do_draw_moon_crater(cx-34,cy+48,6);
+ do_draw_moon_crater(cx+6,cy+58,5);
+ do_draw_moon_crater(cx+58,cy-38,4);
+ /* Tiny landing apron and beacon on the surface. */
  fill_rect(cx-48,cy-30,36,3,RGB15(5,7,9));
  fill_rect(cx-43,cy-36,27,6,RGB15(8,10,13));
  fill_rect(cx-36,cy-42,13,6,RGB15(10,13,16));
@@ -43984,7 +44055,7 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
     if(hx1>hx0)fill_rect_px(hx0,py,hx1-hx0,1,RGB15(23,23,24));}
   }
  }
- if(features&&x1>cx-76&&x0<cx-11&&y1>cy-72&&y0<cy-14)
+ if(features&&x1>cx-76&&x0<cx+76&&y1>cy-76&&y0<cy+76)
   do_draw_moon_features(cx,cy);
 }
 /* The moon moved a few pixels with the camera. Only the limb slivers,
@@ -43993,79 +44064,15 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
 static void do_moon_shift_update(void){
  int pcx=do_prev_station_x+76,pcy=do_prev_station_y+76;
  int cx=do_station_x+76,cy=do_station_y+76;
- int r=76,py,phalf=-1,nhalf=-1,top,bottom;
+ int r=76;
  int mincx=pcx<cx?pcx:cx,maxcx=pcx>cx?pcx:cx;
  int mincy=pcy<cy?pcy:cy,maxcy=pcy>cy?pcy:cy;
  if(pcx==cx&&pcy==cy)return;
  if((pcx+r<0||pcx-r>=SCREEN_W||pcy+r<0||pcy-r>=SCREEN_H)&&
     (cx+r<0||cx-r>=SCREEN_W||cy+r<0||cy-r>=SCREEN_H))return;
  do_dirty_add(mincx-r-2,mincy-r-2,maxcx+r+3,maxcy+r+3);
- top=mincy-r;if(top<0)top=0;
- bottom=maxcy+r;if(bottom>=SCREEN_H)bottom=SCREEN_H-1;
- for(py=top;py<=bottom;py++){
-  int pdy=py-pcy,ndy=py-cy;
-  int have_old=(pdy>=-r&&pdy<=r),have_new=(ndy>=-r&&ndy<=r);
-  int ol=0,orx=-1,nl=0,nrx=-1;
-  if(have_old){
-   if(phalf<0)phalf=gcr_art_isqrt(r*r-pdy*pdy);
-   else{
-    while((phalf+1)*(phalf+1)+pdy*pdy<=r*r)phalf++;
-    while(phalf>0&&phalf*phalf+pdy*pdy>r*r)phalf--;
-   }
-   ol=pcx-phalf;orx=pcx+phalf;
-  }
-  if(have_new){
-   if(nhalf<0)nhalf=gcr_art_isqrt(r*r-ndy*ndy);
-   else{
-    while((nhalf+1)*(nhalf+1)+ndy*ndy<=r*r)nhalf++;
-    while(nhalf>0&&nhalf*nhalf+ndy*ndy>r*r)nhalf--;
-   }
-   nl=cx-nhalf;nrx=cx+nhalf;
-  }
-  if(have_old&&have_new&&do_moon_surface(pdy)!=do_moon_surface(ndy)){
-   fill_rect_px(nl,py,nrx-nl+1,1,do_moon_surface(ndy));
-   if(ol<nl)fill_rect_px(ol,py,nl-ol,1,RGB15(0,0,0));
-   if(orx>nrx)fill_rect_px(nrx+1,py,orx-nrx,1,RGB15(0,0,0));
-  }else{
-   if(have_old){
-    if(!have_new)fill_rect_px(ol,py,orx-ol+1,1,RGB15(0,0,0));
-    else{
-     if(ol<nl)fill_rect_px(ol,py,(nl<orx+1?nl:orx+1)-ol,1,RGB15(0,0,0));
-     if(orx>nrx){
-      int sx=nrx+1>ol?nrx+1:ol;
-      fill_rect_px(sx,py,orx-sx+1,1,RGB15(0,0,0));
-     }
-    }
-   }
-   if(have_new){
-    uint16_t surface=do_moon_surface(ndy);
-    if(!have_old)fill_rect_px(nl,py,nrx-nl+1,1,surface);
-    else{
-     if(nl<ol)fill_rect_px(nl,py,(ol<nrx+1?ol:nrx+1)-nl,1,surface);
-     if(nrx>orx){
-      int sx=orx+1>nl?orx+1:nl;
-      fill_rect_px(sx,py,nrx-sx+1,1,surface);
-     }
-     {int ew=(nl<ol)?6+(ol-nl):((nl>ol)?6:0);
-      if(ew>nrx-nl+1)ew=nrx-nl+1;
-      if(ew>0)fill_rect_px(nl,py,ew,1,surface);}
-    }
-   }
-  }
-  if(have_new){
-   int hx1=nl+2<nrx+1?nl+2:nrx+1;
-   if(hx1>nl)fill_rect_px(nl,py,hx1-nl,1,RGB15(6,7,9));
-   hx1=nl+5<nrx+1?nl+5:nrx+1;
-   if(hx1>nl+3)fill_rect_px(nl+3,py,hx1-(nl+3),1,RGB15(23,23,24));
-  }
- }
- do_restore_bg_rect(pcx-61,pcy-35,pcx-40,pcy-14,0);
- do_restore_bg_rect(pcx-42,pcy-64,pcx-25,pcy-47,0);
- do_restore_bg_rect(pcx-76,pcy-48,pcx-61,pcy-33,0);
- do_restore_bg_rect(pcx-50,pcy-72,pcx-39,pcy-61,0);
- do_restore_bg_rect(pcx-49,pcy-48,pcx-11,pcy-26,0);
- if(cx+r>=0&&cx-r<SCREEN_W&&cy+r>=0&&cy-r<SCREEN_H)
-  do_draw_moon_features(cx,cy);
+ fill_rect_px(mincx-r-2,mincy-r-2,(maxcx-mincx)+2*r+5,(maxcy-mincy)+2*r+5,RGB15(0,0,0));
+ do_draw_station();
 }
 static void do_present(void){
  int i,y;
@@ -44129,18 +44136,24 @@ static void do_draw(void){
    do_dirty_add(do_prev_rects[i][0],do_prev_rects[i][1],
                 do_prev_rects[i][2],do_prev_rects[i][3]);
   do_moon_shift_update();
-  for(i=0;i<do_prev_count;i++)
-   do_restore_bg_rect(do_prev_rects[i][0],do_prev_rects[i][1],
-                      do_prev_rects[i][2],do_prev_rects[i][3],1);
+  {int feat=0,mcx=do_station_x+76,mcy=do_station_y+76;
+   for(i=0;i<do_prev_count;i++){
+    if(do_prev_rects[i][2]>mcx-76&&do_prev_rects[i][0]<mcx+76&&
+       do_prev_rects[i][3]>mcy-76&&do_prev_rects[i][1]<mcy+76)feat=1;
+    do_restore_bg_rect(do_prev_rects[i][0],do_prev_rects[i][1],
+                       do_prev_rects[i][2],do_prev_rects[i][3],0);
+   }
+   if(feat)do_draw_moon_features(mcx,mcy);
+  }
  }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
- for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]){do_track(do_bx[i]-12,do_by[i]-12,do_bx[i]+13,do_by[i]+14);do_draw_supply_box(i);}
+ for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]&&do_bx[i]>-16&&do_bx[i]<256&&do_by[i]>-16&&do_by[i]<176){do_track(do_bx[i]-12,do_by[i]-12,do_bx[i]+13,do_by[i]+14);do_draw_supply_box(i);}
  for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){do_track(do_lx[i]-8,do_ly[i]-8,do_lx[i]+9,do_ly[i]+9);do_draw_loot_pod(i);}
  for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int ex=(int)(do_ex_fp[i]>>8),ey=(int)(do_ey_fp[i]>>8);if(ex>-18&&ex<258&&ey>-18&&ey<178){do_track(ex-12,ey-12,ex+13,ey+16);do_draw_enemy(i);}}
  for(i=0;i<DO_FIGHTERS;i++)if(do_fhp[i]>0&&do_frespawn[i]==0){int fx=(int)(do_fx_fp[i]>>8),fy=(int)(do_fy_fp[i]>>8);if(fx>-40&&fx<280&&fy>-36&&fy<196){
    if(i==DO_BOSS_SLOT){int bl=fx-17,bt=fy-32;if(bl<2)bl=2;if(bl>204)bl=204;if(bt<2)bt=2;
     do_track(fx-31,fy-33,fx+32,fy+26);do_track(bl-1,bt-1,bl+35,bt+5);do_draw_boss(i);}
-   else{do_track(fx-20,fy-13,fx+21,fy+14);do_draw_fighter(i);}
+   else{do_track(fx-21,fy-17,fx+22,fy+15);do_draw_fighter(i);}
   }}
  if(do_target_is_alive(do_current_target)){int tx,ty,tr=(do_current_target==DO_ENEMIES+DO_BOSS_SLOT)?34:19;
   do_target_position(do_current_target,&tx,&ty);
@@ -44252,7 +44265,17 @@ static void do_draw(void){
   * vertical XP gauge and short-lived reward notices. No radar object scan. */
  if(do_toast_timer[0]>0||do_toast_timer[1]>0||do_toast_timer[2]>0||do_toast_timer[3]>0)
   do_track(2,50,96,110);
+ for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]&&(do_bx[i]<4||do_bx[i]>236||do_by[i]<4||do_by[i]>156)){
+  int mx=do_bx[i]<8?8:(do_bx[i]>232?232:do_bx[i]);
+  int my=do_by[i]<8?8:(do_by[i]>152?152:do_by[i]);
+  uint16_t mc=((do_tick>>3)&1)?RGB15(20,31,31):RGB15(8,28,31);
+  do_track(mx-6,my-6,mx+7,my+7);
+  draw_line_15(mx,my-5,mx+5,my,mc);draw_line_15(mx+5,my,mx,my+5,mc);
+  draw_line_15(mx,my+5,mx-5,my,mc);draw_line_15(mx-5,my,mx,my-5,mc);
+  draw_filled_circle(mx,my,1,RGB15(31,31,31));
+ }
  do_draw_ammo_hud();do_draw_compass();do_draw_xp_side_gauge();do_draw_cargo_gauge();do_draw_loot_popup();
+ do_restore_bg_rect(2,146,132,160,0);
  draw_text_small(5,149,"SPD",1,RGB15(12,17,19));do_draw_number(23,149,do_speed_value(),(do_boost_timer>0||do_speed_value()>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
  /* Compact 35-pixel speed gauge: 27 pixels for cruise, 7 for booster overrun. */
  fill_rect(45,151,36,4,RGB15(2,4,6));draw_rect_outline(45,151,36,4,RGB15(9,13,16));
@@ -44900,11 +44923,22 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    * perimeter or off-screen is retired and waits before another rare spawn. */
   for(i=0;i<DO_SUPPLY_BOXES;i++){
    if(do_box_live[i]){
+    int bdx,bdy;
     do_bx[i]-=step_x;do_by[i]-=step_y;
-    if(do_bx[i]<-12||do_bx[i]>252||do_by[i]<-12||do_by[i]>172||
-       do_in_station_safe_zone(do_bx[i],do_by[i])){
+    if(do_box_age[i]<20000)do_box_age[i]++;
+    bdx=120-do_bx[i];bdy=80-do_by[i];
+    /* Gentle magnet inside 70 px: the final approach connects instead
+     * of orbiting past the pickup radius. */
+    if(bdx*bdx+bdy*bdy<4900&&bdx*bdx+bdy*bdy>256&&(do_tick&1)==0){
+     if(do_abs_int(bdx)>do_abs_int(bdy))do_bx[i]+=bdx>0?1:-1;
+     else do_by[i]+=bdy>0?1:-1;
+    }
+    /* A live box never despawns for leaving the screen. It only
+     * retires after 90 seconds AND once it is far behind the ship,
+     * so a box the pilot is chasing cannot vanish on them. */
+    if(do_box_age[i]>5400&&bdx*bdx+bdy*bdy>90000){
      do_box_live[i]=0;
-     do_box_respawn[i]=DO_BOX_RESPAWN_MIN+(int)(do_rand()%DO_BOX_RESPAWN_JITTER);
+     do_box_respawn[i]=300+(int)(do_rand()%300u);
     }
    }else if(do_box_respawn[i]>0){
     if(--do_box_respawn[i]==0)do_spawn_box(i);
@@ -44949,7 +44983,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   }
  }
  /* Supply boxes are proximity pickups, so the pilot can stay in motion. */
- for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]){dx=do_bx[i]-120;dy=do_by[i]-80;if(dx*dx+dy*dy<196)do_collect_box(i);}
+ for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]){dx=do_bx[i]-120;dy=do_by[i]-80;if(dx*dx+dy*dy<324)do_collect_box(i);}
  for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){dx=do_lx[i]-120;dy=do_ly[i]-80;if(dx*dx+dy*dy<196)do_collect_loot_pod(i);}
  do_update_enemies();
  do_update_fighters();
