@@ -41954,17 +41954,14 @@ static void draw_slots_screen(void) {
 /* DarkOrbit presents. A flight frame (do_draw) only touches a small part of
  * the screen, so it erases and copies just the scanline spans it and the
  * previous frame drew. Menus/pause still do a full copy. */
-static int do_skip_draw = 0;   /* catch-up sim step: advance the game, draw nothing */
 static int do_span_valid = 0;  /* backbuffer is black outside g_pmin/g_pmax, and VRAM matches it */
 static int do_span_ready = 0;  /* do_draw just built a tracked frame */
 static void do_present(void) {
     if (!do_span_ready) { do_span_valid = 0; gcr_present(); return; }
     do_span_ready = 0;
-    /* Always wait for a fresh VBlank. Starting early in the blank let
-     * a fast frame present twice inside one blank, so the main loop
-     * (and the sim tick at the end of it) ran at ~120 Hz. One present
-     * per blank is what paces the loop to 60 Hz; the catch-up steps
-     * in the main loop make up any frames rendering overruns. */
+    /* Always wait for a fresh VBlank. DarkOrbit now advances one simulation
+     * step per presented picture, so a render overrun can never trigger a
+     * burst of invisible world movement before the next display frame. */
     gcr_wait_fresh_vblank();
     g_vofs = 0;
     for (int y = 0; y < SCREEN_H; y++) {
@@ -44593,21 +44590,21 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   /* Rear exhaust stays behind the ship's actual velocity, not the raw key. */
   do_thrust_dx=do_face_dx;do_thrust_dy=do_face_dy;
  }
- /* Keep camera travel deliberately restrained. The old remap let the
-  * starter frame move 2.7 pixels per simulation step at cruise, which looked
-  * especially jumpy when a slow render needed catch-up steps. Preserve the
-  * gentle 1-pixel nudge, but cap normal cruise near 1.4 px/step and boosted /
-  * endgame flight near 1.6 px/step. Ship velocity and frame stats are intact;
-  * only visible world travel is scaled down. */
+ /* Convert ship velocity to slow, stable camera travel. The previous
+  * low-speed remap forced even a tiny nudge to move a full pixel, then let
+  * cruise move 1.4-2.7 pixels per simulation step. That magnified any missed
+  * display frame into a visible jump. Keep displacement in 1/100-pixel
+  * units: Silver Core cruise is about 0.75 px/frame, stronger frames top out
+  * at 1 px/frame, and small nudges build smoothly from a fraction of a pixel.
+  * The velocity/stat system itself is unchanged. */
  {
   int step_x,step_y,speed_now=do_speed_value();
-  int screen_speed100=100;
+  int screen_speed100=0;
   do_camx+=do_vx;do_camy+=do_vy;
-  if(speed_now>3)screen_speed100+=((speed_now-3)*40)/24;
-  if(screen_speed100>160)screen_speed100=160;
   if(speed_now>0){
-   /* 3 speed units remain 1 pixel/step; Silver Core cruise is about
-    * 1.4 px/step, while the fastest frames top out around 1.6. */
+   screen_speed100=(speed_now*75)/27;
+   if(screen_speed100<1)screen_speed100=1;
+   if(screen_speed100>100)screen_speed100=100;
    do_move_frac_x+=(do_vx*screen_speed100)/speed_now;
    do_move_frac_y+=(do_vy*screen_speed100)/speed_now;
   }
@@ -44768,7 +44765,11 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   do_boost_timer--;
   if(do_boost_timer==0)do_boost_cd=300;
  }else if(do_boost_cd>0)do_boost_cd--;
- do_tick++;if(!do_skip_draw){do_draw();do_present();}
+ /* Never advance DarkOrbit several hidden simulation steps between
+  * pictures. One update is paired with one completed/presented frame; if a
+  * render misses VBlank, the next picture advances only one step instead of
+  * teleporting the whole world forward by a catch-up burst. */
+ do_tick++;do_draw();do_present();
 }
 
 /* All Game Console arcade, multiplayer, and adventure implementations removed. */
@@ -46147,38 +46148,15 @@ reset_duel:
 
         if (duel_phase == PHASE_DARKORBIT) {
             if (do_active) {
-                /* Game speed follows real time. If a frame takes longer than
-                 * 1/60 s, run extra simulation steps (no drawing) so mining,
-                 * flying and cooldowns keep their real-time length. TM0 runs
-                 * at 16384 Hz, so one frame is about 274 ticks. */
-                static uint16_t clk_last = 0;
-                static int clk_acc = 0;
-                uint16_t clk_now = star_clock_now();
-                int clk_dt = (int)(uint16_t)(clk_now - clk_last);
-                clk_last = clk_now;
-                /* Cap at 12 frames of elapsed time. The old cap threw
-                 * away any frame slower than ~55 ms and treated it as
-                 * one frame, so below ~18 fps the catch-up silently
-                 * stopped working and the sim ran in slow motion
-                 * (120-tick mining taking 8-10 s at 10 fps). A longer
-                 * stall than that is a menu/pause, not gameplay, so
-                 * it still counts as a single frame to avoid a lurch. */
-                if (clk_dt > 274 * 12) clk_dt = 274;
-                clk_acc += clk_dt;
-                if (!do_paused && !do_station_menu) {
-                    int extra = 0;
-                    while (clk_acc >= 411 && extra < 11 && do_active && !do_exit_requested) {
-                        do_skip_draw = 1;
-                        do_tick_game(keys, extra ? 0 : pressed);
-                        do_skip_draw = 0;
-                        if (!extra) pressed = 0;
-                        extra++; clk_acc -= 274;
-                    }
-                    if (clk_acc >= 411) clk_acc = 0;
-                } else clk_acc = 0;
-                clk_acc -= 274;
-                if (clk_acc < -274) clk_acc = -274;
-                if (do_active && !do_exit_requested) do_tick_game(keys, pressed);
+                /* DarkOrbit is display-paced: advance exactly once for each
+                 * picture we build and present. The old timer accumulator
+                 * ran several hidden movement updates after a slow render,
+                 * so the next visible frame skipped across multiple world
+                 * positions. That made the flight look faster and jitterier
+                 * precisely when rendering was struggling. Fresh-VBlank
+                 * presentation below is the frame limiter; do not catch up
+                 * by moving the world multiple times between pictures. */
+                do_tick_game(keys, pressed);
                 if (do_exit_requested) {
                     do_exit_requested = 0;
                     do_save_capture();autosave_tick();do_autosave_frames=0;
