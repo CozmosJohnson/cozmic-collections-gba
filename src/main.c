@@ -43766,7 +43766,7 @@ static void do_draw_frame_preview(int frame,int x,int y,int ghost){
  }
 }
 
-static void do_draw_gold_icon(int x,int y){
+static void do_draw_coin_icon(int x,int y){
  draw_filled_circle(x,y,5,RGB15(18,12,2));
  draw_filled_circle(x,y,4,RGB15(31,23,5));
  draw_filled_circle(x-1,y-1,2,RGB15(31,29,12));
@@ -44421,7 +44421,7 @@ static void do_draw_station_sell_menu(void){
  fill_rect(4,4,232,152,RGB15(2,5,9));draw_rect_outline(4,4,232,152,RGB15(9,19,25));
  do_menu_text(78,10,"CARGO EXCHANGE",RGB15(18,27,31));
  do_menu_text(62,22,"SELL CARGO FOR",RGB15(14,22,26));
- do_draw_gold_icon(152,25);
+ do_draw_coin_icon(152,25);
  for(i=0;i<8;i++){
   int col=i&1,row=i>>1,xx=18+col*112,yy=40+row*16;
   do_draw_mineral_icon(xx+7,yy+3,i);
@@ -44436,7 +44436,7 @@ static void do_draw_station_sell_menu(void){
  }
  draw_line_15(14,128,226,128,RGB15(10,18,23));
  do_menu_text(16,134,"TOTAL",RGB15(27,22,9));
- do_draw_gold_icon(54,137);
+ do_draw_coin_icon(54,137);
  do_draw_number_big(66,132,value,RGB15(31,26,10));
  if(do_station_sell_notice>0){
   if(value>0){do_menu_text(132,134,"SOLD",RGB15(10,28,16));}
@@ -44516,7 +44516,7 @@ static void do_draw_station_shop(void){
  title_star_prev_valid=0;if(bgs_on)bgs_off();gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
  fill_rect(4,4,232,152,RGB15(2,5,9));draw_rect_outline(4,4,232,152,RGB15(9,19,25));
  do_menu_text(60,8,"MOON STATION ARMORY",RGB15(18,27,31));
- do_draw_gold_icon(184,13);do_draw_number(194,10,do_gold,RGB15(25,23,17));
+ do_draw_coin_icon(184,13);do_draw_number(194,10,do_gold,RGB15(25,23,17));
  for(i=0;i<4;i++){int x=14+i*54;if(i==do_shop_category){fill_rect(x-3,22,49,12,RGB15(5,16,21));draw_rect_outline(x-3,22,49,12,RGB15(9,25,29));}draw_text_small(x,25,tabs[i],1,i==do_shop_category?RGB15(24,30,31):RGB15(11,17,21));}
  if(count<=0)return;
  if(do_shop_cursor>=count)do_shop_cursor=count-1;
@@ -44527,7 +44527,7 @@ static void do_draw_station_shop(void){
   draw_text_small_fit(18,y,it->cat==3?do_loadout_item_name(3,it->slot):do_loadout_item_name(it->cat,it->slot),142,do_rarity_col[it->rarity]);
   if(owned)draw_text_small(169,y,"OWNED",1,RGB15(9,27,14));
   else if(it->rarity>=4){if(it->bp<10&&(do_blueprint_mask&(1u<<it->bp)))draw_text_small(169,y,"CRAFT",1,RGB15(22,8,31));else draw_text_small(164,y,"NEED BP",1,RGB15(14,10,21));}
-  else{do_draw_gold_icon(172,y+3);do_draw_number(182,y,it->gold,RGB15(25,23,17));}
+  else{do_draw_coin_icon(172,y+3);do_draw_number(182,y,it->gold,RGB15(25,23,17));}
  }
  {
   const struct DOShopItem *it=&items[do_shop_cursor];
@@ -44538,7 +44538,7 @@ static void do_draw_station_shop(void){
  }
  if(do_shop_notice){
   if(do_shop_notice==4){draw_text_small(18,122,"NEED",1,RGB15(31,13,8));do_draw_mineral_icon(46,125,5);draw_text_small(56,122,"+",1,RGB15(31,13,8));do_draw_mineral_icon(70,125,7);}
-  else if(do_shop_notice==5){draw_text_small(18,122,"NOT ENOUGH",1,RGB15(31,13,8));do_draw_gold_icon(76,125);}
+  else if(do_shop_notice==5){draw_text_small(18,122,"NOT ENOUGH",1,RGB15(31,13,8));do_draw_coin_icon(76,125);}
   else{const char *msg=do_shop_notice==1?"ALREADY OWNED":(do_shop_notice==2?"LEVEL TOO LOW":(do_shop_notice==3?"BLUEPRINT REQUIRED":"ADDED TO INVENTORY"));draw_text_small_fit(18,122,msg,204,do_shop_notice==6?RGB15(10,27,15):RGB15(31,13,8));}
  }
  draw_text_small(17,35,"L/R FRAME  <> TAB  UP/DN  A BUY",1,RGB15(13,19,23));
@@ -44568,7 +44568,7 @@ static void do_draw_station_menu(void){
   int fee=do_frame_insurance_fee(frame);
   draw_text_small(62,101,"WRECKED  INSURANCE",1,RGB15(31,16,8));
   do_draw_number(157,101,fee,RGB15(31,24,10));
-  do_draw_gold_icon(163+(fee>=10000?25:(fee>=1000?20:(fee>=100?15:10))),104);
+  do_draw_coin_icon(163+(fee>=10000?25:(fee>=1000?20:(fee>=100?15:10))),104);
  }else draw_text_small(77,101,do_frame_equipped==frame?"EQUIPPED":(owned?"OWNED / READY":"LOCKED"),1,RGB15(8,26,17));
  draw_text_small_fit(18,109,do_frame_role(frame),204,RGB15(12,19,22));
  if(owned){
@@ -44581,7 +44581,7 @@ static void do_draw_station_menu(void){
   draw_text_small(67,124,"MINERS",1,RGB15(12,19,22));do_draw_number(101,124,do_frame_miners[frame],RGB15(24,27,29));
  }else{
   draw_text_small(48,118,"REQ LEVEL",1,RGB15(31,20,8));do_draw_number(94,118,do_frame_req_level(frame),RGB15(31,24,10));
-  do_draw_gold_icon(134,121);do_draw_u64_compact(144,118,(uint64_t)do_frame_req_gold(frame),64,RGB15(31,24,10));
+  do_draw_coin_icon(134,121);do_draw_u64_compact(144,118,(uint64_t)do_frame_req_gold(frame),64,RGB15(31,24,10));
  }
  draw_line_15(14,128,226,128,RGB15(10,18,23));
  /* Four fixed-width resource cells per row. Values cannot run into a frame. */
@@ -44594,7 +44594,7 @@ static void do_draw_station_menu(void){
    }
  }
  draw_line_15(14,145,226,145,RGB15(10,18,23));
- do_draw_gold_icon(19,151);do_draw_u64_compact(28,148,(uint64_t)(do_gold<0?0:do_gold),58,RGB15(29,24,13));
+ do_draw_coin_icon(19,151);do_draw_u64_compact(28,148,(uint64_t)(do_gold<0?0:do_gold),58,RGB15(29,24,13));
  draw_text_small(135,148,(owned&&frame>0&&((do_wreck_mask>>frame)&1u))?"A CLAIM  B LAUNCH":"A EQUIP  B LAUNCH",1,RGB15(15,20,23));
 }
 static void do_draw_pause(void){
@@ -44629,7 +44629,7 @@ static void do_draw_pause(void){
     do_draw_mineral_icon(xx+11,yy+8,i);
     do_draw_u64_compact(xx+26,yy+5,do_minerals[i],74,RGB15(24,27,29));
    }
-   do_draw_gold_icon(20,117);do_draw_u64_compact(30,114,(uint64_t)(do_gold<0?0:do_gold),66,RGB15(27,22,9));
+   do_draw_coin_icon(20,117);do_draw_u64_compact(30,114,(uint64_t)(do_gold<0?0:do_gold),66,RGB15(27,22,9));
    draw_text_small(122,114,"BLUEPRINTS",1,RGB15(19,15,27));do_draw_number(178,114,do_blueprint_count(),RGB15(24,21,30));draw_text_small(190,114,"/10",1,RGB15(15,18,22));
   }else if(do_inv_tab==1){
    for(i=0;i<6;i++){int yy=32+i*16;if(i==do_inv_cursor)do_menu_text(10,yy,">",RGB15(31,25,8));do_draw_battery_icon(26,yy-1,i,do_tick>>2);draw_text_small_fit(48,yy+1,do_ammo_name(i),92,do_laser_color(i,do_tick>>2));if(i==0)draw_text_small(148,yy+1,"INFINITE",1,RGB15(10,26,16));else do_draw_u64_compact(148,yy+1,(uint64_t)(do_ammo[i]<0?0:do_ammo[i]),48,RGB15(24,27,29));if(i==do_ammo_equipped)draw_text_small(206,yy+1,"ON",1,RGB15(10,26,16));}
