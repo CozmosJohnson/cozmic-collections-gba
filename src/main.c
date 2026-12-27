@@ -792,7 +792,19 @@ static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
  * draw_menu_crystal_finish_clip instead of repainting the whole
  * bezel (thousands of facet lookups) on every cursor move. */
 static int g_menu_bezel_on_screen = 0;
+/* DarkOrbit dirty-span tracking. While g_dtrack is set, every drawing
+ * primitive records the leftmost/rightmost pixel it touched on each
+ * scanline. DarkOrbit then only erases and copies those spans instead of
+ * clearing and DMA-copying the full 240x160 frame every tick. */
+static int g_dtrack = 0;
+static uint8_t g_dmin[SCREEN_H], g_dmax[SCREEN_H]; /* this frame */
+static uint8_t g_pmin[SCREEN_H], g_pmax[SCREEN_H]; /* previous frame */
+static inline void dtrack_span(int y, int x0, int x1) {
+    if (x0 < g_dmin[y]) g_dmin[y] = (uint8_t)x0;
+    if (x1 > g_dmax[y]) g_dmax[y] = (uint8_t)x1;
+}
 static void clear_vram_fast(uint16_t color) {
+    if (g_dtrack) for (int y = 0; y < SCREEN_H; y++) { g_dmin[y] = 0; g_dmax[y] = SCREEN_W - 1; }
     g_menu_bezel_on_screen = 0;
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
     for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
@@ -822,6 +834,7 @@ static void fill_rect_px(int x, int y, int w, int h, uint16_t color) {
     for (int py = y; py < y + h; py++) {
         volatile uint16_t *dst = &VRAM[py * SCREEN_W + x];
         int n = w;
+        if (g_dtrack) dtrack_span(py, x, x + w - 1);
         if ((x & 1) && n > 0) { *dst++ = color; n--; }
         volatile uint32_t *dst32 = (volatile uint32_t *)dst;
         while (n >= 2) { *dst32++ = pair; n -= 2; }
@@ -896,9 +909,15 @@ static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
     /* Most scenes, including DarkOrbit, have no protected draw bands. Test
      * that once per line instead of calling g_band_hit() for every pixel. */
     if (!g_band_on[0] && !g_band_on[1]) {
+        if (dy == 0 && dx < 1024) { /* horizontal run: one clipped span fill */
+            fill_rect_px(x0 < x1 ? x0 : x1, y0, dx + 1, 1, col);
+            return;
+        }
         for (int guard = 0; guard < 1024; guard++) {
-            if ((unsigned)x0 < SCREEN_W && (unsigned)y0 < SCREEN_H)
+            if ((unsigned)x0 < SCREEN_W && (unsigned)y0 < SCREEN_H) {
                 VRAM[y0 * SCREEN_W + x0] = col;
+                if (g_dtrack) dtrack_span(y0, x0, x0);
+            }
             if (x0 == x1 && y0 == y1) break;
             int e2 = err * 2;
             if (e2 > -dy) { err -= dy; x0 += sx; }
@@ -1010,7 +1029,7 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
                     if (py < 0 || py >= SCREEN_H) continue;
                     for (int sx = 0; sx < scale; sx++) {
                         int px = cx + c * scale + sx;
-                        if (px >= 0 && px < SCREEN_W) VRAM[py * SCREEN_W + px] = (scale > 1 && r == 0 && sy == 0) ? title_whiten(ink, 10) : ink;
+                        if (px >= 0 && px < SCREEN_W) { VRAM[py * SCREEN_W + px] = (scale > 1 && r == 0 && sy == 0) ? title_whiten(ink, 10) : ink; if (g_dtrack) dtrack_span(py, px, px); }
                     }
                 }
         }
@@ -1197,8 +1216,10 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
                         if (py < 0 || py >= SCREEN_H) continue;
                         for (int sx = 0; sx < scale; sx++) {
                             int px = cx + c * scale + sx;
-                            if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W)
+                            if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W) {
                                 VRAM[py * SCREEN_W + px] = ink;
+                                if (g_dtrack) dtrack_span(py, px, px);
+                            }
                         }
                     }
             }
@@ -1233,8 +1254,10 @@ static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16
             for (int c = 0; c < 3; c++) {
                 if (!(bits & (1 << (2 - c)))) continue;
                 int px = cx + c;
-                if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W)
+                if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W) {
                     VRAM[py * SCREEN_W + px] = ink;
+                    if (g_dtrack) dtrack_span(py, px, px);
+                }
             }
         }
     }
@@ -6743,7 +6766,7 @@ static int play_menu_sel = 0;
 static int play_menu_drawn_sel = -1;
 static void draw_play_menu(int full) {
     static const char *const labels[PLAY_MENU_COUNT] = {
-        "GEM CRYPT", "DUEL", "CASINO", "SHOP", "DARKORBIT"
+        "DARKORBIT", "GEM CRYPT", "DUEL", "CASINO", "SHOP"
     };
     if (full) {
         menu_shell_begin();
@@ -9039,9 +9062,13 @@ static int gcr_art_isqrt(int v) {
 static void draw_filled_circle(int cx, int cy, int r, uint16_t col) {
     /* Shared shape primitive retained for Gem Crypt and combat effects. */
     if (r < 0) return;
-    for (int dy = -r; dy <= r; dy++) {
-        int half = gcr_art_isqrt(r * r - dy * dy);
-        fill_rect(cx - half, cy + dy, half * 2 + 1, 1, col);
+    /* Walk the exact floor(sqrt(r*r-dy*dy)) edge incrementally (it only
+     * ever shrinks as |dy| grows) instead of a binary search per row. */
+    int half = r, r2 = r * r;
+    for (int d = 0; d <= r; d++) {
+        while (half > 0 && half * half + d * d > r2) half--;
+        fill_rect(cx - half, cy - d, half * 2 + 1, 1, col);
+        if (d) fill_rect(cx - half, cy + d, half * 2 + 1, 1, col);
     }
 }
 static void gcr_art_diamond(int cx, int cy, int w, int h, uint16_t col) {
@@ -41862,7 +41889,29 @@ static void draw_slots_screen(void) {
 /* All optional widgets, screensavers, and their menu code removed. */
 
 /* DarkOrbit's frame-present helper; its random stream is self-contained. */
-static void do_present(void) { gcr_present(); }
+/* DarkOrbit presents. A flight frame (do_draw) only touches a small part of
+ * the screen, so it erases and copies just the scanline spans it and the
+ * previous frame drew. Menus/pause still do a full copy. */
+static int do_span_valid = 0;  /* backbuffer is black outside g_pmin/g_pmax, and VRAM matches it */
+static int do_span_ready = 0;  /* do_draw just built a tracked frame */
+static void do_present(void) {
+    if (!do_span_ready) { do_span_valid = 0; gcr_present(); return; }
+    do_span_ready = 0;
+    gcr_wait_fresh_vblank();
+    g_vofs = 0;
+    for (int y = 0; y < SCREEN_H; y++) {
+        int lo = g_dmin[y] < g_pmin[y] ? g_dmin[y] : g_pmin[y];
+        int hi = g_dmax[y] > g_pmax[y] ? g_dmax[y] : g_pmax[y];
+        if (lo <= hi) {
+            lo &= ~1; hi |= 1;
+            *(volatile uint32_t *)0x040000D4 = (uint32_t)&float_bg_snapshot[y * SCREEN_W + lo];
+            *(volatile uint32_t *)0x040000D8 = 0x06000000u + (uint32_t)((y * SCREEN_W + lo) * 2);
+            *(volatile uint32_t *)0x040000DC = 0x84000000u | (uint32_t)((hi - lo + 1) >> 1);
+        }
+        g_pmin[y] = g_dmin[y]; g_pmax[y] = g_dmax[y];
+    }
+    do_span_valid = 1;
+}
 
 /* ---- DARKORBIT: Moonbase + continuous procedural space -----------------
  * Camera follows the orb. The Moon Universal Station is a persistent world
@@ -43092,7 +43141,7 @@ static void do_save_apply(void){
  do_clamp_loadout_for_frame();do_apply_cargo_capacity();do_refresh_shield_stats(0);
 }
 static void do_init(void){
- int i; do_active=1;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
+ int i; do_span_valid=0;do_span_ready=0;do_active=1;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
  do_current_target=-1;do_manual_target=0;do_a_hold_frames=0;do_a_hold_active=0;do_a_hold_consumed=0;
  do_inv_tab=0;do_inv_cursor=0;do_inv_notice=0;
@@ -43622,7 +43671,20 @@ static void do_draw(void){
  title_star_prev_valid=0;
  if(bgs_on)bgs_off();
  gcr_backbuffer_begin();
- do_clear_backbuffer_fast();
+ if(!do_span_valid){
+  /* First flight frame or returning from a menu: full clear, full copy. */
+  do_clear_backbuffer_fast();
+  for(i=0;i<SCREEN_H;i++){g_pmin[i]=0;g_pmax[i]=SCREEN_W-1;}
+ }else{
+  /* Erase only what the previous frame drew. */
+  for(i=0;i<SCREEN_H;i++)if(g_pmin[i]<=g_pmax[i]){
+   int lo=g_pmin[i]&~1,hi=g_pmax[i]|1;
+   uint32_t *row=(uint32_t *)(void *)&float_bg_snapshot[i*SCREEN_W+lo];
+   for(int n=(hi-lo+1)>>1;n>0;n--)*row++=0;
+  }
+ }
+ for(i=0;i<SCREEN_H;i++){g_dmin[i]=255;g_dmax[i]=0;}
+ g_dtrack=1;
  /* World layer: moon first, then live objects in front of its surface. */
  do_draw_station();
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H)do_draw_asteroid(i);}
@@ -43704,6 +43766,7 @@ static void do_draw(void){
   draw_text_small_fit(96,23,do_boss_name(do_boss_kind),108,
                       do_boss_kind==0?RGB15(31,16,10):(do_boss_kind==1?RGB15(25,13,31):RGB15(22,29,31)));
  }
+ g_dtrack=0;do_span_ready=1;
 }
 static void do_draw_mineral_icon(int x,int y,int type);
 static int do_cargo_sell_value(void){
@@ -44858,22 +44921,22 @@ reset_duel:
                 for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                 prev_menu_sel = menu_sel; bgs_draw_current();
             } else if (pressed & (KEY_A | KEY_START)) {
-                if (play_menu_sel == 1) {
+                if (play_menu_sel == 2) {
                     difficulty_menu_sel = g_duel_difficulty;
                     if (difficulty_menu_sel < DIFF_EASY || difficulty_menu_sel > DIFF_NIGHTMARE)
                         difficulty_menu_sel = DIFF_EASY;
                     difficulty_menu_drawn_sel = -1;
                     duel_phase = PHASE_DIFFICULTY_MENU;
                     vsync(); draw_difficulty_menu(1);
-                } else if (play_menu_sel == 2) {
+                } else if (play_menu_sel == 3) {
                     duel_phase = PHASE_CASINO;
                     casino_menu_shell_drawn = 0;
                     cas_sel = 0;
                     vsync(); draw_casino_menu(cas_sel);
-                } else if (play_menu_sel == 3) {
+                } else if (play_menu_sel == 4) {
                     duel_phase = PHASE_SHOP; shop_sel = 0; shop_shell_drawn = 0;
                     vsync(); draw_shop_screen(shop_sel);
-                } else if (play_menu_sel == 4) {
+                } else if (play_menu_sel == 0) {
                     /* DarkOrbit launches directly from the Play menu. */
                     duel_phase = PHASE_DARKORBIT;
                     do_init(); do_draw(); do_present();
@@ -45285,7 +45348,7 @@ reset_duel:
             } else if (pressed & KEY_SELECT) {
                 /* Back to the play menu, SHOP still selected. */
                 duel_phase = PHASE_PLAY_MENU;
-                play_menu_sel = 3;
+                play_menu_sel = 4;
                 vsync(); draw_play_menu(1);
                 bgs_draw_current();
             } else if (pressed & (KEY_A | KEY_START)) {
@@ -45399,7 +45462,7 @@ reset_duel:
             else if (pressed & KEY_UP) { cas_sel = (cas_sel - 1 < 0) ? (CASINO_OPT_COUNT - 1) : cas_sel - 1; vsync(); draw_casino_menu(cas_sel); }
             else if (pressed & KEY_SELECT) {
                 duel_phase = PHASE_PLAY_MENU;
-                play_menu_sel = 2;
+                play_menu_sel = 3;
                 prev_keys = ~REG_KEYINPUT;
                 bgs_off();
                 vsync(); draw_play_menu(1);
@@ -45831,7 +45894,7 @@ reset_duel:
                     do_exit_requested = 0;
                     do_save_capture();autosave_tick();do_autosave_frames=0;
                     duel_phase = PHASE_PLAY_MENU;
-                    play_menu_sel = 4;
+                    play_menu_sel = 0;
                     play_menu_drawn_sel = -1;
                     prev_keys = ~REG_KEYINPUT;
                     vsync(); draw_play_menu(1);
