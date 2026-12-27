@@ -42082,7 +42082,8 @@ static int do_fhp[DO_FIGHTERS],do_fmaxhp[DO_FIGHTERS],do_frespawn[DO_FIGHTERS],d
 /* Regular enemies use four silhouettes; the final slot is reserved for one
  * distance-gated boss encounter at a time. */
 static int do_fkind[DO_FIGHTERS],do_fdepth_band[DO_NORMAL_FIGHTERS];
-static int do_boss_kind=-1,do_boss_spawn_timer=900;
+static int do_boss_kind=-1,do_boss_spawn_timer=3600;
+static int do_enemy_spawn_cd=0;
 /* Target IDs: collectors 0..DO_ENEMIES-1, fighters follow them. */
 static int do_current_target=-1,do_manual_target=0;
 static int do_a_hold_frames=0,do_a_hold_active=0,do_a_hold_consumed=0;
@@ -42124,12 +42125,15 @@ static int do_world_depth(void){
  int dx=do_abs_int(do_station_x-120),dy=do_abs_int(do_station_y-80);
  int d=do_approx_len(dx,dy);if(d<0)d=0;if(d>10000)d=10000;return d;
 }
-static int do_pick_asteroid_rarity(void){
- unsigned roll=do_rand()%10000u;int depth=do_world_depth();
- if(depth>=1400&&roll<22u)return 4;       /* Prismatic: 0.22% at deep range. */
- if(depth>=760&&roll<260u)return 3;       /* Purple: 2.6% at deep range. */
- if(depth>=360&&roll<950u)return 2;       /* Orange: 9.5% at deep range. */
- if(depth>=100&&roll<2300u)return 1;      /* Blue: 23% beyond the base belt. */
+static int do_pick_asteroid_rarity(int x,int y){
+ unsigned roll=do_rand()%10000u;
+ int dist=do_approx_len(do_abs_int(x-do_station_x),do_abs_int(y-do_station_y));
+ /* Colour is earned by distance from the moonbase, measured at the rock
+  * itself so a respawn on the station side of the screen stays plain. */
+ if(dist>=2000&&roll<15u)return 4;        /* Prismatic: 0.15%, very deep. */
+ if(dist>=1400&&roll<80u)return 3;        /* Purple: 0.8%. */
+ if(dist>=900&&roll<300u)return 2;        /* Orange: 3%. */
+ if(dist>=520&&roll<800u)return 1;        /* Blue: 8%. */
  return 0;
 }
 /* A circular no-spawn perimeter follows the station through camera motion.
@@ -42146,22 +42150,51 @@ static int do_spawn_position_clear(int x,int y,int player_clearance){
  if(dx*dx+dy*dy<player_clearance*player_clearance)return 0;
  return 1;
 }
+/* Population director: the home sector is empty, then one squid collector
+ * at a time, and fighters only well away from the base. Caps stay small
+ * even deep out so the screen never fills up. */
+static int do_collector_cap(void){
+ int depth=do_world_depth();
+ if(depth<300)return 0;
+ if(depth<650)return 1;
+ if(depth<1150)return 2;
+ return 3;
+}
+static int do_fighter_cap(void){
+ int depth=do_world_depth();
+ if(depth<750)return 0;
+ if(depth<1250)return 1;
+ if(depth<1800)return 2;
+ return 3;
+}
+static int do_spawn_separated(int x,int y){
+ int i,dx,dy;
+ for(i=0;i<DO_ENEMIES;i++)if(do_erespawn[i]==0&&do_ehp[i]>0){
+  dx=x-(int)(do_ex_fp[i]>>8);dy=y-(int)(do_ey_fp[i]>>8);
+  if(dx*dx+dy*dy<2304)return 0;
+ }
+ for(i=0;i<DO_NORMAL_FIGHTERS;i++)if(do_frespawn[i]==0&&do_fhp[i]>0){
+  dx=x-(int)(do_fx_fp[i]>>8);dy=y-(int)(do_fy_fp[i]>>8);
+  if(dx*dx+dy*dy<2304)return 0;
+ }
+ return 1;
+}
 /* Rocks enter from outside the viewport instead of appearing beside the base.
  * Every respawn uses the same station exclusion check. */
 static void do_spawn_asteroid(int i){
  int tries,x= -48,y= -48;
  for(tries=0;tries<96;tries++){
   int edge=(int)(do_rand()&3u);
-  if(edge==0){x=-28-(int)(do_rand()%60u);y=-18+(int)(do_rand()%196u);}
-  else if(edge==1){x=268+(int)(do_rand()%60u);y=-18+(int)(do_rand()%196u);}
-  else if(edge==2){x=-18+(int)(do_rand()%276u);y=-28-(int)(do_rand()%60u);}
-  else{x=-18+(int)(do_rand()%276u);y=168+(int)(do_rand()%60u);}
+  if(edge==0){x=-20;y=-14+(int)(do_rand()%188u);}
+  else if(edge==1){x=260;y=-14+(int)(do_rand()%188u);}
+  else if(edge==2){x=-14+(int)(do_rand()%268u);y=-16;}
+  else{x=-14+(int)(do_rand()%268u);y=176;}
   if(do_spawn_position_clear(x,y,72))break;
  }
  /* Corners are the last-resort reserve positions; if the station is near one,
   * the next update will retry rather than filling the safe perimeter. */
  if(tries>=96){x=-72;y=-62;}
- do_rx[i]=x;do_ry[i]=y;do_rarity[i]=(uint8_t)do_pick_asteroid_rarity();
+ do_rx[i]=x;do_ry[i]=y;do_rarity[i]=(uint8_t)do_pick_asteroid_rarity(x,y);
  do_rr[i]=7+(int)(do_rand()%8u)+(int)do_rarity[i];
  do_rhp[i]=3+(int)(do_rand()%5u)+(int)do_rarity[i]*2;
  if(do_rhp[i]>16)do_rhp[i]=16;
@@ -42193,15 +42226,18 @@ static void do_spawn_loot_pod(int x,int y){
 }
 static void do_spawn_enemy(int i){
  int tries,x=8,y=24;
+ if(i>=do_collector_cap()){do_ehp[i]=0;do_erespawn[i]=300;return;}
+ if(do_enemy_spawn_cd>0){do_ehp[i]=0;do_erespawn[i]=45;return;}
  for(tries=0;tries<96;tries++){
   int edge=(int)(do_rand()&3u);
-  if(edge==0){x=-12;y=18+(int)(do_rand()%124u);}
-  else if(edge==1){x=252;y=18+(int)(do_rand()%124u);}
-  else if(edge==2){x=8+(int)(do_rand()%224u);y=-12;}
-  else{x=8+(int)(do_rand()%224u);y=172;}
-  if(do_spawn_position_clear(x,y,82))break;
+  if(edge==0){x=-20;y=14+(int)(do_rand()%132u);}
+  else if(edge==1){x=260;y=14+(int)(do_rand()%132u);}
+  else if(edge==2){x=8+(int)(do_rand()%224u);y=-20;}
+  else{x=8+(int)(do_rand()%224u);y=180;}
+  if(do_spawn_position_clear(x,y,110)&&do_spawn_separated(x,y))break;
  }
- if(tries>=96){x=-24;y=-24;}
+ if(tries>=96){do_ehp[i]=0;do_erespawn[i]=600;return;}
+ do_enemy_spawn_cd=420+(int)(do_rand()%300u);
  do_ex_fp[i]=x*256;do_ey_fp[i]=y*256;
  {int depth=do_world_depth();do_ehp[i]=1000+(depth/80)*35;if(do_ehp[i]>2600)do_ehp[i]=2600;do_emaxhp[i]=do_ehp[i];}
  do_erespawn[i]=0;do_eroam_timer[i]=45+(int)(do_rand()%90u);
@@ -42211,22 +42247,27 @@ static void do_spawn_enemy(int i){
 }
 static void do_update_enemies(void){
  int i;
+ if(do_enemy_spawn_cd>0)do_enemy_spawn_cd--;
  for(i=0;i<DO_ENEMIES;i++){
-  int x,y,dx,dy,mag;
-  if(do_erespawn[i]>0){if(--do_erespawn[i]==0)do_spawn_enemy(i);continue;}
-  x=(int)(do_ex_fp[i]>>8);y=(int)(do_ey_fp[i]>>8);
-  /* Collectors do not disappear when they drift into the station's quiet
-   * perimeter. Push them just outside it and keep their live HP/state. */
-  if(do_in_station_safe_zone(x,y)){
-   dx=x-do_station_x;dy=y-do_station_y;mag=do_approx_len(dx,dy);
-   if(mag<1){dx=1;dy=0;mag=1;}
-   do_ex_fp[i]=(do_station_x+(dx*(DO_STATION_SAFE_RADIUS+24))/mag)*256;
-   do_ey_fp[i]=(do_station_y+(dy*(DO_STATION_SAFE_RADIUS+24))/mag)*256;
-   x=(int)(do_ex_fp[i]>>8);y=(int)(do_ey_fp[i]>>8);
+  int x,y,dx,dy,mag,cap=do_collector_cap();
+  if(do_erespawn[i]>0){
+   if(i>=cap){if(do_erespawn[i]<300)do_erespawn[i]=300;continue;}
+   if(--do_erespawn[i]==0)do_spawn_enemy(i);
+   continue;
   }
+  if(do_ehp[i]<=0){do_erespawn[i]=1500;continue;}
+  x=(int)(do_ex_fp[i]>>8);y=(int)(do_ey_fp[i]>>8);
+  /* Nothing hostile lives inside the station perimeter: retire instead
+   * of stacking up along its edge. */
+  if(do_in_station_safe_zone(x,y)){do_ehp[i]=0;do_erespawn[i]=900;continue;}
   dx=120-x;dy=80-y;mag=do_approx_len(dx,dy);
-  /* Wider curiosity range makes collectors reliably return to the hunt. */
-  if(do_cloak_active==0 && dx*dx+dy*dy<22500 && dx*dx+dy*dy>625 && mag>0){
+  if(dx*dx+dy*dy>115600){do_ehp[i]=0;do_erespawn[i]=900;continue;}
+  if(i>=cap){
+   /* Over the local cap (flew back toward base): break off and leave. */
+   if(dx*dx+dy*dy>32400||mag<1){do_ehp[i]=0;do_erespawn[i]=900;continue;}
+   do_ex_fp[i]-=(dx*52)/mag;do_ey_fp[i]-=(dy*52)/mag;
+  }else if(do_cloak_active==0 && dx*dx+dy*dy<22500 &&
+           dx*dx+dy*dy>(30+i*7)*(30+i*7) && mag>0){
    do_ex_fp[i]+=(dx*44)/mag;do_ey_fp[i]+=(dy*44)/mag;
   }else{
    if(do_eroam_timer[i]>0)do_eroam_timer[i]--;
@@ -42237,36 +42278,44 @@ static void do_update_enemies(void){
    }
    do_ex_fp[i]+=do_eroam_dx[i]*10;do_ey_fp[i]+=do_eroam_dy[i]*10;
   }
-  /* Keep live targets in the visible sector instead of despawning them at
-   * the camera edge. They turn around at the boundary and remain huntable. */
+  /* Personal space so collectors never stack on one point. */
+  {int j;for(j=0;j<DO_ENEMIES;j++)if(j!=i&&do_erespawn[j]==0&&do_ehp[j]>0){
+    int sx=(int)(do_ex_fp[i]>>8)-(int)(do_ex_fp[j]>>8);
+    int sy=(int)(do_ey_fp[i]>>8)-(int)(do_ey_fp[j]>>8);
+    if(sx*sx+sy*sy<784&&sx*sx+sy*sy>0){
+     int sm=do_approx_len(do_abs_int(sx),do_abs_int(sy));if(sm<1)sm=1;
+     do_ex_fp[i]+=(sx*20)/sm;do_ey_fp[i]+=(sy*20)/sm;
+    }else if(sx==0&&sy==0)do_ex_fp[i]+=(i<j?-20:20);
+   }}
   x=(int)(do_ex_fp[i]>>8);y=(int)(do_ey_fp[i]>>8);
-  if(x<10){x=10;do_eroam_dx[i]=do_abs_int(do_eroam_dx[i]);}
-  if(x>230){x=230;do_eroam_dx[i]=-do_abs_int(do_eroam_dx[i]);}
-  if(y<12){y=12;do_eroam_dy[i]=do_abs_int(do_eroam_dy[i]);}
-  if(y>148){y=148;do_eroam_dy[i]=-do_abs_int(do_eroam_dy[i]);}
-  do_ex_fp[i]=x*256;do_ey_fp[i]=y*256;
+  if(x<-30){do_ex_fp[i]=-30*256;do_eroam_dx[i]=do_abs_int(do_eroam_dx[i]);}
+  if(x>270){do_ex_fp[i]=270*256;do_eroam_dx[i]=-do_abs_int(do_eroam_dx[i]);}
+  if(y<-30){do_ey_fp[i]=-30*256;do_eroam_dy[i]=do_abs_int(do_eroam_dy[i]);}
+  if(y>190){do_ey_fp[i]=190*256;do_eroam_dy[i]=-do_abs_int(do_eroam_dy[i]);}
   if(do_ehit[i]>0)do_ehit[i]--;
  }
 }
 static void do_spawn_fighter(int i){
  int tries,x=8,y=20,depth=do_world_depth(),kind=0;
+ if(i>=do_fighter_cap()){do_fhp[i]=0;do_frespawn[i]=600;return;}
+ if(do_enemy_spawn_cd>0){do_fhp[i]=0;do_frespawn[i]=60;return;}
  for(tries=0;tries<96;tries++){
   int edge=(int)(do_rand()&3u);
-  if(edge==0){x=-16;y=16+(int)(do_rand()%128u);}
-  else if(edge==1){x=256;y=16+(int)(do_rand()%128u);}
-  else if(edge==2){x=8+(int)(do_rand()%224u);y=-16;}
-  else{x=8+(int)(do_rand()%224u);y=176;}
-  if(do_spawn_position_clear(x,y,108))break;
+  if(edge==0){x=-24;y=14+(int)(do_rand()%132u);}
+  else if(edge==1){x=264;y=14+(int)(do_rand()%132u);}
+  else if(edge==2){x=8+(int)(do_rand()%224u);y=-24;}
+  else{x=8+(int)(do_rand()%224u);y=184;}
+  if(do_spawn_position_clear(x,y,130)&&do_spawn_separated(x,y))break;
  }
- if(tries>=96){x=-32;y=-30;}
+ if(tries>=96){do_fhp[i]=0;do_frespawn[i]=900;return;}
+ do_enemy_spawn_cd=600+(int)(do_rand()%420u);
  do_fx_fp[i]=x*256;do_fy_fp[i]=y*256;
- if(depth>=1500)kind=2+(int)(do_rand()%2u);
- else if(depth>=1050)kind=1+(int)(do_rand()%3u);
- else if(depth>=650)kind=1+(int)(do_rand()%2u);
- else if(depth>=250)kind=1;
+ if(depth>=1700)kind=2+(int)(do_rand()%2u);
+ else if(depth>=1250)kind=1+(int)(do_rand()%2u);
+ else if(depth>=850)kind=1;
  do_fkind[i]=kind;do_fdepth_band[i]=depth/500;
  {static const int base_hp[4]={400,620,900,1280};int hp=base_hp[kind]+(depth/100)*22;if(hp>3200)hp=3200;do_fhp[i]=hp;do_fmaxhp[i]=hp;}
- do_frespawn[i]=0;do_ffire_cd[i]=65+(int)(do_rand()%65u)+(3-kind)*12;do_fhit[i]=0;
+ do_frespawn[i]=0;do_ffire_cd[i]=180+(int)(do_rand()%120u)+(3-kind)*20;do_fhit[i]=0;
 }
 static int do_add_random_mineral(int amount);
 static int do_add_mineral_exact(int type,int amount);
@@ -42345,7 +42394,7 @@ static void do_refresh_target(void){
 }
 static void do_spawn_boss(void){
  int tries,x=8,y=20,depth=do_world_depth(),kind=0;
- if(depth<420||do_boss_kind>=0)return;
+ if(depth<1100||do_boss_kind>=0)return;
  if(depth>=1500 && (do_rand()%100u)<18u)kind=2;
  else if(depth>=850 && (do_rand()%100u)<48u)kind=1;
  else kind=0;
@@ -42365,11 +42414,11 @@ static void do_spawn_boss(void){
 static void do_try_boss_encounter(void){
  int depth=do_world_depth();
  if(do_boss_kind>=0)return;
- if(depth<420)return;
+ if(depth<1100)return;
  if(do_boss_spawn_timer>0){do_boss_spawn_timer--;return;}
- do_boss_spawn_timer=360;
+ do_boss_spawn_timer=900;
  {
-  unsigned chance=(depth>=1500)?16u:((depth>=850)?11u:7u);
+  unsigned chance=(depth>=1700)?12u:((depth>=1400)?8u:5u);
   if((do_rand()%100u)<chance)do_spawn_boss();
  }
 }
@@ -42377,7 +42426,7 @@ static void do_defeat_boss(int x,int y){
  int kind=do_boss_kind,gold,primary;
  if(kind<0||kind>2)return;
  do_fhp[DO_BOSS_SLOT]=0;do_frespawn[DO_BOSS_SLOT]=0;do_boss_kind=-1;
- do_boss_spawn_timer=1800;
+ do_boss_spawn_timer=5400;
  do_enemies_destroyed++;
  gold=(kind==0?350:kind==1?900:2200)+(int)(do_rand()%(kind==0?180u:(kind==1?400u:900u)));
  do_gold+=gold;if(do_gold>999999)do_gold=999999;
@@ -42401,10 +42450,14 @@ static void do_update_fighters(void){
    if(do_frespawn[i]>0)do_frespawn[i]--;
    continue;
   }
-  if(i<DO_BOSS_SLOT && do_frespawn[i]>0){if(--do_frespawn[i]==0)do_spawn_fighter(i);continue;}
+  if(i<DO_BOSS_SLOT && do_frespawn[i]>0){
+   if(i>=do_fighter_cap()){if(do_frespawn[i]<600)do_frespawn[i]=600;continue;}
+   if(--do_frespawn[i]==0)do_spawn_fighter(i);
+   continue;
+  }
   if(do_fhp[i]<=0)continue;
   if(i<DO_BOSS_SLOT){
-   int depth=do_world_depth(),promote=depth>=1050?3:(depth>=650?2:(depth>=250?1:0));
+   int depth=do_world_depth(),promote=depth>=1700?3:(depth>=1250?2:(depth>=850?1:0));
    if(depth/500>do_fdepth_band[i]){
     int bands=depth/500-do_fdepth_band[i];
     do_fhp[i]+=bands*150;do_fmaxhp[i]+=bands*150;
@@ -42421,24 +42474,35 @@ static void do_update_fighters(void){
   kind=(i==DO_BOSS_SLOT)?do_boss_kind:do_fkind[i];
   x=(int)(do_fx_fp[i]>>8);y=(int)(do_fy_fp[i]>>8);
   if(do_in_station_safe_zone(x,y)){
-   dx=x-do_station_x;dy=y-do_station_y;mag=do_approx_len(dx,dy);
-   if(mag<1){dx=1;dy=0;mag=1;}
-   do_fx_fp[i]=(do_station_x+(dx*(DO_STATION_SAFE_RADIUS+30))/mag)*256;
-   do_fy_fp[i]=(do_station_y+(dy*(DO_STATION_SAFE_RADIUS+30))/mag)*256;
-   x=(int)(do_fx_fp[i]>>8);y=(int)(do_fy_fp[i]>>8);
+   if(i==DO_BOSS_SLOT){do_boss_kind=-1;do_boss_spawn_timer=3600;}
+   do_fhp[i]=0;do_frespawn[i]=1200;continue;
   }
   dx=120-x;dy=80-y;d2=dx*dx+dy*dy;mag=do_approx_len(dx,dy);
+  if(i<DO_BOSS_SLOT&&d2>115600){do_fhp[i]=0;do_frespawn[i]=1200;continue;}
   if(mag>0){
    if(i==DO_BOSS_SLOT){
     int speed=(kind==2)?24:((kind==1)?30:38);
     if(d2>68*68){do_fx_fp[i]+=(dx*speed)/mag;do_fy_fp[i]+=(dy*speed)/mag;}
     else{int turn=(do_tick&1)?1:-1;do_fx_fp[i]+=((-dy*(speed+20))/mag)*turn;do_fy_fp[i]+=((dx*(speed+20))/mag)*turn;}
-   }else if(d2>52*52){int speed=kind==0?52:(kind==1?60:(kind==2?66:72));do_fx_fp[i]+=(dx*speed)/mag;do_fy_fp[i]+=(dy*speed)/mag;}
+   }else if(i>=do_fighter_cap()){
+    /* Over the local cap: break off, no firing, leave the sector. */
+    if(d2>36100){do_fhp[i]=0;do_frespawn[i]=1200;continue;}
+    do_fx_fp[i]-=(dx*64)/mag;do_fy_fp[i]-=(dy*64)/mag;
+    do_ffire_cd[i]=240;
+   }else if(d2>(46+i*10)*(46+i*10)){int speed=kind==0?52:(kind==1?60:(kind==2?66:72));do_fx_fp[i]+=(dx*speed)/mag;do_fy_fp[i]+=(dy*speed)/mag;}
    else{int turn=(i&1)?-1:1;int speed=kind==0?34:(kind==1?38:(kind==2?42:46));do_fx_fp[i]+=((-dy*speed)/mag)*turn;do_fy_fp[i]+=((dx*speed)/mag)*turn;}
   }
+  {int j;for(j=0;j<DO_NORMAL_FIGHTERS;j++)if(j!=i&&do_frespawn[j]==0&&do_fhp[j]>0){
+    int sx=(int)(do_fx_fp[i]>>8)-(int)(do_fx_fp[j]>>8);
+    int sy=(int)(do_fy_fp[i]>>8)-(int)(do_fy_fp[j]>>8);
+    if(sx*sx+sy*sy<1024&&sx*sx+sy*sy>0){
+     int sm=do_approx_len(do_abs_int(sx),do_abs_int(sy));if(sm<1)sm=1;
+     do_fx_fp[i]+=(sx*24)/sm;do_fy_fp[i]+=(sy*24)/sm;
+    }else if(sx==0&&sy==0)do_fx_fp[i]+=(i<j?-24:24);
+   }}
   x=(int)(do_fx_fp[i]>>8);y=(int)(do_fy_fp[i]>>8);
-  if(x<12)x=12;if(x>228)x=228;if(y<12)y=12;if(y>148)y=148;
-  do_fx_fp[i]=x*256;do_fy_fp[i]=y*256;
+  if(x<-34)do_fx_fp[i]=-34*256;if(x>274)do_fx_fp[i]=274*256;
+  if(y<-34)do_fy_fp[i]=-34*256;if(y>194)do_fy_fp[i]=194*256;
   if(do_fhit[i]>0)do_fhit[i]--;
   if(do_ffire_cd[i]>0)do_ffire_cd[i]--;
   if(!do_cloak_active && do_ffire_cd[i]==0 && !do_fshot_live && d2<170*170 && mag>0){
@@ -42758,45 +42822,35 @@ static int do_add_mineral_exact(int type,int amount){
  if(gained<0)gained=0;if(gained>amount)gained=amount;
  do_minerals[type]+=(uint64_t)gained;do_last_mineral_gained=gained;return type;
 }
+static int do_add_weighted_mineral(int amount,int rarity){
+ /* Cumulative weights per 10,000 for diamond, amethyst, amber, sapphire,
+  * emerald, ruby, iron; the remainder is copper. Every tier can drop
+  * every material, better colour just loads the dice. */
+ static const uint16_t cut[5][7]={
+  {8,20,70,370,970,2170,5170},
+  {16,48,180,700,1500,3000,6000},
+  {35,120,450,1300,2400,4200,7200},
+  {80,320,1000,2300,3800,5800,8200},
+  {180,700,1900,3600,5500,7500,9000}};
+ static const int8_t type_of[7]={5,7,6,4,3,2,1};
+ unsigned roll=do_rand()%10000u;
+ int k,type=0;
+ if(rarity<0)rarity=0;if(rarity>4)rarity=4;
+ for(k=0;k<7;k++)if(roll<cut[rarity][k]){type=type_of[k];break;}
+ if(type==5)return do_add_mineral_exact(5,1);
+ return do_add_mineral_exact(type,amount);
+}
 static int do_add_asteroid_mineral(int rock,int amount,int final_hit){
  int rarity=(rock>=0&&rock<DO_ROCKS)?do_rarity[rock]:0;
- if(rarity==1)return do_add_mineral_exact((do_rand()%100u<65u)?4:3,amount+1);
- if(rarity==2)return do_add_mineral_exact(6,amount+2);
- if(rarity==3){if(final_hit&&(do_rand()%100u)<18u)return do_add_mineral_exact(5,1);return do_add_mineral_exact(7,amount+2);}
- if(rarity==4){if(final_hit)return do_add_mineral_exact(5,1);return do_add_mineral_exact(7,amount+3);}
- return do_add_random_mineral(amount);
+ /* Better colour also means more material per pull, not a fixed type. */
+ if(rarity==1)amount+=final_hit?1:((do_rand()&1u)?1:0);
+ else if(rarity==2)amount+=final_hit?2:1;
+ else if(rarity==3)amount+=final_hit?3:2;
+ else if(rarity==4)amount+=final_hit?5:3;
+ return do_add_weighted_mineral(amount,rarity);
 }
 static int do_add_random_mineral(int amount){
- unsigned roll=do_rand()%10000u;
- int type,cap,gained,mounts=do_mining_laser_count();
- /* Diamonds remain extremely rare. Amber and Amethyst are the new orange/purple tiers. */
- if(roll<8u)type=5;
- else if(roll<20u)type=7;       /* Amethyst: 0.12% */
- else if(roll<70u)type=6;       /* Amber: 0.50% */
- else if(roll<370u)type=4;
- else if(roll<970u)type=3;
- else if(roll<2170u)type=2;
- else if(roll<5170u)type=1;
- else type=0;
- if(type==5){
-  if(UINT64_MAX-do_minerals[5]<(uint64_t)1)do_minerals[5]=UINT64_MAX;
-  else do_minerals[5]++;
-  do_last_mineral_gained=1;return type;
- }
- if(amount<1)amount=1;
- if(mounts>1)amount*=mounts;
- if(do_inventory_equipped[1][1])amount+=(amount/5); /* Pulse Miner: +20%. */
- if(do_inventory_equipped[1][2])amount+=(amount*2)/5; /* Deep Core: +40%. */
- if(do_inventory_equipped[1][3])amount+=(amount/2); /* Ore Hound: +50%. */
- if(do_inventory_equipped[1][4])amount+=(amount*3)/4; /* Quarry Beam: +75%. */
- if(do_inventory_equipped[1][5])amount+=(amount); /* Prism Drill: +100%. */
- if(do_inventory_equipped[1][6])amount+=(amount*3)/2; /* Singularity Borer: +150%. */
- if(do_inventory_equipped[1][7])amount+=(amount*2); /* Quasar Borer: +200%. */
- if(do_inventory_equipped[1][8])amount+=(amount*5)/2; /* Void Extractor: +250%. */
- if(do_bonus_equipped(2))amount+=(amount/2); /* Mining overcharge: +50% extraction. */
- cap=do_cargo_capacity_each();
- gained=cap-(int)do_minerals[type];if(gained<0)gained=0;if(gained>amount)gained=amount;
- do_minerals[type]+=(uint64_t)gained;do_last_mineral_gained=gained;return type;
+ return do_add_weighted_mineral(amount,0);
 }
 static void do_collect_loot_pod(int i){
  int kind=1+(int)(do_rand()%5u),ammo=1+(int)(do_rand()%3u),gained;
@@ -43223,11 +43277,14 @@ static void do_init(void){
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
  do_station_x=174;do_station_y=106;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
- for(i=0;i<DO_ENEMIES;i++)do_spawn_enemy(i);
- for(i=0;i<DO_NORMAL_FIGHTERS;i++)do_spawn_fighter(i);
- do_fhp[DO_BOSS_SLOT]=0;do_frespawn[DO_BOSS_SLOT]=0;do_boss_kind=-1;do_boss_spawn_timer=900;
+ if(DO_ROCKS>3)do_rhp[3]=-480;
+ if(DO_ROCKS>4)do_rhp[4]=-1080;
+ do_enemy_spawn_cd=0;
+ for(i=0;i<DO_ENEMIES;i++){do_ehp[i]=0;do_erespawn[i]=360+i*240;do_ehit[i]=0;}
+ for(i=0;i<DO_NORMAL_FIGHTERS;i++){do_fhp[i]=0;do_frespawn[i]=900+i*300;do_fhit[i]=0;}
+ do_fhp[DO_BOSS_SLOT]=0;do_frespawn[DO_BOSS_SLOT]=0;do_boss_kind=-1;do_boss_spawn_timer=3600;
  do_fshot_live=0;do_fshot_ttl=0;do_fshot_damage=6;do_fshot_kind=0;
- for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=0;do_spawn_box(i);}
+ for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=900+(int)(do_rand()%900u);}
  for(i=0;i<DO_LOOT_PODS;i++){do_lx[i]=do_ly[i]=0;do_loot_live[i]=0;do_loot_phase[i]=0;}
  do_save_apply();
 }
@@ -43764,10 +43821,24 @@ static void do_draw_cargo_box_icon(int x,int y){
 }
 static void do_draw_cargo_gauge(void){
  int pct=do_cargo_percent();
- uint16_t col=(pct>=90)?RGB15(31,9,5):(pct>=70?RGB15(31,20,4):RGB15(17,23,17));
- draw_text_small(193,115,"CARGO",1,RGB15(15,22,25));
- do_draw_number(194,129,pct,col);draw_text_small(209,129,"%",1,col);
- do_draw_cargo_box_icon(225,133);
+ int fill=do_cargo_bar_fill(30);
+ uint64_t used=do_cargo_used();
+ uint64_t cap=(uint64_t)do_cargo_capacity_each()*7u;
+ uint16_t col=(pct>=90)?RGB15(31,12,7):(pct>=70?RGB15(31,22,6):RGB15(18,29,16));
+ int pct_digits=(pct>=100)?3:((pct>=10)?2:1);
+ int used_chars=(used<10u)?1:((used<100u)?2:((used<1000u)?3:((used<10000u)?4:((used<100000u)?5:4))));
+ fill_rect(190,113,48,31,RGB15(1,4,8));
+ draw_rect_outline(190,113,48,31,RGB15(12,21,26));
+ do_draw_cargo_box_icon(199,121);
+ draw_text_small(208,116,"CARGO",1,RGB15(20,27,29));
+ do_draw_u64_compact(214-used_chars*5,126,used,20,RGB15(26,29,29));
+ draw_text_small(214,126,"/",1,RGB15(14,20,22));
+ do_draw_u64_compact(219,126,cap,18,RGB15(16,22,24));
+ fill_rect(194,135,32,5,RGB15(2,5,7));
+ if(fill>0)fill_rect(195,136,fill,3,col);
+ draw_rect_outline(194,135,32,5,RGB15(12,21,26));
+ do_draw_number(228-pct_digits*5,135,pct,col);
+ draw_text_small(228,135,"%",1,col);
 }
 static void do_draw_xp_side_gauge(void){
  int fill=do_xp_bar_fill(48);
@@ -44078,7 +44149,7 @@ static void do_draw(void){
  gcr_backbuffer_begin();
  do_new_count=0;
  xp_sig=do_xp_bar_fill(48)*131+(int)(do_level&0x3FFu);
- cargo_sig=do_cargo_percent();
+ {uint64_t cu=do_cargo_used();cargo_sig=do_cargo_percent()*100000+(int)(cu>99999u?99999u:cu)+do_cargo_capacity_each();}
  xp_dirty=(xp_sig!=do_hud_xp_sig)||do_prev_overlaps(194,48,240,116);
  cargo_dirty=(cargo_sig!=do_hud_cargo_sig)||do_prev_overlaps(188,112,240,144);
  do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
@@ -44854,10 +44925,13 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    * new world position and preserve the quiet-zone radius exactly. */
   do_station_x-=step_x;do_station_y-=step_y;
   /* No station collision: fly freely over the visible station surface. */
-  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){
-   do_rx[i]-=step_x;do_ry[i]-=step_y;
-   if(do_rx[i]<-24||do_rx[i]>264||do_ry[i]<-20||do_ry[i]>180||
-      do_in_station_safe_zone(do_rx[i],do_ry[i]))do_spawn_asteroid(i);
+  for(i=0;i<DO_ROCKS;i++){
+   if(do_rhp[i]<0){if(++do_rhp[i]==0)do_spawn_asteroid(i);continue;}
+   if(do_rhp[i]>0){
+    do_rx[i]-=step_x;do_ry[i]-=step_y;
+    if(do_rx[i]<-24||do_rx[i]>264||do_ry[i]<-20||do_ry[i]>180||
+       do_in_station_safe_zone(do_rx[i],do_ry[i]))do_spawn_asteroid(i);
+   }
   }
   /* Keep pickups in world space. A box that drifts into the station's quiet
    * perimeter or off-screen is retired and waits before another rare spawn. */
@@ -44932,7 +45006,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    if(t>=0&&t<DO_ENEMIES&&do_erespawn[t]==0&&do_ehp[t]>0){
     do_ehp[t]-=(do_laser_damage(do_auto_laser_type)*do_weapon_count()*do_weapon_damage_percent()*(do_bonus_equipped(3)?120:100))/10000;do_ehit[t]=5;
     ex=(int)(do_ex_fp[t]>>8);ey=(int)(do_ey_fp[t]>>8);
-    if(do_ehp[t]<=0){do_erespawn[t]=180;dead=1;}
+    if(do_ehp[t]<=0){do_erespawn[t]=1500+(int)(do_rand()%900u);dead=1;}
    }else if(t>=DO_ENEMIES&&t<DO_ENEMIES+DO_FIGHTERS){
     int f=t-DO_ENEMIES;
     if(do_frespawn[f]==0&&do_fhp[f]>0){
@@ -44940,7 +45014,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
      ex=(int)(do_fx_fp[f]>>8);ey=(int)(do_fy_fp[f]>>8);
      if(do_fhp[f]<=0){
       if(f==DO_BOSS_SLOT){do_defeat_boss(ex,ey);}
-      else{do_frespawn[f]=240;dead=1;xp_reward=6+do_fkind[f]*3;}
+      else{do_frespawn[f]=2100+(int)(do_rand()%1200u);dead=1;xp_reward=6+do_fkind[f]*3;}
      }
     }
    }
@@ -44948,7 +45022,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     int st=-1,sd=999999,si;
     for(si=0;si<DO_ENEMIES;si++)if(si!=t&&do_erespawn[si]==0&&do_ehp[si]>0){int sx=(int)(do_ex_fp[si]>>8)-120,sy=(int)(do_ey_fp[si]>>8)-80,d=sx*sx+sy*sy;if(d<sd){sd=d;st=si;}}
     for(si=0;si<DO_FIGHTERS;si++){int ti=DO_ENEMIES+si;if(ti!=t&&do_frespawn[si]==0&&do_fhp[si]>0){int sx=(int)(do_fx_fp[si]>>8)-120,sy=(int)(do_fy_fp[si]>>8)-80,d=sx*sx+sy*sy;if(d<sd){sd=d;st=ti;}}}
-    if(st>=0){int split_damage=(do_laser_damage(do_auto_laser_type)*do_weapon_count()*do_weapon_damage_percent()*(do_bonus_equipped(3)?120:100))/20000;if(st<DO_ENEMIES){do_ehp[st]-=split_damage;do_ehit[st]=5;if(do_ehp[st]<=0){do_ehp[st]=0;do_erespawn[st]=240;do_enemies_destroyed++;do_award_xp(2);do_toast_add(1,0,2);}}else{int sf=st-DO_ENEMIES;do_fhp[sf]-=split_damage;do_fhit[sf]=5;if(do_fhp[sf]<=0){if(sf==DO_BOSS_SLOT){do_defeat_boss((int)(do_fx_fp[sf]>>8),(int)(do_fy_fp[sf]>>8));}else{do_fhp[sf]=0;do_frespawn[sf]=240;do_enemies_destroyed++;{int reward=6+do_fkind[sf]*3;do_award_xp((uint32_t)reward);do_toast_add(1,0,reward);}}}}}
+    if(st>=0){int split_damage=(do_laser_damage(do_auto_laser_type)*do_weapon_count()*do_weapon_damage_percent()*(do_bonus_equipped(3)?120:100))/20000;if(st<DO_ENEMIES){do_ehp[st]-=split_damage;do_ehit[st]=5;if(do_ehp[st]<=0){do_ehp[st]=0;do_erespawn[st]=1500+(int)(do_rand()%900u);do_enemies_destroyed++;do_award_xp(2);do_toast_add(1,0,2);}}else{int sf=st-DO_ENEMIES;do_fhp[sf]-=split_damage;do_fhit[sf]=5;if(do_fhp[sf]<=0){if(sf==DO_BOSS_SLOT){do_defeat_boss((int)(do_fx_fp[sf]>>8),(int)(do_fy_fp[sf]>>8));}else{do_fhp[sf]=0;do_frespawn[sf]=2100+(int)(do_rand()%1200u);do_enemies_destroyed++;{int reward=6+do_fkind[sf]*3;do_award_xp((uint32_t)reward);do_toast_add(1,0,reward);}}}}}
    }
    if(dead){
     do_enemies_destroyed++;
@@ -44989,7 +45063,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_mining_laser_timer==0&&do_mining_target>=0&&do_mining_target<DO_ROCKS&&do_rhp[do_mining_target]>0){
    int amount=1+(int)(do_rand()%2u),mat;
    do_rhp[do_mining_target]--;mat=do_add_asteroid_mineral(do_mining_target,amount,0);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_award_xp((uint32_t)(1u+do_rarity[do_mining_target]));do_toast_add(1,0,1+do_rarity[do_mining_target]);
-   if(do_rhp[do_mining_target]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_asteroid_mineral(do_mining_target,bonus,1);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_asteroids_mined++;do_award_xp((uint32_t)(2u+do_rarity[do_mining_target]*2u));do_toast_add(1,0,2+do_rarity[do_mining_target]);if(do_rarity[do_mining_target]>=3)do_award_mana(do_rarity[do_mining_target]==4?5u:2u);do_spawn_asteroid(do_mining_target);}
+   if(do_rhp[do_mining_target]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_asteroid_mineral(do_mining_target,bonus,1);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_asteroids_mined++;do_award_xp((uint32_t)(2u+do_rarity[do_mining_target]*2u));do_toast_add(1,0,2+do_rarity[do_mining_target]);if(do_rarity[do_mining_target]>=3)do_award_mana(do_rarity[do_mining_target]==4?5u:2u);do_rhp[do_mining_target]=-(240+(int)(do_rand()%360u));}
   }
   if(do_mining_laser_timer==0)do_mining_target=-1;
  }
