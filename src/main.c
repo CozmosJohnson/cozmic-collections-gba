@@ -818,39 +818,7 @@ static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
  * draw_menu_crystal_finish_clip instead of repainting the whole
  * bezel (thousands of facet lookups) on every cursor move. */
 static int g_menu_bezel_on_screen = 0;
-/* DarkOrbit dirty-span tracking. While g_dtrack is set, every drawing
- * primitive records the leftmost/rightmost pixel it touched on each
- * scanline. DarkOrbit then only erases and copies those spans instead of
- * clearing and DMA-copying the full 240x160 frame every tick. */
-static int g_dtrack = 0;
-/* Keep up to four separate changed regions on each scanline. This avoids
- * copying the black gaps between distant objects when presenting the frame.
- * Empty span: min > max. */
-#define DTRACK_SPANS 4
-static uint8_t g_dmin[SCREEN_H][DTRACK_SPANS], g_dmax[SCREEN_H][DTRACK_SPANS];
-static uint8_t g_pmin[SCREEN_H][DTRACK_SPANS], g_pmax[SCREEN_H][DTRACK_SPANS];
-static inline void dtrack_span(int y, int x0, int x1) {
-    int best = -1, best_gap = 1000;
-    if ((unsigned)y >= SCREEN_H) return;
-    for (int i = 0; i < DTRACK_SPANS; i++) {
-        int lo = g_dmin[y][i], hi = g_dmax[y][i], gap;
-        if (lo > hi) { g_dmin[y][i] = (uint8_t)x0; g_dmax[y][i] = (uint8_t)x1; return; }
-        if (x0 <= hi + 12 && x1 + 12 >= lo) {
-            if (x0 < lo) g_dmin[y][i] = (uint8_t)x0;
-            if (x1 > hi) g_dmax[y][i] = (uint8_t)x1;
-            return;
-        }
-        gap = (x0 > hi) ? (x0 - hi) : (lo - x1);
-        if (gap < best_gap) { best_gap = gap; best = i; }
-    }
-    if (x0 < g_dmin[y][best]) g_dmin[y][best] = (uint8_t)x0;
-    if (x1 > g_dmax[y][best]) g_dmax[y][best] = (uint8_t)x1;
-}
 static void clear_vram_fast(uint16_t color) {
-    if (g_dtrack) for (int y = 0; y < SCREEN_H; y++) {
-        g_dmin[y][0] = 0; g_dmax[y][0] = SCREEN_W - 1;
-        for (int i = 1; i < DTRACK_SPANS; i++) { g_dmin[y][i] = 255; g_dmax[y][i] = 0; }
-    }
     g_menu_bezel_on_screen = 0;
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
     for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
@@ -880,8 +848,7 @@ static void fill_rect_px(int x, int y, int w, int h, uint16_t color) {
     for (int py = y; py < y + h; py++) {
         volatile uint16_t *dst = &VRAM[py * SCREEN_W + x];
         int n = w;
-        if (g_dtrack) dtrack_span(py, x, x + w - 1);
-        if ((x & 1) && n > 0) { *dst++ = color; n--; }
+                if ((x & 1) && n > 0) { *dst++ = color; n--; }
         volatile uint32_t *dst32 = (volatile uint32_t *)dst;
         while (n >= 2) { *dst32++ = pair; n -= 2; }
         if (n > 0) *(volatile uint16_t *)dst32 = color;
@@ -964,8 +931,7 @@ static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
         for (int guard = 0; guard < 1024; guard++) {
             if ((unsigned)x0 < SCREEN_W && (unsigned)y0 < SCREEN_H) {
                 VRAM[y0 * SCREEN_W + x0] = col;
-                if (g_dtrack) dtrack_span(y0, x0, x0);
-            }
+                            }
             if (x0 == x1 && y0 == y1) break;
             int e2 = err * 2;
             if (e2 > -dy) { err -= dy; x0 += sx; }
@@ -1077,7 +1043,7 @@ static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t col
                     if (py < 0 || py >= SCREEN_H) continue;
                     for (int sx = 0; sx < scale; sx++) {
                         int px = cx + c * scale + sx;
-                        if (px >= 0 && px < SCREEN_W) { VRAM[py * SCREEN_W + px] = (scale > 1 && r == 0 && sy == 0) ? title_whiten(ink, 10) : ink; if (g_dtrack) dtrack_span(py, px, px); }
+                        if (px >= 0 && px < SCREEN_W) { VRAM[py * SCREEN_W + px] = (scale > 1 && r == 0 && sy == 0) ? title_whiten(ink, 10) : ink; }
                     }
                 }
         }
@@ -1255,12 +1221,6 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
         if (cx + 4 * scale > text_clip_x0) {
             const uint8_t *rows = glyph_4x6(str[i]);
             uint16_t ink = candy_ink(color, cx);
-            if (g_dtrack) {
-                int gx0 = cx < 0 ? 0 : cx, gx1 = cx + 4 * scale - 1;
-                if (gx1 >= SCREEN_W) gx1 = SCREEN_W - 1;
-                for (int gy = y; gy < y + 6 * scale; gy++)
-                    if (gy >= 0 && gy < SCREEN_H && gx0 <= gx1) dtrack_span(gy, gx0, gx1);
-            }
             for (int r = 0; r < 6; r++) {
                 uint8_t bits = rows[r];
                 if (!bits) continue;
@@ -1308,7 +1268,7 @@ static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16
                 int px = cx + c;
                 if (px >= text_clip_x0 && px < text_clip_x1 && px >= 0 && px < SCREEN_W) {
                     VRAM[py * SCREEN_W + px] = ink;
-                    if (g_dtrack) dtrack_span(py, px, px);
+                   
                 }
             }
         }
@@ -41950,56 +41910,12 @@ static void draw_slots_screen(void) {
 /* All optional widgets, screensavers, and their menu code removed. */
 
 /* DarkOrbit's frame-present helper; its random stream is self-contained. */
-/* DarkOrbit keeps one complete EWRAM image for the next frame. A large
- * number of tiny DMA3 launches was stalling this scene: each scanline could
- * launch several transfers, all inside the short VBlank window. Keep the
- * lightweight previous-span bookkeeping for erasing old pixels, but present
- * the finished 240x160 image with the engine's proven single bulk DMA path. */
-static int do_span_valid = 0;
-static int do_span_ready = 0;
+/* DarkOrbit uses the same simple, proven frame path as the earlier smooth
+ * build: clear the EWRAM backbuffer, draw the complete scene, and present it
+ * with one contiguous DMA. No per-pixel dirty tracking or hundreds of tiny
+ * DMA launches are performed in the flight loop. */
 static void do_present(void) {
-    if (!do_span_ready) { do_span_valid = 0; gcr_present(); return; }
-    do_span_ready = 0;
-    /* Present once per fresh VBlank. DarkOrbit advances one simulation
-     * step for each rendered frame, so movement cannot catch up in a burst
-     * after a slow frame. Copy only the changed scanline spans: a full
-     * 240x160 DMA here would waste most of the frame's memory bandwidth. */
-    gcr_wait_fresh_vblank();
-    g_vofs = 0;
-    for (int y = 0; y < SCREEN_H; y++) {
-        int lo[DTRACK_SPANS * 2], hi[DTRACK_SPANS * 2], n = 0;
-        for (int src = 0; src < 2; src++)
-        for (int i = 0; i < DTRACK_SPANS; i++) {
-            int a = src ? g_pmin[y][i] : g_dmin[y][i];
-            int b = src ? g_pmax[y][i] : g_dmax[y][i];
-            int m = 0;
-            if (a > b) continue;
-            while (m < n && (a > hi[m] + 1 || b + 1 < lo[m])) m++;
-            if (m == n) { lo[n] = a; hi[n] = b; n++; }
-            else {
-                if (a < lo[m]) lo[m] = a;
-                if (b > hi[m]) hi[m] = b;
-                for (int k = m + 1; k < n; ) {
-                    if (lo[k] <= hi[m] + 1 && hi[k] + 1 >= lo[m]) {
-                        if (lo[k] < lo[m]) lo[m] = lo[k];
-                        if (hi[k] > hi[m]) hi[m] = hi[k];
-                        for (int j = k; j + 1 < n; j++) { lo[j] = lo[j + 1]; hi[j] = hi[j + 1]; }
-                        n--;
-                    } else k++;
-                }
-            }
-        }
-        for (int m = 0; m < n; m++) {
-            int a = lo[m] & ~1, b = hi[m] | 1;
-            *(volatile uint32_t *)0x040000D4 = (uint32_t)&float_bg_snapshot[y * SCREEN_W + a];
-            *(volatile uint32_t *)0x040000D8 = 0x06000000u + (uint32_t)((y * SCREEN_W + a) * 2);
-            *(volatile uint32_t *)0x040000DC = 0x84000000u | (uint32_t)((b - a + 1) >> 1);
-        }
-        for (int i = 0; i < DTRACK_SPANS; i++) {
-            g_pmin[y][i] = g_dmin[y][i]; g_pmax[y][i] = g_dmax[y][i];
-        }
-    }
-    do_span_valid = 1;
+    gcr_present();
 }
 
 /* ---- DARKORBIT: Moonbase + continuous procedural space -----------------
@@ -43252,7 +43168,7 @@ static void do_save_apply(void){
  do_clamp_loadout_for_frame();do_apply_cargo_capacity();do_refresh_shield_stats(0);
 }
 static void do_init(void){
- int i; do_span_valid=0;do_span_ready=0;do_active=1;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
+ int i; do_active=1;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
  do_current_target=-1;do_manual_target=0;do_a_hold_frames=0;do_a_hold_active=0;do_a_hold_consumed=0;
  do_inv_tab=0;do_inv_cursor=0;do_inv_notice=0;
@@ -43908,26 +43824,7 @@ static void do_draw(void){
  title_star_prev_valid=0;
  if(bgs_on)bgs_off();
  gcr_backbuffer_begin();
- if(!do_span_valid){
-  /* First flight frame or returning from a menu: full clear, full copy. */
-  do_clear_backbuffer_fast();
-  for(i=0;i<SCREEN_H;i++){
-   g_pmin[i][0]=0;g_pmax[i][0]=SCREEN_W-1;
-   for(int s2=1;s2<DTRACK_SPANS;s2++){g_pmin[i][s2]=255;g_pmax[i][s2]=0;}
-  }
- }else{
-  /* Erase only what the previous frame drew, span by span. */
-  for(i=0;i<SCREEN_H;i++)for(int s2=0;s2<DTRACK_SPANS;s2++)
-   if(g_pmin[i][s2]<=g_pmax[i][s2]){
-    int lo=g_pmin[i][s2]&~1,hi=g_pmax[i][s2]|1;
-    uint32_t *row=(uint32_t *)(void *)&float_bg_snapshot[i*SCREEN_W+lo];
-    for(int n=(hi-lo+1)>>1;n>0;n--)*row++=0;
-   }
- }
- for(i=0;i<SCREEN_H;i++)for(int s2=0;s2<DTRACK_SPANS;s2++){
-  g_dmin[i][s2]=255;g_dmax[i][s2]=0;
- }
- g_dtrack=1;
+ do_clear_backbuffer_fast();
  /* World layer: moon first, then live objects in front of its surface. */
  do_draw_station();
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H)do_draw_asteroid(i);}
@@ -44031,8 +43928,8 @@ static void do_draw(void){
   draw_text_small_fit(96,23,do_boss_name(do_boss_kind),108,
                       do_boss_kind==0?RGB15(31,16,10):(do_boss_kind==1?RGB15(25,13,31):RGB15(22,29,31)));
  }
- g_dtrack=0;do_span_ready=1;
 }
+
 static void do_draw_mineral_icon(int x,int y,int type);
 static int do_cargo_sell_value(void){
  /* Diamonds remain untradeable; rare Amber/Amethyst have premium scrap value. */
