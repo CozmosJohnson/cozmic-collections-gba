@@ -823,14 +823,35 @@ static int g_menu_bezel_on_screen = 0;
  * scanline. DarkOrbit then only erases and copies those spans instead of
  * clearing and DMA-copying the full 240x160 frame every tick. */
 static int g_dtrack = 0;
-static uint8_t g_dmin[SCREEN_H], g_dmax[SCREEN_H]; /* this frame */
-static uint8_t g_pmin[SCREEN_H], g_pmax[SCREEN_H]; /* previous frame */
+/* Up to four separate spans per scanline. One span forced DarkOrbit to
+ * erase and DMA-copy nearly the full 240px width on most rows, because
+ * the left HUD, center action and right HUD stretched a single span
+ * across all the black space between them. Empty span: min > max. */
+#define DTRACK_SPANS 4
+static uint8_t g_dmin[SCREEN_H][DTRACK_SPANS], g_dmax[SCREEN_H][DTRACK_SPANS];
+static uint8_t g_pmin[SCREEN_H][DTRACK_SPANS], g_pmax[SCREEN_H][DTRACK_SPANS];
 static inline void dtrack_span(int y, int x0, int x1) {
-    if (x0 < g_dmin[y]) g_dmin[y] = (uint8_t)x0;
-    if (x1 > g_dmax[y]) g_dmax[y] = (uint8_t)x1;
+    int best = -1, best_gap = 1000;
+    if ((unsigned)y >= SCREEN_H) return;
+    for (int i = 0; i < DTRACK_SPANS; i++) {
+        int lo = g_dmin[y][i], hi = g_dmax[y][i], gap;
+        if (lo > hi) { g_dmin[y][i] = (uint8_t)x0; g_dmax[y][i] = (uint8_t)x1; return; }
+        if (x0 <= hi + 12 && x1 + 12 >= lo) {
+            if (x0 < lo) g_dmin[y][i] = (uint8_t)x0;
+            if (x1 > hi) g_dmax[y][i] = (uint8_t)x1;
+            return;
+        }
+        gap = (x0 > hi) ? (x0 - hi) : (lo - x1);
+        if (gap < best_gap) { best_gap = gap; best = i; }
+    }
+    if (x0 < g_dmin[y][best]) g_dmin[y][best] = (uint8_t)x0;
+    if (x1 > g_dmax[y][best]) g_dmax[y][best] = (uint8_t)x1;
 }
 static void clear_vram_fast(uint16_t color) {
-    if (g_dtrack) for (int y = 0; y < SCREEN_H; y++) { g_dmin[y] = 0; g_dmax[y] = SCREEN_W - 1; }
+    if (g_dtrack) for (int y = 0; y < SCREEN_H; y++) {
+        g_dmin[y][0] = 0; g_dmax[y][0] = SCREEN_W - 1;
+        for (int i = 1; i < DTRACK_SPANS; i++) { g_dmin[y][i] = 255; g_dmax[y][i] = 0; }
+    }
     g_menu_bezel_on_screen = 0;
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
     for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
@@ -928,6 +949,8 @@ static void draw_prismatic_frame(int x, int y, int w, int h, int thick) {
     draw_prismatic_candy_frame(x, y, w, h, thick, g_coin_anim_frame);
 }
 static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
+    if ((x0 < 0 && x1 < 0) || (x0 >= SCREEN_W && x1 >= SCREEN_W)
+        || (y0 < 0 && y1 < 0) || (y0 >= SCREEN_H && y1 >= SCREEN_H)) return;
     int dx = x1 - x0, dy = y1 - y0, sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
     if (dx < 0) dx = -dx;
     if (dy < 0) dy = -dy;
@@ -9091,14 +9114,23 @@ static int gcr_art_isqrt(int v) {
 }
 static void draw_filled_circle(int cx, int cy, int r, uint16_t col) {
     /* Shared shape primitive retained for Gem Crypt and combat effects. */
-    if (r < 0) return;
+    if (r < 0 || cx + r < 0 || cx - r >= SCREEN_W
+        || cy + r < 0 || cy - r >= SCREEN_H) return;
     /* Walk the exact floor(sqrt(r*r-dy*dy)) edge incrementally (it only
-     * ever shrinks as |dy| grows) instead of a binary search per row. */
+     * ever shrinks as |dy| grows) instead of a binary search per row.
+     * Rows go through the clipped span writer directly when no keep-out
+     * bands are active, skipping a call layer per scanline. */
     int half = r, r2 = r * r;
+    int direct = !g_band_on[0] && !g_band_on[1];
     for (int d = 0; d <= r; d++) {
         while (half > 0 && half * half + d * d > r2) half--;
-        fill_rect(cx - half, cy - d, half * 2 + 1, 1, col);
-        if (d) fill_rect(cx - half, cy + d, half * 2 + 1, 1, col);
+        if (direct) {
+            fill_rect_px(cx - half, cy - d, half * 2 + 1, 1, col);
+            if (d) fill_rect_px(cx - half, cy + d, half * 2 + 1, 1, col);
+        } else {
+            fill_rect(cx - half, cy - d, half * 2 + 1, 1, col);
+            if (d) fill_rect(cx - half, cy + d, half * 2 + 1, 1, col);
+        }
     }
 }
 static void gcr_art_diamond(int cx, int cy, int w, int h, uint16_t col) {
@@ -41928,18 +41960,43 @@ static int do_span_ready = 0;  /* do_draw just built a tracked frame */
 static void do_present(void) {
     if (!do_span_ready) { do_span_valid = 0; gcr_present(); return; }
     do_span_ready = 0;
-    gcr_wait_fresh_vblank();
+    /* Already early in VBlank is soon enough: the span DMA runs top to
+     * bottom far faster than scanout, so it stays ahead of the beam.
+     * Only wait for a fresh blank when mid-frame or nearly out of it. */
+    if (REG_VCOUNT < 160 || REG_VCOUNT > 200) gcr_wait_fresh_vblank();
     g_vofs = 0;
     for (int y = 0; y < SCREEN_H; y++) {
-        int lo = g_dmin[y] < g_pmin[y] ? g_dmin[y] : g_pmin[y];
-        int hi = g_dmax[y] > g_pmax[y] ? g_dmax[y] : g_pmax[y];
-        if (lo <= hi) {
-            lo &= ~1; hi |= 1;
-            *(volatile uint32_t *)0x040000D4 = (uint32_t)&float_bg_snapshot[y * SCREEN_W + lo];
-            *(volatile uint32_t *)0x040000D8 = 0x06000000u + (uint32_t)((y * SCREEN_W + lo) * 2);
-            *(volatile uint32_t *)0x040000DC = 0x84000000u | (uint32_t)((hi - lo + 1) >> 1);
+        int lo[DTRACK_SPANS * 2], hi[DTRACK_SPANS * 2], n = 0;
+        for (int src = 0; src < 2; src++)
+        for (int i = 0; i < DTRACK_SPANS; i++) {
+            int a = src ? g_pmin[y][i] : g_dmin[y][i];
+            int b = src ? g_pmax[y][i] : g_dmax[y][i];
+            int m = 0;
+            if (a > b) continue;
+            while (m < n && (a > hi[m] + 1 || b + 1 < lo[m])) m++;
+            if (m == n) { lo[n] = a; hi[n] = b; n++; }
+            else {
+                if (a < lo[m]) lo[m] = a;
+                if (b > hi[m]) hi[m] = b;
+                for (int k = m + 1; k < n; ) {
+                    if (lo[k] <= hi[m] + 1 && hi[k] + 1 >= lo[m]) {
+                        if (lo[k] < lo[m]) lo[m] = lo[k];
+                        if (hi[k] > hi[m]) hi[m] = hi[k];
+                        for (int j = k; j + 1 < n; j++) { lo[j] = lo[j + 1]; hi[j] = hi[j + 1]; }
+                        n--;
+                    } else k++;
+                }
+            }
         }
-        g_pmin[y] = g_dmin[y]; g_pmax[y] = g_dmax[y];
+        for (int m = 0; m < n; m++) {
+            int a = lo[m] & ~1, b = hi[m] | 1;
+            *(volatile uint32_t *)0x040000D4 = (uint32_t)&float_bg_snapshot[y * SCREEN_W + a];
+            *(volatile uint32_t *)0x040000D8 = 0x06000000u + (uint32_t)((y * SCREEN_W + a) * 2);
+            *(volatile uint32_t *)0x040000DC = 0x84000000u | (uint32_t)((b - a + 1) >> 1);
+        }
+        for (int i = 0; i < DTRACK_SPANS; i++) {
+            g_pmin[y][i] = g_dmin[y][i]; g_pmax[y][i] = g_dmax[y][i];
+        }
     }
     do_span_valid = 1;
 }
@@ -43242,21 +43299,28 @@ static void do_draw_station(void){
  int cx=x+76,cy=y+76,r=76,top=cy-r,bottom=cy+r,py;
  if(cx-r>=SCREEN_W||cy-r>=SCREEN_H||cx+r<0||cy+r<0)return;
  if(top<0)top=0;if(bottom>=SCREEN_H)bottom=SCREEN_H-1;
+ {int half=-1;
  for(py=top;py<=bottom;py++){
-  int dy=py-cy,remain=r*r-dy*dy;
-  int half,left,right;
+  int dy=py-cy;
+  int left,right;
   uint16_t surface;
-  if(remain<0)continue;
-  half=gcr_art_isqrt(remain);left=cx-half;right=cx+half;
+  if(dy<-r||dy>r)continue;
+  /* Walk the limb edge row to row instead of a square root per row. */
+  if(half<0)half=gcr_art_isqrt(r*r-dy*dy);
+  else{
+   while((half+1)*(half+1)+dy*dy<=r*r)half++;
+   while(half>0&&half*half+dy*dy>r*r)half--;
+  }
+  left=cx-half;right=cx+half;
   if(dy<-42)surface=RGB15(19,20,22);
   else if(dy<18)surface=RGB15(16,17,19);
   else surface=RGB15(12,13,15);
-  fill_rect(left,py,right-left+1,1,surface);
+  fill_rect_px(left,py,right-left+1,1,surface);
   if(left>=0&&left<SCREEN_W){
-   fill_rect(left,py,2,1,RGB15(6,7,9));
-   fill_rect(left+3,py,2,1,RGB15(23,23,24));
+   fill_rect_px(left,py,2,1,RGB15(6,7,9));
+   fill_rect_px(left+3,py,2,1,RGB15(23,23,24));
   }
- }
+ }}
  /* Broad, shallow craters give the moon an unmistakable rocky surface. */
  do_draw_moon_crater(cx-51,cy-25,9);
  do_draw_moon_crater(cx-34,cy-56,7);
@@ -43313,12 +43377,13 @@ static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint
  int y,miny=y0,maxy=y0;
  if(y1<miny)miny=y1;if(y2<miny)miny=y2;
  if(y1>maxy)maxy=y1;if(y2>maxy)maxy=y2;
+ if(miny<0)miny=0;if(maxy>=SCREEN_H)maxy=SCREEN_H-1;
  for(y=miny;y<=maxy;y++){
   int xs[3],n=0;
   if((y>=y0&&y<y1)||(y>=y1&&y<y0))xs[n++]=x0+((x1-x0)*(y-y0))/(y1-y0);
   if((y>=y1&&y<y2)||(y>=y2&&y<y1))xs[n++]=x1+((x2-x1)*(y-y1))/(y2-y1);
   if((y>=y2&&y<y0)||(y>=y0&&y<y2))xs[n++]=x2+((x0-x2)*(y-y2))/(y0-y2);
-  if(n==2){if(xs[0]>xs[1]){int t=xs[0];xs[0]=xs[1];xs[1]=t;}draw_line_15(xs[0],y,xs[1],y,col);}
+  if(n==2){if(xs[0]>xs[1]){int t=xs[0];xs[0]=xs[1];xs[1]=t;}fill_rect_px(xs[0],y,xs[1]-xs[0]+1,1,col);}
  }
 }
 static void do_draw_mining_cube(int cx,int cy,int scale,int ghost){
@@ -43832,16 +43897,22 @@ static void do_draw(void){
  if(!do_span_valid){
   /* First flight frame or returning from a menu: full clear, full copy. */
   do_clear_backbuffer_fast();
-  for(i=0;i<SCREEN_H;i++){g_pmin[i]=0;g_pmax[i]=SCREEN_W-1;}
- }else{
-  /* Erase only what the previous frame drew. */
-  for(i=0;i<SCREEN_H;i++)if(g_pmin[i]<=g_pmax[i]){
-   int lo=g_pmin[i]&~1,hi=g_pmax[i]|1;
-   uint32_t *row=(uint32_t *)(void *)&float_bg_snapshot[i*SCREEN_W+lo];
-   for(int n=(hi-lo+1)>>1;n>0;n--)*row++=0;
+  for(i=0;i<SCREEN_H;i++){
+   g_pmin[i][0]=0;g_pmax[i][0]=SCREEN_W-1;
+   for(int s2=1;s2<DTRACK_SPANS;s2++){g_pmin[i][s2]=255;g_pmax[i][s2]=0;}
   }
+ }else{
+  /* Erase only what the previous frame drew, span by span. */
+  for(i=0;i<SCREEN_H;i++)for(int s2=0;s2<DTRACK_SPANS;s2++)
+   if(g_pmin[i][s2]<=g_pmax[i][s2]){
+    int lo=g_pmin[i][s2]&~1,hi=g_pmax[i][s2]|1;
+    uint32_t *row=(uint32_t *)(void *)&float_bg_snapshot[i*SCREEN_W+lo];
+    for(int n=(hi-lo+1)>>1;n>0;n--)*row++=0;
+   }
  }
- for(i=0;i<SCREEN_H;i++){g_dmin[i]=255;g_dmax[i]=0;}
+ for(i=0;i<SCREEN_H;i++)for(int s2=0;s2<DTRACK_SPANS;s2++){
+  g_dmin[i][s2]=255;g_dmax[i][s2]=0;
+ }
  g_dtrack=1;
  /* World layer: moon first, then live objects in front of its surface. */
  do_draw_station();
@@ -46082,11 +46153,18 @@ reset_duel:
                 uint16_t clk_now = star_clock_now();
                 int clk_dt = (int)(uint16_t)(clk_now - clk_last);
                 clk_last = clk_now;
-                if (clk_dt > 900) clk_dt = 274;
+                /* Cap at 12 frames of elapsed time. The old cap threw
+                 * away any frame slower than ~55 ms and treated it as
+                 * one frame, so below ~18 fps the catch-up silently
+                 * stopped working and the sim ran in slow motion
+                 * (120-tick mining taking 8-10 s at 10 fps). A longer
+                 * stall than that is a menu/pause, not gameplay, so
+                 * it still counts as a single frame to avoid a lurch. */
+                if (clk_dt > 274 * 12) clk_dt = 274;
                 clk_acc += clk_dt;
                 if (!do_paused && !do_station_menu) {
                     int extra = 0;
-                    while (clk_acc >= 411 && extra < 3 && do_active && !do_exit_requested) {
+                    while (clk_acc >= 411 && extra < 11 && do_active && !do_exit_requested) {
                         do_skip_draw = 1;
                         do_tick_game(keys, extra ? 0 : pressed);
                         do_skip_draw = 0;
