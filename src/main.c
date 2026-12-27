@@ -42128,12 +42128,10 @@ static int do_world_depth(void){
 static int do_pick_asteroid_rarity(int x,int y){
  unsigned roll=do_rand()%10000u;
  int dist=do_approx_len(do_abs_int(x-do_station_x),do_abs_int(y-do_station_y));
- /* Colour is earned by distance from the moonbase, measured at the rock
-  * itself so a respawn on the station side of the screen stays plain. */
- if(dist>=2000&&roll<15u)return 4;        /* Prismatic: 0.15%, very deep. */
- if(dist>=1400&&roll<80u)return 3;        /* Purple: 0.8%. */
- if(dist>=900&&roll<300u)return 2;        /* Orange: 3%. */
- if(dist>=520&&roll<800u)return 1;        /* Blue: 8%. */
+ if(dist>=2000&&roll<15u)return 4;
+ if(dist>=1400&&roll<80u)return 3;
+ if(dist>=900&&roll<300u)return 2;
+ if(dist>=520&&roll<800u)return 1;
  return 0;
 }
 /* A circular no-spawn perimeter follows the station through camera motion.
@@ -42150,9 +42148,6 @@ static int do_spawn_position_clear(int x,int y,int player_clearance){
  if(dx*dx+dy*dy<player_clearance*player_clearance)return 0;
  return 1;
 }
-/* Population director: the home sector is empty, then one squid collector
- * at a time, and fighters only well away from the base. Caps stay small
- * even deep out so the screen never fills up. */
 static int do_collector_cap(void){
  int depth=do_world_depth();
  if(depth<300)return 0;
@@ -42257,13 +42252,10 @@ static void do_update_enemies(void){
   }
   if(do_ehp[i]<=0){do_erespawn[i]=1500;continue;}
   x=(int)(do_ex_fp[i]>>8);y=(int)(do_ey_fp[i]>>8);
-  /* Nothing hostile lives inside the station perimeter: retire instead
-   * of stacking up along its edge. */
   if(do_in_station_safe_zone(x,y)){do_ehp[i]=0;do_erespawn[i]=900;continue;}
   dx=120-x;dy=80-y;mag=do_approx_len(dx,dy);
   if(dx*dx+dy*dy>115600){do_ehp[i]=0;do_erespawn[i]=900;continue;}
   if(i>=cap){
-   /* Over the local cap (flew back toward base): break off and leave. */
    if(dx*dx+dy*dy>32400||mag<1){do_ehp[i]=0;do_erespawn[i]=900;continue;}
    do_ex_fp[i]-=(dx*52)/mag;do_ey_fp[i]-=(dy*52)/mag;
   }else if(do_cloak_active==0 && dx*dx+dy*dy<22500 &&
@@ -42278,7 +42270,6 @@ static void do_update_enemies(void){
    }
    do_ex_fp[i]+=do_eroam_dx[i]*10;do_ey_fp[i]+=do_eroam_dy[i]*10;
   }
-  /* Personal space so collectors never stack on one point. */
   {int j;for(j=0;j<DO_ENEMIES;j++)if(j!=i&&do_erespawn[j]==0&&do_ehp[j]>0){
     int sx=(int)(do_ex_fp[i]>>8)-(int)(do_ex_fp[j]>>8);
     int sy=(int)(do_ey_fp[i]>>8)-(int)(do_ey_fp[j]>>8);
@@ -42485,7 +42476,6 @@ static void do_update_fighters(void){
     if(d2>68*68){do_fx_fp[i]+=(dx*speed)/mag;do_fy_fp[i]+=(dy*speed)/mag;}
     else{int turn=(do_tick&1)?1:-1;do_fx_fp[i]+=((-dy*(speed+20))/mag)*turn;do_fy_fp[i]+=((dx*(speed+20))/mag)*turn;}
    }else if(i>=do_fighter_cap()){
-    /* Over the local cap: break off, no firing, leave the sector. */
     if(d2>36100){do_fhp[i]=0;do_frespawn[i]=1200;continue;}
     do_fx_fp[i]-=(dx*64)/mag;do_fy_fp[i]-=(dy*64)/mag;
     do_ffire_cd[i]=240;
@@ -42823,9 +42813,6 @@ static int do_add_mineral_exact(int type,int amount){
  do_minerals[type]+=(uint64_t)gained;do_last_mineral_gained=gained;return type;
 }
 static int do_add_weighted_mineral(int amount,int rarity){
- /* Cumulative weights per 10,000 for diamond, amethyst, amber, sapphire,
-  * emerald, ruby, iron; the remainder is copper. Every tier can drop
-  * every material, better colour just loads the dice. */
  static const uint16_t cut[5][7]={
   {8,20,70,370,970,2170,5170},
   {16,48,180,700,1500,3000,6000},
@@ -42842,7 +42829,6 @@ static int do_add_weighted_mineral(int amount,int rarity){
 }
 static int do_add_asteroid_mineral(int rock,int amount,int final_hit){
  int rarity=(rock>=0&&rock<DO_ROCKS)?do_rarity[rock]:0;
- /* Better colour also means more material per pull, not a fixed type. */
  if(rarity==1)amount+=final_hit?1:((do_rand()&1u)?1:0);
  else if(rarity==2)amount+=final_hit?2:1;
  else if(rarity==3)amount+=final_hit?3:2;
@@ -43821,24 +43807,11 @@ static void do_draw_cargo_box_icon(int x,int y){
 }
 static void do_draw_cargo_gauge(void){
  int pct=do_cargo_percent();
- int fill=do_cargo_bar_fill(30);
- uint64_t used=do_cargo_used();
- uint64_t cap=(uint64_t)do_cargo_capacity_each()*7u;
- uint16_t col=(pct>=90)?RGB15(31,12,7):(pct>=70?RGB15(31,22,6):RGB15(18,29,16));
- int pct_digits=(pct>=100)?3:((pct>=10)?2:1);
- int used_chars=(used<10u)?1:((used<100u)?2:((used<1000u)?3:((used<10000u)?4:((used<100000u)?5:4))));
- fill_rect(190,113,48,31,RGB15(1,4,8));
- draw_rect_outline(190,113,48,31,RGB15(12,21,26));
- do_draw_cargo_box_icon(199,121);
- draw_text_small(208,116,"CARGO",1,RGB15(20,27,29));
- do_draw_u64_compact(214-used_chars*5,126,used,20,RGB15(26,29,29));
- draw_text_small(214,126,"/",1,RGB15(14,20,22));
- do_draw_u64_compact(219,126,cap,18,RGB15(16,22,24));
- fill_rect(194,135,32,5,RGB15(2,5,7));
- if(fill>0)fill_rect(195,136,fill,3,col);
- draw_rect_outline(194,135,32,5,RGB15(12,21,26));
- do_draw_number(228-pct_digits*5,135,pct,col);
- draw_text_small(228,135,"%",1,col);
+ int digits=(pct>=100)?3:((pct>=10)?2:1);
+ uint16_t col=(pct>=90)?RGB15(31,12,7):(pct>=70?RGB15(31,22,6):RGB15(22,29,20));
+ do_draw_cargo_box_icon(205,133);
+ do_draw_number(214,129,pct,col);
+ draw_text_small(214+digits*5,129,"%",1,col);
 }
 static void do_draw_xp_side_gauge(void){
  int fill=do_xp_bar_fill(48);
@@ -44149,7 +44122,7 @@ static void do_draw(void){
  gcr_backbuffer_begin();
  do_new_count=0;
  xp_sig=do_xp_bar_fill(48)*131+(int)(do_level&0x3FFu);
- {uint64_t cu=do_cargo_used();cargo_sig=do_cargo_percent()*100000+(int)(cu>99999u?99999u:cu)+do_cargo_capacity_each();}
+ cargo_sig=do_cargo_percent();
  xp_dirty=(xp_sig!=do_hud_xp_sig)||do_prev_overlaps(194,48,240,116);
  cargo_dirty=(cargo_sig!=do_hud_cargo_sig)||do_prev_overlaps(188,112,240,144);
  do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
@@ -44294,7 +44267,7 @@ static void do_draw(void){
  /* Compact 35-pixel speed gauge: 27 pixels for cruise, 7 for booster overrun. */
  fill_rect(45,151,36,4,RGB15(2,4,6));draw_rect_outline(45,151,36,4,RGB15(9,13,16));
  {int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();if(speed<=cruise)green=(speed*27)/cruise;else{green=27;red=((speed-cruise)*7)/(boost-cruise);}if(green>27)green=27;if(red>7)red=7;if(green>0)fill_rect(46,152,green,2,RGB15(6,27,10));if(red>0)fill_rect(73,152,red,2,RGB15(31,6,5));}
- if(do_boost_timer>0)draw_text_small(108,149,"BST",1,RGB15(31,8,6));else if(do_boost_cd==0)draw_text_small(108,149,"RDY",1,RGB15(8,25,12));else draw_text_small(108,149,"CD",1,RGB15(25,10,7));
+ {uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);fill_rect(108,149,7,7,bc);draw_rect_outline(108,149,7,7,RGB15(2,5,6));}
  do_draw_mode_lamp();
  if(do_abs_int(do_station_x-120)<150&&do_abs_int(do_station_y-80)<150){
   do_track(3,44,96,54);
