@@ -821,7 +821,11 @@ static int g_menu_bezel_on_screen = 0;
 static void clear_vram_fast(uint16_t color) {
     g_menu_bezel_on_screen = 0;
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
-    for (int i = 0; i < (SCREEN_W * SCREEN_H) / 2; i++) VRAM32[i] = pair;
+    volatile uint32_t *dst = VRAM32;
+    for (int i = 0; i < (SCREEN_W * SCREEN_H) / 8; i++) {
+        dst[0] = pair; dst[1] = pair; dst[2] = pair; dst[3] = pair;
+        dst += 4;
+    }
 }
 /* Two keep-out rects for mover drawing: while on, fill_rect and
  * draw_line_15 split/skip around them instead of painting over.
@@ -850,6 +854,7 @@ static void fill_rect_px(int x, int y, int w, int h, uint16_t color) {
         int n = w;
                 if ((x & 1) && n > 0) { *dst++ = color; n--; }
         volatile uint32_t *dst32 = (volatile uint32_t *)dst;
+        while (n >= 8) { dst32[0] = pair; dst32[1] = pair; dst32[2] = pair; dst32[3] = pair; dst32 += 4; n -= 8; }
         while (n >= 2) { *dst32++ = pair; n -= 2; }
         if (n > 0) *(volatile uint16_t *)dst32 = color;
     }
@@ -928,14 +933,21 @@ static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
             fill_rect_px(x0 < x1 ? x0 : x1, y0, dx + 1, 1, col);
             return;
         }
-        for (int guard = 0; guard < 1024; guard++) {
-            if ((unsigned)x0 < SCREEN_W && (unsigned)y0 < SCREEN_H) {
-                VRAM[y0 * SCREEN_W + x0] = col;
-                            }
-            if (x0 == x1 && y0 == y1) break;
-            int e2 = err * 2;
-            if (e2 > -dy) { err -= dy; x0 += sx; }
-            if (e2 < dx)  { err += dx; y0 += sy; }
+        if (dx == 0 && dy < 1024) { /* vertical run: one clipped span fill */
+            fill_rect_px(x0, y0 < y1 ? y0 : y1, 1, dy + 1, col);
+            return;
+        }
+        {
+            int idx = y0 * SCREEN_W + x0;
+            int step_x = sx, step_y = sy * SCREEN_W;
+            for (int guard = 0; guard < 1024; guard++) {
+                if ((unsigned)x0 < SCREEN_W && (unsigned)y0 < SCREEN_H)
+                    VRAM[idx] = col;
+                if (x0 == x1 && y0 == y1) break;
+                int e2 = err * 2;
+                if (e2 > -dy) { err -= dy; x0 += sx; idx += step_x; }
+                if (e2 < dx)  { err += dx; y0 += sy; idx += step_y; }
+            }
         }
         return;
     }
@@ -39202,6 +39214,7 @@ static void pack_ram_fill(int x, int y, int w, int h, uint16_t color) {
         int n = w;
         if ((x & 1) && n > 0) { *dst++ = color; n--; }
         uint32_t *dst32 = (uint32_t *)dst;
+        while (n >= 8) { dst32[0] = pair; dst32[1] = pair; dst32[2] = pair; dst32[3] = pair; dst32 += 4; n -= 8; }
         while (n >= 2) { *dst32++ = pair; n -= 2; }
         if (n > 0) *(uint16_t *)dst32 = color;
     }
@@ -41909,14 +41922,23 @@ static void draw_slots_screen(void) {
 
 /* All optional widgets, screensavers, and their menu code removed. */
 
-/* DarkOrbit's frame-present helper; its random stream is self-contained. */
-/* DarkOrbit uses the same simple, proven frame path as the earlier smooth
- * build: clear the EWRAM backbuffer, draw the complete scene, and present it
- * with one contiguous DMA. No per-pixel dirty tracking or hundreds of tiny
- * DMA launches are performed in the flight loop. */
-static void do_present(void) {
-    gcr_present();
-}
+/* DarkOrbit flight rendering: the EWRAM backbuffer holds the complete
+ * frame, but a flight frame only erases/redraws the rects that moved and
+ * only DMA-presents those spans. Clearing all 76.8 KB of EWRAM and then
+ * DMA-copying all 76.8 KB back out every frame was the lag: mining ran
+ * at a fraction of real time. Menus/pause/entry still do a full clear
+ * and full present (do_full_frame). */
+static void do_present(void);
+#define DO_RECT_MAX 64
+static int16_t do_prev_rects[DO_RECT_MAX][4];
+static int16_t do_new_rects[DO_RECT_MAX][4];
+static int16_t do_dirty_rects[DO_RECT_MAX][4];
+static int do_prev_count=0,do_new_count=0,do_dirty_count=0;
+static int do_full_frame=1,do_present_full=1;
+static int do_prev_station_x=0,do_prev_station_y=0,do_prev_station_valid=0;
+static int do_hud_xp_sig=-1,do_hud_cargo_sig=-1;
+static int do_suppress_draw=0,do_clock_valid=0,do_catchup_acc=0;
+static uint16_t do_last_clock=0;
 
 /* ---- DARKORBIT: Moonbase + continuous procedural space -----------------
  * Camera follows the orb. The Moon Universal Station is a persistent world
@@ -42489,7 +42511,8 @@ static void do_draw_u64(int x,int y,uint64_t value,uint16_t color){
 static void do_draw_u64_compact(int x,int y,uint64_t value,int max_width,uint16_t color){
  char out[20],rev[20];int n=0,rn=0;
  if(value<100000u){
-  do{rev[rn++]=(char)('0'+(value%10u));value/=10u;}while(value&&rn<19);
+  uint32_t v=(uint32_t)value;
+  do{rev[rn++]=(char)('0'+(v%10u));v/=10u;}while(v&&rn<19);
   while(rn>0)out[n++]=rev[--rn];
  }else{
   static const char suffix[6]={'K','M','B','T','Q','E'};
@@ -42512,27 +42535,33 @@ static uint64_t do_cargo_used(void){
 static int do_cargo_percent(void){
  uint64_t used=do_cargo_used(),cap=(uint64_t)do_cargo_capacity_each()*7u;
  if(!cap)return 0;if(used>=cap)return 100;
- return (int)((used*100u)/cap);
+ return (int)(((uint32_t)used*100u)/(uint32_t)cap);
 }
 static int do_cargo_bar_fill(int width){
  uint64_t used=do_cargo_used(),cap=(uint64_t)do_cargo_capacity_each()*7u;
  if(width<1||!cap||!used)return 0;if(used>=cap)return width;
- return (int)((used*(uint64_t)width)/cap);
+ return (int)(((uint32_t)used*(uint32_t)width)/(uint32_t)cap);
 }
 static int do_blueprint_count(void){
  int i,n=0;for(i=0;i<10;i++)if(do_blueprint_mask&(1u<<i))n++;return n;
 }
 static int do_xp_bar_fill(int width){
- uint64_t need,progress,q,r;
+ uint64_t need,progress;
+ uint32_t n32,q,r;
  int n;
  if(width<1||do_xp_next<=do_xp_level_start)return 0;
  need=do_xp_next-do_xp_level_start;
  progress=(do_xp>do_xp_level_start)?do_xp-do_xp_level_start:0;
  if(progress>=need)return width;
- q=need/(uint64_t)width;r=need%(uint64_t)width;
+ /* 32-bit path: the old 64-bit divide/mod loop ran every flight frame
+  * for the side gauge even at level 1. Only astronomically large XP
+  * spans take the scaledown, moving the fill by at most one pixel. */
+ while(need>0xFFFFFFFFull){need>>=1;progress>>=1;}
+ n32=(uint32_t)need;
+ q=n32/(uint32_t)width;r=n32%(uint32_t)width;
  for(n=width;n>0;n--){
-  uint64_t mark=q*(uint64_t)n+(r*(uint64_t)n)/(uint64_t)width;
-  if(progress>=mark)return n;
+  uint32_t mark=q*(uint32_t)n+(r*(uint32_t)n)/(uint32_t)width;
+  if((uint32_t)progress>=mark)return n;
  }
  return 0;
 }
@@ -43168,7 +43197,7 @@ static void do_save_apply(void){
  do_clamp_loadout_for_frame();do_apply_cargo_capacity();do_refresh_shield_stats(0);
 }
 static void do_init(void){
- int i; do_active=1;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
+ int i; do_active=1;do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;do_prev_station_valid=0;do_hud_xp_sig=-1;do_hud_cargo_sig=-1;do_suppress_draw=0;do_clock_valid=0;do_catchup_acc=0;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
  do_current_target=-1;do_manual_target=0;do_a_hold_frames=0;do_a_hold_active=0;do_a_hold_consumed=0;
  do_inv_tab=0;do_inv_cursor=0;do_inv_notice=0;
@@ -43309,9 +43338,9 @@ static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint
  x20=(int32_t)x2*65536+s20*(miny-y2);
  for(y=miny;y<=maxy;y++){
   int xs[3],n=0;
-  if((y>=y0&&y<y1)||(y>=y1&&y<y0))xs[n++]=(int)(x01/65536);
-  if((y>=y1&&y<y2)||(y>=y2&&y<y1))xs[n++]=(int)(x12/65536);
-  if((y>=y2&&y<y0)||(y>=y0&&y<y2))xs[n++]=(int)(x20/65536);
+  if((y>=y0&&y<y1)||(y>=y1&&y<y0))xs[n++]=(int)(x01>=0?(x01>>16):-((-x01)>>16));
+  if((y>=y1&&y<y2)||(y>=y2&&y<y1))xs[n++]=(int)(x12>=0?(x12>>16):-((-x12)>>16));
+  if((y>=y2&&y<y0)||(y>=y0&&y<y2))xs[n++]=(int)(x20>=0?(x20>>16):-((-x20)>>16));
   if(n==2){if(xs[0]>xs[1]){int t=xs[0];xs[0]=xs[1];xs[1]=t;}fill_rect_px(xs[0],y,xs[1]-xs[0]+1,1,col);}
   x01+=s01;x12+=s12;x20+=s20;
  }
@@ -43800,6 +43829,228 @@ static void do_draw_loot_popup(void){
   row++;
  }
 }
+/* ---- DarkOrbit dirty-rect flight rendering ---- */
+static void do_rect_clip(int *x0,int *y0,int *x1,int *y1){
+ if(*x0<0)*x0=0;
+ if(*y0<0)*y0=0;
+ if(*x1>SCREEN_W)*x1=SCREEN_W;
+ if(*y1>SCREEN_H)*y1=SCREEN_H;
+ *x0&=~1;
+ *x1=(*x1+1)&~1;
+ if(*x1>SCREEN_W)*x1=SCREEN_W;
+}
+static void do_dirty_add(int x0,int y0,int x1,int y1){
+ int i;
+ do_rect_clip(&x0,&y0,&x1,&y1);
+ if(x1<=x0||y1<=y0)return;
+ for(i=0;i<do_dirty_count;i++){
+  int ex0=do_dirty_rects[i][0],ey0=do_dirty_rects[i][1];
+  int ex1=do_dirty_rects[i][2],ey1=do_dirty_rects[i][3];
+  if(x0<=ex1&&ex0<=x1&&y0<=ey1&&ey0<=y1){
+   int ux0=x0<ex0?x0:ex0,uy0=y0<ey0?y0:ey0;
+   int ux1=x1>ex1?x1:ex1,uy1=y1>ey1?y1:ey1;
+   int ua=(ux1-ux0)*(uy1-uy0);
+   int sa=(x1-x0)*(y1-y0)+(ex1-ex0)*(ey1-ey0);
+   if(ua*4<=sa*5){
+    do_dirty_count--;
+    do_dirty_rects[i][0]=do_dirty_rects[do_dirty_count][0];
+    do_dirty_rects[i][1]=do_dirty_rects[do_dirty_count][1];
+    do_dirty_rects[i][2]=do_dirty_rects[do_dirty_count][2];
+    do_dirty_rects[i][3]=do_dirty_rects[do_dirty_count][3];
+    do_dirty_add(ux0,uy0,ux1,uy1);
+    return;
+   }
+  }
+ }
+ if(do_dirty_count>=DO_RECT_MAX){
+  int last=DO_RECT_MAX-1;
+  if(x0<do_dirty_rects[last][0])do_dirty_rects[last][0]=(int16_t)x0;
+  if(y0<do_dirty_rects[last][1])do_dirty_rects[last][1]=(int16_t)y0;
+  if(x1>do_dirty_rects[last][2])do_dirty_rects[last][2]=(int16_t)x1;
+  if(y1>do_dirty_rects[last][3])do_dirty_rects[last][3]=(int16_t)y1;
+  return;
+ }
+ do_dirty_rects[do_dirty_count][0]=(int16_t)x0;
+ do_dirty_rects[do_dirty_count][1]=(int16_t)y0;
+ do_dirty_rects[do_dirty_count][2]=(int16_t)x1;
+ do_dirty_rects[do_dirty_count][3]=(int16_t)y1;
+ do_dirty_count++;
+}
+static void do_track(int x0,int y0,int x1,int y1){
+ do_rect_clip(&x0,&y0,&x1,&y1);
+ if(x1<=x0||y1<=y0)return;
+ if(do_new_count<DO_RECT_MAX){
+  do_new_rects[do_new_count][0]=(int16_t)x0;
+  do_new_rects[do_new_count][1]=(int16_t)y0;
+  do_new_rects[do_new_count][2]=(int16_t)x1;
+  do_new_rects[do_new_count][3]=(int16_t)y1;
+  do_new_count++;
+ }
+ do_dirty_add(x0,y0,x1,y1);
+}
+static int do_prev_overlaps(int x0,int y0,int x1,int y1){
+ int i;
+ for(i=0;i<do_prev_count;i++)
+  if(x0<do_prev_rects[i][2]&&do_prev_rects[i][0]<x1&&
+     y0<do_prev_rects[i][3]&&do_prev_rects[i][1]<y1)return 1;
+ return 0;
+}
+static uint16_t do_moon_surface(int dy){
+ if(dy<-42)return RGB15(19,20,22);
+ if(dy<18)return RGB15(16,17,19);
+ return RGB15(12,13,15);
+}
+static void do_draw_moon_features(int cx,int cy){
+ do_draw_moon_crater(cx-51,cy-25,9);
+ do_draw_moon_crater(cx-34,cy-56,7);
+ do_draw_moon_crater(cx-69,cy-41,6);
+ do_draw_moon_crater(cx-45,cy-67,4);
+ fill_rect(cx-48,cy-30,36,3,RGB15(5,7,9));
+ fill_rect(cx-43,cy-36,27,6,RGB15(8,10,13));
+ fill_rect(cx-36,cy-42,13,6,RGB15(10,13,16));
+ draw_line_15(cx-36,cy-42,cx-30,cy-47,RGB15(20,23,25));
+ draw_line_15(cx-30,cy-47,cx-23,cy-42,RGB15(20,23,25));
+ draw_filled_circle(cx-29,cy-44,2,RGB15(7,24,31));
+ draw_filled_circle(cx-29,cy-44,1,RGB15(23,31,31));
+}
+/* Restore one erased rect to background: black space plus the moon disc
+ * clipped to the rect. Craters/apron paint a little outside the rect;
+ * that area is background, a not-yet-erased old object (erased by its
+ * own rect), or HUD (redrawn later this frame), so it is safe. */
+static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
+ int cx=do_station_x+76,cy=do_station_y+76,r=76,py,half=-1;
+ if(x1<=x0||y1<=y0)return;
+ fill_rect_px(x0,y0,x1-x0,y1-y0,RGB15(0,0,0));
+ if(cx+r<x0||cx-r>=x1||cy+r<y0||cy-r>=y1)return;
+ {
+  int top=y0>cy-r?y0:cy-r;
+  int bottom=y1-1<cy+r?y1-1:cy+r;
+  for(py=top;py<=bottom;py++){
+   int dy=py-cy,left,right;
+   if(half<0)half=gcr_art_isqrt(r*r-dy*dy);
+   else{
+    while((half+1)*(half+1)+dy*dy<=r*r)half++;
+    while(half>0&&half*half+dy*dy>r*r)half--;
+   }
+   left=cx-half;right=cx+half;
+   if(right>=x0&&left<x1){
+    int lx=left>x0?left:x0;
+    int rx=right<x1-1?right:x1-1;
+    fill_rect_px(lx,py,rx-lx+1,1,do_moon_surface(dy));
+   }
+   if(left>=0&&left<SCREEN_W){
+    fill_rect_px(left,py,2,1,RGB15(6,7,9));
+    fill_rect_px(left+3,py,2,1,RGB15(23,23,24));
+   }
+  }
+ }
+ if(features&&x1>cx-76&&x0<cx-11&&y1>cy-72&&y0<cy-14)
+  do_draw_moon_features(cx,cy);
+}
+/* The moon moved a few pixels with the camera. Only the limb slivers,
+ * the top/bottom caps, band-boundary rows and the crater/apron spots
+ * change; the disc interior is identical, so do not repaint it. */
+static void do_moon_shift_update(void){
+ int pcx=do_prev_station_x+76,pcy=do_prev_station_y+76;
+ int cx=do_station_x+76,cy=do_station_y+76;
+ int r=76,py,phalf=-1,nhalf=-1,top,bottom;
+ int mincx=pcx<cx?pcx:cx,maxcx=pcx>cx?pcx:cx;
+ int mincy=pcy<cy?pcy:cy,maxcy=pcy>cy?pcy:cy;
+ if(pcx==cx&&pcy==cy)return;
+ if((pcx+r<0||pcx-r>=SCREEN_W||pcy+r<0||pcy-r>=SCREEN_H)&&
+    (cx+r<0||cx-r>=SCREEN_W||cy+r<0||cy-r>=SCREEN_H))return;
+ do_dirty_add(mincx-r-2,mincy-r,mincx-r+10,maxcy+r+1);
+ do_dirty_add(maxcx+r-8,mincy-r,maxcx+r+3,maxcy+r+1);
+ if(pcy!=cy){
+  do_dirty_add(mincx-r,mincy-r-2,maxcx+r+1,mincy-r+10);
+  do_dirty_add(mincx-r,maxcy+r-8,maxcx+r+1,maxcy+r+3);
+  do_dirty_add(cx-r,cy-44,cx+r+1,cy-40);
+  do_dirty_add(cx-r,cy+16,cx+r+1,cy+20);
+ }
+ do_dirty_add(pcx-76,pcy-72,pcx-11,pcy-14);
+ do_dirty_add(cx-76,cy-72,cx-11,cy-14);
+ top=mincy-r;if(top<0)top=0;
+ bottom=maxcy+r;if(bottom>=SCREEN_H)bottom=SCREEN_H-1;
+ for(py=top;py<=bottom;py++){
+  int pdy=py-pcy,ndy=py-cy;
+  int have_old=(pdy>=-r&&pdy<=r),have_new=(ndy>=-r&&ndy<=r);
+  int ol=0,orx=-1,nl=0,nrx=-1;
+  if(have_old){
+   if(phalf<0)phalf=gcr_art_isqrt(r*r-pdy*pdy);
+   else{
+    while((phalf+1)*(phalf+1)+pdy*pdy<=r*r)phalf++;
+    while(phalf>0&&phalf*phalf+pdy*pdy>r*r)phalf--;
+   }
+   ol=pcx-phalf;orx=pcx+phalf;
+  }
+  if(have_new){
+   if(nhalf<0)nhalf=gcr_art_isqrt(r*r-ndy*ndy);
+   else{
+    while((nhalf+1)*(nhalf+1)+ndy*ndy<=r*r)nhalf++;
+    while(nhalf>0&&nhalf*nhalf+ndy*ndy>r*r)nhalf--;
+   }
+   nl=cx-nhalf;nrx=cx+nhalf;
+  }
+  if(have_old&&have_new&&do_moon_surface(pdy)!=do_moon_surface(ndy)){
+   fill_rect_px(nl,py,nrx-nl+1,1,do_moon_surface(ndy));
+   if(ol<nl)fill_rect_px(ol,py,nl-ol,1,RGB15(0,0,0));
+   if(orx>nrx)fill_rect_px(nrx+1,py,orx-nrx,1,RGB15(0,0,0));
+  }else{
+   if(have_old){
+    if(!have_new)fill_rect_px(ol,py,orx-ol+1,1,RGB15(0,0,0));
+    else{
+     if(ol<nl)fill_rect_px(ol,py,(nl<orx+1?nl:orx+1)-ol,1,RGB15(0,0,0));
+     if(orx>nrx){
+      int sx=nrx+1>ol?nrx+1:ol;
+      fill_rect_px(sx,py,orx-sx+1,1,RGB15(0,0,0));
+     }
+    }
+   }
+   if(have_new){
+    uint16_t surface=do_moon_surface(ndy);
+    if(!have_old)fill_rect_px(nl,py,nrx-nl+1,1,surface);
+    else{
+     if(nl<ol)fill_rect_px(nl,py,(ol<nrx+1?ol:nrx+1)-nl,1,surface);
+     if(nrx>orx){
+      int sx=orx+1>nl?orx+1:nl;
+      fill_rect_px(sx,py,nrx-sx+1,1,surface);
+     }
+     if(nl<ol)fill_rect_px(nl,py,6+(ol-nl),1,surface);
+     else if(nl>ol)fill_rect_px(nl,py,6,1,surface);
+    }
+   }
+  }
+  if(have_new&&nl>=0&&nl<SCREEN_W){
+   fill_rect_px(nl,py,2,1,RGB15(6,7,9));
+   fill_rect_px(nl+3,py,2,1,RGB15(23,23,24));
+  }
+ }
+ do_restore_bg_rect(pcx-61,pcy-35,pcx-40,pcy-14,0);
+ do_restore_bg_rect(pcx-42,pcy-64,pcx-25,pcy-47,0);
+ do_restore_bg_rect(pcx-76,pcy-48,pcx-61,pcy-33,0);
+ do_restore_bg_rect(pcx-50,pcy-72,pcx-39,pcy-61,0);
+ do_restore_bg_rect(pcx-49,pcy-48,pcx-11,pcy-26,0);
+ if(cx+r>=0&&cx-r<SCREEN_W&&cy+r>=0&&cy-r<SCREEN_H)
+  do_draw_moon_features(cx,cy);
+}
+static void do_present(void){
+ int i,y;
+ if(do_present_full||do_dirty_count<=0){gcr_present();return;}
+ gcr_wait_fresh_vblank();
+ g_vofs=0;
+ for(i=0;i<do_dirty_count;i++){
+  int x0=do_dirty_rects[i][0],y0=do_dirty_rects[i][1];
+  int x1=do_dirty_rects[i][2],y1=do_dirty_rects[i][3];
+  int words=(x1-x0)/2;
+  if(words<=0)continue;
+  for(y=y0;y<y1;y++){
+   int off=y*SCREEN_W+x0;
+   *(volatile uint32_t *)0x040000D4=(uint32_t)(float_bg_snapshot+off);
+   *(volatile uint32_t *)0x040000D8=0x06000000u+(uint32_t)off*2u;
+   *(volatile uint32_t *)0x040000DC=0x84000000u|(uint32_t)words;
+  }
+ }
+}
 static void do_clear_backbuffer_fast(void){
  /* Clear synchronously before drawing. An asynchronous DMA fill here can
   * contend with the CPU as it paints the same EWRAM frame buffer. The
@@ -43821,19 +44072,51 @@ static void do_draw_mode_lamp(void){
 }
 static void do_draw(void){
  int i,x=120,y=80;
+ int xp_sig,cargo_sig,xp_dirty,cargo_dirty;
  title_star_prev_valid=0;
  if(bgs_on)bgs_off();
  gcr_backbuffer_begin();
- do_clear_backbuffer_fast();
- /* World layer: moon first, then live objects in front of its surface. */
- do_draw_station();
- for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H)do_draw_asteroid(i);}
- for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i])do_draw_supply_box(i);
- for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i])do_draw_loot_pod(i);
- for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int ex=(int)(do_ex_fp[i]>>8),ey=(int)(do_ey_fp[i]>>8);if(ex>-18&&ex<258&&ey>-18&&ey<178)do_draw_enemy(i);}
- for(i=0;i<DO_FIGHTERS;i++)if(do_fhp[i]>0&&do_frespawn[i]==0){int fx=(int)(do_fx_fp[i]>>8),fy=(int)(do_fy_fp[i]>>8);if(fx>-40&&fx<280&&fy>-36&&fy<196){if(i==DO_BOSS_SLOT)do_draw_boss(i);else do_draw_fighter(i);}}
+ do_new_count=0;
+ xp_sig=do_xp_bar_fill(48)*131+(int)(do_level&0x3FFu);
+ cargo_sig=do_cargo_percent();
+ xp_dirty=(xp_sig!=do_hud_xp_sig)||do_prev_overlaps(194,48,240,116);
+ cargo_dirty=(cargo_sig!=do_hud_cargo_sig)||do_prev_overlaps(188,112,240,144);
+ do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
+ if(do_full_frame||!do_prev_station_valid||
+    do_abs_int(do_station_x-do_prev_station_x)>4||
+    do_abs_int(do_station_y-do_prev_station_y)>4){
+  do_present_full=1;do_dirty_count=0;
+  do_clear_backbuffer_fast();
+  /* World layer: moon first, then live objects in front of its surface. */
+  do_draw_station();
+ }else{
+  do_present_full=0;do_dirty_count=0;
+  for(i=0;i<do_prev_count;i++)
+   do_dirty_add(do_prev_rects[i][0],do_prev_rects[i][1],
+                do_prev_rects[i][2],do_prev_rects[i][3]);
+  do_moon_shift_update();
+  for(i=0;i<do_prev_count;i++)
+   do_restore_bg_rect(do_prev_rects[i][0],do_prev_rects[i][1],
+                      do_prev_rects[i][2],do_prev_rects[i][3],1);
+ }
+ for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
+ for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]){do_track(do_bx[i]-12,do_by[i]-12,do_bx[i]+13,do_by[i]+14);do_draw_supply_box(i);}
+ for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){do_track(do_lx[i]-8,do_ly[i]-8,do_lx[i]+9,do_ly[i]+9);do_draw_loot_pod(i);}
+ for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int ex=(int)(do_ex_fp[i]>>8),ey=(int)(do_ey_fp[i]>>8);if(ex>-18&&ex<258&&ey>-18&&ey<178){do_track(ex-12,ey-12,ex+13,ey+16);do_draw_enemy(i);}}
+ for(i=0;i<DO_FIGHTERS;i++)if(do_fhp[i]>0&&do_frespawn[i]==0){int fx=(int)(do_fx_fp[i]>>8),fy=(int)(do_fy_fp[i]>>8);if(fx>-40&&fx<280&&fy>-36&&fy<196){
+   if(i==DO_BOSS_SLOT){int bl=fx-17,bt=fy-32;if(bl<2)bl=2;if(bl>204)bl=204;if(bt<2)bt=2;
+    do_track(fx-31,fy-33,fx+32,fy+26);do_track(bl-1,bt-1,bl+35,bt+5);do_draw_boss(i);}
+   else{do_track(fx-20,fy-13,fx+21,fy+14);do_draw_fighter(i);}
+  }}
+ if(do_target_is_alive(do_current_target)){int tx,ty,tr=(do_current_target==DO_ENEMIES+DO_BOSS_SLOT)?34:19;
+  do_target_position(do_current_target,&tx,&ty);
+  if(tx>=-40&&tx<=280&&ty>=-38&&ty<=198)do_track(tx-tr-1,ty-tr-1,tx+tr+2,ty+tr+2);}
  do_draw_target_marker();
+ if(do_fshot_live){int sx=(int)(do_fshot_x_fp>>8),sy=(int)(do_fshot_y_fp>>8);
+  do_track(sx-8,sy-8,sx+9,sy+9);}
  do_draw_fighter_shot();
+ do_track(86,46,155,115);
+ if(do_frame_blowout_timer>0)do_track(84,44,157,116);
  /* Exhaust starts at the rear of the active frame so nozzle art is never
   * buried under the flame core. Length scales with hull size / boost. */
  {
@@ -43910,9 +44193,31 @@ static void do_draw(void){
   draw_line_15(hx-2,hy,hx+2,hy,c);draw_line_15(hx,hy-2,hx,hy+2,c);
   draw_filled_circle(hx,hy,1,RGB15(22,31,31));
  }
- do_draw_mining_beam();do_draw_blaster_bolt();
+ if(do_mining_laser_timer>0){int tx=do_mining_laser_x,ty=do_mining_laser_y;
+  int bx0=tx<120?tx:120,bx1=tx>120?tx:120;
+  int by0=ty<80?ty:80,by1=ty>80?ty:80;
+  do_track(bx0-8,by0-8,bx1+9,by1+9);do_track(134,40,176,60);}
+ do_draw_mining_beam();
+ if(do_auto_laser_timer>0&&do_auto_laser_total>0){
+  int tx=do_auto_bolt_tx,ty=do_auto_bolt_ty;
+  int dx=tx-do_auto_bolt_sx,dy=ty-do_auto_bolt_sy;
+  int major=do_abs_int(dx)>do_abs_int(dy)?do_abs_int(dx):do_abs_int(dy);
+  if(major>=1){int elapsed=do_auto_laser_total-do_auto_laser_timer;
+   int travel;
+   if(elapsed<0)elapsed=0;
+   travel=(elapsed*do_laser_speed100(do_auto_laser_type))/100;
+   if(travel>major)travel=major;
+   do_track(do_auto_bolt_sx+(dx*travel)/major-10,
+            do_auto_bolt_sy+(dy*travel)/major-10,
+            do_auto_bolt_sx+(dx*travel)/major+11,
+            do_auto_bolt_sy+(dy*travel)/major+11);
+   if(do_auto_laser_timer<=1)do_track(tx-6,ty-6,tx+7,ty+7);}
+ }
+ do_draw_blaster_bolt();
  /* Compact flight HUD: ammo, a base-pointing compass, cargo canister,
   * vertical XP gauge and short-lived reward notices. No radar object scan. */
+ if(do_toast_timer[0]>0||do_toast_timer[1]>0||do_toast_timer[2]>0||do_toast_timer[3]>0)
+  do_track(2,50,96,110);
  do_draw_ammo_hud();do_draw_compass();do_draw_xp_side_gauge();do_draw_cargo_gauge();do_draw_loot_popup();
  draw_text_small(5,149,"SPD",1,RGB15(12,17,19));do_draw_number(23,149,do_speed_value(),(do_boost_timer>0||do_speed_value()>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
  /* Compact 35-pixel speed gauge: 27 pixels for cruise, 7 for booster overrun. */
@@ -43920,14 +44225,33 @@ static void do_draw(void){
  {int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();if(speed<=cruise)green=(speed*27)/cruise;else{green=27;red=((speed-cruise)*7)/(boost-cruise);}if(green>27)green=27;if(red>7)red=7;if(green>0)fill_rect(46,152,green,2,RGB15(6,27,10));if(red>0)fill_rect(73,152,red,2,RGB15(31,6,5));}
  if(do_boost_timer>0)draw_text_small(108,149,"BST",1,RGB15(31,8,6));else if(do_boost_cd==0)draw_text_small(108,149,"RDY",1,RGB15(8,25,12));else draw_text_small(108,149,"CD",1,RGB15(25,10,7));
  do_draw_mode_lamp();
- if(do_abs_int(do_station_x-120)<150&&do_abs_int(do_station_y-80)<150)
+ if(do_abs_int(do_station_x-120)<150&&do_abs_int(do_station_y-80)<150){
+  do_track(3,44,96,54);
   draw_text_small(5,46,"A:SHIPYARD  B:SELL",1,RGB15(12,22,25));
- if(do_cloak_active)draw_text_small(118,46,"CLOAK ON",1,RGB15(8,26,31));
+ }
+ if(do_cloak_active){do_track(116,44,162,54);
+  draw_text_small(118,46,"CLOAK ON",1,RGB15(8,26,31));}
  if(do_boss_kind>=0){
+  do_track(76,16,208,34);
   do_draw_boss_skull(86,25);
   draw_text_small_fit(96,23,do_boss_name(do_boss_kind),108,
                       do_boss_kind==0?RGB15(31,16,10):(do_boss_kind==1?RGB15(25,13,31):RGB15(22,29,31)));
  }
+ do_dirty_add(2,2,128,18);
+ do_dirty_add(188,0,240,50);
+ do_dirty_add(2,146,132,160);
+ if(xp_dirty)do_dirty_add(194,48,240,116);
+ if(cargo_dirty)do_dirty_add(188,112,240,144);
+ do_prev_count=do_new_count;
+ for(i=0;i<do_new_count;i++){
+  do_prev_rects[i][0]=do_new_rects[i][0];
+  do_prev_rects[i][1]=do_new_rects[i][1];
+  do_prev_rects[i][2]=do_new_rects[i][2];
+  do_prev_rects[i][3]=do_new_rects[i][3];
+ }
+ do_prev_station_x=do_station_x;do_prev_station_y=do_station_y;
+ do_prev_station_valid=1;
+ do_full_frame=0;
 }
 
 static void do_draw_mineral_icon(int x,int y,int type);
@@ -43946,6 +44270,7 @@ static void do_sell_all_cargo(void){
 }
 static void do_draw_station_sell_menu(void){
  int i,value=do_cargo_sell_value();
+ do_full_frame=1;do_present_full=1;
  title_star_prev_valid=0;if(bgs_on)bgs_off();gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
  fill_rect(8,5,224,149,RGB15(2,5,9));draw_rect_outline(8,5,224,149,RGB15(9,19,25));
  draw_text_small(85,11,"CARGO EXCHANGE",1,RGB15(18,27,31));
@@ -44033,6 +44358,7 @@ static void do_shop_purchase(void){
 }
 static void do_draw_station_shop(void){
  int count=0,i,top;const struct DOShopItem *items=do_shop_current(&count);
+ do_full_frame=1;do_present_full=1;
  static const char *const tabs[4]={"WEAPONS","MINING","SHIELDS","EQUIP"};
  title_star_prev_valid=0;if(bgs_on)bgs_off();gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
  fill_rect(8,5,224,155,RGB15(2,5,9));draw_rect_outline(8,5,224,155,RGB15(9,19,25));
@@ -44063,6 +44389,7 @@ static void do_draw_station_shop(void){
 static void do_draw_station_menu(void){
  int owned=(do_frame_cursor>=0&&do_frame_cursor<DO_FRAME_SLOTS&&((do_frame_owned_mask>>do_frame_cursor)&1u));
  int frame=do_frame_cursor;
+ do_full_frame=1;do_present_full=1;
  if(do_station_sell_menu){do_draw_station_sell_menu();return;}
  if(do_station_tab==1){do_draw_station_shop();return;}
  title_star_prev_valid=0;
@@ -44112,6 +44439,7 @@ static void do_draw_station_menu(void){
 }
 static void do_draw_pause(void){
  int i,title_len=0,title_x;
+ do_full_frame=1;do_present_full=1;
  const char *ptitle=do_pause_page==1?"LASER AMMO":(do_pause_page==2?"INVENTORY":(do_pause_page==3?"LASER FABRICATOR":(do_pause_page==4?"PILOT PROFILE":"PAUSED")));
  /* Pause pages are independent scenes: clear the flight image once when a
   * page is opened or changed, then leave it untouched until the next input. */
@@ -44677,11 +45005,8 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   do_boost_timer--;
   if(do_boost_timer==0)do_boost_cd=300;
  }else if(do_boost_cd>0)do_boost_cd--;
- /* Never advance DarkOrbit several hidden simulation steps between
-  * pictures. One update is paired with one completed/presented frame; if a
-  * render misses VBlank, the next picture advances only one step instead of
-  * teleporting the whole world forward by a catch-up burst. */
- do_tick++;do_draw();do_present();
+ do_tick++;
+ if(!do_suppress_draw){do_draw();do_present();}
 }
 
 /* All Game Console arcade, multiplayer, and adventure implementations removed. */
@@ -44934,7 +45259,7 @@ reset_duel:
          * lands in RAM each cast; it flushes once on crypt exit. */
         if (duel_phase == PHASE_DARKORBIT) {
             do_save_capture();
-            if (++do_autosave_frames >= 120) { autosave_tick(); do_autosave_frames = 0; }
+            if (++do_autosave_frames >= 600) { autosave_tick(); do_autosave_frames = 0; }
         } else if (duel_phase != PHASE_D20_ROLL && duel_phase != PHASE_PLR_TURN && duel_phase != PHASE_AI_TURN
                    && duel_phase != PHASE_GEM_CRYPT) {
             autosave_tick();
@@ -46060,17 +46385,37 @@ reset_duel:
 
         if (duel_phase == PHASE_DARKORBIT) {
             if (do_active) {
-                /* DarkOrbit is display-paced: advance exactly once for each
-                 * picture we build and present. The old timer accumulator
-                 * ran several hidden movement updates after a slow render,
-                 * so the next visible frame skipped across multiple world
-                 * positions. That made the flight look faster and jitterier
-                 * precisely when rendering was struggling. Fresh-VBlank
-                 * presentation below is the frame limiter; do not catch up
-                 * by moving the world multiple times between pictures. */
-                do_tick_game(keys, pressed);
+                /* Measured catch-up: Timer0 runs at 262144 Hz, so one
+                 * 59.73 Hz picture is 4389/16 ticks. Step the world by
+                 * the time that actually elapsed, capped at 4 steps so a
+                 * stall cannot teleport it, and keep the remainder so
+                 * 30 fps rendering still runs the world at full speed
+                 * (mining takes its real two seconds). Only the last
+                 * step draws. Pause/station stay single-step. */
+                int do_steps = 1;
+                if (!do_paused && !do_station_menu) {
+                    uint16_t do_now = REG_TM0CNT_L;
+                    if (do_clock_valid) {
+                        int do_elapsed = (uint16_t)(do_now - do_last_clock);
+                        do_catchup_acc += do_elapsed * 16;
+                        do_steps = do_catchup_acc / 4389;
+                        if (do_steps < 1) do_steps = 1;
+                        if (do_steps > 4) { do_steps = 4; do_catchup_acc = 0; }
+                        else do_catchup_acc -= do_steps * 4389;
+                        if (do_catchup_acc < 0) do_catchup_acc = 0;
+                    } else do_catchup_acc = 0;
+                    do_last_clock = do_now;
+                    do_clock_valid = 1;
+                } else do_clock_valid = 0;
+                for (int do_s = 0; do_s < do_steps; do_s++) {
+                    do_suppress_draw = (do_s + 1 < do_steps);
+                    do_tick_game(keys, do_s == 0 ? pressed : 0);
+                    if (do_exit_requested || do_paused || do_station_menu) break;
+                }
+                do_suppress_draw = 0;
                 if (do_exit_requested) {
                     do_exit_requested = 0;
+                    do_clock_valid = 0;
                     do_save_capture();autosave_tick();do_autosave_frames=0;
                     duel_phase = PHASE_PLAY_MENU;
                     play_menu_sel = 0;
@@ -46079,6 +46424,7 @@ reset_duel:
                     vsync(); draw_play_menu(1);
                 }
             } else {
+                do_clock_valid = 0;
                 vsync();
             }
             prev_keys = keys; continue;
