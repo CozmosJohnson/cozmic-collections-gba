@@ -1287,8 +1287,8 @@ static uint16_t do_ui_lift(uint16_t c) {
     if (!do_ui_font) return c;
     r = c & 31; g = (c >> 5) & 31; b = (c >> 10) & 31;
     m = r > g ? r : g; if (b > m) m = b;
-    if (m < 8 || m >= 25) return c;
-    r = (r * 25) / m; g = (g * 25) / m; b = (b * 25) / m;
+    if (m < 8 || m >= 29) return c;
+    r = (r * 29) / m; g = (g * 29) / m; b = (b * 29) / m;
     if (r > 31) r = 31; if (g > 31) g = 31; if (b > 31) b = 31;
     return (uint16_t)(r | (g << 5) | (b << 10));
 }
@@ -45422,7 +45422,7 @@ static void do_draw_station_menu_body(void){
  draw_text_small(92,140,"< > SHIP",1,RGB15(13,19,23));
  draw_text_small(140,140,wrecked?"A CLAIM  B LAUNCH":"A EQUIP  B LAUNCH",1,RGB15(15,20,23));
 }
-static void do_draw_station_menu(void){do_ui_font=1;do_draw_station_menu_body();do_ui_font=0;}
+static void do_draw_station_menu(void){int old=do_ui_font;do_ui_font=1;do_draw_station_menu_body();do_ui_font=old;}
 static void do_draw_pause_body(void){
  int i;
  do_full_frame=1;do_present_full=1;
@@ -45532,7 +45532,7 @@ static void do_draw_pause_body(void){
   {char hold_text[32]="HOLD: ";int n=6,v=do_cargo_capacity_each();char rev[12];int r=0;do{rev[r++]=(char)('0'+v%10);v/=10;}while(v&&r<10);while(r>0&&n<24)hold_text[n++]=rev[--r];hold_text[n]=0;draw_text_small_fit(18,140,hold_text,205,RGB15(12,19,22));}
  }
 }
-static void do_draw_pause(void){do_ui_font=1;do_draw_pause_body();do_ui_font=0;}
+static void do_draw_pause(void){int old=do_ui_font;do_ui_font=1;do_draw_pause_body();do_ui_font=old;}
 static void do_warp_to_base(void){
  int i;
  /* Arrive in dock range of the moon dome with a fresh, quiet field:
@@ -46301,6 +46301,7 @@ reset_duel:
          * of the next frame, before the catch popup / needle tick,
          * and froze fishing on the second cast. The snapshot still
          * lands in RAM each cast; it flushes once on crypt exit. */
+        do_ui_font = (duel_phase == PHASE_DARKORBIT);
         if (duel_phase == PHASE_DARKORBIT) {
             do_save_capture();
             if (++do_autosave_frames >= 600) { autosave_tick(); do_autosave_frames = 0; }
