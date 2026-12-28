@@ -1221,6 +1221,30 @@ static const uint8_t *glyph_3x6(char ch) {
         default:return g_space;
     }
 }
+/* DarkOrbit menu font. Same 4-wide / 5px-advance layout as the old small
+ * font (so nothing moves), but a full 7 rows tall like the big font, with
+ * clearer M, N and W, and the dimmest text lifted a little for contrast.
+ * Only active while do_ui_font is set by the DarkOrbit menu wrappers. */
+static int do_ui_font = 0;
+static const uint8_t *do_ui_glyph(char ch) {
+    static const uint8_t g_m[7]={9,15,15,9,9,9,9},g_n[7]={9,13,13,11,11,9,9},
+        g_w[7]={9,9,9,9,15,15,9};
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+    if (ch == 'M') return g_m;
+    if (ch == 'N') return g_n;
+    if (ch == 'W') return g_w;
+    return glyph_4x7(ch);
+}
+static uint16_t do_ui_lift(uint16_t c) {
+    int r, g, b, m;
+    if (!do_ui_font) return c;
+    r = c & 31; g = (c >> 5) & 31; b = (c >> 10) & 31;
+    m = r > g ? r : g; if (b > m) m = b;
+    if (m < 8 || m >= 25) return c;
+    r = (r * 25) / m; g = (g * 25) / m; b = (b * 25) / m;
+    if (r > 31) r = 31; if (g > 31) g = 31; if (b > 31) b = 31;
+    return (uint16_t)(r | (g << 5) | (b << 10));
+}
 /* Horizontal clip for small text, full screen by default. The deck
  * builder narrows it to repaint just the glyphs its outer frame
  * covers, instead of redrawing whole rows. */
@@ -1228,12 +1252,14 @@ static int text_clip_x0 = 0;
 static int text_clip_x1 = SCREEN_W;
 static void draw_text_small(int x, int y, const char *str, int scale, uint16_t color) {
     int cx = x;
+    int ui = (do_ui_font && scale == 1);
+    int rh = ui ? 7 : 6;
     for (int i = 0; str[i] != '\0'; i++) {
         if (cx >= text_clip_x1) break;
         if (cx + 4 * scale > text_clip_x0) {
-            const uint8_t *rows = glyph_4x6(str[i]);
-            uint16_t ink = candy_ink(color, cx);
-            for (int r = 0; r < 6; r++) {
+            const uint8_t *rows = ui ? do_ui_glyph(str[i]) : glyph_4x6(str[i]);
+            uint16_t ink = candy_ink(do_ui_lift(color), cx);
+            for (int r = 0; r < rh; r++) {
                 uint8_t bits = rows[r];
                 if (!bits) continue;
                 for (int c = 0; c < 4; c++) if (bits & (1 << (3 - c)))
@@ -1270,7 +1296,7 @@ static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16
         if (cx >= text_clip_x1) break;
         if (cx + 3 <= text_clip_x0) continue;
         const uint8_t *rows = glyph_3x6(str[i]);
-        uint16_t ink = candy_ink(color, cx);
+        uint16_t ink = candy_ink(do_ui_lift(color), cx);
         for (int r = 0; r < 6; r++) {
             uint8_t bits = rows[r];
             int py = y + r;
@@ -44388,7 +44414,7 @@ static void do_draw_coin_icon(int x,int y){
 /* Menu labels in the wider 5x7 font: bigger and cleaner on a small
  * screen than the 4x6 HUD font. Advance is 6px per character. */
 static void do_menu_text(int x,int y,const char *s,uint16_t c){
- draw_text_5x7(x,y,s,1,c);
+ draw_text_5x7(x,y,s,1,do_ui_lift(c));
 }
 static void do_draw_mineral_icon(int x,int y,int type){
  static const uint16_t colors[8]={RGB15(31,17,5),RGB15(22,24,26),RGB15(31,6,10),RGB15(6,28,12),RGB15(6,14,31),RGB15(30,31,31),RGB15(31,18,2),RGB15(24,6,31)};
@@ -45235,7 +45261,7 @@ static void do_draw_station_shop(void){
   draw_text_small_fit(18,147,msg,208,do_shop_notice==6?RGB15(10,27,15):RGB15(31,13,8));
  }else draw_text_small(54,147,"L/R FRAME  <> TAB  UP/DN  A BUY",1,RGB15(13,19,23));
 }
-static void do_draw_station_menu(void){
+static void do_draw_station_menu_body(void){
  int owned=(do_frame_cursor>=0&&do_frame_cursor<DO_FRAME_SLOTS&&((do_frame_owned_mask>>do_frame_cursor)&1u));
  int frame=do_frame_cursor;
  int wrecked=(owned&&frame>0&&((do_wreck_mask>>frame)&1u));
@@ -45308,7 +45334,8 @@ static void do_draw_station_menu(void){
  draw_text_small(92,140,"< > SHIP",1,RGB15(13,19,23));
  draw_text_small(140,140,wrecked?"A CLAIM  B LAUNCH":"A EQUIP  B LAUNCH",1,RGB15(15,20,23));
 }
-static void do_draw_pause(void){
+static void do_draw_station_menu(void){do_ui_font=1;do_draw_station_menu_body();do_ui_font=0;}
+static void do_draw_pause_body(void){
  int i;
  do_full_frame=1;do_present_full=1;
  /* One full-screen frame for every pause page. No page title on the
@@ -45417,6 +45444,7 @@ static void do_draw_pause(void){
   {char hold_text[32]="HOLD: ";int n=6,v=do_cargo_capacity_each();char rev[12];int r=0;do{rev[r++]=(char)('0'+v%10);v/=10;}while(v&&r<10);while(r>0&&n<24)hold_text[n++]=rev[--r];hold_text[n]=0;draw_text_small_fit(18,140,hold_text,205,RGB15(12,19,22));}
  }
 }
+static void do_draw_pause(void){do_ui_font=1;do_draw_pause_body();do_ui_font=0;}
 static void do_warp_to_base(void){
  int i;
  /* Arrive in dock range of the moon dome with a fresh, quiet field:
