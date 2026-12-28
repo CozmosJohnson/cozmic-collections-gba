@@ -69,6 +69,19 @@ const uint8_t gba_header[0xC0] = {
 #define KEY_NON_DPAD_MASK (KEY_ANY_MASK & ~KEY_DPAD_MASK)
 
 static uint32_t g_vofs; /* 0 = draw to screen */
+/* DarkOrbit can rotate the complete player-ship artwork without changing
+ * the geometry code for every hull. The transform is enabled only while
+ * the ship is drawn; all other game scenes keep their normal coordinates. */
+static int g_do_ship_rotate=0;
+static int g_do_ship_cx=0,g_do_ship_cy=0;
+static int g_do_ship_cos=256,g_do_ship_sin=0;
+static void g_do_ship_transform_point(int *x,int *y){
+    int dx=*x-g_do_ship_cx,dy=*y-g_do_ship_cy;
+    *x=g_do_ship_cx+(dx*g_do_ship_cos-dy*g_do_ship_sin)/256;
+    *y=g_do_ship_cy+(dx*g_do_ship_sin+dy*g_do_ship_cos)/256;
+}
+static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col);
+static void draw_line_15(int x0,int y0,int x1,int y1,uint16_t col);
 #define VRAM        ((volatile uint16_t *)(0x06000000u + g_vofs))
 #define VRAM32      ((volatile uint32_t *)(0x06000000u + g_vofs))
 #define SCREEN_W    240
@@ -881,6 +894,36 @@ static void fill_rect_avoid(int x, int y, int w, int h, uint16_t color,
     fill_rect_avoid(bx1, my0, x + w - bx1, my1 - my0, color, band + 1);
 }
 static void fill_rect(int x, int y, int w, int h, uint16_t color) {
+    if (g_do_ship_rotate) {
+        int x0=x,y0=y,x1=x+w-1,y1=y,x2=x+w-1,y2=y+h-1,x3=x,y3=y+h-1;
+        int saved=g_do_ship_rotate;
+        if(w<=0||h<=0)return;
+        if(w==1&&h==1){
+            g_do_ship_transform_point(&x0,&y0);
+            fill_rect_px(x0,y0,1,1,color);
+            return;
+        }
+        if(w==1||h==1){
+            int lx0=x,ly0=y,lx1=x+w-1,ly1=y+h-1;
+            g_do_ship_transform_point(&lx0,&ly0);
+            g_do_ship_transform_point(&lx1,&ly1);
+            g_do_ship_rotate=0;
+            draw_line_15(lx0,ly0,lx1,ly1,color);
+            g_do_ship_rotate=saved;
+            return;
+        }
+        g_do_ship_transform_point(&x0,&y0);
+        g_do_ship_transform_point(&x1,&y1);
+        g_do_ship_transform_point(&x2,&y2);
+        g_do_ship_transform_point(&x3,&y3);
+        /* The triangle rasterizer writes raw spans, so temporarily disabling
+         * the transform here avoids applying the ship rotation twice. */
+        g_do_ship_rotate=0;
+        do_fill_triangle_scan(x0,y0,x1,y1,x2,y2,color);
+        do_fill_triangle_scan(x0,y0,x2,y2,x3,y3,color);
+        g_do_ship_rotate=saved;
+        return;
+    }
     /* Fast path: no bands, or the rect misses both. Splitting around
      * the bands recursively for every span of every falling item
      * (most of which never touch the panel/footer) was real lag. */
@@ -920,6 +963,10 @@ static void draw_prismatic_frame(int x, int y, int w, int h, int thick) {
     draw_prismatic_candy_frame(x, y, w, h, thick, g_coin_anim_frame);
 }
 static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
+    if (g_do_ship_rotate) {
+        g_do_ship_transform_point(&x0,&y0);
+        g_do_ship_transform_point(&x1,&y1);
+    }
     if ((x0 < 0 && x1 < 0) || (x0 >= SCREEN_W && x1 >= SCREEN_W)
         || (y0 < 0 && y1 < 0) || (y0 >= SCREEN_H && y1 >= SCREEN_H)) return;
     int dx = x1 - x0, dy = y1 - y0, sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
@@ -9135,6 +9182,7 @@ static int gcr_art_isqrt(int v) {
     return lo;
 }
 static void draw_filled_circle(int cx, int cy, int r, uint16_t col) {
+    if (g_do_ship_rotate) g_do_ship_transform_point(&cx,&cy);
     /* Shared shape primitive retained for Gem Crypt and combat effects. */
     if (r < 0 || cx + r < 0 || cx - r >= SCREEN_W
         || cy + r < 0 || cy - r >= SCREEN_H) return;
@@ -42006,9 +42054,9 @@ static uint16_t do_last_clock=0;
  */
 /* Keep the home sector quiet and cheap to render. The active populations are
  * intentionally small; the player travels outward to find the resource field. */
-#define DO_ROCKS 3 /* fewer rocks on screen: less lag, still enough to mine */
-#define DO_ENEMIES 5
-#define DO_NORMAL_FIGHTERS 4
+#define DO_ROCKS 2 /* keep the nearby field lean for steadier frame time */
+#define DO_ENEMIES 3
+#define DO_NORMAL_FIGHTERS 2
 #define DO_BOSS_SLOT DO_NORMAL_FIGHTERS
 #define DO_FIGHTERS (DO_NORMAL_FIGHTERS + 1)
 #define DO_SUPPLY_BOXES 1
@@ -42231,11 +42279,11 @@ static int do_collector_cap(void){
  return 3;
 }
 static int do_fighter_cap(void){
- int depth=do_world_depth();
- if(depth<750)return 0;
- if(depth<1250)return 1;
- if(depth<1800)return 2;
- return 3;
+ int depth=do_world_depth(),cap;
+ if(depth<750)cap=0;
+ else if(depth<1250)cap=1;
+ else cap=2;
+ return cap>DO_NORMAL_FIGHTERS?DO_NORMAL_FIGHTERS:cap;
 }
 static int do_spawn_separated(int x,int y){
  int i,dx,dy;
@@ -42317,7 +42365,7 @@ static void do_spawn_enemy(int i){
   if(do_spawn_position_clear(x,y,110)&&do_spawn_separated(x,y))break;
  }
  if(tries>=96){do_ehp[i]=0;do_erespawn[i]=600;return;}
- do_enemy_spawn_cd=420+(int)(do_rand()%300u);
+ do_enemy_spawn_cd=720+(int)(do_rand()%480u);
  do_ex_fp[i]=x*256;do_ey_fp[i]=y*256;
  {int depth=do_world_depth();do_ehp[i]=1000+(depth/80)*35;if(do_ehp[i]>2600)do_ehp[i]=2600;do_emaxhp[i]=do_ehp[i];}
  do_erespawn[i]=0;do_eroam_timer[i]=45+(int)(do_rand()%90u);
@@ -42565,7 +42613,9 @@ static void do_update_fighters(void){
   }
   dx=120-x;dy=80-y;d2=dx*dx+dy*dy;mag=do_approx_len(dx,dy);
   if(i<DO_BOSS_SLOT&&d2>115600){do_fhp[i]=0;do_frespawn[i]=1200;continue;}
-  if(mag>0){
+  /* Cloak breaks enemy pursuit. Fighters and bosses keep their world
+   * position while the camera continues to scroll past them. */
+  if(mag>0&&!do_cloak_active){
    if(i==DO_BOSS_SLOT){
     int speed=(kind==2)?24:((kind==1)?30:38);
     if(d2>68*68){int bs=(d2>10000)?288:((d2>4900)?speed*3:speed);do_fx_fp[i]+=(dx*bs)/mag;do_fy_fp[i]+=(dy*bs)/mag;}
@@ -42917,8 +42967,13 @@ static int do_targeting_range_bonus(void){
  return bonus>44?44:bonus;
 }
 static int do_weapon_range(int slot){
+ int range;
  if(slot<0||slot>=10)slot=0;
- return (int)do_weapon_range_spec[slot]+do_targeting_range_bonus();
+ range=(int)do_weapon_range_spec[slot]+do_targeting_range_bonus();
+ /* Cloaked hostiles hold their distance instead of closing in. Let the
+  * player engage any enemy visible in the flight window while cloaked. */
+ if(do_cloak_active&&range<160)range=160;
+ return range;
 }
 static int do_weapon_max_range(void){
  int i,best=78;
@@ -43783,11 +43838,9 @@ static void do_init(void){
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
  do_station_x=174;do_station_y=106;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
- if(DO_ROCKS>3)do_rhp[3]=-480;
- if(DO_ROCKS>4)do_rhp[4]=-1080;
  do_enemy_spawn_cd=0;
- for(i=0;i<DO_ENEMIES;i++){do_ehp[i]=0;do_erespawn[i]=360+i*240;do_ehit[i]=0;}
- for(i=0;i<DO_NORMAL_FIGHTERS;i++){do_fhp[i]=0;do_frespawn[i]=900+i*300;do_fhit[i]=0;}
+ for(i=0;i<DO_ENEMIES;i++){do_ehp[i]=0;do_erespawn[i]=480+i*420;do_ehit[i]=0;}
+ for(i=0;i<DO_NORMAL_FIGHTERS;i++){do_fhp[i]=0;do_frespawn[i]=1200+i*480;do_fhit[i]=0;}
  do_fhp[DO_BOSS_SLOT]=0;do_frespawn[DO_BOSS_SLOT]=0;do_boss_kind=-1;do_boss_spawn_timer=3600;
  do_fshot_live=0;do_fshot_ttl=0;do_fshot_damage=6;do_fshot_kind=0;do_fshot_source=-1;
  for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=180+(int)(do_rand()%180u);}
@@ -43893,6 +43946,11 @@ static void do_draw_asteroid(int i){
  }
 }
 static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col){
+ if(g_do_ship_rotate){
+  g_do_ship_transform_point(&x0,&y0);
+  g_do_ship_transform_point(&x1,&y1);
+  g_do_ship_transform_point(&x2,&y2);
+ }
  int y,miny=y0,maxy=y0;
  int32_t s01=0,s12=0,s20=0,x01,x12,x20;
  if(y1<miny)miny=y1;if(y2<miny)miny=y2;
@@ -43918,8 +43976,9 @@ static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint
  }
 }
 /* ---- DarkOrbit ship art helpers ------------------------------------
- * Ships are drawn nose-up and never rotate; the real exhaust flame is
- * drawn separately behind them, so the hulls carry no baked-on thrusters.
+ * Hull artwork is authored nose-up; the active player hull is rotated at
+ * draw time to match its eight-way flight heading. The rear exhaust stays a
+ * separate world-space effect, so no ship has baked-in thruster flames.
  * SK() tints any colour into the cloak palette, so each ship is written
  * once in its normal colours. */
 static uint16_t do_gc(int ghost,int r,int g,int b){
@@ -44387,6 +44446,41 @@ static void do_draw_frame_preview(int frame,int x,int y,int ghost){
   case 6:do_draw_titan_ship(x,y,ghost);break;
   default:do_draw_roster_ship(frame,x,y,ghost);break;
  }
+}
+/* The hull artwork is authored nose-up. Rotate natural ship silhouettes to
+ * the same eight-way direction as the rear exhaust; the three deliberately
+ * geometric frames (Silver Core, Obsidian Miner and Aurelion) stay unrotated. */
+static void do_ship_rotation_begin(int x,int y){
+ static const int16_t cs[8]={256,181,0,-181,-256,-181,0,181};
+ static const int16_t sn[8]={0,181,256,181,0,-181,-256,-181};
+ int dir;
+ if(do_face_dx==0&&do_face_dy<0)dir=0;
+ else if(do_face_dx>0&&do_face_dy<0)dir=1;
+ else if(do_face_dx>0&&do_face_dy==0)dir=2;
+ else if(do_face_dx>0&&do_face_dy>0)dir=3;
+ else if(do_face_dx==0&&do_face_dy>0)dir=4;
+ else if(do_face_dx<0&&do_face_dy>0)dir=5;
+ else if(do_face_dx<0&&do_face_dy==0)dir=6;
+ else if(do_face_dx<0&&do_face_dy<0)dir=7;
+ else dir=2;
+ g_do_ship_cx=x;g_do_ship_cy=y;
+ g_do_ship_cos=cs[dir];g_do_ship_sin=sn[dir];
+ g_do_ship_rotate=1;
+}
+static void do_draw_player_hull(int frame,int x,int y,int ghost){
+ int rotate=(frame>=2&&frame!=4);
+ if(rotate)do_ship_rotation_begin(x,y);
+ switch(frame){
+  case 1:do_draw_mining_cube(x,y,1,ghost);break;
+  case 2:do_draw_fighter_ship(x,y,ghost);break;
+  case 3:do_draw_hauler_ship(x,y,ghost);break;
+  case 4:do_draw_orb_ship(x,y,ghost);break;
+  case 5:do_draw_phantom_ship(x,y,ghost);break;
+  case 6:do_draw_titan_ship(x,y,ghost);break;
+  case 0:break;
+  default:do_draw_roster_ship(frame,x,y,ghost);break;
+ }
+ g_do_ship_rotate=0;
 }
 
 /* Infinity symbol, 17x7, for the Silver Core's hull: it cannot die.
@@ -44965,13 +45059,7 @@ static void do_draw(void){
   }
   /* One main rear thruster only: no side, turning or braking jets. */
  }
- if(do_frame_equipped==1)do_draw_mining_cube(x,y,1,do_cloak_active);
- else if(do_frame_equipped==2)do_draw_fighter_ship(x,y,do_cloak_active);
- else if(do_frame_equipped==3)do_draw_hauler_ship(x,y,do_cloak_active);
- else if(do_frame_equipped==4)do_draw_orb_ship(x,y,do_cloak_active);
- else if(do_frame_equipped==5)do_draw_phantom_ship(x,y,do_cloak_active);
- else if(do_frame_equipped==6)do_draw_titan_ship(x,y,do_cloak_active);
- else if(do_frame_equipped>=7)do_draw_roster_ship(do_frame_equipped,x,y,do_cloak_active);
+ if(do_frame_equipped>0)do_draw_player_hull(do_frame_equipped,x,y,do_cloak_active);
  else if(do_cloak_active){draw_filled_circle(x,y,10,RGB15(2,11,18));draw_filled_circle(x,y,8,RGB15(4,21,27));draw_filled_circle(x,y,5,RGB15(3,13,20));draw_line_15(x-8,y,x,y-9,RGB15(9,29,31));draw_line_15(x,y-9,x+8,y,RGB15(9,29,31));draw_line_15(x+8,y,x,y+9,RGB15(9,29,31));draw_line_15(x,y+9,x-8,y,RGB15(9,29,31));}
  else{draw_filled_circle(x,y,9,RGB15(12,14,17));draw_filled_circle(x,y,8,RGB15(25,27,29));draw_filled_circle(x-2,y-2,5,RGB15(29,30,31));draw_filled_circle(x+2,y-1,3,RGB15(5,14,22));draw_line_15(x+1,y-3,x+4,y-2,RGB15(17,25,30));draw_line_15(x-5,y-5,x-2,y-7,RGB15(31,31,31));}
  /* The Repair Drone circles the frame and gives a small visible pulse when
@@ -45455,11 +45543,9 @@ static void do_warp_to_base(void){
  do_combat=0;do_current_target=-1;do_mining_target=-1;
  do_mining_laser_timer=0;do_clear_weapon_effects();do_fshot_live=0;do_fshot_source=-1;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
- if(DO_ROCKS>3)do_rhp[3]=-480;
- if(DO_ROCKS>4)do_rhp[4]=-1080;
  do_enemy_spawn_cd=0;
- for(i=0;i<DO_ENEMIES;i++){do_ehp[i]=0;do_erespawn[i]=360+i*240;do_ehit[i]=0;}
- for(i=0;i<DO_NORMAL_FIGHTERS;i++){do_fhp[i]=0;do_frespawn[i]=900+i*300;do_fhit[i]=0;}
+ for(i=0;i<DO_ENEMIES;i++){do_ehp[i]=0;do_erespawn[i]=480+i*420;do_ehit[i]=0;}
+ for(i=0;i<DO_NORMAL_FIGHTERS;i++){do_fhp[i]=0;do_frespawn[i]=1200+i*480;do_fhit[i]=0;}
  do_fhp[DO_BOSS_SLOT]=0;do_frespawn[DO_BOSS_SLOT]=0;do_boss_kind=-1;do_boss_spawn_timer=3600;
  for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=180+(int)(do_rand()%180u);}
  for(i=0;i<DO_LOOT_PODS;i++)do_loot_live[i]=0;
@@ -45690,7 +45776,11 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  }
  /* SELECT toggles the equipped cloak. There is no timer or cooldown; it
   * remains active while the pilot mines and turns off only on the next tap. */
- if(pressed&KEY_SELECT){if(do_combat&&do_bonus_equipped(4)){do_splitter_active=!do_splitter_active;do_show_popup(0,0,0,0,0);}else do_toggle_cloak();}
+ if(pressed&KEY_SELECT){
+  if(do_combat&&do_bonus_equipped(4)&&(keys&KEY_L)){
+   do_splitter_active=!do_splitter_active;do_show_popup(0,0,0,0,0);
+  }else do_toggle_cloak();
+ }
  /* Inertial flight with direct-axis steering. A directional input changes
   * only that axis: pressing RIGHT while drifting LEFT first cancels vx and
   * then builds rightward speed. It cannot swing the velocity through an
@@ -45703,7 +45793,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   int speed=do_speed_value();
   int input_down=(ix||iy);
   int cruise=do_frame_cruise_speed();flight_speed_limit=(speed>cruise)?speed:cruise;
-  if(do_boost_timer>0 || ((pressed&KEY_L)&&do_boost_cd==0))flight_speed_limit=do_frame_boost_speed();
+  if(do_boost_timer>0 || ((pressed&KEY_L)&&!(keys&KEY_SELECT)&&do_boost_cd==0))flight_speed_limit=do_frame_boost_speed();
   do_thrust_dx=do_thrust_dy=0;
   do_braking=0;
   do_turn_fx=0;
@@ -45781,7 +45871,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  }
  /* L fires the starter core's two-second booster. Cooldown begins only
   * when the boost expires, or immediately when R cancels it. */
- if((pressed&KEY_L)&&do_bonus_equipped(0)&&do_boost_cd==0&&do_boost_timer==0&&!do_braking&&!do_brake_latched)
+ if((pressed&KEY_L)&&!(keys&KEY_SELECT)&&do_bonus_equipped(0)&&do_boost_cd==0&&do_boost_timer==0&&!do_braking&&!do_brake_latched)
   do_boost_timer=do_boost_duration();
  if(do_boost_timer>0 && !do_braking && !do_brake_latched){
   int speed=do_speed_value();
