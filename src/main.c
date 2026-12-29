@@ -42075,7 +42075,7 @@ static uint16_t do_last_clock=0;
 #define DO_BEST_FRAME_BOOST_SPEED 270
 #define DO_SILVER_CORE_SPEED ((DO_BEST_FRAME_SPEED * 15) / 100)
 #define DO_SILVER_CORE_BOOST_SPEED ((DO_BEST_FRAME_BOOST_SPEED * 15) / 100)
-#define DO_FRAME_SLOTS 23
+#define DO_FRAME_SLOTS 28
 static int do_active=0, do_combat=0, do_boost_cd=0, do_boost_timer=0;
 static int do_thrust_dx=0, do_thrust_dy=0;
 static int do_braking=0, do_brake_latched=0, do_brake_wait_release=0;
@@ -42895,15 +42895,15 @@ static void do_refresh_shield_stats(int refill){
  else if(do_shield_charge>do_shield_max)do_shield_charge=do_shield_max;
 }
 static int do_equipped_count(int cat){int i,n=0;if(cat<0||cat>3)return 0;for(i=0;i<10;i++)n+=do_inventory_equipped[cat][i]>10?10:do_inventory_equipped[cat][i];return n;}
-static const uint16_t do_frame_hulls[DO_FRAME_SLOTS]={0,600,DO_FIGHTER_FRAME_HULL_MAX,DO_HAULER_FRAME_HULL_MAX,DO_ORB_FRAME_HULL_MAX,DO_PHANTOM_FRAME_HULL_MAX,DO_TITAN_FRAME_HULL_MAX,DO_VIPER_FRAME_HULL_MAX,DO_BASTION_FRAME_HULL_MAX,DO_WRAITH_FRAME_HULL_MAX,DO_TEMPEST_FRAME_HULL_MAX,DO_ATLAS_FRAME_HULL_MAX,DO_SERAPH_FRAME_HULL_MAX,DO_SCYTHE_FRAME_HULL_MAX,DO_SINGULARITY_FRAME_HULL_MAX,650,2600,1700,5200,12000,20000,32000,48000};
-static const uint16_t do_frame_cargo[DO_FRAME_SLOTS]={100,1000,800,5000,10000,3000,20000,1800,30000,2500,4500,50000,9000,6000,40000,1500,25000,3500,60000,60000,30000,65000,60000};
-static const uint16_t do_frame_cruise[DO_FRAME_SLOTS]={DO_SILVER_CORE_SPEED,DO_SILVER_CORE_SPEED,54,24,DO_BEST_FRAME_SPEED,145,86,165,42,180,155,32,105,175,130,190,38,140,70,150,210,70,170};
-static const uint16_t do_frame_boost[DO_FRAME_SLOTS]={DO_SILVER_CORE_BOOST_SPEED,DO_SILVER_CORE_BOOST_SPEED,81,36,DO_BEST_FRAME_BOOST_SPEED,218,129,248,63,270,232,48,158,262,195,285,57,210,105,225,315,105,255};
-static const uint8_t do_frame_weapons[DO_FRAME_SLOTS]={1,1,3,2,6,4,8,4,3,3,6,3,5,7,9,3,3,7,5,10,10,8,10};
-static const uint8_t do_frame_miners[DO_FRAME_SLOTS]={1,4,1,8,8,5,8,2,6,3,4,9,5,3,8,2,9,2,9,10,6,10,10};
-static const uint8_t do_frame_shields[DO_FRAME_SLOTS]={1,2,2,3,6,4,7,3,8,3,4,7,8,4,9,2,6,4,8,10,8,10,10};
-static const uint8_t do_frame_equipment[DO_FRAME_SLOTS]={1,2,1,2,4,3,4,2,3,3,3,4,4,3,4,2,3,3,4,4,4,4,4};
-static const uint8_t do_frame_specials[DO_FRAME_SLOTS]={1,1,2,1,4,3,5,2,4,3,3,4,5,4,5,2,2,4,5,5,5,5,5};
+static const uint16_t do_frame_hulls[DO_FRAME_SLOTS]={0,600,DO_FIGHTER_FRAME_HULL_MAX,DO_HAULER_FRAME_HULL_MAX,DO_ORB_FRAME_HULL_MAX,DO_PHANTOM_FRAME_HULL_MAX,DO_TITAN_FRAME_HULL_MAX,DO_VIPER_FRAME_HULL_MAX,DO_BASTION_FRAME_HULL_MAX,DO_WRAITH_FRAME_HULL_MAX,DO_TEMPEST_FRAME_HULL_MAX,DO_ATLAS_FRAME_HULL_MAX,DO_SERAPH_FRAME_HULL_MAX,DO_SCYTHE_FRAME_HULL_MAX,DO_SINGULARITY_FRAME_HULL_MAX,650,2600,1700,5200,12000,20000,32000,48000,30000,36000,30000,26000,60000};
+static const uint16_t do_frame_cargo[DO_FRAME_SLOTS]={100,1000,800,5000,10000,3000,20000,1800,30000,2500,4500,50000,9000,6000,40000,1500,25000,3500,60000,60000,30000,65000,60000,45000,30000,50000,20000,65000};
+static const uint16_t do_frame_cruise[DO_FRAME_SLOTS]={DO_SILVER_CORE_SPEED,DO_SILVER_CORE_SPEED,54,24,DO_BEST_FRAME_SPEED,145,86,165,42,180,155,32,105,175,130,190,38,140,70,150,210,70,170,225,190,175,205,90};
+static const uint16_t do_frame_boost[DO_FRAME_SLOTS]={DO_SILVER_CORE_BOOST_SPEED,DO_SILVER_CORE_BOOST_SPEED,81,36,DO_BEST_FRAME_BOOST_SPEED,218,129,248,63,270,232,48,158,262,195,285,57,210,105,225,315,105,255,338,285,262,308,135};
+static const uint8_t do_frame_weapons[DO_FRAME_SLOTS]={1,1,3,2,6,4,8,4,3,3,6,3,5,7,9,3,3,7,5,10,10,8,10,8,10,6,8,10};
+static const uint8_t do_frame_miners[DO_FRAME_SLOTS]={1,4,1,8,8,5,8,2,6,3,4,9,5,3,8,2,9,2,9,10,6,10,10,4,2,8,4,10};
+static const uint8_t do_frame_shields[DO_FRAME_SLOTS]={1,2,2,3,6,4,7,3,8,3,4,7,8,4,9,2,6,4,8,10,8,10,10,9,10,8,9,10};
+static const uint8_t do_frame_equipment[DO_FRAME_SLOTS]={1,2,1,2,4,3,4,2,3,3,3,4,4,3,4,2,3,3,4,4,4,4,4,4,4,4,4,4};
+static const uint8_t do_frame_specials[DO_FRAME_SLOTS]={1,1,2,1,4,3,5,2,4,3,3,4,5,4,5,2,2,4,5,5,5,5,5,5,5,5,5,5};
 static int do_frame_weapon_slots(void){int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;return do_frame_weapons[f];}
 static int do_frame_mining_slots(void){int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;return do_frame_miners[f];}
 static int do_frame_shield_slots(void){int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;return do_frame_shields[f];}
@@ -42913,15 +42913,15 @@ static int do_frame_hull_max(void){int f=do_frame_equipped;if(f<0||f>=DO_FRAME_S
 static int do_frame_cruise_speed(void){int f=do_frame_equipped,speed;if(f<0||f>=DO_FRAME_SLOTS)f=0;speed=do_frame_cruise[f];if(do_cloak_active&&do_gear_count(1)>1)speed+=(speed*5*(do_gear_count(1)-1))/100;return speed;}
 static int do_frame_boost_speed(void){int f=do_frame_equipped,speed;if(f<0||f>=DO_FRAME_SLOTS)f=0;speed=do_frame_boost[f];if(do_cloak_active&&do_gear_count(1)>1)speed+=(speed*5*(do_gear_count(1)-1))/100;return speed;}
 static const char *do_frame_name(int frame){
- static const char *const names[DO_FRAME_SLOTS]={"SILVER CORE","OBSIDIAN MINER","NIGHTWING","CUBE","AURELION","PHANTOM","TITAN","VIPER","BASTION ARK","WRAITH","TEMPEST","ATLAS FREIGHTER","SERAPH","NOVA SCYTHE","SINGULARITY CROWN","COMET DART","QUARRY MULE","LANCER","VOID GARDEN","ECLIPSE THRONE","PRISM PHOENIX","SPECTRAL LEVIATHAN","CHROMA SOVEREIGN"};
+ static const char *const names[DO_FRAME_SLOTS]={"SILVER CORE","OBSIDIAN MINER","NIGHTWING","CUBE","AURELION","PHANTOM","TITAN","VIPER","BASTION ARK","WRAITH","TEMPEST","ATLAS FREIGHTER","SERAPH","NOVA SCYTHE","SINGULARITY CROWN","COMET DART","QUARRY MULE","LANCER","VOID GARDEN","ECLIPSE THRONE","PRISM PHOENIX","SPECTRAL LEVIATHAN","CHROMA SOVEREIGN","MILLENNIUM FALCON","USS ENTERPRISE","MAGIC SCHOOL BUS","SSV NORMANDY SR-1","HIGH CHARITY"};
  return names[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];
 }
 static const char *do_frame_role(int frame){
- static const char *const roles[DO_FRAME_SLOTS]={"SAFE STARTER / INDESTRUCTIBLE","DEFENSIVE MINING SPECIALIST","LIGHTNING-FAST INTERCEPTOR","HEAVY CARGO HAULER","BALANCED ENDGAME FLAGSHIP","STEALTHY ALL-ROUND SCOUT","MAX-MOUNT HEAVY ASSAULT","HIGH-SPEED PURSUIT FIGHTER","FORTRESS-CLASS ORE CARRIER","LOW-SIGNATURE EXPLORER","RAPID-FIRE STRIKE CRAFT","MASSIVE LONG-RANGE FREIGHTER","SHIELD AND SUPPORT PLATFORM","AGILE WEAPON PLATFORM","ULTIMATE MULTI-ROLE CAPITAL SHIP","ZIPPY SCOUT / CHEAP SPEED","ORE HAULER WITH TEETH","LONG-RANGE STRIKE FRAME","LIVING ORE ORCHARD","BEYOND THE SINGULARITY","PRISMATIC FIREBIRD / FAST STRIKER","PRISMATIC DREADNOUGHT / HULL KING","PRISMATIC ULTIMATE FLAGSHIP"};
+ static const char *const roles[DO_FRAME_SLOTS]={"SAFE STARTER / INDESTRUCTIBLE","DEFENSIVE MINING SPECIALIST","LIGHTNING-FAST INTERCEPTOR","HEAVY CARGO HAULER","BALANCED ENDGAME FLAGSHIP","STEALTHY ALL-ROUND SCOUT","MAX-MOUNT HEAVY ASSAULT","HIGH-SPEED PURSUIT FIGHTER","FORTRESS-CLASS ORE CARRIER","LOW-SIGNATURE EXPLORER","RAPID-FIRE STRIKE CRAFT","MASSIVE LONG-RANGE FREIGHTER","SHIELD AND SUPPORT PLATFORM","AGILE WEAPON PLATFORM","ULTIMATE MULTI-ROLE CAPITAL SHIP","ZIPPY SCOUT / CHEAP SPEED","ORE HAULER WITH TEETH","LONG-RANGE STRIKE FRAME","LIVING ORE ORCHARD","BEYOND THE SINGULARITY","PRISMATIC FIREBIRD / FAST STRIKER","PRISMATIC DREADNOUGHT / HULL KING","PRISMATIC ULTIMATE FLAGSHIP","FASTEST HUNK OF JUNK","FEDERATION FLAGSHIP","FIELD TRIP TO ANYWHERE","STEALTH FRIGATE","COVENANT HOLY CITY"};
  return roles[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];
 }
-static int do_frame_req_level(int frame){static const uint8_t req[DO_FRAME_SLOTS]={1,3,8,15,30,38,50,18,65,25,75,85,100,120,150,12,45,55,110,175,200,225,250};return req[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];}
-static int do_frame_req_gold(int frame){static const uint32_t req[DO_FRAME_SLOTS]={0,400,1500,2500,10000,15000,30000,7000,50000,12000,65000,80000,100000,150000,250000,9000,45000,70000,180000,400000,550000,750000,950000};return (int)req[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];}
+static int do_frame_req_level(int frame){static const uint8_t req[DO_FRAME_SLOTS]={1,3,8,15,30,38,50,18,65,25,75,85,100,120,150,12,45,55,110,175,200,225,250,255,255,255,255,255};return req[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];}
+static int do_frame_req_gold(int frame){static const uint32_t req[DO_FRAME_SLOTS]={0,400,1500,2500,10000,15000,30000,7000,50000,12000,65000,80000,100000,150000,250000,9000,45000,70000,180000,400000,550000,750000,950000,950000,950000,950000,950000,950000};return (int)req[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];}
 static int do_frame_insurance_fee(int frame){return do_frame_req_gold(frame)/4;}
 static int do_frame_equipment_count(void){int i,n=0;for(i=0;i<4;i++)n+=do_gear_count(i);return n;}
 static int do_frame_special_count(void){int i,n=0;for(i=4;i<10;i++)n+=do_gear_count(i);return n;}
@@ -43772,7 +43772,7 @@ static void do_save_capture(void){
  save_dorbit.reserved[2]=(uint8_t)(do_wreck_frame+1);
  save_dorbit.frame_owned_mask_hi2=(uint8_t)(do_frame_owned_mask>>16);
  save_dorbit.wreck_mask_hi2=(uint8_t)(do_wreck_mask>>16);
- save_dorbit.reserved2[0]=1;save_dorbit.reserved2[1]=0; /* nibble-packed equipped/wreck counts */
+ save_dorbit.reserved2[0]=1;save_dorbit.reserved2[1]=(uint8_t)(((do_frame_owned_mask>>24)&0xFu)|(((do_wreck_mask>>24)&0xFu)<<4)); /* nibble-packed equipped/wreck counts */
  save_dorbit.blueprint_mask=(uint8_t)(do_blueprint_mask&0xFFu);save_dorbit.ammo_equipped=(uint8_t)((do_ammo_equipped&7)|(((do_blueprint_mask>>8)&0x1Fu)<<3));
 }
 static void do_save_apply(void){
@@ -43797,8 +43797,8 @@ static void do_save_apply(void){
    if(do_inventory_equipped[c][i]>10)do_inventory_equipped[c][i]=10;
    if(do_wreck_equipped[c][i]>10)do_wreck_equipped[c][i]=10;
   }
- do_frame_owned_mask=(uint32_t)save_dorbit.frame_owned_mask|((uint32_t)save_dorbit.frame_owned_mask_hi<<8)|((uint32_t)save_dorbit.frame_owned_mask_hi2<<16);do_frame_owned_mask|=1u;
- do_wreck_mask=(uint32_t)save_dorbit.reserved[0]|((uint32_t)save_dorbit.reserved[1]<<8)|((uint32_t)save_dorbit.wreck_mask_hi2<<16);
+ do_frame_owned_mask=(uint32_t)save_dorbit.frame_owned_mask|((uint32_t)save_dorbit.frame_owned_mask_hi<<8)|((uint32_t)save_dorbit.frame_owned_mask_hi2<<16)|((uint32_t)(save_dorbit.reserved2[1]&0xFu)<<24);do_frame_owned_mask|=1u;
+ do_wreck_mask=(uint32_t)save_dorbit.reserved[0]|((uint32_t)save_dorbit.reserved[1]<<8)|((uint32_t)save_dorbit.wreck_mask_hi2<<16)|((uint32_t)((save_dorbit.reserved2[1]>>4)&0xFu)<<24);
  do_wreck_frame=(int)save_dorbit.reserved[2]-1;
  if(do_wreck_frame<1||do_wreck_frame>=DO_FRAME_SLOTS)do_wreck_frame=-1;
  do_wreck_mask&=(do_frame_owned_mask&~1u);
@@ -44012,7 +44012,7 @@ static void do_dot_m(int cx,int cy,int x,int y,int r,uint16_t cl,uint16_t cr){
  draw_filled_circle(cx-x,cy+y,r,cl);draw_filled_circle(cx+x,cy+y,r,cr);
 }
 
-/* ---- Prismatic flagships (frames 20-22) ------------------------------
+/* ---- Prismatic flagships (frames 20-22; frame 23 is the Millennium Falcon, see below) ------------------------------
  * Colours are a slow rainbow drift (one hue step every 4 frames) so the
  * facets shimmer without flashing. lvl: 0 deep, 1 mid, 2 bright, 3 pastel. */
 static uint16_t do_pc(int ghost,int t,int lvl){
@@ -44260,11 +44260,189 @@ static void do_draw_orb_ship(int cx,int cy,int ghost){
  draw_line_15(cx+6,cy-16,cx+12,cy-10,edge);
 }
 
+/* ---- Millennium Falcon (frame 23) --------------------------------------
+ * Iconic ship #1. Authored nose-up like every other hull: a round disc, two
+ * forward mandibles with a dark bay between them, a cockpit tube offset to
+ * the right, a radar dish on the left and a dorsal quad-gun turret. There
+ * is deliberately no engine glow: the rear exhaust is its own effect. */
+static void do_draw_millennium_falcon(int cx,int cy,int ghost){
+ uint16_t bay=SK(4,4,7),seam=SK(9,9,12),mid=SK(17,17,18),lit=SK(23,23,23),hi=SK(28,28,28);
+ uint16_t shade=SK(12,12,14),edge=SK(31,31,30),orange=SK(27,13,4),glass=SK(7,24,30);
+ /* Mandibles first, so the disc overlaps their bases. */
+ do_quad(cx-14,cy-6,cx-9,cy-25,cx-4,cy-25,cx-4,cy-3,lit);
+ do_quad(cx+14,cy-6,cx+9,cy-25,cx+4,cy-25,cx+4,cy-3,mid);
+ fill_rect(cx-3,cy-24,7,16,bay);                       /* dark bay between them */
+ draw_line_15(cx-3,cy-15,cx+3,cy-15,shade);
+ draw_line_15(cx-14,cy-6,cx-9,cy-25,edge);draw_line_15(cx-9,cy-25,cx-4,cy-25,edge);
+ draw_line_15(cx-4,cy-25,cx-4,cy-3,seam);
+ draw_line_15(cx+14,cy-6,cx+9,cy-25,shade);draw_line_15(cx+9,cy-25,cx+4,cy-25,hi);
+ draw_line_15(cx+4,cy-25,cx+4,cy-3,seam);
+ draw_line_15(cx-7,cy-9,cx-6,cy-20,shade);draw_line_15(cx+7,cy-9,cx+6,cy-20,seam);  /* plating */
+ fill_rect(cx-8,cy-25,1,1,SK(31,26,16));fill_rect(cx+8,cy-25,1,1,SK(31,26,16));    /* docking lights */
+ /* Cockpit tube, offset to the right of the hull. */
+ do_quad(cx+15,cy+6,cx+16,cy-14,cx+20,cy-14,cx+20,cy+6,mid);
+ draw_line_15(cx+16,cy+5,cx+16,cy-13,lit);draw_line_15(cx+20,cy+5,cx+20,cy-13,seam);
+ /* Main disc: dark rim, then three lit layers for a rounded look. */
+ draw_filled_circle(cx,cy+5,17,seam);
+ draw_filled_circle(cx,cy+5,16,mid);
+ draw_filled_circle(cx-1,cy+4,14,lit);
+ draw_filled_circle(cx-3,cy+1,9,hi);
+ draw_filled_circle(cx-3,cy+1,6,lit);
+ draw_line_15(cx-13,cy-3,cx-5,cy-9,edge);              /* rim highlight */
+ /* Radar dish, front left. */
+ draw_filled_circle(cx-9,cy+2,5,seam);draw_filled_circle(cx-9,cy+2,4,shade);
+ draw_filled_circle(cx-9,cy+2,3,SK(25,25,26));draw_filled_circle(cx-9,cy+2,1,edge);
+ draw_line_15(cx-9,cy+2,cx-13,cy-4,SK(10,10,12));
+ /* Dorsal quad-gun turret and hull panels. */
+ draw_filled_circle(cx+4,cy+10,5,seam);draw_filled_circle(cx+4,cy+10,4,shade);
+ draw_filled_circle(cx+4,cy+10,2,SK(22,22,23));
+ draw_line_15(cx+3,cy+9,cx+3,cy+3,edge);draw_line_15(cx+5,cy+9,cx+5,cy+3,edge);
+ draw_line_15(cx-4,cy+10,cx-13,cy+13,seam);draw_line_15(cx+1,cy+16,cx,cy+21,seam);
+ fill_rect(cx-9,cy+14,5,2,orange);fill_rect(cx+9,cy+14,4,2,orange);fill_rect(cx-2,cy-3,4,1,orange);
+ /* Rear engine bar: dark vents, no flame. */
+ do_quad(cx-13,cy+16,cx+13,cy+16,cx+11,cy+23,cx-11,cy+23,SK(8,8,10));
+ draw_line_15(cx-13,cy+16,cx+13,cy+16,shade);
+ draw_line_15(cx-10,cy+20,cx+10,cy+20,SK(2,2,4));draw_line_15(cx-9,cy+22,cx+9,cy+22,SK(3,3,5));
+ fill_rect(cx-1,cy+17,3,2,SK(14,14,16));
+ /* Cockpit pod, last so it sits on top of the tube. */
+ draw_filled_circle(cx+18,cy-16,5,seam);draw_filled_circle(cx+18,cy-16,4,lit);
+ draw_filled_circle(cx+18,cy-17,2,glass);
+ fill_rect(cx+17,cy-18,1,1,SK(26,31,31));
+}
+/* ---- USS Enterprise (frame 24) ------------------------------------------
+ * Iconic ship #2, nose-up: saucer section, secondary hull and two warp
+ * nacelles on pylons. Red bussard domes sit at the nacelle fronts; the
+ * rear stays dark because the exhaust is its own effect. */
+static void do_draw_uss_enterprise(int cx,int cy,int ghost){
+ uint16_t seam=SK(7,8,11),dark=SK(4,5,8),shade=SK(14,16,19),mid=SK(20,22,25),lit=SK(26,27,29),hi=SK(31,31,31);
+ uint16_t blue=SK(5,18,31),bluel=SK(16,27,31),red=SK(31,8,5);
+ /* Pylons and nacelles */
+ do_quad(cx-4,cy+8,cx-13,cy+6,cx-13,cy+11,cx-4,cy+14,shade);
+ do_quad(cx+4,cy+8,cx+13,cy+6,cx+13,cy+11,cx+4,cy+14,mid);
+ fill_rect(cx-17,cy+3,5,23,seam);fill_rect(cx-16,cy+4,3,21,lit);fill_rect(cx-14,cy+7,1,16,blue);
+ fill_rect(cx+13,cy+3,5,23,seam);fill_rect(cx+14,cy+4,3,21,mid);fill_rect(cx+14,cy+7,1,16,blue);
+ fill_rect(cx-16,cy+25,3,1,dark);fill_rect(cx+14,cy+25,3,1,dark);
+ draw_filled_circle(cx-15,cy+4,2,red);draw_filled_circle(cx+15,cy+4,2,red);
+ fill_rect(cx-16,cy+3,1,1,SK(31,24,20));fill_rect(cx+14,cy+3,1,1,SK(31,24,20));
+ /* Secondary hull behind the saucer */
+ do_quad(cx-4,cy,cx+4,cy,cx+3,cy+23,cx-3,cy+23,mid);
+ do_quad(cx-4,cy,cx,cy,cx,cy+23,cx-3,cy+23,shade);
+ draw_line_15(cx-4,cy,cx-3,cy+23,seam);draw_line_15(cx+4,cy,cx+3,cy+23,seam);
+ fill_rect(cx-2,cy+21,5,2,dark);
+ /* Saucer: rim, lit dome, panel ring, bridge */
+ draw_filled_circle(cx,cy-9,13,seam);
+ draw_filled_circle(cx,cy-9,12,shade);
+ draw_filled_circle(cx-1,cy-10,11,lit);
+ draw_filled_circle(cx,cy-9,8,mid);
+ draw_filled_circle(cx-1,cy-10,7,lit);
+ draw_filled_circle(cx-2,cy-11,4,hi);
+ draw_filled_circle(cx,cy-13,3,shade);draw_filled_circle(cx,cy-13,2,hi);
+ draw_line_15(cx-10,cy-16,cx-4,cy-21,hi);
+ fill_rect(cx,cy-3,1,1,bluel);fill_rect(cx-6,cy-6,1,1,bluel);fill_rect(cx+6,cy-6,1,1,bluel);
+}
+/* ---- The Magic School Bus (frame 25) ------------------------------------
+ * Iconic ship #3, nose-up: a yellow bus with swept wings, a windshield,
+ * roof hatches, a swung-out stop sign and red tail lights. */
+static void do_draw_magic_school_bus(int cx,int cy,int ghost){
+ uint16_t yel=SK(30,24,2),light=SK(31,29,8),shade=SK(24,17,1),wing=SK(26,19,2),wingl=SK(30,23,3);
+ uint16_t blk=SK(3,3,4),glass=SK(7,20,30),red=SK(31,6,4),white=SK(31,31,27);
+ /* Swept wings behind the body */
+ do_quad_m(cx,cy,6,-2,16,8,16,13,6,12,wing,wingl);
+ do_line_m(cx,cy,6,-2,16,8,wingl,light);do_line_m(cx,cy,16,8,16,13,blk,blk);
+ do_dot_m(cx,cy,16,10,1,red,SK(10,28,12));            /* port red, starboard green */
+ /* Hood, then body */
+ do_quad(cx-5,cy-12,cx+5,cy-12,cx+4,cy-21,cx-4,cy-21,yel);
+ fill_rect(cx-4,cy-22,9,2,blk);
+ fill_rect(cx-4,cy-21,2,1,white);fill_rect(cx+3,cy-21,2,1,white);   /* headlights */
+ fill_rect(cx-7,cy-12,15,33,yel);
+ fill_rect(cx-6,cy-12,2,32,light);fill_rect(cx+5,cy-12,2,32,shade);
+ /* Windshield */
+ do_quad(cx-6,cy-7,cx+6,cy-7,cx+5,cy-12,cx-5,cy-12,glass);
+ draw_line_15(cx-4,cy-11,cx-1,cy-8,SK(24,31,31));
+ /* Roof hatches and centre seam */
+ draw_line_15(cx,cy-6,cx,cy+19,shade);
+ fill_rect(cx-3,cy-3,7,3,light);fill_rect(cx-3,cy+3,7,3,light);
+ fill_rect(cx-3,cy+9,7,3,light);fill_rect(cx-3,cy+15,7,3,light);
+ /* Black side stripes, rear bumper and tail lights */
+ fill_rect(cx-7,cy-12,1,33,blk);fill_rect(cx+7,cy-12,1,33,blk);
+ fill_rect(cx-7,cy+20,15,2,blk);
+ fill_rect(cx-6,cy+19,2,1,red);fill_rect(cx+5,cy+19,2,1,red);
+ /* Stop sign swung out on the left */
+ draw_line_15(cx-7,cy-10,cx-9,cy-10,blk);
+ draw_filled_circle(cx-11,cy-10,3,white);draw_filled_circle(cx-11,cy-10,2,red);
+}
+/* ---- SSV Normandy SR-1 (frame 26) ----------------------------------------
+ * Iconic ship #4, nose-up: a slim dagger hull, swept-back wings with
+ * engine pods at the tips, a dark cockpit viewport and a blue drive-core
+ * strip along the spine. The rear is dark vents only, no flame. */
+static void do_draw_normandy(int cx,int cy,int ghost){
+ uint16_t seam=SK(9,10,13),dark=SK(5,6,9),edge=SK(31,31,31);
+ uint16_t hl=SK(26,27,28),hr=SK(19,20,23),wl=SK(21,22,25),wr=SK(14,15,19);
+ uint16_t blue=SK(5,14,28),core=SK(8,25,31),glass=SK(5,15,26);
+ /* Wings and tip pods first */
+ do_quad_m(cx,cy,5,-2,19,14,19,22,6,14,wl,wr);
+ do_quad_m(cx,cy,17,9,21,9,21,25,17,25,SK(12,13,16),SK(8,9,12));
+ do_line_m(cx,cy,5,-2,19,14,edge,SK(24,25,28));
+ do_line_m(cx,cy,7,8,17,16,blue,blue);
+ do_line_m(cx,cy,19,22,6,14,seam,seam);
+ /* Main hull */
+ do_quad_m(cx,cy,0,-26,5,-10,6,16,0,16,hl,hr);
+ do_line_m(cx,cy,0,-26,5,-10,edge,SK(23,24,27));
+ do_line_m(cx,cy,5,-10,6,16,seam,seam);
+ draw_line_15(cx,cy-9,cx,cy+15,seam);
+ do_line_m(cx,cy,3,-4,3,6,seam,seam);                /* panel breaks */
+ /* Cockpit viewport and drive-core strip */
+ do_tri_m(cx,cy,0,-20,2,-14,0,-11,glass,glass);
+ fill_rect(cx-1,cy-12,1,1,SK(24,31,31));
+ fill_rect(cx-1,cy+2,3,9,blue);fill_rect(cx,cy+3,1,7,core);
+ /* Rear vents */
+ fill_rect(cx-5,cy+16,11,3,dark);
+ draw_line_15(cx-4,cy+17,cx+4,cy+17,SK(2,2,4));
+}
+/* ---- High Charity (frame 27) ---------------------------------------------
+ * Iconic ship #5, nose-up: the Covenant holy city as a huge banded purple
+ * disc ringed with spires, a domed temple and a glowing plasma core.
+ * Slow and enormous. Frames 24-27 are the last the save mask can hold. */
+static void do_draw_high_charity(int cx,int cy,int ghost){
+ uint16_t seam=SK(6,3,11),dark=SK(10,6,16),mid=SK(16,12,22),lit=SK(22,18,28),hi=SK(28,25,31);
+ uint16_t spl=SK(13,8,20),spr=SK(20,14,28),glow=SK(26,8,31),pale=SK(31,22,31);
+ /* Spire ring behind the hull */
+ do_tri_m(cx,cy,3,-19,8,-17,6,-28,spl,spr);
+ do_tri_m(cx,cy,12,-15,17,-11,19,-21,spl,spr);
+ do_tri_m(cx,cy,19,-7,22,-2,28,-9,spl,spr);
+ do_tri_m(cx,cy,20,6,22,12,28,15,spl,spr);
+ do_tri_m(cx,cy,9,17,15,15,14,26,spl,spr);
+ do_line_m(cx,cy,6,-28,3,-19,hi,hi);do_line_m(cx,cy,19,-21,12,-15,pale,pale);
+ /* Banded city disc */
+ draw_filled_circle(cx,cy+2,22,seam);
+ draw_filled_circle(cx,cy+2,21,dark);
+ draw_filled_circle(cx-1,cy+1,19,mid);
+ draw_filled_circle(cx-1,cy+1,17,dark);
+ draw_filled_circle(cx-1,cy+1,16,lit);
+ draw_filled_circle(cx-1,cy+1,13,mid);
+ draw_filled_circle(cx-2,cy,12,lit);
+ /* Temple dome and plasma core */
+ draw_filled_circle(cx,cy,8,seam);
+ draw_filled_circle(cx,cy,7,mid);
+ draw_filled_circle(cx-1,cy-1,6,hi);
+ draw_filled_circle(cx,cy,4,SK(14,4,22));
+ draw_filled_circle(cx,cy,3,glow);
+ draw_filled_circle(cx,cy,1,SK(31,31,31));
+ /* City lights and a dark docking slot */
+ do_rect_m(cx,cy,9,-14,1,1,pale,pale);do_rect_m(cx,cy,16,-6,1,1,pale,pale);
+ do_rect_m(cx,cy,18,4,1,1,pale,pale);do_rect_m(cx,cy,13,13,1,1,pale,pale);
+ fill_rect(cx-4,cy+19,9,2,seam);draw_line_15(cx-3,cy+20,cx+3,cy+20,SK(2,1,5));
+}
 static void do_draw_roster_ship(int frame,int cx,int cy,int ghost){
  uint16_t hl,hr,edge,acc,glass=SK(6,23,31),dark=SK(2,3,6);
  if(frame==20){do_draw_prism_phoenix(cx,cy,ghost);return;}
  if(frame==21){do_draw_prism_leviathan(cx,cy,ghost);return;}
  if(frame==22){do_draw_prism_sovereign(cx,cy,ghost);return;}
+ if(frame==23){do_draw_millennium_falcon(cx,cy,ghost);return;}
+ if(frame==24){do_draw_uss_enterprise(cx,cy,ghost);return;}
+ if(frame==25){do_draw_magic_school_bus(cx,cy,ghost);return;}
+ if(frame==26){do_draw_normandy(cx,cy,ghost);return;}
+ if(frame==27){do_draw_high_charity(cx,cy,ghost);return;}
  switch(frame){
   case 7:  hl=SK(2,8,4);hr=SK(6,17,8);edge=SK(17,31,12);acc=SK(22,31,4);break;
   case 8:  hl=SK(8,8,11);hr=SK(16,16,20);edge=SK(25,25,28);acc=SK(31,24,6);break;
@@ -45037,7 +45215,7 @@ static void do_draw(void){
  /* Exhaust starts at the rear of the active frame so nozzle art is never
   * buried under the flame core. Length scales with hull size / boost. */
  {
-  static const int8_t exhaust_base[DO_FRAME_SLOTS]={8,14,11,13,16,12,17,12,16,11,12,18,13,12,17,12,16,15,17,18,16,20,18};
+  static const int8_t exhaust_base[DO_FRAME_SLOTS]={8,14,11,13,16,12,17,12,16,11,12,18,13,12,17,12,16,15,17,18,16,20,18,22,24,24,20,26};
   int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;
   int ebase=exhaust_base[f];
   if((do_boost_timer>0||do_thrust_dx||do_thrust_dy)&&!do_braking){
@@ -45385,7 +45563,7 @@ static void do_draw_station_menu_body(void){
   do_draw_coin_icon(145,66);do_draw_u64_compact(154,63,(uint64_t)do_frame_req_gold(frame),40,RGB15(31,24,10));
  }else draw_text_small(88,63,do_frame_equipped==frame?"CURRENT FRAME":"READY TO LAUNCH",1,RGB15(15,20,23));
  draw_text_small(198,63,"SHIP",1,RGB15(12,20,23));
- do_draw_number(198,54,frame+1,RGB15(24,27,29));draw_text_small(210,54,"/23",1,RGB15(12,20,23));
+ do_draw_number(198,54,frame+1,RGB15(24,27,29));draw_text_small(210,54,"/28",1,RGB15(12,20,23));
  /* Stat cells: label on top line, value under it */
  {
   static const char *const labels[6]={"HULL","CARGO","SPD","GUN","MINE","SHLD"};
