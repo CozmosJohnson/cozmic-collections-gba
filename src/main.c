@@ -48284,16 +48284,27 @@ static void animate_shop_pack_open(int mult) {
 }
 
 /* CREDITS: plain black background, white letters, nothing else.
- * The 5x7 font is uppercase-only, so the name is set in caps like
- * every other label in the game. A / B / START returns to Options
- * (handled in the PHASE_OPTIONS input block). */
+ * The small font is uppercase-only, so the dedication is displayed
+ * in caps like every other label in the game. A / B / START returns
+ * to Options (handled in the PHASE_OPTIONS input block). */
 static void draw_credits_screen(void) {
-    const char *msg = "MADE BY: MICHAEL PESTON WHITE";
+    static const char *lines[] = {
+        "MADE BY: MICHAEL PRESTON WHITE",
+        "I HOPE ONE DAY MY SON PLAYS THIS GAME,",
+        "RONIN SHAMUS WHITE, I LOVE YOU SON.",
+        "THIS WORLD IS FROM MY HEART AND MIND.",
+        "PLEASE EXPLORE ITS DEPTHS AND ITS HEAVENS."
+    };
+    const int line_y[] = { 40, 64, 82, 100, 118 };
+    const uint16_t white = RGB15(31, 31, 31);
     title_star_prev_valid = 0;
     bgs_off(); /* no starfield: plain black */
     clear_vram_fast(RGB15(0, 0, 0));
-    draw_text_small((SCREEN_W - str_len_simple(msg) * 5) / 2,
-                  (SCREEN_H - 6) / 2, msg, 1, RGB15(31, 31, 31));
+
+    for (int i = 0; i < (int)(sizeof(lines) / sizeof(lines[0])); i++) {
+        int x = (SCREEN_W - str_len_simple(lines[i]) * 5) / 2;
+        draw_text_small(x, line_y[i], lines[i], 1, white);
+    }
 
     draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
