@@ -823,7 +823,8 @@ static void screen_shake_tick(void) {
 }
 static int g_screen_hidden = 0;
 static void screen_hide(void) { /* no blank frame: hiding BG2 until the next vsync flashed every menu */ }
-static void vsync(void) { for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) {} for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) {} if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; } g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
+static void music_update(void);
+static void vsync(void) { music_update(); for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) {} for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) {} if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; } g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 /* Menu crystal bezel (draw_menu_crystal_finish) state: 1 while the
  * 5,5,230x150 bezel is intact on screen. A full clear erases it;
@@ -1819,6 +1820,248 @@ static void sfx_init(void) { }
 static __attribute__((unused)) void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) { (void)rate; (void)len_ticks; (void)duty; }
 static __attribute__((unused)) void sfx_stop(void) { }
 static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; (void)total; (void)reversing; }
+
+/* ===== Background music: 80s synth, plays on every screen =====
+ * Uses only the four built-in GBA sound channels, so it adds no ROM data
+ * and no interrupts. A hardware clock (timers 2+3) keeps the tempo steady
+ * even if a screen is slow; music_update() is called from every vsync.
+ * Song: 104 bars at 128 BPM (about 3:15), then it loops.
+ *   channel 1 = arpeggio, 2 = lead, 3 = bass (saw wave), 4 = drums */
+#ifndef MUS_W16
+#define MUS_W16(a) (*(volatile uint16_t *)(a))
+#endif
+#define MUS_STEP_TICKS 1920u
+#define MUS_BARS 104u
+#define MUS_STEPS (MUS_BARS * 16u)
+#define MUS_R 255
+#define MUS_H 0
+
+static const uint16_t mus_sq_n[120] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    44, 157, 263, 363, 457, 547, 631, 711, 786, 856, 923, 986,
+    1046, 1102, 1155, 1205, 1253, 1297, 1339, 1379, 1417, 1452, 1486, 1517,
+    1547, 1575, 1602, 1627, 1650, 1673, 1694, 1714, 1732, 1750, 1767, 1783,
+    1798, 1812, 1825, 1837, 1849, 1860, 1871, 1881, 1890, 1899, 1907, 1915,
+    1923, 1930, 1936, 1943, 1949, 1954, 1959, 1964, 1969, 1974, 1978, 1982,
+    1985, 1989, 1992, 1995, 1998, 2001, 2004, 2006, 2009, 2011, 2013, 2015,
+    2017, 2018, 2020, 2022, 2023, 2025, 2026, 2027, 2028, 2029, 2030, 2031,
+};
+
+static const uint8_t mus_chord_root[7]  = { 33, 29, 36, 31, 38, 28, 28 };
+static const uint8_t mus_chord_minor[7] = {  1,  0,  0,  0,  1,  0,  1 };
+static const uint8_t mus_prog[4][8] = {
+    { 0, 1, 2, 3, 0, 1, 2, 3 },
+    { 1, 2, 3, 0, 1, 3, 5, 0 },
+    { 4, 4, 5, 5, 4, 4, 5, 5 },
+    { 0, 1, 2, 3, 0, 1, 2, 5 }
+};
+
+/* drum bits: 1 kick, 2 snare, 4 hat, 8 open hat */
+static const uint8_t mus_drum_pat[6][16] = {
+    { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0 },
+    { 1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0 },
+    { 1,0,8,0, 1,0,8,0, 1,0,8,0, 1,0,8,0 },
+    { 1,0,4,0, 2,0,4,1, 1,0,4,0, 2,0,4,0 },
+    { 1,0,4,0, 2,0,8,0, 1,0,1,4, 2,0,8,4 },
+    { 1,0,0,0, 8,0,0,0, 1,0,0,0, 8,0,0,0 }
+};
+static const uint8_t mus_bass_pat[3][16] = {
+    { 1,1,2,1, 1,1,2,1, 1,1,2,1, 1,2,1,2 },
+    { 1,0,1,0, 1,0,2,0, 1,0,1,0, 1,0,2,0 },
+    { 1,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0 }
+};
+static const uint8_t mus_bass_len[3] = { 232, 216, 16 };
+static const uint8_t mus_arp_pat[16] = { 0,1,2,3, 2,1,2,3, 0,1,2,3, 2,1,2,1 };
+
+static const uint8_t mus_lead_verse[4][16] = {
+    { 69,MUS_H,MUS_R,MUS_R, 72,MUS_H,76,MUS_H, 74,MUS_H,MUS_H,MUS_H, 72,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_R,MUS_R, 72,MUS_H,77,MUS_H, 76,MUS_H,MUS_H,MUS_H, 72,MUS_H,MUS_H,MUS_H },
+    { 67,MUS_H,MUS_R,MUS_R, 72,MUS_H,76,MUS_H, 74,MUS_H,MUS_H,MUS_H, 79,MUS_H,MUS_H,MUS_H },
+    { 71,MUS_H,MUS_H,MUS_H, 74,MUS_H,MUS_H,MUS_H, 79,MUS_H,MUS_H,MUS_H, 74,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_pre[4][16] = {
+    { 77,MUS_R,MUS_R,81, MUS_R,MUS_R,77,MUS_R, 81,MUS_R,MUS_R,77, MUS_R,MUS_R,81,MUS_R },
+    { 77,MUS_R,MUS_R,81, MUS_R,MUS_R,77,MUS_R, 81,MUS_R,MUS_R,77, MUS_R,MUS_R,81,MUS_R },
+    { 80,MUS_R,MUS_R,83, MUS_R,MUS_R,80,MUS_R, 83,MUS_R,MUS_R,80, MUS_R,MUS_R,83,MUS_R },
+    { 80,MUS_R,MUS_R,83, MUS_R,MUS_R,80,MUS_R, 83,MUS_R,MUS_R,80, MUS_R,MUS_R,83,MUS_R }
+};
+static const uint8_t mus_lead_chorus[8][16] = {
+    { 81,MUS_H,MUS_H,79, MUS_H,MUS_H,77,MUS_H, 79,MUS_H,MUS_H,MUS_H, 81,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,76, MUS_H,MUS_H,72,MUS_H, 76,MUS_H,MUS_H,MUS_H, 79,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,79, MUS_H,MUS_H,74,MUS_H, 71,MUS_H,MUS_H,MUS_H, 74,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 72,MUS_H,MUS_H,MUS_H, 69,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,79, MUS_H,MUS_H,77,MUS_H, 79,MUS_H,MUS_H,MUS_H, 81,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,83, MUS_H,MUS_H,79,MUS_H, 74,MUS_H,MUS_H,MUS_H, 79,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,80, MUS_H,MUS_H,83,MUS_H, 80,MUS_H,MUS_H,MUS_H, 76,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,76, MUS_H,MUS_H,81,MUS_H, 84,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_break[8][16] = {
+    { 76,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 81,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 81,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 79,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 79,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 84,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 84,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 76,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 80,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 83,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H }
+};
+
+struct MusLead { const uint8_t (*pat)[16]; uint8_t mask; uint16_t env; uint8_t vib; };
+static const struct MusLead mus_lead_tab[5] = {
+    { 0, 0, 0, 0 },
+    { mus_lead_verse,  3, (uint16_t)((12u << 12) | (5u << 8) | (2u << 6)), 1 },
+    { mus_lead_pre,    3, (uint16_t)((11u << 12) | (2u << 8) | (1u << 6)), 0 },
+    { mus_lead_chorus, 7, (uint16_t)((12u << 12) | (5u << 8) | (1u << 6)), 1 },
+    { mus_lead_break,  7, (uint16_t)(( 9u << 12) | (0u << 8) | (2u << 6)), 1 }
+};
+
+struct MusSec { uint8_t bars, prog, drums, layers, lead, bass, arp_oct, arp_vol; int8_t trans; };
+/* layers: 1 bass, 2 arp, 8 drum fill at the end of each 8 bars */
+static const struct MusSec mus_sec[10] = {
+    {  8, 0, 1, 2,  0, 0, 36, 12, 0 },  /* intro: arp + kick          */
+    {  8, 0, 2, 3,  0, 0, 36, 10, 0 },  /* intro 2: bass + hats       */
+    { 16, 0, 3, 11, 1, 0, 24,  7, 0 },  /* verse                      */
+    {  8, 2, 3, 11, 2, 1, 24,  8, 0 },  /* build-up                   */
+    { 16, 1, 4, 11, 3, 0, 24,  8, 0 },  /* chorus                     */
+    {  8, 3, 5, 3,  4, 2, 24,  9, 0 },  /* breakdown                  */
+    {  8, 0, 3, 11, 1, 0, 24,  7, 0 },  /* verse 2                    */
+    {  8, 2, 3, 11, 2, 1, 24,  8, 0 },  /* build-up 2                 */
+    { 16, 1, 4, 11, 3, 0, 24,  8, 2 },  /* final chorus, key up       */
+    {  8, 0, 2, 3,  0, 0, 36, 10, 0 }   /* outro, then loops          */
+};
+
+static uint8_t  mus_on;
+static uint16_t mus_pos;
+static uint32_t mus_next;
+static uint8_t  mus_lead_on, mus_lead_vib;
+static uint16_t mus_lead_n, mus_lead_last;
+static uint32_t mus_lead_t0;
+
+static uint32_t mus_clock(void) {
+    uint16_t hi1, lo, hi2;
+    do { hi1 = MUS_W16(0x0400010C); lo = MUS_W16(0x04000108); hi2 = MUS_W16(0x0400010C); } while (hi1 != hi2);
+    return ((uint32_t)hi2 << 16) | lo;
+}
+
+static void mus_noise(uint16_t env, uint16_t freq) {
+    MUS_W16(0x04000078) = env;
+    MUS_W16(0x0400007C) = (uint16_t)(0xC000u | freq);
+}
+
+static void mus_play_step(uint32_t pos, uint32_t now) {
+    uint32_t bar = pos >> 4, st = pos & 15u, b0 = 0, idx = 0;
+    while (idx < 9u && bar >= b0 + mus_sec[idx].bars) { b0 += mus_sec[idx].bars; idx++; }
+    const struct MusSec *sc = &mus_sec[idx];
+    uint32_t bi = bar - b0;
+    uint8_t chord = mus_prog[sc->prog][bi & 7u];
+    int root = (int)mus_chord_root[chord] + sc->trans;
+    int third = mus_chord_minor[chord] ? 3 : 4;
+
+    /* drums (channel 4): crash > kick > snare > open hat > hat */
+    uint8_t dm = mus_drum_pat[sc->drums][st];
+    int roll = 0;
+    if ((sc->layers & 8) && (bi & 7u) == 7u) {
+        uint32_t lim = (sc->prog == 2) ? 8u : 12u;
+        if (st >= lim) { dm = 2; roll = 6 + (int)(st - lim) * ((lim == 8u) ? 1 : 2); }
+    }
+    if (bi == 0 && st == 0 && sc->drums >= 2) {
+        mus_noise((uint16_t)((15u << 12) | (5u << 8) | 20u), (uint16_t)((3u << 4) | 1u));
+    } else if (dm & 1) {
+        mus_noise((uint16_t)((15u << 12) | (1u << 8) | 38u), (uint16_t)((9u << 4) | 3u));
+    } else if (dm & 2) {
+        if (roll) mus_noise((uint16_t)(((uint32_t)roll << 12) | (1u << 8) | 52u), (uint16_t)((4u << 4) | 2u));
+        else      mus_noise((uint16_t)((13u << 12) | (2u << 8) | 40u), (uint16_t)((4u << 4) | 2u));
+    } else if (dm & 8) {
+        mus_noise((uint16_t)((8u << 12) | (3u << 8) | 46u), (uint16_t)((2u << 4) | 1u));
+    } else if (dm & 4) {
+        mus_noise((uint16_t)((8u << 12) | (1u << 8) | 58u), (uint16_t)((2u << 4) | 1u));
+    }
+
+    /* bass (channel 3, saw wave) */
+    if (sc->layers & 1) {
+        uint8_t b = mus_bass_pat[sc->bass][st];
+        if (b) {
+            int m = root + ((b == 2) ? 12 : 0);
+            MUS_W16(0x04000072) = (uint16_t)(0x2000u | mus_bass_len[sc->bass]);
+            MUS_W16(0x04000074) = (uint16_t)(0xC000u | mus_sq_n[m + 12]);
+        }
+    }
+
+    /* arpeggio (channel 1) */
+    if (sc->layers & 2) {
+        uint8_t t = mus_arp_pat[st];
+        int semi = (t == 0) ? 0 : (t == 1) ? third : (t == 2) ? 7 : 12;
+        int m = root + (int)sc->arp_oct + semi;
+        uint16_t estep = (sc->arp_vol >= 10) ? 3u : 2u;
+        MUS_W16(0x04000062) = (uint16_t)(((uint32_t)sc->arp_vol << 12) | (estep << 8) | (1u << 6));
+        MUS_W16(0x04000064) = (uint16_t)(0x8000u | mus_sq_n[m]);
+    }
+
+    /* lead (channel 2) */
+    if (sc->lead == 0) {
+        if (mus_lead_on) { MUS_W16(0x04000068) = 0; mus_lead_on = 0; }
+    } else {
+        const struct MusLead *ld = &mus_lead_tab[sc->lead];
+        uint8_t v = ld->pat[bi & ld->mask][st];
+        if (v == MUS_R) {
+            if (mus_lead_on) { MUS_W16(0x04000068) = 0; mus_lead_on = 0; }
+        } else if (v != MUS_H) {
+            uint16_t n = mus_sq_n[(int)v + sc->trans];
+            MUS_W16(0x04000068) = ld->env;
+            MUS_W16(0x0400006C) = (uint16_t)(0x8000u | n);
+            mus_lead_on = 1; mus_lead_vib = ld->vib; mus_lead_n = n; mus_lead_last = n; mus_lead_t0 = now;
+        }
+    }
+}
+
+static void music_init(void) {
+    MUS_W16(0x04000084) = 0x0080;          /* sound master on          */
+    MUS_W16(0x04000080) = 0xFF55;          /* all 4 channels, L+R, vol 5 */
+    MUS_W16(0x04000082) = 0x0002;          /* square/wave/noise at 100% */
+    MUS_W16(0x04000060) = 0;               /* no pitch sweep            */
+    /* saw wave in both wave banks (so it works whichever bank plays) */
+    MUS_W16(0x04000070) = 0x0000;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int j = 0; j < 8; j++) {
+            uint16_t b0 = (uint16_t)((2 * j) * 17), b1 = (uint16_t)((2 * j + 1) * 17);
+            MUS_W16(0x04000090 + 2 * j) = (uint16_t)(b0 | (b1 << 8));
+        }
+        MUS_W16(0x04000070) = 0x0040;
+    }
+    MUS_W16(0x04000070) = 0x00C0;          /* play, 32-sample wave      */
+    /* free-running clock: timer 2 (16384 Hz) cascaded into timer 3 */
+    MUS_W16(0x0400010A) = 0; MUS_W16(0x0400010E) = 0;
+    MUS_W16(0x04000108) = 0; MUS_W16(0x0400010C) = 0;
+    MUS_W16(0x0400010E) = 0x0084;
+    MUS_W16(0x0400010A) = 0x0083;
+    mus_pos = 0; mus_lead_on = 0; mus_lead_vib = 0; mus_lead_n = 0; mus_lead_last = 0; mus_lead_t0 = 0;
+    mus_next = mus_clock();
+    mus_on = 0xA5;
+}
+
+static void music_update(void) {
+    if (mus_on != 0xA5) return;
+    uint32_t now = mus_clock();
+    int32_t d = (int32_t)(now - mus_next);
+    if (d >= 0) {
+        uint32_t late = 0;
+        while (d >= (int32_t)MUS_STEP_TICKS && late < 2048u) { d -= (int32_t)MUS_STEP_TICKS; late++; }
+        mus_pos = (uint16_t)(mus_pos + late);
+        while (mus_pos >= MUS_STEPS) mus_pos = (uint16_t)(mus_pos - MUS_STEPS);
+        mus_next += (late + 1u) * MUS_STEP_TICKS;
+        if (late >= 2048u) mus_next = now + MUS_STEP_TICKS;
+        mus_play_step(mus_pos, now);
+        mus_pos++;
+        if (mus_pos >= MUS_STEPS) mus_pos = 0;
+    }
+    if (mus_lead_on && mus_lead_vib && (now - mus_lead_t0) > 1500u) {
+        static const int8_t vib[8] = { 0, 1, 1, 0, 0, -1, -1, 0 };
+        uint16_t n = (uint16_t)((int)mus_lead_n + vib[(now >> 9) & 7u]);
+        if (n != mus_lead_last) { MUS_W16(0x0400006C) = (uint16_t)(n & 0x07FFu); mus_lead_last = n; }
+    }
+}
 
 /* Non-linear dial-up progress: stalls, jumps, crawls */
 static int dialup_progress_pct(int frame, int total) {
@@ -17452,6 +17695,7 @@ static void gcr_weather_tick(void) {
  * the game in a wait loop. Unlike vsync(), this helper has no animation
  * or background side effects while a scene is being presented. */
 static void gcr_wait_fresh_vblank(void) {
+    music_update();
     for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) { }
     for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) { }
 }
@@ -23527,6 +23771,7 @@ static void draw_loading_bar_step_ex(enum DuelPhase phase, int frame_idx, int to
 }
 
 static void wait_vblank_only(void) {
+    music_update();
     while (REG_VCOUNT >= 160) {}
     while (REG_VCOUNT < 160) {}
 }
@@ -46334,6 +46579,7 @@ int main(void) {
     REG_BLDCNT = 0x00E4u; REG_BLDY = 16u;   /* black until title fade-in */
     clear_vram_fast(RGB15(0, 0, 0));
     sfx_init();
+    music_init();
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
     uint16_t cre_occ_fill = RGB15(1,2,4), trap_color = RGB15(20,8,31), trap_occ_fill = RGB15(1,2,4), mid_color = RGB15(10,26,31);
     uint16_t card_fill = RGB15(1,2,4), card_border = RGB15(4,30,31), glow_outer = RGB15(4,30,31), glow_inner = RGB15(4,30,31);
