@@ -1845,6 +1845,9 @@ static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; 
 #define MUS_STEP_TICKS 1920u
 #define MUS_BARS 104u
 #define MUS_STEPS (MUS_BARS * 16u)
+/* The original lead and arpeggio sat too high on handheld speakers.
+ * Drop both melody voices one octave; bass and drums stay put. */
+#define MUS_MELODY_SEMITONES_DOWN 12
 #define MUS_R 255
 #define MUS_H 0
 
@@ -2260,7 +2263,7 @@ static void mus_play_step(uint32_t pos, uint32_t now) {
     if (sc->layers & 2) {
         uint8_t t = sg->arp[st];
         int semi = (t == 0) ? 0 : (t == 1) ? third : (t == 2) ? 7 : 12;
-        int m = root + (int)sc->arp_oct + semi;
+        int m = root + (int)sc->arp_oct + semi - MUS_MELODY_SEMITONES_DOWN;
         uint16_t estep = (sc->arp_vol >= 10) ? 3u : 2u;
         MUS_W16(0x04000062) = (uint16_t)(((uint32_t)sc->arp_vol << 12) | (estep << 8) | (1u << 6));
         MUS_W16(0x04000064) = (uint16_t)(0x8000u | mus_sq_n[m]);
@@ -2275,7 +2278,7 @@ static void mus_play_step(uint32_t pos, uint32_t now) {
         if (v == MUS_R) {
             if (mus_lead_on) { MUS_W16(0x04000068) = 0; mus_lead_on = 0; }
         } else if (v != MUS_H) {
-            uint16_t n = mus_sq_n[(int)v + sc->trans];
+            uint16_t n = mus_sq_n[(int)v + sc->trans - MUS_MELODY_SEMITONES_DOWN];
             MUS_W16(0x04000068) = ld->env;
             MUS_W16(0x0400006C) = (uint16_t)(0x8000u | n);
             mus_lead_on = 1; mus_lead_vib = ld->vib; mus_lead_n = n; mus_lead_last = n; mus_lead_t0 = now;
@@ -7706,11 +7709,10 @@ static int deck_insp_mode = 0; /* 0=list, 1=full art, 2=details */
 static enum ArtSide deck_insp_art = ART_FRONT;
 static enum DetailSide deck_insp_detail = DETAIL_DESC;
 
-/* Default 51-card starter: all ten signature mimics, a SUNSTONE SHIMMER
- * regular set (10 creatures + 2 duplicate low-cost creatures, 5 gear,
- * 7 spells, 4 secrets, 2 continuous spells), THE ATOM, COZMIC HEART,
- * and all nine new special prismatic cards. */
-#define STARTER_DECK_SIZE 54
+/* Expanded starter: all ten signature mimics, a SUNSTONE SHIMMER
+ * regular set, THE ATOM, COZMIC HEART, all nine special prismatic cards,
+ * and the four named test monsters (Dark Magician Girl + Egyptian Gods). */
+#define STARTER_DECK_SIZE 55
 static const uint16_t k_starter_indices[STARTER_DECK_SIZE] = {
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10,          /* signature mimics */
     156, 165, 161, 186, 198, 257, 207, 206, 173, 164,
@@ -7722,6 +7724,7 @@ static const uint16_t k_starter_indices[STARTER_DECK_SIZE] = {
     11000, 11001,                            /* THE ATOM + COZMIC HEART */
     11002, 11003, 11004, 11005, 11006,      /* EXODIA: head, arms, legs */
     11007, 11008, 11009, 11010,             /* Blue-Eyes, Dark Magician, Skull, Red-Eyes */
+    101,                                     /* Dark Magician Girl */
     134, 135, 136                           /* Obelisk, Slifer, Winged Dragon of Ra */
 };
 
@@ -7731,7 +7734,7 @@ static void init_deck_slots(void) {
         deck_counts[s] = 0;
         for (int i = 0; i < DECK_SIZE; i++) deck_slots[s][i] = 0;
     }
-    /* Slot 0 starts as the expanded 51-card starter deck so duels work out of the box */
+    /* Slot 0 starts with the expanded named-monster starter deck. */
     for (int i = 0; i < STARTER_DECK_SIZE; i++) {
         deck_slots[0][i] = k_starter_indices[i];
     }
@@ -9302,6 +9305,29 @@ static void save_load(void) {
         if (!have_heart && deck_counts[0] < DECK_SIZE)
             deck_slots[0][deck_counts[0]++] = 11001;
     }
+    /* Make the named test monsters available on old saves as well. The
+     * three Gods were already in the fresh starter list; this migration
+     * also repairs a previously saved starter slot that predates them.
+     * The custom deck slot is deliberately left untouched. */
+    int migrated_starter_test_cards = 0;
+    {
+        static const uint16_t test_monsters[4] = { 101, 134, 135, 136 };
+        for (int n = 0; n < 4; n++) {
+            uint16_t id = test_monsters[n];
+            int found = 0;
+            if (card_inventory[id] == 0) {
+                card_inventory[id] = 1;
+                migrated_starter_test_cards = 1;
+            }
+            for (int i = 0; i < deck_counts[0]; i++) {
+                if (deck_slots[0][i] == id) { found = 1; break; }
+            }
+            if (!found && deck_counts[0] < DECK_SIZE) {
+                deck_slots[0][deck_counts[0]++] = id;
+                migrated_starter_test_cards = 1;
+            }
+        }
+    }
     /* New prismatic cards are migrated into the collection and the starter
      * deck without disturbing any custom deck slots. */
     {
@@ -9321,7 +9347,7 @@ static void save_load(void) {
         save_bank = bank;
         save_seq = bank ? seq1 : seq0;
         save_remember();
-        if (migrated_specials) save_write();
+        if (migrated_specials || migrated_starter_test_cards) save_write();
     }
     return;
 }
@@ -36471,21 +36497,30 @@ static const uint16_t k_special_prismatic_art[9][48 * 60] = {
 };
 
 static void ua_draw_special_prismatic_art(int art_idx) {
-    int dw = ua_aw, dh = ua_ah;
-    int x0, y0;
+    int scaled_w, scaled_h, crop_x = 0, crop_y = 0;
     if (art_idx < 0 || art_idx >= SPECIAL_PRISMATIC_COUNT || ua_aw <= 0 || ua_ah <= 0) return;
-    /* Fill the art window first so every image has the same clean dark surround. */
+    /* Cover the full portrait viewport. The old contain-fit left dark bars
+     * at both sides; cover-fit crops a little top/bottom or left/right instead. */
     ua_rect_c(0, 0, ua_aw, ua_ah, RGB15(1, 2, 7));
-    if (dw * 60 > dh * 48) dw = (dh * 48) / 60;
-    else dh = (dw * 60) / 48;
-    if (dw < 1 || dh < 1) return;
-    x0 = (ua_aw - dw) / 2;
-    y0 = (ua_ah - dh) / 2;
-    for (int y = 0; y < dh; y++) {
-        int sy = (y * 60) / dh;
-        for (int x = 0; x < dw; x++) {
-            int sx = (x * 48) / dw;
-            ua_put_c(x0 + x, y0 + y, k_special_prismatic_art[art_idx][sy * 48 + sx]);
+    if (ua_aw * 60 >= ua_ah * 48) {
+        scaled_w = ua_aw;
+        scaled_h = (ua_aw * 60) / 48;
+        crop_y = (scaled_h - ua_ah) / 2;
+    } else {
+        scaled_h = ua_ah;
+        scaled_w = (ua_ah * 48) / 60;
+        crop_x = (scaled_w - ua_aw) / 2;
+    }
+    if (scaled_w < 1 || scaled_h < 1) return;
+    for (int y = 0; y < ua_ah; y++) {
+        int sy = ((y + crop_y) * 60) / scaled_h;
+        if (sy < 0) sy = 0;
+        if (sy > 59) sy = 59;
+        for (int x = 0; x < ua_aw; x++) {
+            int sx = ((x + crop_x) * 48) / scaled_w;
+            if (sx < 0) sx = 0;
+            if (sx > 47) sx = 47;
+            ua_put_c(x, y, k_special_prismatic_art[art_idx][sy * 48 + sx]);
         }
     }
 }
@@ -48300,7 +48335,7 @@ static void apply_brightness(void) {
 }
 
 static int g_options_shell_drawn = 0;
-/* Options rows: BRIGHT, MUSIC, SFX, TRACK, CONTROLS, CREDITS, RESET SAVE, BACK */
+/* Options rows: BRIGHT, MUSIC, SFX, song title, CONTROLS, CREDITS, RESET SAVE, BACK */
 #define OPT_COUNT   8
 #define OPT_CREDITS 5
 #define OPT_RESET   6
@@ -48320,7 +48355,6 @@ static void draw_options_menu_overlay(int opt_sel) {
     if (opt_reset_step == 1 || opt_reset_step == 2) {
         if (need_shell || step_changed) {
             menu_shell_begin();
-            draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 10, "OPTIONS", 1, phase, 0);
             g_options_shell_drawn = 1;
         }
         int bw = 168, bh = 74, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
@@ -48347,7 +48381,6 @@ static void draw_options_menu_overlay(int opt_sel) {
     if (opt_reset_step == 3) {
         if (need_shell || step_changed) {
             menu_shell_begin();
-            draw_text_small_crystal((SCREEN_W - 7 * 5) / 2, 10, "OPTIONS", 1, phase, 0);
             g_options_shell_drawn = 1;
         }
         int bw = 168, bh = 58, bx = (SCREEN_W - bw) / 2, by = (SCREEN_H - bh) / 2;
@@ -48358,7 +48391,7 @@ static void draw_options_menu_overlay(int opt_sel) {
         return;
     }
 
-    static const char *opts[OPT_COUNT] = { "BRIGHT", "MUSIC", "SFX", "TRACK", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
+    static const char *opts[OPT_COUNT] = { "BRIGHT", "MUSIC", "SFX", "", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
     static int scroll = 0;
     int full = need_shell;
     int sc = big_scroll_for(scroll, opt_sel, OPT_COUNT);
@@ -48366,7 +48399,7 @@ static void draw_options_menu_overlay(int opt_sel) {
     scroll = sc;
     if (full) {
         menu_shell_begin(); /* soft: main->options / options return no black flash */
-        big_title("OPTIONS");
+        /* No OPTIONS heading: keep the panel focused on its controls. */
         g_options_shell_drawn = 1;
     }
     for (int i = sc; i < sc + BIG_VIS; i++) {
@@ -48383,13 +48416,8 @@ static void draw_options_menu_overlay(int opt_sel) {
             buf[p++] = ' '; buf[p++] = '>'; buf[p] = 0;
             lbl = buf;
         } else if (i == 3) {
-            int p = 0;
-            const char *pre = "TRACK < ";
-            while (pre[p]) { buf[p] = pre[p]; p++; }
-            const char *name = mus_track_names[mus_track < MUS_TRACK_COUNT ? mus_track : 0];
-            while (*name && p < (int)sizeof(buf) - 4) buf[p++] = *name++;
-            buf[p++] = ' '; buf[p++] = '>'; buf[p] = 0;
-            lbl = buf;
+            /* The song title is the whole row; LEFT/RIGHT still changes it. */
+            lbl = mus_track_names[mus_track < MUS_TRACK_COUNT ? mus_track : 0];
         }
         big_button(i - sc, lbl, i == opt_sel, i == OPT_RESET);
     }
