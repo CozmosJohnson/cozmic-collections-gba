@@ -1932,6 +1932,88 @@ static const struct MusSec mus_sec[10] = {
     {  8, 0, 2, 3,  0, 0, 36, 10, 0 }   /* outro, then loops          */
 };
 
+/* ===== Track 2: "Night Drive" - slower, D minor, 110 BPM, about 4:04 ===== */
+static const uint8_t mus_chord_root2[7]  = { 38, 34, 41, 36, 31, 33, 29 };
+static const uint8_t mus_chord_minor2[7] = {  1,  0,  0,  0,  1,  0,  0 };
+static const uint8_t mus_prog2[4][8] = {
+    { 0, 1, 2, 3, 0, 1, 2, 5 },
+    { 1, 2, 3, 0, 1, 2, 5, 0 },
+    { 4, 4, 5, 5, 4, 4, 5, 5 },
+    { 0, 3, 1, 5, 0, 3, 1, 5 }
+};
+static const uint8_t mus_arp_pat2[16] = { 0,2,1,3, 0,2,1,3, 0,2,3,2, 0,2,1,2 };
+
+static const uint8_t mus_lead_verse2[4][16] = {
+    { 69,MUS_H,MUS_H,MUS_H, 74,MUS_H,MUS_H,MUS_H, 72,MUS_H,70,MUS_H, 69,MUS_H,MUS_H,MUS_H },
+    { 70,MUS_H,MUS_H,MUS_H, 74,MUS_H,MUS_H,MUS_H, 77,MUS_H,MUS_H,MUS_H, 74,MUS_H,72,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H, 76,MUS_H,72,MUS_H, 69,MUS_H,MUS_H,MUS_H, 72,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H, 74,MUS_H,MUS_H,MUS_H, 72,MUS_H,MUS_H,MUS_H, 71,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_pre2[4][16] = {
+    { 79,MUS_R,MUS_R,82, MUS_R,MUS_R,79,MUS_R, 82,MUS_R,MUS_R,79, MUS_R,MUS_R,82,MUS_R },
+    { 79,MUS_R,MUS_R,82, MUS_R,MUS_R,79,MUS_R, 82,MUS_R,MUS_R,79, MUS_R,MUS_R,82,MUS_R },
+    { 81,MUS_R,MUS_R,85, MUS_R,MUS_R,81,MUS_R, 85,MUS_R,MUS_R,81, MUS_R,MUS_R,85,MUS_R },
+    { 81,MUS_R,MUS_R,85, MUS_R,MUS_R,81,MUS_R, 85,MUS_R,MUS_R,81, MUS_R,MUS_R,85,MUS_R }
+};
+static const uint8_t mus_lead_chorus2[8][16] = {
+    { 77,MUS_H,MUS_H,74, MUS_H,MUS_H,70,MUS_H, 74,MUS_H,MUS_H,MUS_H, 77,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,72, MUS_H,MUS_H,77,MUS_H, 76,MUS_H,MUS_H,MUS_H, 72,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,76, MUS_H,MUS_H,72,MUS_H, 76,MUS_H,MUS_H,MUS_H, 79,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,74,MUS_H, 69,MUS_H,MUS_H,MUS_H, 74,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,74, MUS_H,MUS_H,77,MUS_H, 82,MUS_H,MUS_H,MUS_H, 79,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,77, MUS_H,MUS_H,72,MUS_H, 77,MUS_H,MUS_H,MUS_H, 81,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,76, MUS_H,MUS_H,73,MUS_H, 76,MUS_H,MUS_H,MUS_H, 81,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,77, MUS_H,MUS_H,81,MUS_H, 77,MUS_H,MUS_H,MUS_H, 74,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_break2[8][16] = {
+    { 74,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 77,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 72,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 74,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 73,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 77,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 76,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 82,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 77,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H, 85,MUS_H,MUS_H,MUS_H, MUS_H,MUS_H,MUS_H,MUS_H }
+};
+static const struct MusLead mus_lead_tab2[5] = {
+    { 0, 0, 0, 0 },
+    { mus_lead_verse2,  3, (uint16_t)((12u << 12) | (5u << 8) | (2u << 6)), 1 },
+    { mus_lead_pre2,    3, (uint16_t)((11u << 12) | (2u << 8) | (1u << 6)), 0 },
+    { mus_lead_chorus2, 7, (uint16_t)((12u << 12) | (5u << 8) | (1u << 6)), 1 },
+    { mus_lead_break2,  7, (uint16_t)(( 9u << 12) | (0u << 8) | (2u << 6)), 1 }
+};
+static const struct MusSec mus_sec2[10] = {
+    {  8, 3, 1, 2,  0, 0, 36, 12, 0 },  /* intro: arp + kick          */
+    {  8, 3, 2, 3,  0, 0, 36, 10, 0 },  /* intro 2: bass + hats       */
+    { 16, 0, 3, 11, 1, 0, 24,  7, 0 },  /* verse                      */
+    {  8, 2, 3, 11, 2, 1, 24,  8, 0 },  /* build-up                   */
+    { 16, 1, 4, 11, 3, 0, 24,  8, 0 },  /* chorus                     */
+    {  8, 3, 5, 3,  4, 2, 24,  9, 0 },  /* breakdown                  */
+    { 16, 0, 3, 11, 1, 0, 24,  7, 0 },  /* verse 2                    */
+    {  8, 2, 3, 11, 2, 1, 24,  8, 0 },  /* build-up 2                 */
+    { 16, 1, 4, 11, 3, 0, 24,  8, 2 },  /* final chorus, key up       */
+    {  8, 3, 2, 3,  0, 0, 36, 10, 0 }   /* outro, then loops          */
+};
+
+/* One entry per track: everything that differs between the songs. */
+struct MusSong {
+    const struct MusSec *sec; uint8_t nsec; uint16_t bars; uint16_t step_ticks;
+    const uint8_t (*prog)[8]; const uint8_t *croot; const uint8_t *cminor;
+    const struct MusLead *lead; const uint8_t *arp;
+};
+static const struct MusSong mus_songs[2] = {
+    { mus_sec,  10, MUS_BARS, MUS_STEP_TICKS, mus_prog,  mus_chord_root,  mus_chord_minor,  mus_lead_tab,  mus_arp_pat  },
+    { mus_sec2, 10, 112,      2234,           mus_prog2, mus_chord_root2, mus_chord_minor2, mus_lead_tab2, mus_arp_pat2 }
+};
+static const struct MusSong *mus_cur;   /* set in music_init() */
+static uint8_t  mus_vol_lvl;            /* 1..10, set in music_init() */
+static uint8_t  mus_track;              /* 0 or 1 */
+
+/* Sound level 1..10 -> master volume (0..7) and PSG ratio (1 = 50%, 2 = 100%).
+ * Loudness steps up from 6% to 100%; level 8 matches the old fixed volume. */
+static const uint8_t mus_vol_master[10] = { 0, 1, 2, 3, 4, 6, 4, 5, 6, 7 };
+static const uint8_t mus_vol_ratio[10]  = { 1, 1, 1, 1, 1, 1, 2, 2, 2, 2 };
+
 static uint8_t  mus_on;
 static uint16_t mus_pos;
 static uint32_t mus_next;
@@ -1951,13 +2033,14 @@ static void mus_noise(uint16_t env, uint16_t freq) {
 }
 
 static void mus_play_step(uint32_t pos, uint32_t now) {
+    const struct MusSong *sg = mus_cur;
     uint32_t bar = pos >> 4, st = pos & 15u, b0 = 0, idx = 0;
-    while (idx < 9u && bar >= b0 + mus_sec[idx].bars) { b0 += mus_sec[idx].bars; idx++; }
-    const struct MusSec *sc = &mus_sec[idx];
+    while (idx + 1u < sg->nsec && bar >= b0 + sg->sec[idx].bars) { b0 += sg->sec[idx].bars; idx++; }
+    const struct MusSec *sc = &sg->sec[idx];
     uint32_t bi = bar - b0;
-    uint8_t chord = mus_prog[sc->prog][bi & 7u];
-    int root = (int)mus_chord_root[chord] + sc->trans;
-    int third = mus_chord_minor[chord] ? 3 : 4;
+    uint8_t chord = sg->prog[sc->prog][bi & 7u];
+    int root = (int)sg->croot[chord] + sc->trans;
+    int third = sg->cminor[chord] ? 3 : 4;
 
     /* drums (channel 4): crash > kick > snare > open hat > hat */
     uint8_t dm = mus_drum_pat[sc->drums][st];
@@ -1991,7 +2074,7 @@ static void mus_play_step(uint32_t pos, uint32_t now) {
 
     /* arpeggio (channel 1) */
     if (sc->layers & 2) {
-        uint8_t t = mus_arp_pat[st];
+        uint8_t t = sg->arp[st];
         int semi = (t == 0) ? 0 : (t == 1) ? third : (t == 2) ? 7 : 12;
         int m = root + (int)sc->arp_oct + semi;
         uint16_t estep = (sc->arp_vol >= 10) ? 3u : 2u;
@@ -2003,7 +2086,7 @@ static void mus_play_step(uint32_t pos, uint32_t now) {
     if (sc->lead == 0) {
         if (mus_lead_on) { MUS_W16(0x04000068) = 0; mus_lead_on = 0; }
     } else {
-        const struct MusLead *ld = &mus_lead_tab[sc->lead];
+        const struct MusLead *ld = &sg->lead[sc->lead];
         uint8_t v = ld->pat[bi & ld->mask][st];
         if (v == MUS_R) {
             if (mus_lead_on) { MUS_W16(0x04000068) = 0; mus_lead_on = 0; }
@@ -2016,10 +2099,33 @@ static void mus_play_step(uint32_t pos, uint32_t now) {
     }
 }
 
+static void music_set_volume(int lvl) {
+    if (lvl < 1) lvl = 1;
+    if (lvl > 10) lvl = 10;
+    mus_vol_lvl = (uint8_t)lvl;
+    uint16_t m = mus_vol_master[lvl - 1];
+    MUS_W16(0x04000080) = (uint16_t)(0xFF00u | (m << 4) | m);
+    MUS_W16(0x04000082) = (uint16_t)mus_vol_ratio[lvl - 1];
+}
+
+/* Switch song: silence every channel, then start the new one from bar 1. */
+static void music_set_track(int t) {
+    if (mus_on != 0xA5) return;
+    mus_track = (uint8_t)(t & 1);
+    mus_cur = &mus_songs[mus_track];
+    MUS_W16(0x04000062) = 0;               /* square 1 off */
+    MUS_W16(0x04000068) = 0;               /* square 2 off */
+    MUS_W16(0x04000078) = 0;               /* noise off    */
+    MUS_W16(0x04000070) = 0x0040;          /* wave off ... */
+    MUS_W16(0x04000070) = 0x00C0;          /* ... and ready */
+    mus_pos = 0; mus_lead_on = 0; mus_lead_vib = 0;
+    mus_next = mus_clock();
+}
+
 static void music_init(void) {
     MUS_W16(0x04000084) = 0x0080;          /* sound master on          */
-    MUS_W16(0x04000080) = 0xFF55;          /* all 4 channels, L+R, vol 5 */
-    MUS_W16(0x04000082) = 0x0002;          /* square/wave/noise at 100% */
+    mus_cur = &mus_songs[0]; mus_track = 0; mus_vol_lvl = 8;
+    music_set_volume(8);                   /* all 4 channels, L+R       */
     MUS_W16(0x04000060) = 0;               /* no pitch sweep            */
     /* saw wave in both wave banks (so it works whichever bank plays) */
     MUS_W16(0x04000070) = 0x0000;
@@ -2046,15 +2152,17 @@ static void music_update(void) {
     uint32_t now = mus_clock();
     int32_t d = (int32_t)(now - mus_next);
     if (d >= 0) {
+        const uint32_t step = mus_cur->step_ticks;
+        const uint32_t nsteps = (uint32_t)mus_cur->bars * 16u;
         uint32_t late = 0;
-        while (d >= (int32_t)MUS_STEP_TICKS && late < 2048u) { d -= (int32_t)MUS_STEP_TICKS; late++; }
+        while (d >= (int32_t)step && late < 2048u) { d -= (int32_t)step; late++; }
         mus_pos = (uint16_t)(mus_pos + late);
-        while (mus_pos >= MUS_STEPS) mus_pos = (uint16_t)(mus_pos - MUS_STEPS);
-        mus_next += (late + 1u) * MUS_STEP_TICKS;
-        if (late >= 2048u) mus_next = now + MUS_STEP_TICKS;
+        while (mus_pos >= nsteps) mus_pos = (uint16_t)(mus_pos - nsteps);
+        mus_next += (late + 1u) * step;
+        if (late >= 2048u) mus_next = now + step;
         mus_play_step(mus_pos, now);
         mus_pos++;
-        if (mus_pos >= MUS_STEPS) mus_pos = 0;
+        if (mus_pos >= nsteps) mus_pos = 0;
     }
     if (mus_lead_on && mus_lead_vib && (now - mus_lead_t0) > 1500u) {
         static const int8_t vib[8] = { 0, 1, 1, 0, 0, -1, -1, 0 };
@@ -6987,14 +7095,18 @@ static void draw_crystal_rect_outline_dim(int x, int y, int w, int h, int phase)
 }
 
 static void draw_menu_crystal_finish(void);
+/* Screen brightness (31..100, shown as 1..10). It is set to 100 at the top
+ * of main() instead of here, so it can never start at 0. */
+static int g_brightness;
+static void apply_brightness(void);
+static int bld_fade(int v);
 /* Soft menu shell: when the crystal bezel is already on screen, only
  * wipe the interior so menu-to-menu transitions never flash a full
  * black frame. First open of a bezel still does a full clear. */
 static void menu_shell_begin(void) {
     /* Menus are static, readable screens: never inherit the title/loading
      * fade registers or the loader's starfield clip state. */
-    REG_BLDCNT = 0x0000u;
-    REG_BLDY = 0x0000u;
+    apply_brightness();
     title_star_prev_valid = 0;
     bgs_off();
     if (g_menu_bezel_on_screen) {
@@ -24077,13 +24189,13 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
     const int menu_fade_frames = 120, dice_fade_frames = 60;
     title_star_prev_valid = 0;
     REG_BLDCNT = 0x00E4u;
-    for (int frame = 0; frame < menu_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)((frame * 16) / (menu_fade_frames - 1)); }
+    for (int frame = 0; frame < menu_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)bld_fade((frame * 16) / (menu_fade_frames - 1)); }
     REG_BLDY = 16u;
     draw_cosmic_duel_entrance();
     draw_d20_static_shell(next_phase); draw_d20_dynamic_only(plr_final, ai_final, 76, 0, 0, 1, next_phase);
     REG_BLDCNT = 0x00E4u;
-    for (int frame = 0; frame < dice_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)(16 - ((frame * 16) / (dice_fade_frames - 1))); }
-    REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
+    for (int frame = 0; frame < dice_fade_frames; frame++) { vsync(); REG_BLDY = (uint16_t)bld_fade(16 - ((frame * 16) / (dice_fade_frames - 1))); }
+    apply_brightness();
     /* The caller performs the single roll animation after setup.  Do not
      * animate here as well: the main duel initialization path also starts
      * the roll once, which previously made the settled dice appear to roll
@@ -40379,7 +40491,6 @@ static void draw_credits_screen(void) {
     draw_menu_crystal_finish(); /* shared Cozmic crystal finish for every menu */
 }
 
-static int g_brightness = 100; /* 31..100 (displayed as 1..10) */
 static int brightness_to_level(int b) {
     if (b <= 31) return 1;
     if (b >= 100) return 10;
@@ -40390,6 +40501,18 @@ static int level_to_brightness(int lvl) {
     if (lvl < 1) lvl = 1;
     if (lvl > 10) lvl = 10;
     return k_brt_levels[lvl - 1];
+}
+static int bld_evy(void) {
+    int b = g_brightness;
+    if (b < 31) b = 31;
+    if (b >= 100) return 0;
+    int evy = ((100 - b) * 16 + 49) / 100;
+    return evy > 15 ? 15 : evy;
+}
+/* A fade value, but never brighter than the chosen brightness. */
+static int bld_fade(int v) {
+    int e = bld_evy();
+    return v < e ? e : v;
 }
 static void apply_brightness(void) {
     if (g_brightness < 31) g_brightness = 31;
@@ -40408,6 +40531,11 @@ static void apply_brightness(void) {
 }
 
 static int g_options_shell_drawn = 0;
+/* Options rows: BRIGHT, SOUND, MUSIC, CONTROLS, CREDITS, RESET SAVE, BACK */
+#define OPT_COUNT   7
+#define OPT_CREDITS 4
+#define OPT_RESET   5
+#define OPT_BACK    6
 
 /* Full-screen Options window using the shared menu layout.
  * No longer stacks a dialog over the main menu, which used to leave two or
@@ -40461,10 +40589,10 @@ static void draw_options_menu_overlay(int opt_sel) {
         return;
     }
 
-    static const char *opts[5] = { "BRIGHT", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
+    static const char *opts[OPT_COUNT] = { "BRIGHT", "SOUND", "MUSIC", "CONTROLS", "CREDITS", "RESET SAVE", "BACK" };
     static int scroll = 0;
     int full = need_shell;
-    int sc = big_scroll_for(scroll, opt_sel, 5);
+    int sc = big_scroll_for(scroll, opt_sel, OPT_COUNT);
     int moved = (sc != scroll);
     scroll = sc;
     if (full) {
@@ -40474,19 +40602,21 @@ static void draw_options_menu_overlay(int opt_sel) {
     }
     for (int i = sc; i < sc + BIG_VIS; i++) {
         if (!full && !moved && i != opt_sel && i != opt_prev_sel) continue;
-        char buf[16]; const char *lbl = opts[i];
-        if (i == 0) {
-            int lvl = brightness_to_level(g_brightness), p = 0;
-            const char *pre = "< BRIGHT ";
+        char buf[20]; const char *lbl = opts[i];
+        if (i == 0 || i == 1 || i == 2) {
+            int lvl = (i == 0) ? brightness_to_level(g_brightness)
+                    : (i == 1) ? (int)mus_vol_lvl : (int)mus_track + 1;
+            const char *pre = (i == 0) ? "< BRIGHT " : (i == 1) ? "< SOUND " : "< MUSIC ";
+            int p = 0;
             while (pre[p]) { buf[p] = pre[p]; p++; }
             if (lvl >= 10) { buf[p++] = '1'; buf[p++] = '0'; }
             else buf[p++] = (char)('0' + lvl);
             buf[p++] = ' '; buf[p++] = '>'; buf[p] = 0;
             lbl = buf;
         }
-        big_button(i - sc, lbl, i == opt_sel, i == 3);
+        big_button(i - sc, lbl, i == opt_sel, i == OPT_RESET);
     }
-    if (full || moved) big_arrows(sc, 5);
+    if (full || moved) big_arrows(sc, OPT_COUNT);
     opt_prev_sel = opt_sel;
     (void)screen_bg;
 }
@@ -40534,8 +40664,7 @@ static void casino_end_hidden(void) {
     gcr_present();
 }
 static void casino_full_clear(void) {
-    REG_BLDCNT = 0x0000u;
-    REG_BLDY = 0x0000u;
+    apply_brightness();
     title_star_prev_valid = 0;
     bgs_off();
     clear_vram_fast(RGB15(0, 0, 0)); /* also drops the menu bezel flag */
@@ -46578,6 +46707,7 @@ int main(void) {
     REG_DISPCNT = MODE_3 | BG2_ENABLE;
     REG_BLDCNT = 0x00E4u; REG_BLDY = 16u;   /* black until title fade-in */
     clear_vram_fast(RGB15(0, 0, 0));
+    g_brightness = 100;   /* full brightness; do not rely on a static initializer */
     sfx_init();
     music_init();
     uint16_t bg_color = RGB15(0,0,1), bar_color = RGB15(4,30,31), creature_color = RGB15(18,11,5);
@@ -46676,11 +46806,10 @@ reset_duel:
         draw_title_frame(&rng_seed);
         for (int f = 0; f < title_fade_frames; f++) {
             vsync();
-            REG_BLDY = (uint16_t)(16 - ((f * 16) / (title_fade_frames - 1)));
+            REG_BLDY = (uint16_t)bld_fade(16 - ((f * 16) / (title_fade_frames - 1)));
             draw_title_frame(&rng_seed);
         }
-        REG_BLDCNT = 0x0000u;
-        REG_BLDY = 0x0000u;
+        apply_brightness();
     } else {
        
         animate_d20_drop_and_roll(plr_d20, ai_d20, first_turn_phase, &rng_seed);
@@ -46790,7 +46919,7 @@ reset_duel:
             load_frame++;
             load_bar_present(duel_phase, load_frame, active_load_frames, 0, &load_pal, &load_prev_fill_w);
             if (load_frame >= active_load_frames) {
-                REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
+                apply_brightness();
                 bgs_off(); bgs_clip_load_bar = 0;
                 g_menu_bezel_on_screen = 0; /* title/loading -> fresh, full menu draw */
                 duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
@@ -47381,30 +47510,37 @@ reset_duel:
                 } else vsync();
                 prev_keys = keys; continue;
             }
-            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? 4 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
-            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > 4) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
-            else if (opt_sel == 0 && (pressed & (KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R))) {
-                int lvl = brightness_to_level(g_brightness);
+            if (pressed & KEY_UP) { opt_sel = (opt_sel - 1 < 0) ? OPT_COUNT - 1 : opt_sel - 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            else if (pressed & KEY_DOWN) { opt_sel = (opt_sel + 1 > OPT_COUNT - 1) ? 0 : opt_sel + 1; vsync(); draw_options_menu_overlay(opt_sel); }
+            else if ((opt_sel == 0 || opt_sel == 1) && (pressed & (KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R))) {
+                int lvl = (opt_sel == 0) ? brightness_to_level(g_brightness) : (int)mus_vol_lvl;
                 if (pressed & (KEY_LEFT | KEY_L)) lvl -= 1;
                 if (pressed & (KEY_RIGHT | KEY_R)) lvl += 1;
                 if (lvl < 1) lvl = 1;
                 if (lvl > 10) lvl = 10;
-                g_brightness = level_to_brightness(lvl);
-                apply_brightness();
+                if (opt_sel == 0) { g_brightness = level_to_brightness(lvl); apply_brightness(); }
+                else music_set_volume(lvl);
+                vsync(); draw_options_menu_overlay(opt_sel);
+            }
+            else if (opt_sel == 2 && (pressed & (KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R))) {
+                music_set_track((int)mus_track ^ 1);
                 vsync(); draw_options_menu_overlay(opt_sel);
             }
             else if (pressed & (KEY_SELECT | KEY_A | KEY_START)) {
-                if (opt_sel == 4 || (pressed & KEY_SELECT)) {
+                if (opt_sel == OPT_BACK || (pressed & KEY_SELECT)) {
                     opt_reset_step = 0; opt_reset_yes = 0; opt_credits_shown = 0;
                     duel_phase = PHASE_MAIN_MENU; prev_menu_sel = -1;
                     for (int i = 0; i < MENU_BTN_COUNT; i++) prev_menu_fill_w[i] = -1;
                     vsync(); draw_main_menu_shell();
                     for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                     prev_menu_sel = menu_sel; bgs_draw_current();
-                } else if (opt_sel == 3) {
+                } else if (opt_sel == OPT_RESET) {
                     opt_reset_step = 1; opt_reset_yes = 0; /* default to NO */
                     vsync(); draw_options_menu_overlay(opt_sel);
                 } else if (opt_sel == 2) {
+                    music_set_track((int)mus_track ^ 1);
+                    vsync(); draw_options_menu_overlay(opt_sel);
+                } else if (opt_sel == OPT_CREDITS) {
                     opt_credits_shown = 1;
                     vsync(); draw_credits_screen();
                 } else {
@@ -48004,7 +48140,7 @@ reset_duel:
            
             if (pressed & KEY_SELECT) {
                 REG_BLDCNT = 0x00E4u;
-                for (int frame = 0; frame < 60; frame++) { vsync(); REG_BLDY = (uint16_t)((frame * 16) / 59); }
+                for (int frame = 0; frame < 60; frame++) { vsync(); REG_BLDY = (uint16_t)bld_fade((frame * 16) / 59); }
                 REG_BLDY = 16u; duel_phase = PHASE_MAIN_MENU; menu_sel = 0; prev_menu_sel = -1;
                 for (int i = 0; i < MENU_BTN_COUNT; i++) {
                     menu_fill[i] = 0; prev_menu_fill_w[i] = -1; menu_fill_acc[i] = 0; menu_drain_acc[i] = 0; menu_draining[i] = 0; menu_spark[i] = 0;
@@ -48015,8 +48151,8 @@ reset_duel:
                 for (int i = 0; i < MENU_BTN_COUNT; i++) { draw_main_menu_row_box(i, menu_sel, menu_fill[i], menu_draining[i]); prev_menu_fill_w[i] = menu_fill_width_px(menu_fill[i]); }
                 prev_menu_sel = menu_sel; bgs_draw_current();
                 REG_BLDCNT = 0x00E4u;
-                for (int frame = 0; frame < 60; frame++) { vsync(); REG_BLDY = (uint16_t)(16 - ((frame * 16) / 59)); }
-                REG_BLDCNT = 0x0000u; REG_BLDY = 0u; prev_keys = keys; continue;
+                for (int frame = 0; frame < 60; frame++) { vsync(); REG_BLDY = (uint16_t)bld_fade(16 - ((frame * 16) / 59)); }
+                apply_brightness(); prev_keys = keys; continue;
             }
             wait_frames(90);
             if (1 || (pressed & KEY_A)) {
@@ -48045,7 +48181,7 @@ reset_duel:
                     ai_mana = g_ai_mana; ai_max_mana = g_ai_max_mana;
                 }
                 duel_phase = first_turn_phase; creatures_summoned_this_turn = 0;
-                REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
+                apply_brightness();
                 if (duel_phase == PHASE_AI_TURN) {
                     reset_creature_exhaustion(plr_cre);
                     vsync();
@@ -48130,7 +48266,7 @@ reset_duel:
                                            plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy, duel_phase,
                                            bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill, mid_color, card_fill, card_border, glow_outer, glow_inner);
                 }
-                REG_BLDCNT = 0x0000u; REG_BLDY = 0x0000u;
+                apply_brightness();
 
                 for (int i = 0; i < MAX_HAND; i++) prev_lift[i] = lift[i];
                 prev_view_mode = VIEW_BOARD; prev_focus_row = focus_row; prev_hand_sel = hand_sel; prev_plr_trap_sel = plr_trap_sel;
