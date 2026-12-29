@@ -42064,6 +42064,10 @@ static uint16_t do_last_clock=0;
 #define DO_AMMO_MAX 100000
 #define DO_WORLD_SPAN 320
 #define DO_STATION_SAFE_RADIUS 176
+/* Moon disc radius. Was 76; reduced so near-base flight stays closer to 60 fps
+ * (disc area and per-row limb math dominate when the station fills the view). */
+#define DO_MOON_R 52
+#define DO_MOON_DIAM (DO_MOON_R * 2 + 5)
 #define DO_BOX_RESPAWN_MIN 300   /* 5 seconds at 60 Hz */
 #define DO_BOX_RESPAWN_JITTER 300 /* up to another 5 seconds */
 /* Silver Core retains the starter 15% speed profile. Its defining passive is
@@ -42257,11 +42261,11 @@ static int do_in_station_safe_zone(int x,int y){
     dy<=-DO_STATION_SAFE_RADIUS||dy>=DO_STATION_SAFE_RADIUS)return 0;
  return dx*dx+dy*dy<DO_STATION_SAFE_RADIUS*DO_STATION_SAFE_RADIUS;
 }
-/* Docking point is the station building on the moon (anchor +47,+36).
+/* Docking point is the station building on the moon (anchor +32,+28).
  * One shared range test for the A prompt, A docking and B sell docking,
  * so the prompt can never show somewhere the buttons will not work. */
 static int do_station_in_dock_range(void){
- int dx=do_station_x+47-120,dy=do_station_y+36-80;
+ int dx=do_station_x+32-120,dy=do_station_y+28-80;
  if(dx<=-75||dx>=75||dy<=-75||dy>=75)return 0;
  return dx*dx+dy*dy<5625;
 }
@@ -43875,9 +43879,10 @@ static void do_draw_moon_crater(int x,int y,int r,
 static void do_draw_moon_features(int cx,int cy);
 static void do_draw_station(void){
  int x=do_moon_x,y=do_moon_y;
- /* A huge, softly lit lunar limb rises behind the flight field. Its curved
-  * scanlines are clipped by fill_rect, so off-screen portions cost nothing. */
- int cx=x+76,cy=y+76,r=76,top=cy-r,bottom=cy+r,py;
+ /* Softly lit lunar limb behind the flight field. Clipped scanlines mean
+  * off-screen rows cost nothing. Radius is intentionally modest so the
+  * disc stays cheap when the player is near the base. */
+ int cx=x+DO_MOON_R,cy=y+DO_MOON_R,r=DO_MOON_R,top=cy-r,bottom=cy+r,py;
  if(cx-r>=SCREEN_W||cy-r>=SCREEN_H||cx+r<0||cy+r<0)return;
  if(top<0)top=0;if(bottom>=SCREEN_H)bottom=SCREEN_H-1;
  {int half=-1;
@@ -43893,8 +43898,6 @@ static void do_draw_station(void){
   }
   left=cx-half;right=cx+half;
   fill_rect_px(left,py,right-left+1,1,RGB15(15,16,18));
-  if(left>=0&&left<SCREEN_W)fill_rect_px(left,py,1,1,RGB15(21,22,24));
-  if(right>=0&&right<SCREEN_W)fill_rect_px(right,py,1,1,RGB15(8,9,11));
  }}
  do_draw_moon_features(cx,cy);
 }
@@ -45026,26 +45029,24 @@ static int do_prev_overlaps(int x0,int y0,int x1,int y1){
 }
 static void do_draw_moon_features_clip(int cx,int cy,
                                        int x0,int y0,int x1,int y1){
- do_moon_circle(cx-20,cy-16,14,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx+30,cy+8,12,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx-2,cy+38,11,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx+40,cy-26,8,RGB15(13,14,16),x0,y0,x1,y1);
- do_moon_circle(cx-42,cy+24,9,RGB15(13,14,16),x0,y0,x1,y1);
- do_draw_moon_crater(cx-46,cy-22,8,x0,y0,x1,y1);
- do_draw_moon_crater(cx-14,cy-50,6,x0,y0,x1,y1);
- do_draw_moon_crater(cx+18,cy-34,8,x0,y0,x1,y1);
- do_draw_moon_crater(cx-18,cy+16,10,x0,y0,x1,y1);
- do_draw_moon_crater(cx+26,cy+30,8,x0,y0,x1,y1);
- do_moon_rect(cx-35,cy-42,12,4,RGB15(9,12,15),x0,y0,x1,y1);
- do_moon_rect(cx-33,cy-44,8,2,RGB15(13,17,20),x0,y0,x1,y1);
- do_moon_rect(cx-38,cy-38,18,5,RGB15(7,9,12),x0,y0,x1,y1);
- do_moon_rect(cx-38,cy-38,18,1,RGB15(18,20,22),x0,y0,x1,y1);
- do_moon_rect(cx-35,cy-36,2,2,RGB15(14,31,16),x0,y0,x1,y1);
- do_moon_rect(cx-30,cy-36,2,2,RGB15(10,28,31),x0,y0,x1,y1);
- do_moon_rect(cx-25,cy-36,2,2,RGB15(14,31,16),x0,y0,x1,y1);
- if(cx-29>=x0&&cx-29<x1&&cy-52>=y0&&cy-46<y1)
-  draw_line_15(cx-29,cy-46,cx-29,cy-52,RGB15(20,23,25));
- do_moon_circle(cx-29,cy-53,1,
+ /* Thinned surface detail for the smaller disc: a few soft maria,
+  * three craters, and a compact station apron with blink beacon. */
+ do_moon_circle(cx-14,cy-11,9,RGB15(13,14,16),x0,y0,x1,y1);
+ do_moon_circle(cx+20,cy+6,8,RGB15(13,14,16),x0,y0,x1,y1);
+ do_moon_circle(cx-28,cy+16,6,RGB15(13,14,16),x0,y0,x1,y1);
+ do_draw_moon_crater(cx-30,cy-14,6,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+12,cy-22,5,x0,y0,x1,y1);
+ do_draw_moon_crater(cx+16,cy+18,6,x0,y0,x1,y1);
+ do_moon_rect(cx-24,cy-28,10,3,RGB15(9,12,15),x0,y0,x1,y1);
+ do_moon_rect(cx-22,cy-30,6,2,RGB15(13,17,20),x0,y0,x1,y1);
+ do_moon_rect(cx-26,cy-26,14,4,RGB15(7,9,12),x0,y0,x1,y1);
+ do_moon_rect(cx-26,cy-26,14,1,RGB15(18,20,22),x0,y0,x1,y1);
+ do_moon_rect(cx-24,cy-24,2,2,RGB15(14,31,16),x0,y0,x1,y1);
+ do_moon_rect(cx-20,cy-24,2,2,RGB15(10,28,31),x0,y0,x1,y1);
+ do_moon_rect(cx-16,cy-24,2,2,RGB15(14,31,16),x0,y0,x1,y1);
+ if(cx-20>=x0&&cx-20<x1&&cy-36>=y0&&cy-30<y1)
+  draw_line_15(cx-20,cy-30,cx-20,cy-36,RGB15(20,23,25));
+ do_moon_circle(cx-20,cy-37,1,
   ((do_tick>>4)&1)?RGB15(16,31,18):RGB15(6,18,9),x0,y0,x1,y1);
 }
 static void do_draw_moon_features(int cx,int cy){
@@ -45056,7 +45057,7 @@ static void do_draw_moon_features(int cx,int cy){
  * that area is background, a not-yet-erased old object (erased by its
  * own rect), or HUD (redrawn later this frame), so it is safe. */
 static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
- int cx=do_moon_x+76,cy=do_moon_y+76,r=76,py,half=-1;
+ int cx=do_moon_x+DO_MOON_R,cy=do_moon_y+DO_MOON_R,r=DO_MOON_R,py,half=-1;
  if(x1<=x0||y1<=y0)return;
  fill_rect_px(x0,y0,x1-x0,y1-y0,RGB15(0,0,0));
  if(cx+r<x0||cx-r>=x1||cy+r<y0||cy-r>=y1)return;
@@ -45076,11 +45077,9 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
     int rx=right<x1-1?right:x1-1;
     fill_rect_px(lx,py,rx-lx+1,1,RGB15(15,16,18));
    }
-   if(left>=x0&&left<x1)fill_rect_px(left,py,1,1,RGB15(21,22,24));
-   if(right>=x0&&right<x1)fill_rect_px(right,py,1,1,RGB15(8,9,11));
   }
  }
- if(features&&x1>cx-76&&x0<cx+76&&y1>cy-76&&y0<cy+76)
+ if(features&&x1>cx-DO_MOON_R&&x0<cx+DO_MOON_R&&y1>cy-DO_MOON_R&&y0<cy+DO_MOON_R)
   do_draw_moon_features_clip(cx,cy,x0,y0,x1,y1);
 }
 /* The moon is background scenery, so it moves in coarse 4-pixel steps
@@ -45093,8 +45092,8 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
 static int do_moon_anchor(int v){return v>=0?(v&~3):-(((-v)+3)&~3);}
 static void do_moon_shift_update(void){
  int qx=do_moon_anchor(do_station_x),qy=do_moon_anchor(do_station_y);
- int pcx=do_moon_x+76,pcy=do_moon_y+76;
- int cx=qx+76,cy=qy+76,r=76;
+ int pcx=do_moon_x+DO_MOON_R,pcy=do_moon_y+DO_MOON_R;
+ int cx=qx+DO_MOON_R,cy=qy+DO_MOON_R,r=DO_MOON_R;
  int mincx=pcx<cx?pcx:cx,maxcx=pcx>cx?pcx:cx;
  int mincy=pcy<cy?pcy:cy,maxcy=pcy>cy?pcy:cy;
  if(qx==do_moon_x&&qy==do_moon_y)return;
@@ -45103,7 +45102,7 @@ static void do_moon_shift_update(void){
   do_moon_x=qx;do_moon_y=qy;return;
  }
  do_dirty_add(mincx-r-2,mincy-r-2,maxcx+r+3,maxcy+r+3);
- fill_rect_px(do_moon_x-2,do_moon_y-2,157,157,RGB15(0,0,0));
+ fill_rect_px(do_moon_x-2,do_moon_y-2,DO_MOON_DIAM,DO_MOON_DIAM,RGB15(0,0,0));
  do_moon_x=qx;do_moon_y=qy;
  do_draw_station();
 }
@@ -45162,8 +45161,8 @@ static void do_draw(void){
  cargo_dirty=1;
  do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
  full_frame=(do_full_frame||!do_prev_station_valid||
-    do_abs_int(do_station_x-do_prev_station_x)>12||
-    do_abs_int(do_station_y-do_prev_station_y)>12);
+    do_abs_int(do_station_x-do_prev_station_x)>20||
+    do_abs_int(do_station_y-do_prev_station_y)>20);
  if(full_frame){
   do_present_full=1;do_dirty_count=0;
   do_moon_x=do_moon_anchor(do_station_x);
