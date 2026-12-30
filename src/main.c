@@ -49638,7 +49638,7 @@ static void do_collect_box(int i){
  /* A BONUS BOX is a rare find: never replace it immediately after pickup. */
  do_box_live[i]=0;
  do_box_respawn[i]=DO_BOX_RESPAWN_MIN+(int)(do_rand()%DO_BOX_RESPAWN_JITTER);
- sfx_orbit_event(do_box_got_blueprint?SFX_DO_BLUEPRINT:SFX_DO_BONUS_BOX,0);
+ if(do_box_got_blueprint)sfx_orbit_event(SFX_DO_BLUEPRINT,0); /* no bonus-box pickup sound */
 }
 static void do_clear_weapon_effects(void){
  int i;
@@ -49868,8 +49868,8 @@ static void do_projectile_position(int i,int *x,int *y){
  }
 }
 /* The classic DarkOrbit bonus pickup is a small blue cube spinning in space.
- * This GBA version makes it a more dramatic exploded-nebula crate: four
- * detached armor shards orbit a luminous central energy cube. A 32-step
+ * This GBA version makes it a more dramatic exploded-nebula crate: one
+ * detached armor shard orbits a luminous central energy cube. A 32-step
  * lookup keeps the rotation smooth without floating point or trig per frame. */
 static void do_draw_bonus_shard(int x,int y,int phase){
  uint16_t edge=(phase&1)?RGB15(8,25,31):RGB15(17,15,31);
@@ -49901,16 +49901,8 @@ static void do_draw_supply_box(int i){
  draw_filled_circle(x,y,3,RGB15(7,22,30));
  draw_filled_circle(x,y,2,(p&2)?RGB15(20,31,31):RGB15(16,23,31));
  draw_filled_circle(x,y,1,RGB15(31,31,31));
- /* Two floating fragments retain the bonus-box motion with fewer per-frame
-  * primitive draws; the full orbiting shard cage was expensive at 60 Hz. */
- {
-  int q0=(spin)&31,q1=(spin+16)&31;
-  do_draw_bonus_shard(x+orbit_x[q0],y+orbit_y[q0],p);
-  do_draw_bonus_shard(x+orbit_x[q1],y+orbit_y[q1],p+4);
- }
- /* Tiny rotating glints make the box read as an animated pickup at GBA scale. */
- if((p&7)==0)draw_filled_circle(x+orbit_x[p],y+orbit_y[p],1,RGB15(31,31,31));
- if((p&7)==4)draw_filled_circle(x-orbit_x[p],y-orbit_y[p],1,RGB15(8,31,27));
+ /* One orbiting satellite only: extra shards/glints cost lag. */
+ do_draw_bonus_shard(x+orbit_x[spin],y+orbit_y[spin],p);
 }
 static void do_draw_loot_pod(int i){
  int x=do_lx[i],y=do_ly[i],p=(do_tick+do_loot_phase[i])&15;
@@ -51367,7 +51359,10 @@ static void do_draw_compass(void){
  int cx=216,cy=18,ax=0,ay=0;
  uint16_t rim=RGB15(12,23,29),needle=RGB15(7,29,31);
  do_restore_bg_rect(198,2,234,35,1);
- do_restore_bg_rect(195,33,240,50,1);
+ /* Distance readout clear below the bigger compass (bottom y=34);
+  * this restore ends y=54, above the XP gauge restore at y=59, so
+  * neither repaint can erase/flash the other. */
+ do_restore_bg_rect(195,37,240,54,1);
  draw_filled_circle(cx,cy,16,RGB15(1,4,8));
  draw_filled_circle(cx,cy,14,RGB15(4,11,17));
  draw_line_15(cx,cy-14,cx,cy-10,rim);draw_line_15(cx+14,cy,cx+10,cy,rim);
@@ -51381,8 +51376,8 @@ static void do_draw_compass(void){
    int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
    if(bmag>0)draw_filled_circle(cx+(bdx*12)/bmag,cy+(bdy*12)/bmag,((do_tick>>3)&1)?2:1,RGB15(8,28,31));
   }}
- draw_text_small(197,35,"BASE",1,RGB15(14,24,28));
- do_draw_u64_compact(197,43,(uint64_t)do_world_depth(),32,RGB15(20,27,29));
+ draw_text_small(197,38,"BASE",1,RGB15(14,24,28));
+ do_draw_u64_compact(197,46,(uint64_t)do_world_depth(),32,RGB15(20,27,29));
 }
 static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features);
 static void do_draw_cargo_gauge(void){
@@ -51397,15 +51392,18 @@ static void do_draw_cargo_gauge(void){
 }
 static void do_draw_xp_side_gauge(void){
  int fill=do_xp_bar_fill(48);
- do_restore_bg_rect(196,49,240,70,1);
- do_restore_bg_rect(228,58,240,114,1);
- draw_text_small(214,51,"XP",1,RGB15(14,22,25));
- fill_rect(230,60,7,52,RGB15(1,4,8));
- fill_rect(232,62,3,48,RGB15(4,10,13));
- if(fill>0)fill_rect(232,110-fill,3,fill,RGB15(9,25,18));
- draw_rect_outline(230,60,7,52,RGB15(12,21,26));
- draw_text_small(198,61,"LV",1,RGB15(13,19,22));
- do_draw_u64_compact(208,61,do_level,18,RGB15(23,27,29));
+ /* Level moved down clear of the distance readout; bar pushed to
+  * the right edge (x=233, same 3px fill) and down with it. Restore
+  * rects start at y=59, clear of the distance rect ending y=54. */
+ do_restore_bg_rect(196,59,240,77,1);
+ do_restore_bg_rect(231,66,240,121,1);
+ draw_text_small(222,60,"XP",1,RGB15(14,22,25));
+ fill_rect(233,68,5,52,RGB15(1,4,8));
+ fill_rect(234,70,3,48,RGB15(4,10,13));
+ if(fill>0)fill_rect(234,118-fill,3,fill,RGB15(9,25,18));
+ draw_rect_outline(233,68,5,52,RGB15(12,21,26));
+ draw_text_small(198,69,"LV",1,RGB15(13,19,22));
+ do_draw_u64_compact(208,69,do_level,18,RGB15(23,27,29));
 }
 static void do_draw_ammo_hud(void){
  int t=do_active_laser_type();
@@ -51835,9 +51833,9 @@ static void do_draw(void){
   ||do_ui_font!=do_hud_ui_font_sig;
  ammo_dirty=hud_force||ammo_sig!=do_hud_ammo_sig||do_prev_overlaps(2,2,88,18);
  hull_dirty=hud_force||hull_sig!=do_hud_hull_sig||do_prev_overlaps(2,19,100,38);
- compass_dirty=hud_force||compass_sig!=do_hud_compass_sig||do_prev_overlaps(194,2,240,50);
+ compass_dirty=hud_force||compass_sig!=do_hud_compass_sig||do_prev_overlaps(194,2,240,54);
  xp_dirty=hud_force||xp_sig!=do_hud_xp_sig||do_level!=do_hud_level_sig
-  ||do_prev_overlaps(194,48,240,116);
+  ||do_prev_overlaps(196,59,240,77)||do_prev_overlaps(231,66,240,121);
  cargo_dirty=hud_force||cargo_sig!=do_hud_cargo_sig||do_prev_overlaps(188,146,240,160);
  speed_dirty=hud_force||speed_sig!=do_hud_speed_sig||do_prev_overlaps(2,146,132,160);
  do_hud_ammo_sig=ammo_sig;do_hud_hull_sig=hull_sig;
@@ -52074,9 +52072,9 @@ static void do_draw(void){
   * tracked rect. */
  if(ammo_dirty)do_dirty_add(2,2,88,18);
  if(hull_dirty)do_dirty_add(2,19,100,38);
- if(compass_dirty)do_dirty_add(194,2,240,50);
+ if(compass_dirty)do_dirty_add(194,2,240,54);
  if(speed_dirty)do_dirty_add(2,146,132,160);
- if(xp_dirty){do_dirty_add(196,49,240,70);do_dirty_add(228,58,240,114);}
+ if(xp_dirty){do_dirty_add(196,59,240,77);do_dirty_add(231,66,240,121);}
  if(cargo_dirty)do_dirty_add(188,146,240,160);
  do_prev_count=do_new_count;
  for(i=0;i<do_new_count;i++){
