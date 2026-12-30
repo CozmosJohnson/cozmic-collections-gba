@@ -1882,14 +1882,24 @@ static uint32_t sfx_orbit_event_len;
  * chunks from there (see sfx_synth_render). Synthesising a whole
  * sound at once, tick or wait, froze Dark Orbit every time one
  * fired: picking up a bonus box stalled, then the chime played.
- * Bake levels: 254 = never baked (pre-bake in a wait), 255 = buffer
- * clobbered by an event sound (re-bake only when the loop is wanted). */
+ * Bake levels: 254 = never baked, 255 = buffer clobbered by an
+ * event sound. Either way the mining loop is repaired in small
+ * chunks during idle present waits (see sfx_bake_mining_chunk),
+ * never in one whole-buffer bake on the frame it is wanted: that
+ * whole bake, stacked on the beam ignition, was the freeze on the
+ * first mining hit after switching modes. */
 static int8_t sfx_defer_id[2] = { -1, -1 };
 static int16_t sfx_defer_variant[2];
 static uint8_t sfx_mining_wanted, sfx_engine_wanted;
 static uint8_t sfx_blaster_baked_lvl = 254;
 static uint8_t sfx_mining_baked_lvl = 254;
 static uint8_t sfx_engine_baked_lvl = 254;
+/* Resumable mining-loop bake: pass/t plus the filter and phase
+ * state, so one present wait only ever renders a slice of it. */
+static uint8_t sfx_mining_bake_active, sfx_mining_bake_lvl;
+static int sfx_mining_bake_pass, sfx_mining_bake_t;
+static int sfx_mining_bake_lp_noise, sfx_mining_bake_lp_slow;
+static uint32_t sfx_mining_bake_rng, sfx_mining_bake_ph[6];
 static void sfx_fish_stop(void);
 static void sfx_orbit_stop(void);
 static void sfx_engine_stop(void);
@@ -1900,6 +1910,7 @@ static void sfx_set_volume(int lvl) {
     if (lvl == 0) { /* silence now, including anything deferred */
         sfx_pending_id = -1; sfx_defer_id[0] = sfx_defer_id[1] = -1;
         sfx_mining_wanted = sfx_engine_wanted = 0; sfx_a_mode = 0;
+        sfx_mining_bake_active = 0;
         sfx_fish_stop(); sfx_engine_stop(); sfx_orbit_stop();
     }
 }
@@ -1947,14 +1958,10 @@ static void sfx_orbit_stop(void) { /* Direct Sound B off; music untouched */
 /* Pre-synthesise both effects at the current SFX level, once, so
  * firing a blaster in flight never synthesises anything (no hitch).
  * Re-baked only if the SFX slider moved since the last bake.
- * Blaster (crackle-zap take): a little crack of lightning, not
- * a thunk and not a cartoon pew. A short highpassed noise snap
- * and phase jitter on the front, a triangle body with a soft
- * third-harmonic edge dropping fast from about 1040 Hz then
- * gliding to about 400, octave sparkle that dies by the tail,
- * and a second smaller snap partway through. No sub thump.
- * Three close pitches cycle so a long firefight does not drone
- * on one note.
+ * Blaster (simple take): one plain triangle dropping 880 -> about
+ * 420 Hz with a plain decay. No noise, no harmonics, no sparkle,
+ * no second snap, and the same sound every shot: simple, simple,
+ * simple. All three variant buffers hold that one sound.
  * Mining (soft take): no saw buzz, no whine, no crackle. A warm
  * seamless 1 s hum of triangles (110 Hz with a 111 Hz chorus
  * partner, 220/330/440 over it) swelling gently twice a second,
@@ -1969,45 +1976,23 @@ static void sfx_orbit_stop(void) { /* Direct Sound B off; music untouched */
  * With bit14 clear it runs off timer 0 at ~0.25 Hz and these
  * effects are effectively frozen silent. */
 static void sfx_bake_blaster(void) {
-    static const uint16_t f0[3] = { 1040, 980, 1110 };
     int lvl = (int)sfx_vol_lvl;
     if (lvl < 0) lvl = 0;
     if (lvl > 10) lvl = 10;
     for (int v = 0; v < 3; v++) {
-        uint32_t ph = 0x4000u, rng = 0x12345678u + (uint32_t)v * 0x9E37u;
-        int step = ((int)f0[v] * 8) << 8;
-        int env = 256 << 8, prev_noise = 0, peak = lvl * 9;
+        uint32_t ph = 0x4000u;
+        int step = (880 * 8) << 8, env = 256 << 8, peak = lvl * 12;
         for (int t = 0; t < 1280; t++) {
-            if (t >= 512) { sfx_blaster_buf[v][t] = 0; continue; }
-            rng = rng * 1664525u + 1013904223u;
-            int noise = (int)((rng >> 24) & 0xFFu) - 128;
-            int crack = noise - prev_noise; /* highpassed: the snap */
-            prev_noise = noise;
-            if (t < 128) /* phase jitter while the crackle lasts */
-                ph = (uint32_t)((int)ph
-                     + (((int)((rng >> 16) & 31u) - 16) * 10)) & 0xFFFFu;
+            if (t >= 384) { sfx_blaster_buf[v][t] = 0; continue; }
             ph = (ph + (uint32_t)(step >> 8)) & 0xFFFFu;
-            if (t < 64) step -= (step >> 7); /* fast drop off the crack */
-            else step -= (step >> 10);       /* then a settling glide */
+            step -= step >> 9; /* one smooth drop, nothing else */
             int e;
             if (t < 4) e = (t + 1) * 64; /* fast attack, no click */
             else { env -= (env >> 7) + (env >> 10); e = env >> 8; }
             if (e > 256) e = 256;
-            if (t >= 384) e = (e * (512 - t)) >> 7; /* clean tail */
+            if (t >= 320) e = (e * (384 - t)) >> 6; /* clean tail */
             int p = (int)(ph >> 8);
             int mix = (p < 128) ? p * 2 - 128 : 383 - p * 2;
-            int p3 = (int)((ph * 3u >> 8) & 0xFFu); /* electric edge */
-            mix += ((p3 < 128) ? p3 * 2 - 128 : 383 - p3 * 2) >> 2;
-            if (t < 128) { /* octave sparkle, gone by the tail */
-                int po = (int)((ph >> 7) & 0xFFu);
-                mix += (((po < 128) ? po * 2 - 128 : 383 - po * 2)
-                        * (128 - t)) >> 10;
-            }
-            if (t < 96) mix += (crack * (96 - t)) >> 10;
-            if (t >= 128 && t < 160) /* second, smaller snap */
-                mix += (crack * (160 - t)) >> 10;
-            if (mix > 152) mix = 152 + ((mix - 152) >> 1);
-            if (mix < -152) mix = -152 + ((mix + 152) >> 1);
             int out = (((mix * e) >> 8) * peak) >> 7;
             if (out > 127) out = 127;
             if (out < -127) out = -127;
@@ -2016,61 +2001,94 @@ static void sfx_bake_blaster(void) {
     }
     sfx_blaster_baked_lvl = (uint8_t)lvl;
 }
-static void sfx_bake_mining(void) {
-    int lvl = (int)sfx_vol_lvl;
+/* The mining hum, baked resumably. Mode cues and combat sounds
+ * stream into this same buffer and clobber the loop, so after
+ * switching back to mining the buffer needs a full re-bake: two
+ * passes over 8192 samples. Doing that in one present wait froze
+ * the game for a beat on the first beam hit, then ran smooth.
+ * Now sfx_defer_service() renders 1024 sample-steps per idle
+ * wait, starting as soon as the clobbering sound ends, so the
+ * repair is long finished before the next beam. If the beam
+ * starts first, the hum simply joins a few frames late instead
+ * of freezing anything. Output samples are identical to the old
+ * whole bake, filter carry-over between passes included. */
+static void sfx_bake_mining_begin(void) {
+    int lvl = (int)sfx_vol_lvl, i;
     if (lvl < 0) lvl = 0;
     if (lvl > 10) lvl = 10;
-    {
-        int peak = lvl * 13; /* continuous hum: present, never harsh */
-        int lp_noise = 0, lp_slow = 0;
-        for (int pass = 0; pass < 2; pass++) { /* pass 1 settles filters */
-            uint32_t rng = 0x2468ACE0u;
-            uint32_t ph110 = 0x4000u, ph111 = 0x4000u, ph220 = 0x4000u;
-            uint32_t ph330 = 0x4000u, ph440 = 0x4000u, ph_swell = 0x4000u;
-            for (int t = 0; t < 8192; t++) {
-                ph110 = (ph110 + 880u) & 0xFFFFu;  /* 110 Hz warm hum */
-                ph111 = (ph111 + 888u) & 0xFFFFu;  /* 111 Hz chorus partner */
-                ph220 = (ph220 + 1760u) & 0xFFFFu;
-                ph330 = (ph330 + 2640u) & 0xFFFFu;
-                ph440 = (ph440 + 3520u) & 0xFFFFu;
-                ph_swell = (ph_swell + 16u) & 0xFFFFu; /* 2 Hz swell */
-                int p, mix = 0;
-                p = (int)(ph110 >> 8);
-                mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 36) >> 7;
-                p = (int)(ph111 >> 8);
-                mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 16) >> 7;
-                p = (int)(ph220 >> 8);
-                mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 18) >> 7;
-                p = (int)(ph330 >> 8);
-                mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 8) >> 7;
-                p = (int)(ph440 >> 8);
-                mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 4) >> 7;
-                p = (int)(ph_swell >> 8);
-                int swell = (p < 128) ? p * 2 - 128 : 383 - p * 2;
-                mix = (mix * (232 + (swell >> 3))) >> 8; /* gentle breathing */
-                rng = rng * 1664525u + 1013904223u;
-                int noise = (int)((rng >> 24) & 0xFFu) - 128;
-                lp_noise += (noise - lp_noise) >> 2;
-                lp_slow += (noise - lp_slow) >> 5;
-                int band = lp_noise - lp_slow; /* soft rock wash */
-                int q = t & 4095;              /* two slow draw-in pulses */
-                int suck = (q < 2048) ? (q >> 3) : ((4096 - q) >> 3);
-                mix += band >> 2;
-                mix += ((band * suck) >> 8) >> 2; /* minerals drifting in */
-                int ltri = (t < 4096) ? ((t >> 4) - 128) : (383 - (t >> 4));
-                int g = 224 + (ltri >> 3); /* barely-there loop breathing */
-                int bf = 256;              /* soft fade right at the seam */
-                if (t < 256) bf = 192 + (t >> 2);
-                else if (t >= 7936) bf = 192 + ((8192 - t) >> 2);
-                int out = (((((mix * g) >> 8) * bf) >> 8) * peak) >> 7;
-                if (out > 127) out = 127;
-                if (out < -127) out = -127;
-                if (pass) sfx_mining_buf[t] = (int8_t)out;
+    sfx_mining_bake_lvl = (uint8_t)lvl;
+    sfx_mining_bake_pass = 0;
+    sfx_mining_bake_t = 0;
+    sfx_mining_bake_lp_noise = 0;
+    sfx_mining_bake_lp_slow = 0;
+    sfx_mining_bake_rng = 0x2468ACE0u;
+    for (i = 0; i < 6; i++) sfx_mining_bake_ph[i] = 0x4000u;
+    sfx_mining_bake_active = 1;
+}
+static void sfx_bake_mining_chunk(int budget) {
+    int peak = (int)sfx_mining_bake_lvl * 13; /* present, never harsh */
+    if (!sfx_mining_bake_active) return;
+    while (budget-- > 0) {
+        int t = sfx_mining_bake_t, p, mix = 0, swell, noise, band;
+        int q, suck, ltri, g, bf, out, i;
+        sfx_mining_bake_ph[0] = (sfx_mining_bake_ph[0] + 880u) & 0xFFFFu;
+        sfx_mining_bake_ph[1] = (sfx_mining_bake_ph[1] + 888u) & 0xFFFFu;
+        sfx_mining_bake_ph[2] = (sfx_mining_bake_ph[2] + 1760u) & 0xFFFFu;
+        sfx_mining_bake_ph[3] = (sfx_mining_bake_ph[3] + 2640u) & 0xFFFFu;
+        sfx_mining_bake_ph[4] = (sfx_mining_bake_ph[4] + 3520u) & 0xFFFFu;
+        sfx_mining_bake_ph[5] = (sfx_mining_bake_ph[5] + 16u) & 0xFFFFu;
+        p = (int)(sfx_mining_bake_ph[0] >> 8);  /* 110 Hz warm hum */
+        mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 36) >> 7;
+        p = (int)(sfx_mining_bake_ph[1] >> 8);  /* 111 Hz chorus */
+        mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 16) >> 7;
+        p = (int)(sfx_mining_bake_ph[2] >> 8);
+        mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 18) >> 7;
+        p = (int)(sfx_mining_bake_ph[3] >> 8);
+        mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 8) >> 7;
+        p = (int)(sfx_mining_bake_ph[4] >> 8);
+        mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 4) >> 7;
+        p = (int)(sfx_mining_bake_ph[5] >> 8);  /* 2 Hz swell */
+        swell = (p < 128) ? p * 2 - 128 : 383 - p * 2;
+        mix = (mix * (232 + (swell >> 3))) >> 8; /* gentle breathing */
+        sfx_mining_bake_rng = sfx_mining_bake_rng * 1664525u + 1013904223u;
+        noise = (int)((sfx_mining_bake_rng >> 24) & 0xFFu) - 128;
+        sfx_mining_bake_lp_noise += (noise - sfx_mining_bake_lp_noise) >> 2;
+        sfx_mining_bake_lp_slow += (noise - sfx_mining_bake_lp_slow) >> 5;
+        band = sfx_mining_bake_lp_noise - sfx_mining_bake_lp_slow;
+        q = t & 4095;              /* two slow draw-in pulses */
+        suck = (q < 2048) ? (q >> 3) : ((4096 - q) >> 3);
+        mix += band >> 2;          /* soft rock wash */
+        mix += ((band * suck) >> 8) >> 2; /* minerals drifting in */
+        ltri = (t < 4096) ? ((t >> 4) - 128) : (383 - (t >> 4));
+        g = 224 + (ltri >> 3); /* barely-there loop breathing */
+        bf = 256;              /* soft fade right at the seam */
+        if (t < 256) bf = 192 + (t >> 2);
+        else if (t >= 7936) bf = 192 + ((8192 - t) >> 2);
+        out = (((((mix * g) >> 8) * bf) >> 8) * peak) >> 7;
+        if (out > 127) out = 127;
+        if (out < -127) out = -127;
+        if (sfx_mining_bake_pass) sfx_mining_buf[t] = (int8_t)out;
+        if (++t >= 8192) {
+            t = 0;
+            if (!sfx_mining_bake_pass) { /* pass 1 settles filters */
+                sfx_mining_bake_pass = 1;
+                sfx_mining_bake_rng = 0x2468ACE0u;
+                for (i = 0; i < 6; i++) sfx_mining_bake_ph[i] = 0x4000u;
+                /* lp filters carry over, exactly as the old bake */
+            } else {
+                for (i = 8192; i < 8704; i++) sfx_mining_buf[i] = 0;
+                sfx_mining_baked_lvl = sfx_mining_bake_lvl;
+                sfx_mining_bake_active = 0;
+                sfx_mining_bake_t = 0;
+                return;
             }
         }
-        for (int t = 8192; t < 8704; t++) sfx_mining_buf[t] = 0; /* guard */
+        sfx_mining_bake_t = t;
     }
-    sfx_mining_baked_lvl = (uint8_t)lvl;
+}
+static void sfx_bake_mining(void) { /* whole bake, boot/safety only */
+    sfx_bake_mining_begin();
+    while (sfx_mining_bake_active) sfx_bake_mining_chunk(8192);
 }
 static void sfx_bake_engine(void) {
     int lvl = (int)sfx_vol_lvl;
@@ -2240,7 +2258,8 @@ static void sfx_orbit_mining_set(int on) {
          * hum to sfx_defer_service() in the present wait: baking the
          * 8192-sample loop here froze the first mining cycle, and
          * clobbering an event sound cut it off mid-play. */
-        if (!sfx_orbit_mode && sfx_mining_baked_lvl == sfx_vol_lvl)
+        if (!sfx_orbit_mode && !sfx_mining_bake_active
+            && sfx_mining_baked_lvl == sfx_vol_lvl)
             sfx_orbit_start(sfx_mining_buf, 2);
     } else if (sfx_orbit_mode == 2) sfx_orbit_stop();
 }
@@ -2257,15 +2276,14 @@ static void sfx_orbit_tick(uint32_t now) {
      * source just before it ends, without resetting the FIFO, so
      * the queued tail plays out and the loop head follows it. */
     else if (sfx_orbit_mode == 2 && (now - sfx_orbit_t0) >= 15984u) {
-        if (sfx_mining_baked_lvl != sfx_vol_lvl) {
-            sfx_orbit_start(sfx_mining_buf, 2); /* slider moved: re-bake */
-        } else {
-            *(volatile uint32_t *)0x040000D0u = 0; /* DMA2 off */
-            *(volatile uint32_t *)0x040000C8u = (uint32_t)sfx_mining_buf;
-            *(volatile uint32_t *)0x040000CCu = 0x040000A4u; /* FIFO B */
-            *(volatile uint32_t *)0x040000D0u = 0xB6400004u;
-            sfx_orbit_t0 = now;
-        }
+        /* Even if the SFX slider moved mid-hum, just restart the
+         * source: re-baking here froze the frame. The new level is
+         * chunk-baked in idle waits once the hum stops. */
+        *(volatile uint32_t *)0x040000D0u = 0; /* DMA2 off */
+        *(volatile uint32_t *)0x040000C8u = (uint32_t)sfx_mining_buf;
+        *(volatile uint32_t *)0x040000CCu = 0x040000A4u; /* FIFO B */
+        *(volatile uint32_t *)0x040000D0u = 0xB6400004u;
+        sfx_orbit_t0 = now;
     }
 }
 
@@ -2424,7 +2442,7 @@ sfx_do_meta[SFX_DO_COUNT] = {
     {4608,6,1,0,11},   /* BLUEPRINT    */
     {2304,4,2,0,9},    /* LOOT_POD     */
     {2048,3,1,0,7},    /* MINING_START */
-    {2048,4,0,0,8},    /* MINING_GEM   */
+    {2048,4,1,0,8},    /* MINING_GEM: A, so the B hum cannot drop it */
     {4096,5,3,0,11},   /* ASTEROID_BREAK*/
     {6144,6,1,0,11},   /* LEVEL_UP     */
     {2048,4,3,0,8},    /* AMMO_EMPTY   */
@@ -2604,16 +2622,13 @@ static void sfx_synth_begin(SfxSynth *s, int id, int variant,
         NOISE(0,128,30,1,60,0); break;
     case SFX_DO_BOOST_READY: /* tiny ready chirp */
         NOTE(0,640,880,880,44,1); NOTE(384,1024,1319,1319,48,1); break;
-    case SFX_DO_ENEMY_BLASTER: { /* crackle-zap like yours, lower
-        and duller; variant = fighter kind, meaner kinds sit lower */
-        int f = 720 - variant * 36; if (f < 560) f = 560;
-        NOTE(0,768,f,300-variant*20,72,2);
-        NOTE(0,384,f*2,620,26,1);
-        NOISE(0,192,54,0,95,0); NOISE(128,128,30,0,90,0); break; }
-    case SFX_DO_BOSS_BLASTER: /* deep boss crackle-zap */
-        NOTE(0,1024,500-variant*24,190,84,2);
-        NOTE(0,512,1000,420,30,1); NOTE(0,1024,130,82,36,3);
-        NOISE(0,256,62,0,95,0); NOISE(160,160,36,0,90,0); break;
+    case SFX_DO_ENEMY_BLASTER: { /* same simple triangle as yours,
+        lower; variant = fighter kind, meaner kinds sit lower */
+        int f = 620 - variant * 24; if (f < 500) f = 500;
+        NOTE(0,768,f,f/2,78,0); break; }
+    case SFX_DO_BOSS_BLASTER: { /* simple triangle, deepest */
+        int f = 420 - variant * 16; if (f < 340) f = 340;
+        NOTE(0,1024,f,f/2,88,0); break; }
     case SFX_DO_PLAYER_BEAM: { /* zap; variant = slot + ammo*16 +
         crit*128, each beam weapon its own pitch */
         static const int16_t base[10] =
@@ -2908,6 +2923,7 @@ static void sfx_do_start_b(int id, int variant) {
     sfx_synth_render(&sfx_synth_state[0], SFX_SYNTH_CHUNK);
     len = sfx_synth_state[0].len;
     sfx_mining_baked_lvl = 255; /* buffer clobbered: hum re-bakes */
+    sfx_mining_bake_active = 0; /* repair restarts once B is idle */
     sfx_orbit_start(sfx_mining_buf, 3);
     sfx_orbit_event_prio = sfx_do_meta[id].prio;
     sfx_orbit_event_len = (uint32_t)(len - 128) * 2u;
@@ -3035,23 +3051,30 @@ static void sfx_defer_service(void) {
         sfx_synth_render(&sfx_synth_state[1], SFX_SYNTH_CHUNK);
         streamed = 1;
     }
-    /* Whole-buffer re-bakes are the other long synth jobs; never
-     * stack one on top of a streaming chunk in the same wait.
-     * They run a few waits later instead, while their channel is
-     * idle, exactly as before. */
+    /* Re-bakes are the other long synth jobs; never stack one on
+     * top of a streaming chunk, and only one bake job per wait.
+     * The mining loop, clobbered by every B event sound, repairs
+     * in 1024-step chunks as soon as B goes idle, so it is ready
+     * long before the next beam instead of freezing its first hit. */
     if (!streamed && !started_b && !started_a) {
         if (sfx_blaster_baked_lvl != sfx_vol_lvl && sfx_orbit_mode != 1)
             sfx_bake_blaster();
-        if (sfx_engine_baked_lvl != sfx_vol_lvl && !sfx_engine_mode)
+        else if ((sfx_mining_bake_active
+                  || sfx_mining_baked_lvl != sfx_vol_lvl)
+                 && !sfx_orbit_mode) {
+            if (!sfx_mining_bake_active
+                || sfx_mining_bake_lvl != sfx_vol_lvl)
+                sfx_bake_mining_begin();
+            sfx_bake_mining_chunk(1024);
+        }
+        else if (sfx_engine_baked_lvl != sfx_vol_lvl && !sfx_engine_mode)
             sfx_bake_engine();
-        if (sfx_mining_baked_lvl != sfx_vol_lvl
-            && sfx_mining_baked_lvl != 255 && !sfx_orbit_mode)
-            sfx_bake_mining();
     }
-    if (sfx_mining_wanted && !sfx_orbit_mode) {
-        if (sfx_mining_baked_lvl != sfx_vol_lvl) sfx_bake_mining();
+    if (sfx_mining_wanted && !sfx_orbit_mode
+        && !sfx_mining_bake_active
+        && sfx_mining_baked_lvl == sfx_vol_lvl)
         sfx_orbit_start(sfx_mining_buf, 2);
-    }
+    /* else the beam runs and the hum joins when its repair lands */
     if (sfx_engine_wanted && !sfx_a_mode && !sfx_fish_on
         && sfx_engine_baked_lvl == sfx_vol_lvl) {
         if (sfx_engine_wanted == 1) {
@@ -3066,6 +3089,7 @@ static void sfx_init(void) {
     sfx_pending_id = -1; sfx_defer_id[0] = sfx_defer_id[1] = -1;
     sfx_synth_state[0].active = 0; sfx_synth_state[1].active = 0;
     sfx_mining_wanted = sfx_engine_wanted = 0; sfx_a_mode = 0;
+    sfx_mining_bake_active = 0;
     sfx_fish_stop(); sfx_engine_stop(); sfx_orbit_stop();
 }
 static __attribute__((unused)) void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) { (void)rate; (void)len_ticks; (void)duty; }
@@ -48564,6 +48588,11 @@ static uint8_t do_rarity[DO_ROCKS];
 static int do_ammo[6]={0,0,0,0,0,0}, do_ammo_equipped=0, do_ammo_cursor=0;
 static int do_mining_laser_timer=0, do_mining_laser_total=0, do_mining_laser_x=0, do_mining_laser_y=0;
 static int do_mining_target=-1;
+/* Hold A while the beam runs: after a short hold the ship locks
+ * onto that asteroid, orbits it slowly on autopilot and keeps
+ * starting fresh cycles until the rock is empty. Releasing A
+ * drops the lock; the current beam still finishes on its own. */
+static int do_mine_lock=0, do_mine_hold_frames=0, do_mine_orbit_dir=1;
 #define DO_MINE_CHARGE_FRAMES 120
 /* Fixed weapon-effect pools: mounts fire one at a time in rotation, so a
  * ten-gun frame makes a staggered stream instead of a ten-projectile spike. */
@@ -50164,7 +50193,7 @@ static void do_draw_mining_beam(void){
  {int fill=((total-do_mining_laser_timer)*32)/total;if(fill<1&&elapsed>0)fill=1;if(fill>32)fill=32;
   for(i=0;i<fill;i++)fill_rect(139+i,54,1,1,RGB15((i*23+do_tick*3)&31,18,31));
  }
- draw_text_small(137,43,"MINING",1,RGB15(20,27,30));
+ draw_text_small(137,43,do_mine_lock?"LOCKED":"MINING",1,do_mine_lock?RGB15(10,28,31):RGB15(20,27,30));
 }
 static uint16_t do_weapon_color(int slot,int ammo){
  static const uint16_t tint[10]={
@@ -50303,7 +50332,7 @@ static void do_init(void){
   do_inventory_owned[3][0]=1;do_inventory_equipped[3][0]=1; /* Afterburner */
   do_inventory_owned[3][1]=1; /* Manual cloak; swap with afterburner. */
  }
- do_splitter_active=0;do_mining_laser_timer=do_mining_laser_total=0;do_mining_target=-1;
+ do_splitter_active=0;do_mining_laser_timer=do_mining_laser_total=0;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;
  for(i=0;i<4;i++){do_toast_kind[i]=do_toast_index[i]=do_toast_amount[i]=do_toast_timer[i]=0;}
  do_braking=do_brake_latched=do_brake_wait_release=do_turn_fx=0;do_turn_sign=1;do_brake_fx=do_brake_fx_speed=0;
  do_station_menu=do_station_sell_menu=do_station_sell_notice=0;do_station_tab=0;do_shop_category=do_shop_cursor=do_shop_notice=0;do_frame_cursor=do_frame_equipped=do_frame_notice=0;do_wreck_mask=0;do_wreck_frame=-1;do_frame_hull=DO_MINING_FRAME_HULL_MAX;do_frame_blowout_timer=0;do_enemies_destroyed=do_asteroids_mined=do_hits_taken=0;
@@ -50311,7 +50340,7 @@ static void do_init(void){
  do_move_frac_x=do_move_frac_y=0;do_face_dx=1;do_face_dy=0;
  for(i=0;i<8;i++)do_minerals[i]=0;do_gold=0;do_xp=0;do_xp_next=100;do_xp_level_start=0;do_level=1;do_tick=0;do_seed=do_rand()|1u;
  for(i=0;i<6;i++)do_ammo[i]=0;do_ammo_equipped=0;do_ammo_cursor=0;
- do_mining_laser_timer=do_mining_laser_total=0;do_mining_target=-1;do_clear_weapon_effects();do_supply_notice=0;do_ammo_notice=0;do_loot_notice=0;do_loot_next=0;
+ do_mining_laser_timer=do_mining_laser_total=0;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;do_clear_weapon_effects();do_supply_notice=0;do_ammo_notice=0;do_loot_notice=0;do_loot_next=0;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
  do_station_x=174;do_station_y=106;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
@@ -51735,6 +51764,15 @@ static void do_draw(void){
   do_draw_mode_lamp();
  }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
+ if(do_mine_lock&&do_mining_target>=0&&do_mining_target<DO_ROCKS&&do_rhp[do_mining_target]>0){
+  int rx=do_rx[do_mining_target],ry=do_ry[do_mining_target],r=do_rr[do_mining_target]+5;
+  uint16_t lc=((do_tick>>3)&1)?RGB15(10,28,31):RGB15(4,15,24);
+  do_track(rx-r-1,ry-r-1,rx+r+2,ry+r+2);
+  draw_line_15(rx-r,ry-r,rx-r+6,ry-r,lc);draw_line_15(rx-r,ry-r,rx-r,ry-r+6,lc);
+  draw_line_15(rx+r,ry-r,rx+r-6,ry-r,lc);draw_line_15(rx+r,ry-r,rx+r,ry-r+6,lc);
+  draw_line_15(rx-r,ry+r,rx-r+6,ry+r,lc);draw_line_15(rx-r,ry+r,rx-r,ry+r-6,lc);
+  draw_line_15(rx+r,ry+r,rx+r-6,ry+r,lc);draw_line_15(rx+r,ry+r,rx+r,ry+r-6,lc);
+ }
  for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]&&do_bx[i]>-16&&do_bx[i]<256&&do_by[i]>-16&&do_by[i]<176){do_track(do_bx[i]-12,do_by[i]-12,do_bx[i]+13,do_by[i]+14);do_draw_supply_box(i);}
  for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){do_track(do_lx[i]-8,do_ly[i]-8,do_lx[i]+9,do_ly[i]+9);do_draw_loot_pod(i);}
  for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int ex=(int)(do_ex_fp[i]>>8),ey=(int)(do_ey_fp[i]>>8);if(ex>-18&&ex<258&&ey>-18&&ey<178){do_track(ex-13,ey-13,ex+14,ey+17);do_draw_enemy(i);}}
@@ -52313,7 +52351,7 @@ static void do_warp_to_base(void){
  do_station_x=60;do_station_y=30;
  do_vx=do_vy=0;do_camx=do_camy=0;do_thrust_dx=do_thrust_dy=0;
  do_boost_timer=0;do_braking=0;do_brake_latched=0;do_brake_fx=0;
- do_combat=0;do_current_target=-1;do_mining_target=-1;
+ do_combat=0;do_current_target=-1;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;
  do_mining_laser_timer=0;sfx_orbit_mining_set(0);sfx_engine_set(0);do_clear_weapon_effects();do_fshot_live=0;do_fshot_source=-1;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
  do_enemy_spawn_cd=0;
@@ -52324,6 +52362,22 @@ static void do_warp_to_base(void){
  for(i=0;i<DO_LOOT_PODS;i++)do_loot_live[i]=0;
  do_full_frame=1;do_present_full=1;do_prev_count=0;do_prev_station_valid=0;
  sfx_orbit_event(SFX_DO_WARP,0);
+}
+/* Autopilot velocity for the mining lock: tangent to the rock at
+ * a slow drift, plus a gentle radial pull toward a mid-40s px ring, so
+ * the ship spirals in or out to that ring and then circles the
+ * asteroid while the beam chews. Speed 9 in flight units is about
+ * a quarter pixel a frame on screen: one lap in roughly 18 s. */
+static void do_mine_orbit_velocity(void){
+ int dx=do_rx[do_mining_target]-120,dy=do_ry[do_mining_target]-80;
+ int dist=gcr_art_isqrt(dx*dx+dy*dy),tx,ty,radial;
+ if(dist<1){dx=44;dy=0;dist=44;}
+ tx=-dy*do_mine_orbit_dir;ty=dx*do_mine_orbit_dir;
+ radial=(dist-44)/3;
+ if(radial>7)radial=7;
+ if(radial<-7)radial=-7;
+ do_vx=(tx*9+dx*radial)/dist;
+ do_vy=(ty*9+dy*radial)/dist;
 }
 static void do_tick_game(uint16_t keys,uint16_t pressed){
  int i,near=-1,best=99999,near_rarity=-1,dx,dy,flight_speed_limit;
@@ -52566,6 +52620,30 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  }else{
   do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
  }
+ /* Hold A on a running beam to lock on. A tap never engages it,
+  * so tap-mining keeps the ship's momentum exactly as before;
+  * holding for a third of a second hands flight to the orbit
+  * autopilot and chains cycles until the rock is empty. */
+ if(!do_combat&&do_mining_laser_timer>0&&(keys&KEY_A)
+    &&do_mining_target>=0&&do_mining_target<DO_ROCKS
+    &&do_rhp[do_mining_target]>0&&do_mining_laser_count()>0){
+  if(do_mine_hold_frames<60)do_mine_hold_frames++;
+  if(!do_mine_lock&&do_mine_hold_frames>=20){
+   int odx=do_rx[do_mining_target]-120,ody=do_ry[do_mining_target]-80;
+   /* Orbit the way the ship is already travelling, if it is. */
+   do_mine_orbit_dir=((-ody*(int)do_vx+odx*(int)do_vy)<0)?-1:1;
+   do_mine_lock=1;
+   do_braking=0;do_brake_latched=0;do_boost_timer=0;
+  }
+ }else{
+  do_mine_lock=0;do_mine_hold_frames=0;
+ }
+ if(do_mine_lock){
+  /* Autopilot owns flight while locked: pad, brake and booster
+   * inputs are ignored until A is released. */
+  keys&=(uint16_t)~(KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT|KEY_L|KEY_R);
+  pressed&=(uint16_t)~(KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT|KEY_L|KEY_R);
+ }
  /* SELECT toggles the equipped cloak. There is no timer or cooldown; it
   * remains active while the pilot mines and turns off only on the next tap. */
  if(pressed&KEY_SELECT){
@@ -52694,6 +52772,11 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   }
  }
 
+ if(do_mine_lock){
+  do_mine_orbit_velocity();
+  do_braking=0;
+  do_thrust_dx=1;do_thrust_dy=0; /* exhaust + thruster follow facing */
+ }
  if(do_vx||do_vy){
   int ax=do_vx<0?(int)-do_vx:(int)do_vx;
   int ay=do_vy<0?(int)-do_vy:(int)do_vy;
@@ -52736,8 +52819,12 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    if(do_rhp[i]<0){if(++do_rhp[i]==0)do_spawn_asteroid(i);continue;}
    if(do_rhp[i]>0){
     do_rx[i]-=step_x;do_ry[i]-=step_y;
-    if(do_rx[i]<-24||do_rx[i]>264||do_ry[i]<-20||do_ry[i]>180||
-       do_in_station_safe_zone(do_rx[i],do_ry[i]))do_spawn_asteroid(i);
+    /* The rock under the beam is never recycled out from under
+     * it, even if the orbit carries it into the station quiet
+     * zone; it retires normally once the beam stops. */
+    if(!(do_mining_laser_timer>0&&i==do_mining_target)
+       &&(do_rx[i]<-24||do_rx[i]>264||do_ry[i]<-20||do_ry[i]>180||
+       do_in_station_safe_zone(do_rx[i],do_ry[i])))do_spawn_asteroid(i);
    }
   }
   /* Keep pickups in world space. A box that drifts into the station's quiet
@@ -52810,7 +52897,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
    do_draw_station_menu();do_present();return;
   }else if(!do_combat&&near>=0&&do_mining_laser_count()>0&&do_mining_laser_timer==0){
-   do_combat=0;do_current_target=-1;do_mining_target=near;do_mining_laser_total=do_mining_cycle_frames();
+   do_combat=0;do_current_target=-1;do_mining_target=near;do_mine_lock=0;do_mine_hold_frames=0;do_mining_laser_total=do_mining_cycle_frames();
     do_mining_laser_timer=do_mining_laser_total;do_mining_laser_x=do_rx[near];do_mining_laser_y=do_ry[near];
     sfx_orbit_event(SFX_DO_MINING_START,(int)do_rarity[near]);
    }
@@ -52838,8 +52925,18 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     if(do_rhp[do_mining_target]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_asteroid_mineral(do_mining_target,bonus,1);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_asteroids_mined++;do_award_xp((uint32_t)(2u+do_rarity[do_mining_target]*2u));do_toast_add(1,0,2+do_rarity[do_mining_target]);if(do_rarity[do_mining_target]>=3)do_award_mana(do_rarity[do_mining_target]==4?5u:2u);do_rhp[do_mining_target]=-(240+(int)(do_rand()%360u));depleted=1;}
     if(depleted)sfx_orbit_event(SFX_DO_ASTEROID_BREAK,(int)do_rarity[do_mining_target]);
     else sfx_orbit_event(SFX_DO_MINING_GEM,(int)do_rarity[do_mining_target]+(mat==5?10:0));
+    /* Locked on and still holding A: roll straight into the next
+     * cycle on the same rock, hum and orbit unbroken, until the
+     * rock is empty. No fresh ignition zap between cycles. */
+    if(!depleted&&do_mine_lock&&(keys&KEY_A)&&!do_combat
+       &&do_mining_laser_count()>0){
+     do_mining_laser_total=do_mining_cycle_frames();
+     do_mining_laser_timer=do_mining_laser_total;
+     do_mining_laser_x=do_rx[do_mining_target];
+     do_mining_laser_y=do_ry[do_mining_target];
+    }
    }
-  if(do_mining_laser_timer==0){do_mining_target=-1;do_mode_lock_timer=0;}
+  if(do_mining_laser_timer==0){do_mining_target=-1;do_mode_lock_timer=0;do_mine_lock=0;do_mine_hold_frames=0;}
  }
  for(i=0;i<4;i++)if(do_toast_timer[i]>0)do_toast_timer[i]--;
  if(do_supply_notice>0)do_supply_notice--;
