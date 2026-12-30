@@ -1838,17 +1838,19 @@ static int roll_unload_frames(uint32_t *seed) {
     return frames;
 }
 
-/* --- SFX: the fish catch ONLY, on the SFX slider ONLY ---
+/* --- SFX: fish catch + Dark Orbit blaster/mining, SFX slider ONLY ---
  * There are NO key-press sounds. Pressing any key, anywhere, makes
  * no sound and cannot affect the music in any way.
  * The music owns all four PSG channels outright and nothing else
  * ever writes to them. The fish splash plays on Direct Sound A
- * (sampled audio via DMA1 + timer 1, neither used by anything
- * else), so it cannot steal the arp, drums, lead or bass either:
- * the song plays straight through a catch, untouched. The MUSIC
- * slider scales only music envelopes / the bass wave (mus_lvl());
- * the SFX slider scales only the splash sample amplitude. So
- * MUSIC 1 + SFX 8 = very light music with a loud splash. */
+ * (DMA1) and the Dark Orbit blaster/mining beam on Direct Sound B
+ * (DMA2), both clocked by timer 1 at 8192 Hz, so neither can steal
+ * the arp, drums, lead or bass: the song plays straight through a
+ * catch, a firefight and a mining cycle, untouched. Timer 0 is NOT
+ * used here (it is the starfield / Dark Orbit catch-up clock).
+ * The MUSIC slider scales only music envelopes / the bass wave
+ * (mus_lvl()); the SFX slider scales only sample amplitudes. So
+ * MUSIC 1 + SFX 8 = very light music with loud effects. */
 static __attribute__((unused)) int sfx_enabled = 1;
 static uint8_t sfx_vol_lvl = 8; /* independent 1..10 setting */
 static void sfx_set_volume(int lvl) {
@@ -1867,17 +1869,133 @@ static uint8_t sfx_fish_on;
 static uint32_t sfx_fish_t0;
 EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_fish_buf[12288];
 static uint32_t mus_clock(void); /* defined below with the music engine */
+/* Dark Orbit effects on Direct Sound B (DMA2 + FIFO B), sharing the
+ * fish splash's timer 1 sample clock. Mode: 0 off, 1 blaster
+ * one-shot, 2 mining-beam loop. Timer 1 is only switched off when
+ * neither Direct Sound channel is playing. */
+static uint8_t sfx_orbit_mode;
+static uint32_t sfx_orbit_t0;
+static uint32_t sfx_orbit_last_blaster;
+static uint8_t sfx_orbit_variant;
+static uint8_t sfx_orbit_baked_lvl; /* SFX level baked into the buffers */
+EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_blaster_buf[3][1024];
+EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_mining_buf[4096];
 static void sfx_fish_stop(void) { /* Direct Sound A off; music untouched */
     *(volatile uint32_t *)0x040000C4u = 0; /* DMA1 off */
-    MUS_W16(0x04000106) = 0;               /* timer 1 off */
+    if (!sfx_orbit_mode) MUS_W16(0x04000106) = 0; /* timer 1 off */
     sfx_fish_on = 0;
 }
-static void sfx_init(void) { sfx_fish_stop(); }
+static void sfx_orbit_stop(void) { /* Direct Sound B off; music untouched */
+    *(volatile uint32_t *)0x040000D0u = 0; /* DMA2 off */
+    sfx_orbit_mode = 0;
+    if (!sfx_fish_on) MUS_W16(0x04000106) = 0; /* timer 1 off */
+}
+/* Pre-synthesise both effects at the current SFX level, once, so
+ * firing a blaster in flight never synthesises anything (no hitch).
+ * Re-baked only if the SFX slider moved since the last bake.
+ * Blaster: one soft low triangle sweep, about 560 -> 175 Hz over
+ * 78 ms with a muffled thump, then silence. Three near-identical
+ * pitches cycle so a long firefight does not drone on one note.
+ * Nothing here is high or harsh: it is meant to be heard forever.
+ * Mining: a seamless 0.5 s low hum (110/112 Hz beating pair plus
+ * 220/224/330, gentle 10 Hz tremolo). Every component completes a
+ * whole number of cycles in the loop, so it never clicks round. */
+static void sfx_orbit_bake(void) {
+    static const uint16_t f0[3] = { 560, 520, 600 };
+    static const uint16_t f1[3] = { 175, 165, 190 };
+    static const uint16_t mf[5] = { 110, 112, 220, 224, 330 };
+    static const int8_t mw[5] = { 52, 36, 30, 18, 14 };
+    int lvl = (int)sfx_vol_lvl;
+    if (lvl < 1) lvl = 1;
+    if (lvl > 10) lvl = 10;
+    for (int v = 0; v < 3; v++) {
+        uint32_t ph = 0x4000u, rng = 0x12345678u + (uint32_t)v * 0x9E37u;
+        int step = ((int)f0[v] * 8) << 8;
+        int dstep = (((int)f0[v] - (int)f1[v]) * 8 << 8) / 640;
+        int env = 256 << 8, lp = 0, peak = lvl * 7;
+        for (int t = 0; t < 1024; t++) {
+            if (t >= 640) { sfx_blaster_buf[v][t] = 0; continue; }
+            ph = (ph + (uint32_t)(step >> 8)) & 0xFFFFu; step -= dstep;
+            int e = (t < 32) ? t * 8 : (env >> 8);
+            if (t >= 32) env -= env >> 7;
+            int p = (int)(ph >> 8);
+            int tri = (p < 128) ? p * 2 - 128 : 383 - p * 2;
+            int mix = (tri * e) >> 8;
+            rng = rng * 1664525u + 1013904223u;
+            lp += ((int)((rng >> 24) & 0xFFu) - 128 - lp) >> 3;
+            if (t < 96) mix += (lp * (96 - t)) >> 9; /* soft thump */
+            int out = (mix * peak) >> 7;
+            if (out > 127) out = 127;
+            if (out < -127) out = -127;
+            sfx_blaster_buf[v][t] = (int8_t)out;
+        }
+    }
+    {
+        uint32_t ph[5] = { 0x4000u, 0x4000u, 0x4000u, 0x4000u, 0x4000u };
+        uint32_t lph = 0x4000u;
+        int peak = lvl * 5; /* continuous sound: quieter than a shot */
+        for (int t = 0; t < 4096; t++) {
+            int mix = 0;
+            for (int i = 0; i < 5; i++) {
+                ph[i] = (ph[i] + (uint32_t)mf[i] * 8u) & 0xFFFFu;
+                int p = (int)(ph[i] >> 8);
+                int tri = (p < 128) ? p * 2 - 128 : 383 - p * 2;
+                mix += (tri * (int)mw[i]) >> 7;
+            }
+            lph = (lph + 80u) & 0xFFFFu; /* 10 Hz tremolo */
+            int lp = (int)(lph >> 8);
+            int ltri = (lp < 128) ? lp * 2 - 128 : 383 - lp * 2;
+            int out = (((mix * (208 + (ltri >> 2))) >> 8) * peak) >> 7;
+            if (out > 127) out = 127;
+            if (out < -127) out = -127;
+            sfx_mining_buf[t] = (int8_t)out;
+        }
+    }
+    sfx_orbit_baked_lvl = (uint8_t)lvl;
+}
+static void sfx_orbit_start(const int8_t *buf, int mode) {
+    *(volatile uint32_t *)0x040000D0u = 0; /* DMA2 off while we set up */
+    if (sfx_orbit_baked_lvl != sfx_vol_lvl) sfx_orbit_bake();
+    MUS_W16(0x04000104) = 0xFFFEu;             /* timer 1 reload: 8192 Hz */
+    MUS_W16(0x04000082) = 0xF70Eu;             /* reset FIFO B only */
+    MUS_W16(0x04000082) = 0x370Eu;             /* A+B 100% L+R, timer 1 */
+    *(volatile uint32_t *)0x040000C8u = (uint32_t)buf; /* DMA2 src */
+    *(volatile uint32_t *)0x040000CCu = 0x040000A4u;   /* FIFO B */
+    *(volatile uint32_t *)0x040000D0u = 0xB6400004u; /* repeat, 32-bit, special, fixed dst */
+    MUS_W16(0x04000106) = 0x0083u;             /* timer 1 on, /1024 */
+    sfx_orbit_mode = (uint8_t)mode;
+    sfx_orbit_t0 = mus_clock();
+}
+/* One blaster shot. Mounts can fire every frame with a full
+ * loadout, so shots closer than about 67 ms share one sound:
+ * the stream still reads as fire, never as a buzz. */
+static void sfx_orbit_blaster(void) {
+    uint32_t now;
+    if (sfx_orbit_mode == 2) return; /* mining beam owns the channel */
+    now = mus_clock();
+    if ((now - sfx_orbit_last_blaster) < 1100u) return;
+    sfx_orbit_last_blaster = now;
+    sfx_orbit_start(sfx_blaster_buf[sfx_orbit_variant], 1);
+    if (++sfx_orbit_variant >= 3) sfx_orbit_variant = 0;
+}
+/* Mining beam loop, driven from the flight tick so pause, station,
+ * warp and exit can never leave it humming. Idempotent. */
+static void sfx_orbit_mining_set(int on) {
+    if (on) {
+        if (sfx_orbit_mode != 2) sfx_orbit_start(sfx_mining_buf, 2);
+    } else if (sfx_orbit_mode == 2) sfx_orbit_stop();
+}
+static void sfx_orbit_tick(uint32_t now) {
+    /* Blaster buffer is 125 ms with a silence tail; stop after it. */
+    if (sfx_orbit_mode == 1 && (now - sfx_orbit_t0) >= 2600u)
+        sfx_orbit_stop();
+}
+static void sfx_init(void) { sfx_fish_stop(); sfx_orbit_stop(); }
 static __attribute__((unused)) void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) { (void)rate; (void)len_ticks; (void)duty; }
 static __attribute__((unused)) void sfx_stop(void) { sfx_fish_stop(); }
 static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; (void)total; (void)reversing; }
 
-/* ===== Background music: eight original synth / sci-fi / arcade tracks =====
+/* ===== Background music: eleven original synth / sci-fi / arcade tracks =====
  * Uses only the four built-in GBA sound channels, so it adds no ROM data
  * and no interrupts. A hardware clock (timers 2+3) keeps the tempo steady
  * even if a screen is slow; music_update() is called from every vsync.
@@ -1885,7 +2003,8 @@ static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; 
  * picked from a shuffled bag (see mus_bag_pop): never just the next
  * track down the list, never the same song twice in a row, and every
  * other track plays once before the bag refills.
- *   channel 1 = arpeggio, 2 = lead, 3 = bass (saw wave), 4 = drums */
+ *   channel 1 = arpeggio, 2 = lead, 3 = bass (saw wave), 4 = drums
+ * Tracks 9-11 are dubstep: half-time drums, sub bass, wobble riff. */
 #ifndef MUS_W16
 #define MUS_W16(a) (*(volatile uint16_t *)(a))
 #endif
@@ -1920,8 +2039,10 @@ static const uint8_t mus_prog[4][8] = {
     { 0, 1, 2, 3, 0, 1, 2, 5 }
 };
 
-/* drum bits: 1 kick, 2 snare, 4 hat, 8 open hat */
-static const uint8_t mus_drum_pat[8][16] = {
+/* drum bits: 1 kick, 2 snare, 4 hat, 8 open hat.
+ * 8/9 are dubstep half-time (kick on 1, snare on 3), 10 is the
+ * build, 11 is the sparse intro version of the half-time beat. */
+static const uint8_t mus_drum_pat[12][16] = {
     { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0 },
     { 1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0 },
     { 1,0,8,0, 1,0,8,0, 1,0,8,0, 1,0,8,0 },
@@ -1929,14 +2050,23 @@ static const uint8_t mus_drum_pat[8][16] = {
     { 1,0,4,0, 2,0,8,0, 1,0,1,4, 2,0,8,4 },
     { 1,0,0,0, 8,0,0,0, 1,0,0,0, 8,0,0,0 },
     { 1,0,0,0, 0,0,0,0, 0,0,0,8, 0,0,0,0 }, /* deep: one kick a bar */
-    { 1,0,0,0, 0,0,4,0, 0,0,0,0, 1,0,4,0 }  /* deep: slow pulse     */
+    { 1,0,0,0, 0,0,4,0, 0,0,0,0, 1,0,4,0 }, /* deep: slow pulse     */
+    { 1,0,4,0, 0,0,4,0, 2,0,4,1, 0,0,4,8 }, /* dubstep drop A       */
+    { 1,0,0,4, 0,0,4,0, 2,0,0,0, 1,0,4,0 }, /* dubstep drop B       */
+    { 1,0,4,0, 2,0,4,0, 1,0,4,1, 2,0,4,8 }, /* dubstep build        */
+    { 1,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,8,0 }  /* dubstep intro        */
 };
-static const uint8_t mus_bass_pat[3][16] = {
+/* Bass: 0 driving 16ths, 1 eighths, 2 long sub, 3 syncopated sub,
+ * 4 driving eighths for builds, 5 one sparse sub hit. */
+static const uint8_t mus_bass_pat[6][16] = {
     { 1,1,2,1, 1,1,2,1, 1,1,2,1, 1,2,1,2 },
     { 1,0,1,0, 1,0,2,0, 1,0,1,0, 1,0,2,0 },
-    { 1,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0 }
+    { 1,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0 },
+    { 1,0,0,0, 0,0,1,0, 1,0,0,0, 0,0,2,0 },
+    { 1,0,2,0, 1,0,2,0, 1,0,2,0, 1,0,2,2 },
+    { 1,0,0,0, 0,0,0,0, 0,0,0,0, 1,0,0,0 }
 };
-static const uint8_t mus_bass_len[3] = { 232, 216, 16 };
+static const uint8_t mus_bass_len[6] = { 232, 216, 16, 128, 200, 32 };
 static const uint8_t mus_arp_pat[16] = { 0,1,2,3, 2,1,2,3, 0,1,2,3, 2,1,2,1 };
 
 static const uint8_t mus_lead_verse[4][16] = {
@@ -2406,6 +2536,201 @@ static const struct MusSec mus_sec8[8] = {
     {  8, 3, 0, 2, 0, 0,24, 7, 0, 7 }
 };
 
+/* ===== Track 9: "Wobble Orbit" - 140 BPM dubstep, F minor =====
+ * Half-time drums (patterns 8/9), long/syncopated sub (bass 2/3/5),
+ * and the chorus voice drops an octave into a retriggered wobble riff:
+ * intro/verse/build/drop/break, twice, 96 bars. */
+static const uint8_t mus_chord_root9[8]  = { 29, 37, 32, 27, 34, 36, 30, 41 };
+static const uint8_t mus_chord_minor9[8] = { 1, 0, 0, 0, 1, 1, 0, 1 };
+static const uint8_t mus_prog9[4][8] = {
+    { 0, 0, 1, 3, 0, 0, 6, 3 },
+    { 0, 1, 2, 3, 0, 1, 2, 3 },
+    { 0, 0, 6, 3, 0, 0, 6, 3 },
+    { 0, 1, 0, 3, 1, 2, 4, 3 }
+};
+static const uint8_t mus_arp_pat9[16] = { 0, MUS_R, 2, MUS_R, 1, MUS_R, 2, 3, 0, MUS_R, 2, MUS_R, 1, 2, MUS_R, 3 };
+static const uint8_t mus_lead_verse9[4][16] = {
+    { 72, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 68, MUS_H, 65, MUS_H, MUS_H, MUS_H, 68, MUS_H, MUS_H, MUS_R },
+    { 73, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, 68, MUS_H, MUS_H, MUS_H, 65, MUS_H, MUS_H, MUS_R },
+    { 72, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 68, MUS_H, 75, MUS_H, MUS_H, MUS_H, 72, MUS_H, MUS_H, MUS_R },
+    { 75, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, 67, MUS_H, MUS_H, MUS_H, 70, MUS_H, MUS_H, MUS_R }
+};
+static const uint8_t mus_lead_pre9[4][16] = {
+    { 65, MUS_R, MUS_R, 68, MUS_R, MUS_R, 72, MUS_R, 68, MUS_R, MUS_R, 72, MUS_R, MUS_R, 75, MUS_R },
+    { 65, MUS_R, MUS_R, 68, MUS_R, MUS_R, 72, MUS_R, 75, MUS_R, MUS_R, 72, MUS_R, MUS_R, 68, MUS_R },
+    { 66, MUS_R, MUS_R, 70, MUS_R, MUS_R, 73, MUS_R, 70, MUS_R, MUS_R, 73, MUS_R, MUS_R, 78, MUS_R },
+    { 67, MUS_R, MUS_R, 70, MUS_R, MUS_R, 75, MUS_R, 79, MUS_R, MUS_R, 75, MUS_R, MUS_R, 70, MUS_R }
+};
+static const uint8_t mus_lead_chorus9[8][16] = {
+    { 53, MUS_H, 53, 56, 53, MUS_H, 60, 56, 53, MUS_H, 53, 56, 63, MUS_H, 60, MUS_R },
+    { 53, MUS_H, 53, 56, 53, MUS_H, 63, 60, 56, MUS_H, 53, 63, 60, MUS_H, 56, MUS_R },
+    { 61, MUS_H, 61, 56, 53, MUS_H, 56, 61, 61, MUS_H, 65, 61, 56, MUS_H, 53, MUS_R },
+    { 63, MUS_H, 63, 58, 55, MUS_H, 58, 63, 63, MUS_H, 61, 58, 53, MUS_H, 55, MUS_R },
+    { 53, MUS_H, 65, 56, 53, MUS_H, 60, 56, 53, MUS_H, 65, 63, 60, MUS_H, 56, MUS_R },
+    { 53, MUS_H, 53, 56, 60, MUS_H, 63, 65, 63, MUS_H, 60, 56, 53, MUS_H, MUS_R, MUS_R },
+    { 54, MUS_H, 54, 58, 61, MUS_H, 58, 54, 54, MUS_H, 66, 61, 58, MUS_H, 54, MUS_R },
+    { 63, MUS_H, 61, 58, 55, MUS_H, 58, 63, 65, MUS_H, 63, 61, 58, MUS_H, 53, MUS_R }
+};
+static const uint8_t mus_lead_break9[8][16] = {
+    { 65, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 68, MUS_H, MUS_H, MUS_H, 72, MUS_H, MUS_H, MUS_H },
+    { 73, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, MUS_H, MUS_H, 68, MUS_H, MUS_H, MUS_H },
+    { 72, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 68, MUS_H, MUS_H, MUS_H, 65, MUS_H, MUS_H, MUS_H },
+    { 75, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, MUS_H, MUS_H, 67, MUS_H, MUS_H, MUS_H },
+    { 68, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 73, MUS_H, MUS_H, MUS_H, 77, MUS_H, MUS_H, MUS_H },
+    { 72, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 75, MUS_H, MUS_H, MUS_H, 80, MUS_H, MUS_H, MUS_H },
+    { 70, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 73, MUS_H, MUS_H, MUS_H, 77, MUS_H, MUS_H, MUS_H },
+    { 75, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, MUS_H, MUS_H, 63, MUS_H, MUS_H, MUS_R }
+};
+static const struct MusLead mus_lead_tab9[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse9, 3, (uint16_t)((11u << 12) | (5u << 8) | (1u << 6)), 1 },
+    { mus_lead_pre9, 3, (uint16_t)((12u << 12) | (2u << 8) | (1u << 6)), 0 },
+    { mus_lead_chorus9, 7, (uint16_t)((13u << 12) | (2u << 8) | (2u << 6)), 0 },
+    { mus_lead_break9, 7, (uint16_t)((9u << 12) | (0u << 8) | (2u << 6)), 1 }
+};
+static const struct MusSec mus_sec9[10] = {
+    {  8, 3,11, 2, 0, 0,36, 9, 0, 0 }, /* intro */
+    {  8, 1, 8, 3, 1, 5,24, 7, 0, 0 }, /* verse */
+    {  8, 2,10,11, 2, 4,24, 8, 0, 0 }, /* build */
+    { 16, 0, 8, 1, 3, 2,24, 0, 0, 0 }, /* DROP */
+    {  8, 3, 6, 3, 4, 2,24, 7, 0, 7 }, /* break */
+    {  8, 1, 9, 3, 1, 3,24, 7, 0, 0 }, /* verse 2 */
+    {  8, 2,10,11, 2, 4,36, 9, 0, 0 }, /* build 2 */
+    { 16, 0, 9, 1, 3, 3,24, 0, 0, 0 }, /* DROP 2 */
+    {  8, 3, 0, 3, 4, 5,24, 6, 0, 7 }, /* break 2 */
+    {  8, 3,11, 2, 0, 0,36, 8, 0, 0 } /* outro */
+};
+
+/* ===== Track 10: "Sub Relic" - 150 BPM dubstep, G minor =====
+ * Half-time drums (patterns 8/9), long/syncopated sub (bass 2/3/5),
+ * and the chorus voice drops an octave into a retriggered wobble riff:
+ * intro/verse/build/drop/break, twice, 96 bars. */
+static const uint8_t mus_chord_root10[8]  = { 31, 39, 34, 29, 36, 38, 32, 41 };
+static const uint8_t mus_chord_minor10[8] = { 1, 0, 0, 0, 1, 0, 0, 0 };
+static const uint8_t mus_prog10[4][8] = {
+    { 0, 0, 1, 3, 0, 0, 6, 5 },
+    { 0, 1, 2, 3, 0, 1, 2, 3 },
+    { 0, 0, 6, 3, 0, 0, 6, 3 },
+    { 0, 1, 0, 3, 1, 2, 4, 5 }
+};
+static const uint8_t mus_arp_pat10[16] = { 0, 2, MUS_R, 1, 3, MUS_R, 2, 1, 0, 2, MUS_R, 3, 2, 1, MUS_R, 2 };
+static const uint8_t mus_lead_verse10[4][16] = {
+    { 74, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, 67, MUS_H, MUS_H, MUS_H, 70, MUS_H, MUS_H, MUS_R },
+    { 75, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, 67, MUS_H, MUS_H, MUS_H, 63, MUS_H, MUS_H, MUS_R },
+    { 74, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, 77, MUS_H, MUS_H, MUS_H, 74, MUS_H, MUS_H, MUS_R },
+    { 77, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 72, MUS_H, 69, MUS_H, MUS_H, MUS_H, 72, MUS_H, MUS_H, MUS_R }
+};
+static const uint8_t mus_lead_pre10[4][16] = {
+    { 67, MUS_R, MUS_R, 70, MUS_R, MUS_R, 74, MUS_R, 70, MUS_R, MUS_R, 74, MUS_R, MUS_R, 77, MUS_R },
+    { 67, MUS_R, MUS_R, 70, MUS_R, MUS_R, 74, MUS_R, 79, MUS_R, MUS_R, 74, MUS_R, MUS_R, 70, MUS_R },
+    { 68, MUS_R, MUS_R, 72, MUS_R, MUS_R, 75, MUS_R, 72, MUS_R, MUS_R, 75, MUS_R, MUS_R, 80, MUS_R },
+    { 69, MUS_R, MUS_R, 72, MUS_R, MUS_R, 77, MUS_R, 81, MUS_R, MUS_R, 77, MUS_R, MUS_R, 72, MUS_R }
+};
+static const uint8_t mus_lead_chorus10[8][16] = {
+    { 55, MUS_H, 55, 58, 55, MUS_H, 62, 58, 55, MUS_H, 55, 58, 65, MUS_H, 62, MUS_R },
+    { 55, MUS_H, 55, 58, 55, MUS_H, 65, 62, 58, MUS_H, 55, 63, 62, MUS_H, 58, MUS_R },
+    { 63, MUS_H, 63, 58, 55, MUS_H, 58, 63, 63, MUS_H, 67, 63, 58, MUS_H, 55, MUS_R },
+    { 65, MUS_H, 65, 60, 57, MUS_H, 60, 65, 65, MUS_H, 63, 60, 53, MUS_H, 57, MUS_R },
+    { 55, MUS_H, 67, 58, 55, MUS_H, 62, 58, 55, MUS_H, 67, 65, 62, MUS_H, 58, MUS_R },
+    { 55, MUS_H, 55, 58, 62, MUS_H, 65, 67, 65, MUS_H, 62, 58, 55, MUS_H, MUS_R, MUS_R },
+    { 56, MUS_H, 56, 60, 63, MUS_H, 60, 56, 56, MUS_H, 68, 63, 60, MUS_H, 56, MUS_R },
+    { 62, MUS_H, 60, 57, 54, MUS_H, 57, 62, 64, MUS_H, 62, 60, 57, MUS_H, 54, MUS_R }
+};
+static const uint8_t mus_lead_break10[8][16] = {
+    { 67, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, MUS_H, MUS_H, 74, MUS_H, MUS_H, MUS_H },
+    { 75, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, MUS_H, MUS_H, 67, MUS_H, MUS_H, MUS_H },
+    { 74, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 70, MUS_H, MUS_H, MUS_H, 67, MUS_H, MUS_H, MUS_H },
+    { 77, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 72, MUS_H, MUS_H, MUS_H, 69, MUS_H, MUS_H, MUS_H },
+    { 70, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 75, MUS_H, MUS_H, MUS_H, 79, MUS_H, MUS_H, MUS_H },
+    { 74, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 77, MUS_H, MUS_H, MUS_H, 82, MUS_H, MUS_H, MUS_H },
+    { 72, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 75, MUS_H, MUS_H, MUS_H, 79, MUS_H, MUS_H, MUS_H },
+    { 74, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 69, MUS_H, MUS_H, MUS_H, 62, MUS_H, MUS_H, MUS_R }
+};
+static const struct MusLead mus_lead_tab10[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse10, 3, (uint16_t)((11u << 12) | (6u << 8) | (1u << 6)), 1 },
+    { mus_lead_pre10, 3, (uint16_t)((12u << 12) | (2u << 8) | (0u << 6)), 0 },
+    { mus_lead_chorus10, 7, (uint16_t)((13u << 12) | (3u << 8) | (2u << 6)), 0 },
+    { mus_lead_break10, 7, (uint16_t)((9u << 12) | (0u << 8) | (2u << 6)), 1 }
+};
+static const struct MusSec mus_sec10[10] = {
+    {  8, 3,11, 2, 0, 0,36, 8, 0, 0 }, /* intro */
+    {  8, 1, 9, 3, 1, 3,24, 7, 0, 0 }, /* verse */
+    {  8, 2,10,11, 2, 4,24, 9, 0, 0 }, /* build */
+    { 16, 0, 9, 1, 3, 3,24, 0, 0, 0 }, /* DROP */
+    {  8, 3, 7, 3, 4, 2,24, 7, 0, 6 }, /* break */
+    {  8, 1, 8, 3, 1, 5,24, 7, 0, 0 }, /* verse 2 */
+    {  8, 2,10,11, 2, 4,36, 9, 0, 0 }, /* build 2 */
+    { 16, 0, 8, 1, 3, 2,24, 0, 0, 0 }, /* DROP 2 */
+    {  8, 3, 6, 3, 4, 5,24, 6, 0, 7 }, /* break 2 */
+    {  8, 3,11, 2, 0, 0,36, 8, 0, 0 } /* outro */
+};
+
+/* ===== Track 11: "Void Wobble" - 138 BPM dubstep, E minor =====
+ * Half-time drums (patterns 8/9), long/syncopated sub (bass 2/3/5),
+ * and the chorus voice drops an octave into a retriggered wobble riff:
+ * intro/verse/build/drop/break, twice, 96 bars. */
+static const uint8_t mus_chord_root11[8]  = { 28, 36, 31, 38, 33, 35, 29, 40 };
+static const uint8_t mus_chord_minor11[8] = { 1, 0, 0, 0, 1, 0, 0, 1 };
+static const uint8_t mus_prog11[4][8] = {
+    { 0, 0, 1, 3, 0, 0, 6, 5 },
+    { 0, 1, 2, 3, 0, 1, 2, 3 },
+    { 0, 0, 6, 3, 0, 0, 6, 3 },
+    { 0, 1, 0, 3, 1, 2, 4, 5 }
+};
+static const uint8_t mus_arp_pat11[16] = { 0, MUS_R, MUS_R, 2, MUS_R, 1, MUS_R, 3, 0, MUS_R, 2, MUS_R, MUS_R, 1, 2, MUS_R };
+static const uint8_t mus_lead_verse11[4][16] = {
+    { 71, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 67, MUS_H, 64, MUS_H, MUS_H, MUS_H, 67, MUS_H, MUS_H, MUS_R },
+    { 72, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 67, MUS_H, 64, MUS_H, MUS_H, MUS_H, 60, MUS_H, MUS_H, MUS_R },
+    { 74, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 71, MUS_H, 67, MUS_H, MUS_H, MUS_H, 71, MUS_H, MUS_H, MUS_R },
+    { 74, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 69, MUS_H, 66, MUS_H, MUS_H, MUS_H, 69, MUS_H, MUS_H, MUS_R }
+};
+static const uint8_t mus_lead_pre11[4][16] = {
+    { 64, MUS_R, MUS_R, 67, MUS_R, MUS_R, 71, MUS_R, 67, MUS_R, MUS_R, 71, MUS_R, MUS_R, 74, MUS_R },
+    { 64, MUS_R, MUS_R, 67, MUS_R, MUS_R, 71, MUS_R, 76, MUS_R, MUS_R, 71, MUS_R, MUS_R, 67, MUS_R },
+    { 65, MUS_R, MUS_R, 69, MUS_R, MUS_R, 72, MUS_R, 69, MUS_R, MUS_R, 72, MUS_R, MUS_R, 77, MUS_R },
+    { 66, MUS_R, MUS_R, 69, MUS_R, MUS_R, 74, MUS_R, 78, MUS_R, MUS_R, 74, MUS_R, MUS_R, 69, MUS_R }
+};
+static const uint8_t mus_lead_chorus11[8][16] = {
+    { 52, MUS_H, 52, 55, 52, MUS_H, 59, 55, 52, MUS_H, 52, 55, 62, MUS_H, 59, MUS_R },
+    { 52, MUS_H, 52, 55, 52, MUS_H, 62, 59, 55, MUS_H, 52, 60, 59, MUS_H, 55, MUS_R },
+    { 60, MUS_H, 60, 55, 52, MUS_H, 55, 60, 60, MUS_H, 64, 60, 55, MUS_H, 52, MUS_R },
+    { 62, MUS_H, 62, 57, 54, MUS_H, 57, 62, 62, MUS_H, 60, 57, 50, MUS_H, 54, MUS_R },
+    { 52, MUS_H, 64, 55, 52, MUS_H, 59, 55, 52, MUS_H, 64, 62, 59, MUS_H, 55, MUS_R },
+    { 52, MUS_H, 52, 55, 59, MUS_H, 62, 64, 62, MUS_H, 59, 55, 52, MUS_H, MUS_R, MUS_R },
+    { 53, MUS_H, 53, 57, 60, MUS_H, 57, 53, 53, MUS_H, 65, 60, 57, MUS_H, 53, MUS_R },
+    { 59, MUS_H, 57, 54, 51, MUS_H, 54, 59, 63, MUS_H, 59, 57, 54, MUS_H, 51, MUS_R }
+};
+static const uint8_t mus_lead_break11[8][16] = {
+    { 64, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 67, MUS_H, MUS_H, MUS_H, 71, MUS_H, MUS_H, MUS_H },
+    { 72, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 67, MUS_H, MUS_H, MUS_H, 64, MUS_H, MUS_H, MUS_H },
+    { 71, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 67, MUS_H, MUS_H, MUS_H, 64, MUS_H, MUS_H, MUS_H },
+    { 74, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 69, MUS_H, MUS_H, MUS_H, 66, MUS_H, MUS_H, MUS_H },
+    { 67, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 72, MUS_H, MUS_H, MUS_H, 76, MUS_H, MUS_H, MUS_H },
+    { 71, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 74, MUS_H, MUS_H, MUS_H, 79, MUS_H, MUS_H, MUS_H },
+    { 69, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 72, MUS_H, MUS_H, MUS_H, 76, MUS_H, MUS_H, MUS_H },
+    { 71, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, MUS_H, 66, MUS_H, MUS_H, MUS_H, 59, MUS_H, MUS_H, MUS_R }
+};
+static const struct MusLead mus_lead_tab11[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse11, 3, (uint16_t)((10u << 12) | (7u << 8) | (1u << 6)), 1 },
+    { mus_lead_pre11, 3, (uint16_t)((11u << 12) | (3u << 8) | (1u << 6)), 0 },
+    { mus_lead_chorus11, 7, (uint16_t)((13u << 12) | (2u << 8) | (3u << 6)), 0 },
+    { mus_lead_break11, 7, (uint16_t)((8u << 12) | (0u << 8) | (2u << 6)), 1 }
+};
+static const struct MusSec mus_sec11[10] = {
+    {  8, 3, 0, 2, 0, 0,24, 8, 0, 7 }, /* intro */
+    {  8, 1, 8, 3, 1, 5,24, 7, 0, 0 }, /* verse */
+    {  8, 2,10,11, 2, 4,24, 8, 0, 0 }, /* build */
+    { 16, 0, 8, 1, 3, 2,24, 0, 0, 0 }, /* DROP */
+    {  8, 3, 6, 3, 4, 2,24, 7, 0, 7 }, /* break */
+    {  8, 1, 9, 3, 1, 3,24, 7, 0, 0 }, /* verse 2 */
+    {  8, 2,10,11, 2, 4,36, 9, 0, 0 }, /* build 2 */
+    { 16, 0, 9, 1, 3, 3,24, 0, 0, 0 }, /* DROP 2 */
+    {  8, 3, 0, 3, 4, 5,24, 6, 0, 7 }, /* break 2 */
+    {  8, 3,11, 2, 0, 0,36, 8, 0, 0 } /* outro */
+};
+
 /* One entry per track: everything that differs between the songs.
  * Adding a song is just one more entry here (plus its data above):
  * the shuffle bag sizes itself from MUS_TRACK_COUNT. */
@@ -2414,10 +2739,11 @@ struct MusSong {
     const uint8_t (*prog)[8]; const uint8_t *croot; const uint8_t *cminor;
     const struct MusLead *lead; const uint8_t *arp;
 };
-#define MUS_TRACK_COUNT 8
+#define MUS_TRACK_COUNT 11
 static const char *const mus_track_names[MUS_TRACK_COUNT] = {
     "STARFALL DRIVE", "NIGHT DRIVE", "NEON RUNNER", "VOID SIGNAL", "ARCADE ASCENT",
-    "DEEP RELAY", "GLASS ORBIT", "COLD STAR"
+    "DEEP RELAY", "GLASS ORBIT", "COLD STAR",
+    "WOBBLE ORBIT", "SUB RELIC", "VOID WOBBLE"
 };
 static const struct MusSong mus_songs[MUS_TRACK_COUNT] = {
     { mus_sec,  10, MUS_BARS, MUS_STEP_TICKS, mus_prog,  mus_chord_root,  mus_chord_minor,  mus_lead_tab,  mus_arp_pat  },
@@ -2427,7 +2753,10 @@ static const struct MusSong mus_songs[MUS_TRACK_COUNT] = {
     { mus_sec5, 10, 112,      1707,           mus_prog5, mus_chord_root5, mus_chord_minor5, mus_lead_tab5, mus_arp_pat5 },
     { mus_sec6,  8,  64,      3413,           mus_prog6, mus_chord_root6, mus_chord_minor6, mus_lead_tab6, mus_arp_pat6 },
     { mus_sec7,  8,  64,      3724,           mus_prog7, mus_chord_root7, mus_chord_minor7, mus_lead_tab7, mus_arp_pat7 },
-    { mus_sec8,  8,  64,      3151,           mus_prog8, mus_chord_root8, mus_chord_minor8, mus_lead_tab8, mus_arp_pat8 }
+    { mus_sec8,  8,  64,      3151,           mus_prog8, mus_chord_root8, mus_chord_minor8, mus_lead_tab8, mus_arp_pat8 },
+    { mus_sec9, 10, 96,      1755,           mus_prog9, mus_chord_root9, mus_chord_minor9, mus_lead_tab9, mus_arp_pat9 },
+    { mus_sec10,10, 96,      1638,           mus_prog10,mus_chord_root10,mus_chord_minor10,mus_lead_tab10,mus_arp_pat10 },
+    { mus_sec11,10, 96,      1781,           mus_prog11,mus_chord_root11,mus_chord_minor11,mus_lead_tab11,mus_arp_pat11 }
 };
 static const struct MusSong *mus_cur;   /* set in music_init() */
 static uint8_t  mus_vol_lvl;            /* 1..10, set in music_init() */
@@ -2631,10 +2960,10 @@ static void music_set_volume(int lvl) {
      * is applied per music channel in mus_play_step() / mus_noise()
      * and to the bass wave here. */
     MUS_W16(0x04000080) = 0xFF77u;
-    /* PSG ratio 100% + Direct Sound A at 100%, L+R, clocked by
-     * timer 1. Fixed: changing MUSIC volume must not wipe the
-     * splash channel's setup, and vice versa. */
-    MUS_W16(0x04000082) = 0x0706u;
+    /* PSG ratio 100% + Direct Sound A and B at 100%, L+R, both
+     * clocked by timer 1. Fixed: changing MUSIC volume must not
+     * wipe either effect channel's setup, and vice versa. */
+    MUS_W16(0x04000082) = 0x370Eu;
     if (mus_on == 0xA5) mus_wave_write();  /* rescale bass to new level */
 }
 
@@ -2724,8 +3053,8 @@ static void sfx_fish_catch(void) {
     /* Direct Sound A: DMA1 feeds FIFO A, timer 1 clocks 8192 Hz.
      * None of these registers belong to the music. */
     MUS_W16(0x04000104) = 0xFFFEu;             /* timer 1 reload */
-    MUS_W16(0x04000082) = 0x0F06u;             /* reset FIFO A */
-    MUS_W16(0x04000082) = 0x0706u;
+    MUS_W16(0x04000082) = 0x3F0Eu;             /* reset FIFO A only */
+    MUS_W16(0x04000082) = 0x370Eu;
     *(volatile uint32_t *)0x040000BCu = (uint32_t)sfx_fish_buf; /* DMA1 src */
     *(volatile uint32_t *)0x040000C0u = 0x040000A0u;            /* FIFO A */
     *(volatile uint32_t *)0x040000C4u = 0xB6400004u; /* repeat, 32-bit, special, fixed dst */
@@ -2738,6 +3067,7 @@ static void music_update(void) {
     if (mus_on != 0xA5) return;
     uint32_t now = mus_clock();
     sfx_fish_tick(now);
+    sfx_orbit_tick(now);
     int32_t d = (int32_t)(now - mus_next);
     if (d >= 0) {
         const uint32_t step = mus_cur->step_ticks;
@@ -47143,6 +47473,7 @@ static int do_fire_mount(int slot,int copy,int mount_index,int total_mounts){
   do_proj_tx[i]=(int16_t)tx;do_proj_ty[i]=(int16_t)ty;
   do_proj_damage[i]=(int16_t)damage;do_proj_splash[i]=do_weapon_splash_spec[slot];
  }
+ if(kind==0)sfx_orbit_blaster();
  return 1;
 }
 static void do_update_mounts(void){
@@ -49609,7 +49940,7 @@ static void do_warp_to_base(void){
  do_vx=do_vy=0;do_camx=do_camy=0;do_thrust_dx=do_thrust_dy=0;
  do_boost_timer=0;do_braking=0;do_brake_latched=0;
  do_combat=0;do_current_target=-1;do_mining_target=-1;
- do_mining_laser_timer=0;do_clear_weapon_effects();do_fshot_live=0;do_fshot_source=-1;
+ do_mining_laser_timer=0;sfx_orbit_mining_set(0);do_clear_weapon_effects();do_fshot_live=0;do_fshot_source=-1;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
  do_enemy_spawn_cd=0;
  for(i=0;i<DO_ENEMIES;i++){do_ehp[i]=0;do_erespawn[i]=480+i*420;do_ehit[i]=0;}
@@ -49622,6 +49953,9 @@ static void do_warp_to_base(void){
 static void do_tick_game(uint16_t keys,uint16_t pressed){
  int i,near=-1,best=99999,near_rarity=-1,dx,dy,flight_speed_limit;
  int a_tap=0,a_longpress=0;
+ /* Mining beam hum follows the beam exactly: on while the cycle
+  * runs in flight, off in pause/station and the moment it ends. */
+ sfx_orbit_mining_set(do_mining_laser_timer>0&&!do_paused&&!do_station_menu);
  if(do_station_menu){
   /* Station is a separate paused scene. The world simulation is deliberately
    * not stepped here; an idle frame only waits for VBlank and keeps the menu
@@ -49819,7 +50153,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     else if(do_pause_sel==3){do_pause_page=1;do_ammo_cursor=do_ammo_equipped;}
     else if(do_pause_sel==4){do_pause_page=3;do_craft_notice=0;}
     else if(do_pause_sel==5&&do_mining_laser_timer==0){do_paused=0;do_warp_to_base();}
-    else{do_paused=0;do_active=0;do_exit_requested=1;}
+    else{do_paused=0;do_active=0;do_exit_requested=1;sfx_orbit_stop();}
    }
   }
   if(do_paused){do_draw_pause();do_present();}
