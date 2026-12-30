@@ -830,6 +830,13 @@ static void screen_shake_tick(void) {
 static int g_screen_hidden = 0;
 static void screen_hide(void) { /* no blank frame: hiding BG2 until the next vsync flashed every menu */ }
 static void music_update(void);
+/* Keeps the music in time while a slow redraw is running: drawing code
+ * calls this, and every 12th call runs music_update(). Cheap enough to
+ * call once per row or per letter. */
+static uint8_t g_music_poll_ctr;
+static inline void music_poll(void) {
+    if (++g_music_poll_ctr >= 12u) { g_music_poll_ctr = 0; music_update(); }
+}
 static void vsync(void) { music_update(); for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) {} for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) {} if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; } g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 /* Menu crystal bezel (draw_menu_crystal_finish) state: 1 while the
@@ -870,6 +877,7 @@ static void fill_rect_px(int x, int y, int w, int h, uint16_t color) {
     if (w <= 0 || h <= 0) return;
     uint32_t pair = ((uint32_t)color << 16) | (uint32_t)color;
     for (int py = y; py < y + h; py++) {
+        music_poll();
         volatile uint16_t *dst = &VRAM[py * SCREEN_W + x];
         int n = w;
                 if ((x & 1) && n > 0) { *dst++ = color; n--; }
@@ -1099,6 +1107,7 @@ static uint16_t candy_ink(uint16_t c, int x) {
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
     int cx = x;
     for (int i = 0; str[i] != '\0'; i++) {
+        music_poll();
         const uint8_t *rows = glyph_5x7(str[i]);
         uint16_t ink = candy_ink(color, cx);
         for (int r = 0; r < 7; r++) {
@@ -1309,6 +1318,7 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
     int ui = (do_ui_font && scale == 1);
     int rh = ui ? 7 : 6;
     for (int i = 0; str[i] != '\0'; i++) {
+        music_poll();
         if (cx >= text_clip_x1) break;
         if (cx + 4 * scale > text_clip_x0) {
             const uint8_t *rows = ui ? do_ui_glyph(str[i]) : glyph_4x6(str[i]);
@@ -1349,6 +1359,7 @@ static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16
         int cx = x + (i * max_w) / len;
         if (cx >= text_clip_x1) break;
         if (cx + 3 <= text_clip_x0) continue;
+        music_poll();
         const uint8_t *rows = glyph_3x6(str[i]);
         uint16_t ink = candy_ink(do_ui_lift(color), cx);
         for (int r = 0; r < 6; r++) {
@@ -1390,6 +1401,7 @@ static void draw_text_fit(int x, int y, const char *str, int max_w, uint16_t col
     if (len * 5 > max_w) { draw_text_small_fit(x, y + 1, str, max_w, color); return; }
     for (int i = 0; i < len; i++) {
         int cx = x + (i * max_w) / len;
+        music_poll();
         const uint8_t *rows = glyph_4x7(str[i]);
         uint16_t ink = candy_ink(color, cx);
         for (int r = 0; r < 7; r++) {
@@ -9952,6 +9964,7 @@ static void gcr_art_rrect(int x, int y, int w, int h, int r, uint16_t col) {
  * recursion. These fall back to fill_rect only while a keep-out
  * band is on. */
 static void gcr_span(int x, int y, int w, uint16_t col) {
+    music_poll();
     if (w <= 0 || y < 0 || y >= SCREEN_H) return;
     if (g_band_on[0] || g_band_on[1]) { fill_rect(x, y, w, 1, col); return; }
     if (x < 0) { w += x; x = 0; }
