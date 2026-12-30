@@ -51583,9 +51583,11 @@ static void do_draw_moon_features(int cx,int cy){
 /* Deep-space backdrop: fixed stars and two dim far-off planets, painted
  * only inside the rect being restored, so it costs almost nothing. */
 static uint8_t do_bg_sx[56],do_bg_sy[56],do_bg_sc[56];
+static uint8_t do_bg_ox[56],do_bg_oy[56]; /* where each star was last synced */
+static int32_t do_bg_fx[56],do_bg_fy[56]; /* star position, 1/10000 pixel */
 static int do_bg_ready=0;
+static const uint16_t do_bg_starcol[4]={RGB15(9,9,11),RGB15(14,15,17),RGB15(20,21,23),RGB15(24,26,31)};
 static void do_bg_paint(int x0,int y0,int x1,int y1){
- static const uint16_t starcol[4]={RGB15(9,9,11),RGB15(14,15,17),RGB15(20,21,23),RGB15(24,26,31)};
  int i,py;
  if(!do_bg_ready){
   unsigned q=0x2F6E2B1u;
@@ -51593,6 +51595,8 @@ static void do_bg_paint(int x0,int y0,int x1,int y1){
    q=q*1664525u+1013904223u;do_bg_sx[i]=(uint8_t)((q>>16)%240u);
    q=q*1664525u+1013904223u;do_bg_sy[i]=(uint8_t)((q>>16)%160u);
    q=q*1664525u+1013904223u;do_bg_sc[i]=(uint8_t)(((q>>16)%10u)<5?0:(((q>>16)%10u)<8?1:(((q>>16)%10u)<9?2:3)));
+   do_bg_fx[i]=(int32_t)do_bg_sx[i]*10000+5000;do_bg_fy[i]=(int32_t)do_bg_sy[i]*10000+5000;
+   do_bg_ox[i]=do_bg_sx[i];do_bg_oy[i]=do_bg_sy[i];
   }
   do_bg_ready=1;
  }
@@ -51622,7 +51626,49 @@ static void do_bg_paint(int x0,int y0,int x1,int y1){
  }
  for(i=0;i<56;i++){
   int sx=do_bg_sx[i],sy=do_bg_sy[i];
-  if(sx>=x0&&sx<x1&&sy>=y0&&sy<y1)VRAM[sy*SCREEN_W+sx]=starcol[do_bg_sc[i]];
+  /* Stars only show on black sky, so a giant planet hides the stars behind it. */
+  if(sx>=x0&&sx<x1&&sy>=y0&&sy<y1&&VRAM[sy*SCREEN_W+sx]==0)VRAM[sy*SCREEN_W+sx]=do_bg_starcol[do_bg_sc[i]];
+ }
+}
+/* Parallax: stars drift opposite to the ship's flight. Dim far stars crawl,
+ * bright near stars slide faster, so flying feels like moving through space.
+ * dx100/dy100 is this step's screen travel in 1/100 pixel (same units that
+ * move the asteroids). */
+static void do_bg_move(int dx100,int dy100){
+ static const int k[4]={15,30,50,75}; /* percent of object speed */
+ int i;
+ if(!do_bg_ready)do_bg_paint(0,0,0,0);
+ if(!dx100&&!dy100)return;
+ for(i=0;i<56;i++){
+  int32_t fx=do_bg_fx[i]-dx100*k[do_bg_sc[i]],fy=do_bg_fy[i]-dy100*k[do_bg_sc[i]];
+  while(fx<0)fx+=2400000;while(fx>=2400000)fx-=2400000;
+  while(fy<0)fy+=1600000;while(fy>=1600000)fy-=1600000;
+  do_bg_fx[i]=fx;do_bg_fy[i]=fy;
+  do_bg_sx[i]=(uint8_t)(fx/10000);do_bg_sy[i]=(uint8_t)(fy/10000);
+ }
+}
+/* Apply moved stars to the backbuffer without repainting whole rectangles:
+ * erase each moved star's old pixel, then redraw all stars on black sky.
+ * Touched pixels are queued so do_present can copy just those to the screen. */
+static uint16_t do_star_flush[128];
+static int do_star_flush_n=0;
+static void do_bg_sync(void){
+ uint16_t *bb=float_bg_snapshot;
+ int i;
+ for(i=0;i<56;i++){
+  if(do_bg_sx[i]!=do_bg_ox[i]||do_bg_sy[i]!=do_bg_oy[i]){
+   int off=do_bg_oy[i]*SCREEN_W+do_bg_ox[i];
+   if(bb[off]==do_bg_starcol[do_bg_sc[i]])bb[off]=0;
+   if(do_star_flush_n<126)do_star_flush[do_star_flush_n++]=(uint16_t)off;else do_present_full=1;
+  }
+ }
+ for(i=0;i<56;i++){
+  int off=do_bg_sy[i]*SCREEN_W+do_bg_sx[i];
+  if(bb[off]==0)bb[off]=do_bg_starcol[do_bg_sc[i]];
+  if(do_bg_sx[i]!=do_bg_ox[i]||do_bg_sy[i]!=do_bg_oy[i]){
+   if(do_star_flush_n<126)do_star_flush[do_star_flush_n++]=(uint16_t)off;else do_present_full=1;
+   do_bg_ox[i]=do_bg_sx[i];do_bg_oy[i]=do_bg_sy[i];
+  }
  }
 }
 static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
@@ -51677,7 +51723,7 @@ static void do_moon_shift_update(void){
 }
 static void do_present(void){
  int i,y;
- if(do_present_full||do_dirty_count<=0){gcr_present();return;}
+ if(do_present_full||(do_dirty_count<=0&&do_star_flush_n<=0)){do_star_flush_n=0;gcr_present();return;}
  gcr_wait_fresh_vblank();
  g_vofs=0;
  for(i=0;i<do_dirty_count;i++){
@@ -51692,6 +51738,8 @@ static void do_present(void){
    *(volatile uint32_t *)0x040000DC=0x84000000u|(uint32_t)words;
   }
  }
+ for(i=0;i<do_star_flush_n;i++){int off=do_star_flush[i];((volatile uint16_t *)0x06000000)[off]=float_bg_snapshot[off];}
+ do_star_flush_n=0;
 }
 static void do_clear_backbuffer_fast(void){
  /* Clear synchronously before drawing. An asynchronous DMA fill here can
@@ -51789,6 +51837,7 @@ static void do_draw(void){
    do_restore_bg_rect(do_prev_rects[i][0],do_prev_rects[i][1],
                       do_prev_rects[i][2],do_prev_rects[i][3],1);
  }
+ do_bg_sync(); /* moved stars: erase old pixel, draw new one */
  /* A gauge also repaints when last frame's object rects overlap it:
   * erasing those objects restored background over the gauge, so it
   * has to be painted again before this frame's objects go over it.
@@ -52859,15 +52908,18 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   * The velocity/stat system itself is unchanged. */
  {
   int step_x,step_y,speed_now=do_speed_value();
-  int screen_speed100=0;
+  int screen_speed100=0,star_dx=0,star_dy=0;
   do_camx+=do_vx;do_camy+=do_vy;
   if(speed_now>0){
    screen_speed100=(speed_now*75)/27;
    if(screen_speed100<1)screen_speed100=1;
    if(screen_speed100>100)screen_speed100=100;
-   do_move_frac_x+=(do_vx*screen_speed100)/speed_now;
-   do_move_frac_y+=(do_vy*screen_speed100)/speed_now;
+   star_dx=(do_vx*screen_speed100)/speed_now;
+   star_dy=(do_vy*screen_speed100)/speed_now;
+   do_move_frac_x+=star_dx;
+   do_move_frac_y+=star_dy;
   }
+  do_bg_move(star_dx,star_dy);
   step_x=(int)(do_move_frac_x/100);step_y=(int)(do_move_frac_y/100);
   do_move_frac_x-=step_x*100;do_move_frac_y-=step_y*100;
   /* Move the station anchor first so all exclusion checks use this frame's
