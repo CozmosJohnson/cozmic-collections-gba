@@ -847,9 +847,10 @@ static inline void music_poll(void) {
 static void vsync(void) {
     music_update();
     for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) {}
-    /* Event-sound synth and loop re-bakes run here, in the wait for
-     * VBlank, never inside a gameplay tick: a sound can no longer
-     * stall the frame that triggered it. */
+    /* Event-sound synth chunks and loop re-bakes run here, in the
+     * wait for VBlank, never inside a gameplay tick, and never a
+     * whole sound at once: a sound can no longer stall the frame
+     * that triggered it. */
     sfx_defer_service();
     for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) {}
     if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; }
@@ -1876,10 +1877,11 @@ static uint8_t sfx_pending_prio;
 static uint8_t sfx_orbit_event_prio;
 static uint32_t sfx_orbit_event_len;
 /* Deferred event synth: requesting a sound only reserves its channel
- * (0 = B, 1 = A) with its priority; sfx_defer_service() does the
- * actual synthesis later, inside a VBlank wait. Synthesising up to
- * 8192 samples inside the flight tick froze Dark Orbit every time a
- * sound fired, and the catch-up steps then fired more sounds.
+ * (0 = B, 1 = A) with its priority; sfx_defer_service() starts it
+ * inside a present wait and streams the synthesis in 512-sample
+ * chunks from there (see sfx_synth_render). Synthesising a whole
+ * sound at once, tick or wait, froze Dark Orbit every time one
+ * fired: picking up a bonus box stalled, then the chime played.
  * Bake levels: 254 = never baked (pre-bake in a wait), 255 = buffer
  * clobbered by an event sound (re-bake only when the loop is wanted). */
 static int8_t sfx_defer_id[2] = { -1, -1 };
@@ -1921,7 +1923,7 @@ static uint32_t sfx_orbit_t0;
 static uint32_t sfx_orbit_last_blaster;
 static uint8_t sfx_orbit_variant;
 static uint8_t sfx_orbit_baked_lvl; /* SFX level baked into the buffers */
-EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_blaster_buf[3][1280]; /* 760 used + silence guard */
+EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_blaster_buf[3][1280]; /* 512 used + silence guard */
 EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_mining_buf[8704]; /* 8192 loop + silence guard */
 /* Engine on Direct Sound A: 1 thruster loop, 2 afterburner ignition,
  * 3 afterburner sustain loop. It only sounds while thrust is actually
@@ -1945,12 +1947,11 @@ static void sfx_orbit_stop(void) { /* Direct Sound B off; music untouched */
 /* Pre-synthesise both effects at the current SFX level, once, so
  * firing a blaster in flight never synthesises anything (no hitch).
  * Re-baked only if the SFX slider moved since the last bake.
- * Blaster (crack-bolt take): a short noise crack on the front,
- * then a hollow pulse body dropping hard from about 1.5 kHz with
- * octave sparkle and a quiet sub underneath. It snaps like a bolt
- * leaving the barrel instead of a soft pew, but stays short
- * enough to hear hundreds of times in a row. Three pitches cycle
- * so a long firefight does not drone on one note.
+ * Blaster (thunk-zap take): no crack, no hollow pulse, no high
+ * pew. A round triangle body thunks out around 640 Hz and drops
+ * to a low 190 Hz thump in about 60 ms, with a quiet sub under it
+ * and just a breath of filtered air on the front. Three close
+ * pitches cycle so a long firefight does not drone on one note.
  * Mining (soft take): no saw buzz, no whine, no crackle. A warm
  * seamless 1 s hum of triangles (110 Hz with a 111 Hz chorus
  * partner, 220/330/440 over it) swelling gently twice a second,
@@ -1965,43 +1966,36 @@ static void sfx_orbit_stop(void) { /* Direct Sound B off; music untouched */
  * With bit14 clear it runs off timer 0 at ~0.25 Hz and these
  * effects are effectively frozen silent. */
 static void sfx_bake_blaster(void) {
-    static const uint16_t f0[3] = { 1500, 1320, 1680 };
+    static const uint16_t f0[3] = { 640, 590, 690 };
     int lvl = (int)sfx_vol_lvl;
     if (lvl < 0) lvl = 0;
     if (lvl > 10) lvl = 10;
     for (int v = 0; v < 3; v++) {
-        uint32_t ph = 0, ph2 = 0, rng = 0x12345678u + (uint32_t)v * 0x9E37u;
+        uint32_t ph = 0x4000u, ph2 = 0x4000u, rng = 0x12345678u + (uint32_t)v * 0x9E37u;
         int step = ((int)f0[v] * 8) << 8;
-        int env = 256 << 8, lp = 0, nlp = 0, peak = lvl * 11;
+        int env = 256 << 8, nlp = 0, peak = lvl * 9;
         for (int t = 0; t < 1280; t++) {
-            if (t >= 760) { sfx_blaster_buf[v][t] = 0; continue; }
+            if (t >= 512) { sfx_blaster_buf[v][t] = 0; continue; }
             ph = (ph + (uint32_t)(step >> 8)) & 0xFFFFu;
-            step -= (step >> 8) + (step >> 11); /* hard exponential fall */
+            step -= (step >> 8) + (step >> 10); /* pitch sinks to a thump */
             ph2 = (ph2 + (uint32_t)(step >> 9)) & 0xFFFFu; /* sub at f/2 */
             int e;
-            if (t < 3) e = (t + 1) * 85; /* near-instant attack: the crack */
-            else { env -= (env >> 7) + (env >> 10); e = env >> 8; }
+            if (t < 4) e = (t + 1) * 64; /* soft attack, no click */
+            else { env -= (env >> 6) + (env >> 9); e = env >> 8; }
             if (e > 256) e = 256;
-            if (t >= 640) e = (e * (760 - t)) >> 7; /* clean tail to zero */
+            if (t >= 384) e = (e * (512 - t)) >> 7; /* clean tail to zero */
             int p = (int)(ph >> 8);
-            int pulse = (p < 96) ? 104 : -72; /* hollow 3/8-duty body */
-            lp += (pulse - lp) >> 1;
-            int mix = lp;
-            int po = (int)((ph >> 7) & 0xFFu); /* octave sparkle */
-            int tri_o = (po < 128) ? po * 2 - 128 : 383 - po * 2;
-            if (t < 220) mix += (tri_o * (220 - t)) >> 10;
-            int p3 = (int)(((ph * 3u) >> 8) & 0xFFu); /* third harmonic bite */
-            mix += ((p3 < 128) ? p3 * 2 - 128 : 383 - p3 * 2) >> 3;
+            int mix = (p < 128) ? p * 2 - 128 : 383 - p * 2; /* round body */
+            int po = (int)((ph >> 7) & 0xFFu); /* faint octave, not sparkle */
+            mix += ((po < 128) ? po * 2 - 128 : 383 - po * 2) >> 2;
             int p2 = (int)(ph2 >> 8);
-            mix += ((p2 < 128) ? p2 * 2 - 128 : 383 - p2 * 2) >> 3;
+            mix += ((p2 < 128) ? p2 * 2 - 128 : 383 - p2 * 2) >> 2;
             rng = rng * 1664525u + 1013904223u;
             int noise = (int)((rng >> 24) & 0xFFu) - 128;
-            nlp += (noise - nlp) >> 1;
-            int hp = noise - nlp; /* the crack itself */
-            if (t < 150) mix += (hp * (150 - t)) >> 8;
-            if (t < 24) mix += hp >> 2;
-            if (mix > 192) mix = 192 + ((mix - 192) >> 1); /* soft clip */
-            if (mix < -192) mix = -192 + ((mix + 192) >> 1);
+            nlp += (noise - nlp) >> 2; /* breath of air, lowpassed soft */
+            if (t < 64) mix += (nlp * (64 - t)) >> 8;
+            if (mix > 160) mix = 160 + ((mix - 160) >> 1); /* soft clip */
+            if (mix < -160) mix = -160 + ((mix + 160) >> 1);
             int out = (((mix * e) >> 8) * peak) >> 7;
             if (out > 127) out = 127;
             if (out < -127) out = -127;
@@ -2199,7 +2193,7 @@ static void sfx_orbit_start(const int8_t *buf, int mode) {
     *(volatile uint32_t *)0x040000D0u = 0; /* DMA2 off while we set up */
     if (mode == 1 && sfx_blaster_baked_lvl != sfx_vol_lvl) sfx_bake_blaster();
     else if (mode == 2 && sfx_mining_baked_lvl != sfx_vol_lvl) sfx_bake_mining();
-    /* mode 3: event sound already synthesised into the mining buffer */
+    /* mode 3: event sound streaming into the mining buffer, first chunk ready */
     MUS_W16(0x04000104) = 0xFFFEu;             /* timer 1 reload: 8192 Hz */
     MUS_W16(0x04000082) = 0xF70Eu;             /* reset FIFO B only */
     MUS_W16(0x04000082) = 0x770Eu;             /* A+B 100% L+R, BOTH timer 1 (bit14!) */
@@ -2239,11 +2233,11 @@ static void sfx_orbit_mining_set(int on) {
     } else if (sfx_orbit_mode == 2) sfx_orbit_stop();
 }
 static void sfx_orbit_tick(uint32_t now) {
-    /* Blaster sound is 760 samples (1520 clock ticks) plus silence
+    /* Blaster sound is 512 samples (1024 clock ticks) plus silence
      * guard. Stop well inside the guard: sound DMA never wraps, so
-     * the old 2600-tick stop read into the next variant and fired
-     * a second little boop after every shot. */
-    if (sfx_orbit_mode == 1 && (now - sfx_orbit_t0) >= 1250u)
+     * a late stop would read into the next variant and fire a
+     * second little boop after every shot. */
+    if (sfx_orbit_mode == 1 && (now - sfx_orbit_t0) >= 1000u)
         sfx_orbit_stop();
     else if (sfx_orbit_mode == 3 && (now - sfx_orbit_t0) >= sfx_orbit_event_len)
         sfx_orbit_stop(); /* event one-shot done */
@@ -2336,8 +2330,9 @@ static void sfx_engine_tick(uint32_t now) {
  * Two Direct Sound channels, music untouched as always:
  *  - B (DMA2) is the combat channel: player bolts/beams/missiles,
  *    enemy shots, hits, cloak, mode and target cues. Short sounds
- *    synthesised on the spot into the mining buffer, which is then
- *    marked dirty so the hum re-bakes before its next cycle. The
+ *    streamed into the mining buffer a chunk per present wait,
+ *    which is then marked dirty so the hum re-bakes before its
+ *    next cycle. The
  *    mining hum itself is never interrupted: a cue that matters
  *    during mining falls back to A, a chirp is simply skipped.
  *  - A (DMA1) is the big-event channel: explosions, pickups, dock /
@@ -2391,11 +2386,11 @@ sfx_do_meta[SFX_DO_COUNT] = {
     {2048,3,0,0,7},    /* MODE_COMBAT  */
     {2048,3,0,0,7},    /* MODE_MINING  */
     {1536,2,0,2500,6}, /* TARGET       */
-    {3072,3,2,2500,8}, /* BRAKE        */
-    {1536,3,2,2500,7}, /* BRAKE_STOP   */
+    {1536,3,2,2500,6}, /* BRAKE        */
+    {1024,3,2,2500,5}, /* BRAKE_STOP   */
     {1536,2,2,0,6},    /* BOOST_READY  */
-    {2048,4,2,0,8},    /* ENEMY_BLASTER*/
-    {3072,5,2,0,10},   /* BOSS_BLASTER */
+    {1024,4,2,0,7},    /* ENEMY_BLASTER*/
+    {1536,5,2,0,9},    /* BOSS_BLASTER */
     {2048,3,0,1100,9}, /* PLAYER_BEAM  */
     {4096,4,0,2400,11},/* PLAYER_MISSILE*/
     {1024,3,0,1300,6}, /* HIT          */
@@ -2413,9 +2408,9 @@ sfx_do_meta[SFX_DO_COUNT] = {
     {6144,7,1,0,13},   /* EJECT        */
     {2048,3,2,0,7},    /* SHIELD_FULL  */
     {2048,3,2,0,7},    /* REPAIR_FULL  */
-    {4096,5,3,0,10},   /* BONUS_BOX    */
-    {6144,6,1,0,11},   /* BLUEPRINT    */
-    {3072,4,2,0,9},    /* LOOT_POD     */
+    {3072,5,3,0,10},   /* BONUS_BOX    */
+    {4608,6,1,0,11},   /* BLUEPRINT    */
+    {2304,4,2,0,9},    /* LOOT_POD     */
     {2048,3,1,0,7},    /* MINING_START */
     {2048,4,0,0,8},    /* MINING_GEM   */
     {4096,5,3,0,11},   /* ASTEROID_BREAK*/
@@ -2444,30 +2439,64 @@ static int sfx_decay_shift(int dur) {
     return 12;
 }
 
-/* Synthesise one event sound into buf (len from the meta table,
- * silence guard after it) and return its length in samples. */
-static int sfx_do_synth(int id, int variant, int8_t *buf, int buf_size) {
-    SfxNote notes[12]; int nn = 0;
-    SfxNoise noises[4]; int nz = 0;
-    int len = (int)sfx_do_meta[id].len;
-    int peak = (int)sfx_vol_lvl * (int)sfx_do_meta[id].master;
-    int clink_at = -1, clink_end = 0, clink_gap = 60, clink_gap_r = 60;
-    int clink_amp = 60, clink_f = 1800, clink_f_r = 1600;
-    int i, t;
+/* Streaming event synth. Synthesising a whole pickup sound in one
+ * go (3072+ samples, several notes plus clink slots per sample)
+ * took longer than the present wait, so the frame that picked up
+ * a bonus box or loot pod visibly froze, then the sound played.
+ * Now the synth is resumable state: sfx_synth_begin() only picks
+ * the notes, sfx_synth_render() renders one small chunk, and
+ * playback starts after the first chunk. The DMA only eats about
+ * 137 samples per frame, so one 512-sample chunk per present wait
+ * stays far ahead of it and no single wait ever does the whole
+ * sound. Sample-for-sample the output is identical to rendering
+ * it all at once; the state simply survives between chunks. */
+typedef struct {
+    SfxNote notes[12]; SfxNoise noises[4];
+    int ph[12], step[12], delta[12], env[12];
+    int nlp[4], nenv[4];
+    int cph[6], cstep[6], cenv[6], camp[6];
+    int8_t *buf;
+    int buf_size, len, t, peak, nn, nz;
+    int clink_at, clink_end, clink_gap, clink_gap_r;
+    int clink_amp, clink_f, clink_f_r;
+    int lp, next_clink;
+    uint32_t rng;
+    uint8_t active;
+} SfxSynth;
+/* One state per Direct Sound channel: 0 = B, 1 = A. In EWRAM with
+ * the sample buffers; about 1 KB for the pair. */
+EWRAM_BSS static SfxSynth sfx_synth_state[2];
+#define SFX_SYNTH_CHUNK 512
+
+static void sfx_synth_begin(SfxSynth *s, int id, int variant,
+                            int8_t *buf, int buf_size) {
+    int i;
+    s->buf = buf; s->buf_size = buf_size;
+    s->len = (int)sfx_do_meta[id].len;
+    s->peak = (int)sfx_vol_lvl * (int)sfx_do_meta[id].master;
+    s->nn = 0; s->nz = 0; s->t = 0; s->lp = 0;
+    s->clink_at = -1; s->clink_end = 0;
+    s->clink_gap = 60; s->clink_gap_r = 60;
+    s->clink_amp = 60; s->clink_f = 1800; s->clink_f_r = 1600;
 #define NOTE(at_,dur_,f0_,f1_,amp_,kind_) \
-    do { if (nn < 12) { notes[nn].at = (int16_t)(at_); \
-        notes[nn].dur = (int16_t)(dur_); notes[nn].f0 = (int16_t)(f0_); \
-        notes[nn].f1 = (int16_t)(f1_); notes[nn].amp = (uint8_t)(amp_); \
-        notes[nn].kind = (uint8_t)(kind_); nn++; } } while (0)
+    do { if (s->nn < 12) { s->notes[s->nn].at = (int16_t)(at_); \
+        s->notes[s->nn].dur = (int16_t)(dur_); \
+        s->notes[s->nn].f0 = (int16_t)(f0_); \
+        s->notes[s->nn].f1 = (int16_t)(f1_); \
+        s->notes[s->nn].amp = (uint8_t)(amp_); \
+        s->notes[s->nn].kind = (uint8_t)(kind_); s->nn++; } } while (0)
 #define NOISE(at_,dur_,amp_,lp_,hp_,swell_) \
-    do { if (nz < 4) { noises[nz].at = (int16_t)(at_); \
-        noises[nz].dur = (int16_t)(dur_); noises[nz].amp = (uint8_t)(amp_); \
-        noises[nz].lp = (uint8_t)(lp_); noises[nz].hp = (uint8_t)(hp_); \
-        noises[nz].swell = (uint8_t)(swell_); nz++; } } while (0)
+    do { if (s->nz < 4) { s->noises[s->nz].at = (int16_t)(at_); \
+        s->noises[s->nz].dur = (int16_t)(dur_); \
+        s->noises[s->nz].amp = (uint8_t)(amp_); \
+        s->noises[s->nz].lp = (uint8_t)(lp_); \
+        s->noises[s->nz].hp = (uint8_t)(hp_); \
+        s->noises[s->nz].swell = (uint8_t)(swell_); s->nz++; } } while (0)
 #define CLINKS(at_,end_,gap_,gapr_,amp_,f_,fr_) \
-    do { clink_at = (at_); clink_end = (end_); clink_gap = (gap_); \
-         clink_gap_r = (gapr_); clink_amp = (amp_); clink_f = (f_); \
-         clink_f_r = (fr_); } while (0)
+    do { s->clink_at = (at_); s->clink_end = (end_); \
+         s->clink_gap = (gap_); s->clink_gap_r = (gapr_); \
+         s->clink_amp = (amp_); s->clink_f = (f_); \
+         s->clink_f_r = (fr_); } while (0)
     switch (id) {
     case SFX_DO_ENTER: /* power-up glide + little launch chime */
         NOTE(0,3072,196,392,80,4); NOISE(0,3072,35,3,20,1);
@@ -2550,27 +2579,27 @@ static int sfx_do_synth(int id, int variant, int8_t *buf, int buf_size) {
         NOTE(0,1536,110,110,32,4); break;
     case SFX_DO_TARGET: /* lock ping with a quiet echo */
         NOTE(0,1024,1568,1568,48,1); NOTE(640,896,1568,1568,24,1); break;
-    case SFX_DO_BRAKE: { /* retro jets: engine hum winding down,
-        variant = speed tier, anchoring from boost sits higher */
+    case SFX_DO_BRAKE: { /* candle-flame retro jets: one soft little
+        puff of filtered air over a low hum settling down, nothing
+        like the old thousand-gallon roar. variant = speed tier,
+        anchoring faster sits a touch higher */
         int v = variant; if (v < 0) v = 0; if (v > 2) v = 2;
-        NOISE(0,2560,54,2,40,1);
-        NOTE(0,2560,220+v*40,55,72,7);  /* sub hum, falls to a stop */
-        NOTE(0,2560,440+v*80,110,30,6); /* hollow harmonic over it */
-        NOTE(0,1536,880+v*120,220,18,5); /* jet whistle dropping away */
+        NOISE(0,1024,38,3,25,1);        /* soft air puff, swells+ fades */
+        NOTE(0,1280,180+v*30,90,42,7);  /* low hum easing to rest */
         break; }
-    case SFX_DO_BRAKE_STOP: /* settled: thud, hum tail, latch click */
-        NOTE(0,768,98,65,78,3); NOTE(0,768,110,55,40,7);
-        NOISE(0,192,54,0,90,0); break;
+    case SFX_DO_BRAKE_STOP: /* settled: tiny soft thud, no latch clang */
+        NOTE(0,640,110,70,55,3);
+        NOISE(0,128,30,1,60,0); break;
     case SFX_DO_BOOST_READY: /* tiny ready chirp */
         NOTE(0,640,880,880,44,1); NOTE(384,1024,1319,1319,48,1); break;
-    case SFX_DO_ENEMY_BLASTER: { /* crack-bolt, lower than yours;
-        variant = fighter kind, meaner kinds sit lower */
-        int f = 760 - variant * 36; if (f < 520) f = 520;
-        NOTE(0,1024,f,f*2/5,82,6); NOTE(0,1024,f/2,f/5,34,4);
-        NOISE(0,192,70,1,120,0); break; }
-    case SFX_DO_BOSS_BLASTER: /* deep boss crack-bolt */
-        NOTE(0,2048,340-variant*20,180,96,6);
-        NOTE(0,2048,85,55,66,4); NOISE(0,320,72,1,110,0); break;
+    case SFX_DO_ENEMY_BLASTER: { /* thunk-zap like yours, lower and
+        duller; variant = fighter kind, meaner kinds sit lower */
+        int f = 520 - variant * 24; if (f < 400) f = 400;
+        NOTE(0,640,f,f/3,76,2); NOTE(0,640,f/2,f/6,30,0);
+        NOISE(0,128,36,2,50,0); break; }
+    case SFX_DO_BOSS_BLASTER: /* deep boss thunk-zap */
+        NOTE(0,1024,300-variant*16,120,92,2);
+        NOTE(0,1024,90,55,60,3); NOISE(0,192,44,2,50,0); break;
     case SFX_DO_PLAYER_BEAM: { /* zap; variant = slot + ammo*16 +
         crit*128, each beam weapon its own pitch */
         static const int16_t base[10] =
@@ -2654,14 +2683,14 @@ static int sfx_do_synth(int id, int variant, int8_t *buf, int buf_size) {
         NOTE(768,1280,784,784,50,0); NOTE(0,2048,131,131,30,4); break;
     case SFX_DO_BONUS_BOX: /* pretty sparkle arpeggio + coin clinks */
         NOTE(0,1536,784,784,58,1); NOTE(384,1536,988,988,58,1);
-        NOTE(768,1536,1175,1175,58,1); NOTE(1152,2048,1568,1568,62,1);
-        CLINKS(128,2560,160,150,48,2600,1200); break;
+        NOTE(768,1536,1175,1175,58,1); NOTE(1152,1792,1568,1568,62,1);
+        CLINKS(128,2304,160,150,48,2600,1200); break;
     case SFX_DO_BLUEPRINT: /* rare: longer fanfare + shimmer */
         NOTE(0,1536,523,523,62,1); NOTE(512,1536,659,659,62,1);
         NOTE(1024,1536,784,784,62,1); NOTE(1536,2048,1047,1047,65,1);
         NOTE(2560,2048,1319,1319,62,1);
-        NOTE(1024,4096,1047,2093,32,5);
-        CLINKS(256,4096,170,160,46,2600,1400); break;
+        NOTE(1024,3072,1047,2093,32,5);
+        CLINKS(256,3584,170,160,46,2600,1400); break;
     case SFX_DO_LOOT_POD: /* pop + two happy notes */
         NOISE(0,256,48,1,70,0); NOTE(0,768,523,784,66,0);
         NOTE(512,1280,988,988,52,1); NOTE(896,1280,1319,1319,52,1);
@@ -2700,127 +2729,151 @@ static int sfx_do_synth(int id, int variant, int8_t *buf, int buf_size) {
 #undef NOTE
 #undef NOISE
 #undef CLINKS
-    {
-        uint32_t rng = 0x9E3779B9u ^ ((uint32_t)id * 2654435761u)
-                     ^ ((uint32_t)variant * 97u) ^ (mus_clock() >> 3);
-        int ph[12], step[12], delta[12], env[12];
-        int nshift[12], nrel[12];
-        int nlp[4], nenv[4], nzshift[4], nzatk[4], nzrel[4];
-        int cph[6], cstep[6], cenv[6], camp[6];
-        int lp = 0, next_clink = clink_at;
-        for (i = 0; i < nn; i++) {
-            ph[i] = 0x4000;
-            step[i] = ((int)notes[i].f0 * 8) << 8;
-            delta[i] = notes[i].dur > 0
-                ? ((((int)notes[i].f1 - (int)notes[i].f0) * 8) << 8)
-                  / (int)notes[i].dur : 0;
-            env[i] = 0;
-            nshift[i] = sfx_decay_shift(notes[i].dur);
-            nrel[i] = ((256 << 8) / (notes[i].dur / 4 + 1)) + 8;
-        }
-        for (i = 0; i < nz; i++) {
-            nlp[i] = 0; nenv[i] = 0;
-            nzshift[i] = sfx_decay_shift(noises[i].dur);
-            nzatk[i] = noises[i].dur / 4 + 1;
-            nzrel[i] = ((256 << 8) / nzatk[i]) + 8;
-        }
-        for (i = 0; i < 6; i++) { cph[i] = 0; cstep[i] = 0;
-                                   cenv[i] = 0; camp[i] = 0; }
-        for (t = 0; t < len; t++) {
-            int mix = 0;
-            rng = rng * 1664525u + 1013904223u;
-            for (i = 0; i < nn; i++) {
-                int at = notes[i].at, dur = notes[i].dur, u = t - at;
-                int e, tri, kind;
-                if (u < 0 || u >= dur) continue;
-                kind = notes[i].kind;
-                if (u < 64) env[i] += 1024;
-                else if (kind & 4) { /* hold, release in last quarter */
-                    if (u >= dur - dur / 4) env[i] -= nrel[i];
-                } else env[i] -= (env[i] >> nshift[i]) + 8;
-                if (env[i] > (256 << 8)) env[i] = 256 << 8;
-                if (env[i] < 0) env[i] = 0;
-                e = env[i] >> 8;
-                ph[i] = (ph[i] + (step[i] >> 8)) & 0xFFFF;
-                step[i] += delta[i];
-                tri = sfx_tri((uint32_t)ph[i]);
-                if ((kind & 3) == 1) tri += sfx_tri((uint32_t)ph[i] * 2u) >> 1;
-                else if ((kind & 3) == 2) tri += sfx_tri((uint32_t)ph[i] * 3u) / 3;
-                else if ((kind & 3) == 3) tri += sfx_tri((uint32_t)ph[i] >> 1) >> 1;
-                mix += (tri * (int)notes[i].amp * e) >> 15;
-            }
-            for (i = 0; i < nz; i++) {
-                int at = noises[i].at, dur = noises[i].dur, u = t - at;
-                int noise, hp, e;
-                if (u < 0 || u >= dur) continue;
-                if (noises[i].swell) {
-                    if (u < nzatk[i]) nenv[i] += (256 << 8) / nzatk[i];
-                    else if (u >= dur - dur / 4) nenv[i] -= nzrel[i];
-                } else {
-                    if (u < 32) nenv[i] += 2048;
-                    else nenv[i] -= (nenv[i] >> nzshift[i]) + 8;
-                }
-                if (nenv[i] > (256 << 8)) nenv[i] = 256 << 8;
-                if (nenv[i] < 0) nenv[i] = 0;
-                e = nenv[i] >> 8;
-                noise = (int)((rng >> (16 + i * 4)) & 0xFFu) - 128;
-                nlp[i] += (noise - nlp[i]) >> noises[i].lp;
-                hp = noise - nlp[i];
-                mix += (((nlp[i] + ((hp * (int)noises[i].hp) >> 7))
-                         * (int)noises[i].amp) >> 7) * e >> 8;
-            }
-            if (clink_at >= 0 && t >= next_clink && t < clink_end) {
-                int slot = -1, j;
-                for (j = 0; j < 6; j++)
-                    if (cenv[j] <= 0) { slot = j; break; }
-                if (slot >= 0) {
-                    int f = clink_f + (int)((rng >> 8)
-                            % (uint32_t)(clink_f_r + 1));
-                    /* clatter thins and softens as the pile settles */
-                    int prog = (t - clink_at) * 256
-                             / (clink_end - clink_at + 1);
-                    cph[slot] = 0x4000;
-                    cstep[slot] = f * 8;
-                    cenv[slot] = 256 << 8;
-                    camp[slot] = clink_amp * (256 - prog / 2) >> 8;
-                }
-                {
-                    int prog = (t - clink_at) * 256
-                             / (clink_end - clink_at + 1);
-                    next_clink = t + clink_gap + (clink_gap * prog >> 7)
-                        + (int)((rng >> 20)
-                                % (uint32_t)(clink_gap_r + 1));
-                }
-            }
-            for (i = 0; i < 6; i++) {
-                if (cenv[i] <= 0) continue;
-                cenv[i] -= (cenv[i] >> 6) + 16;
-                if (cenv[i] < 0) cenv[i] = 0;
-                cph[i] = (cph[i] + cstep[i]) & 0xFFFF;
-                mix += (sfx_tri((uint32_t)cph[i]) * camp[i]
-                        * (cenv[i] >> 8)) >> 15;
-            }
-            if (mix > 192) mix = 192 + ((mix - 192) >> 1); /* soft clip */
-            if (mix < -192) mix = -192 + ((mix + 192) >> 1);
-            lp += (mix - lp) >> 1; /* round the edges, keep the sparkle */
-            mix = (mix * 3 + lp) >> 2;
-            {
-                int out = (mix * peak) >> 7;
-                if (out > 127) out = 127;
-                if (out < -127) out = -127;
-                buf[t] = (int8_t)out;
-            }
-        }
-        for (t = len; t < len + 512 && t < buf_size; t++) buf[t] = 0;
+    s->rng = 0x9E3779B9u ^ ((uint32_t)id * 2654435761u)
+             ^ ((uint32_t)variant * 97u) ^ (mus_clock() >> 3);
+    s->next_clink = s->clink_at;
+    for (i = 0; i < s->nn; i++) {
+        s->ph[i] = 0x4000;
+        s->step[i] = ((int)s->notes[i].f0 * 8) << 8;
+        s->delta[i] = s->notes[i].dur > 0
+            ? ((((int)s->notes[i].f1 - (int)s->notes[i].f0) * 8) << 8)
+              / (int)s->notes[i].dur : 0;
+        s->env[i] = 0;
     }
-    return len;
+    for (i = 0; i < s->nz; i++) { s->nlp[i] = 0; s->nenv[i] = 0; }
+    for (i = 0; i < 6; i++) { s->cph[i] = 0; s->cstep[i] = 0;
+                               s->cenv[i] = 0; s->camp[i] = 0; }
+    s->active = 1;
+}
+
+/* Render up to max_samples more samples. When the sound is done
+ * the silence guard after it is written; while it is still going,
+ * the next chunk's worth of buffer is silenced ahead of the DMA
+ * read pointer, so even a run of frames with no present wait
+ * (a screen that never vsyncs) plays silence, never stale audio. */
+static void sfx_synth_render(SfxSynth *s, int max_samples) {
+    int i, t, end;
+    int nshift[12], nrel[12];
+    int nzshift[4], nzatk[4], nzrel[4];
+    if (!s->active) return;
+    end = s->t + max_samples;
+    if (end > s->len) end = s->len;
+    for (i = 0; i < s->nn; i++) {
+        nshift[i] = sfx_decay_shift(s->notes[i].dur);
+        nrel[i] = ((256 << 8) / (s->notes[i].dur / 4 + 1)) + 8;
+    }
+    for (i = 0; i < s->nz; i++) {
+        nzshift[i] = sfx_decay_shift(s->noises[i].dur);
+        nzatk[i] = s->noises[i].dur / 4 + 1;
+        nzrel[i] = ((256 << 8) / nzatk[i]) + 8;
+    }
+    for (t = s->t; t < end; t++) {
+        int mix = 0;
+        s->rng = s->rng * 1664525u + 1013904223u;
+        for (i = 0; i < s->nn; i++) {
+            int at = s->notes[i].at, dur = s->notes[i].dur, u = t - at;
+            int e, tri, kind;
+            if (u < 0 || u >= dur) continue;
+            kind = s->notes[i].kind;
+            if (u < 64) s->env[i] += 1024;
+            else if (kind & 4) { /* hold, release in last quarter */
+                if (u >= dur - dur / 4) s->env[i] -= nrel[i];
+            } else s->env[i] -= (s->env[i] >> nshift[i]) + 8;
+            if (s->env[i] > (256 << 8)) s->env[i] = 256 << 8;
+            if (s->env[i] < 0) s->env[i] = 0;
+            e = s->env[i] >> 8;
+            s->ph[i] = (s->ph[i] + (s->step[i] >> 8)) & 0xFFFF;
+            s->step[i] += s->delta[i];
+            tri = sfx_tri((uint32_t)s->ph[i]);
+            if ((kind & 3) == 1) tri += sfx_tri((uint32_t)s->ph[i] * 2u) >> 1;
+            else if ((kind & 3) == 2) tri += sfx_tri((uint32_t)s->ph[i] * 3u) / 3;
+            else if ((kind & 3) == 3) tri += sfx_tri((uint32_t)s->ph[i] >> 1) >> 1;
+            mix += (tri * (int)s->notes[i].amp * e) >> 15;
+        }
+        for (i = 0; i < s->nz; i++) {
+            int at = s->noises[i].at, dur = s->noises[i].dur, u = t - at;
+            int noise, hp, e;
+            if (u < 0 || u >= dur) continue;
+            if (s->noises[i].swell) {
+                if (u < nzatk[i]) s->nenv[i] += (256 << 8) / nzatk[i];
+                else if (u >= dur - dur / 4) s->nenv[i] -= nzrel[i];
+            } else {
+                if (u < 32) s->nenv[i] += 2048;
+                else s->nenv[i] -= (s->nenv[i] >> nzshift[i]) + 8;
+            }
+            if (s->nenv[i] > (256 << 8)) s->nenv[i] = 256 << 8;
+            if (s->nenv[i] < 0) s->nenv[i] = 0;
+            e = s->nenv[i] >> 8;
+            noise = (int)((s->rng >> (16 + i * 4)) & 0xFFu) - 128;
+            s->nlp[i] += (noise - s->nlp[i]) >> s->noises[i].lp;
+            hp = noise - s->nlp[i];
+            mix += (((s->nlp[i] + ((hp * (int)s->noises[i].hp) >> 7))
+                     * (int)s->noises[i].amp) >> 7) * e >> 8;
+        }
+        if (s->clink_at >= 0 && t >= s->next_clink && t < s->clink_end) {
+            int slot = -1, j;
+            for (j = 0; j < 6; j++)
+                if (s->cenv[j] <= 0) { slot = j; break; }
+            if (slot >= 0) {
+                int f = s->clink_f + (int)((s->rng >> 8)
+                        % (uint32_t)(s->clink_f_r + 1));
+                /* clatter thins and softens as the pile settles */
+                int prog = (t - s->clink_at) * 256
+                         / (s->clink_end - s->clink_at + 1);
+                s->cph[slot] = 0x4000;
+                s->cstep[slot] = f * 8;
+                s->cenv[slot] = 256 << 8;
+                s->camp[slot] = s->clink_amp * (256 - prog / 2) >> 8;
+            }
+            {
+                int prog = (t - s->clink_at) * 256
+                         / (s->clink_end - s->clink_at + 1);
+                s->next_clink = t + s->clink_gap
+                    + (s->clink_gap * prog >> 7)
+                    + (int)((s->rng >> 20)
+                            % (uint32_t)(s->clink_gap_r + 1));
+            }
+        }
+        if (s->clink_at >= 0) {
+            for (i = 0; i < 6; i++) {
+                if (s->cenv[i] <= 0) continue;
+                s->cenv[i] -= (s->cenv[i] >> 6) + 16;
+                if (s->cenv[i] < 0) s->cenv[i] = 0;
+                s->cph[i] = (s->cph[i] + s->cstep[i]) & 0xFFFF;
+                mix += (sfx_tri((uint32_t)s->cph[i]) * s->camp[i]
+                        * (s->cenv[i] >> 8)) >> 15;
+            }
+        }
+        if (mix > 192) mix = 192 + ((mix - 192) >> 1); /* soft clip */
+        if (mix < -192) mix = -192 + ((mix + 192) >> 1);
+        s->lp += (mix - s->lp) >> 1; /* round the edges, keep the sparkle */
+        mix = (mix * 3 + s->lp) >> 2;
+        {
+            int out = (mix * s->peak) >> 7;
+            if (out > 127) out = 127;
+            if (out < -127) out = -127;
+            s->buf[t] = (int8_t)out;
+        }
+    }
+    s->t = end;
+    {
+        int z = end + SFX_SYNTH_CHUNK;
+        if (z > s->len + 512) z = s->len + 512;
+        if (z > s->buf_size) z = s->buf_size;
+        for (t = end; t < z; t++) s->buf[t] = 0;
+    }
+    if (end >= s->len) s->active = 0;
 }
 
 static void sfx_do_start_a(int id, int variant) {
     int len;
     sfx_fish_stop();   /* stop whatever A was doing (fish or event) */
     sfx_engine_stop(); /* engine ducks; flight tick resumes it after */
-    len = sfx_do_synth(id, variant, sfx_fish_buf, 12288);
+    /* First chunk now, the rest stream in from sfx_defer_service()
+     * while this plays: no whole-sound synth in one wait. */
+    sfx_synth_begin(&sfx_synth_state[1], id, variant, sfx_fish_buf, 12288);
+    sfx_synth_render(&sfx_synth_state[1], SFX_SYNTH_CHUNK);
+    len = sfx_synth_state[1].len;
     MUS_W16(0x04000104) = 0xFFFEu;             /* timer 1: 8192 Hz */
     MUS_W16(0x04000082) = 0x7F0Eu;             /* reset FIFO A only */
     MUS_W16(0x04000082) = 0x770Eu;             /* A+B 100%, timer 1 */
@@ -2837,7 +2890,9 @@ static void sfx_do_start_b(int id, int variant) {
     int len;
     *(volatile uint32_t *)0x040000D0u = 0; /* DMA2 off while we write */
     sfx_orbit_mode = 0;
-    len = sfx_do_synth(id, variant, sfx_mining_buf, 8704);
+    sfx_synth_begin(&sfx_synth_state[0], id, variant, sfx_mining_buf, 8704);
+    sfx_synth_render(&sfx_synth_state[0], SFX_SYNTH_CHUNK);
+    len = sfx_synth_state[0].len;
     sfx_mining_baked_lvl = 255; /* buffer clobbered: hum re-bakes */
     sfx_orbit_start(sfx_mining_buf, 3);
     sfx_orbit_event_prio = sfx_do_meta[id].prio;
@@ -2930,30 +2985,55 @@ static void sfx_orbit_event(int id, int variant) {
     }
 }
 
-/* Runs inside the VBlank waits (vsync / present), never in a tick.
- * Starts any reserved event sounds, pre-bakes loop buffers whose SFX
- * level went stale (first use, slider move) while their channel is
- * idle, then starts a wanted mining hum / engine that was waiting on
- * a bake or on an event sound owning its channel. */
+/* Runs inside the present waits (vsync / gcr_wait_fresh_vblank),
+ * never in a tick. Starts any reserved event sounds, streams the
+ * next synth chunk of each one already playing, pre-bakes loop
+ * buffers whose SFX level went stale (first use, slider move)
+ * while their channel is idle and nothing is streaming, then
+ * starts a wanted mining hum / engine that was waiting on a bake
+ * or on an event sound owning its channel. */
 static void sfx_defer_service(void) {
+    int started_b = 0, started_a = 0, streamed = 0;
     if (sfx_vol_lvl == 0) { sfx_defer_id[0] = sfx_defer_id[1] = -1; return; }
     if (sfx_defer_id[0] >= 0) {
         int id = sfx_defer_id[0], variant = sfx_defer_variant[0];
         sfx_defer_id[0] = -1;
-        sfx_do_start_b(id, variant);
+        sfx_do_start_b(id, variant); /* renders its first chunk */
+        started_b = 1;
     }
     if (sfx_defer_id[1] >= 0) {
         int id = sfx_defer_id[1], variant = sfx_defer_variant[1];
         sfx_defer_id[1] = -1;
         sfx_do_start_a(id, variant);
+        started_a = 1;
     }
-    if (sfx_blaster_baked_lvl != sfx_vol_lvl && sfx_orbit_mode != 1)
-        sfx_bake_blaster();
-    if (sfx_engine_baked_lvl != sfx_vol_lvl && !sfx_engine_mode)
-        sfx_bake_engine();
-    if (sfx_mining_baked_lvl != sfx_vol_lvl
-        && sfx_mining_baked_lvl != 255 && !sfx_orbit_mode)
-        sfx_bake_mining();
+    /* Stream the next chunk of each playing event sound. The mode
+     * checks are the cancellation: if a channel was stopped or
+     * taken over (fish splash, mining hum, engine), its half-done
+     * synth is simply never rendered again. A channel that just
+     * started already rendered a chunk in this same wait. */
+    if (!started_b && sfx_orbit_mode == 3 && sfx_synth_state[0].active) {
+        sfx_synth_render(&sfx_synth_state[0], SFX_SYNTH_CHUNK);
+        streamed = 1;
+    }
+    if (!started_a && sfx_a_mode && !sfx_fish_on
+        && sfx_synth_state[1].active) {
+        sfx_synth_render(&sfx_synth_state[1], SFX_SYNTH_CHUNK);
+        streamed = 1;
+    }
+    /* Whole-buffer re-bakes are the other long synth jobs; never
+     * stack one on top of a streaming chunk in the same wait.
+     * They run a few waits later instead, while their channel is
+     * idle, exactly as before. */
+    if (!streamed && !started_b && !started_a) {
+        if (sfx_blaster_baked_lvl != sfx_vol_lvl && sfx_orbit_mode != 1)
+            sfx_bake_blaster();
+        if (sfx_engine_baked_lvl != sfx_vol_lvl && !sfx_engine_mode)
+            sfx_bake_engine();
+        if (sfx_mining_baked_lvl != sfx_vol_lvl
+            && sfx_mining_baked_lvl != 255 && !sfx_orbit_mode)
+            sfx_bake_mining();
+    }
     if (sfx_mining_wanted && !sfx_orbit_mode) {
         if (sfx_mining_baked_lvl != sfx_vol_lvl) sfx_bake_mining();
         sfx_orbit_start(sfx_mining_buf, 2);
@@ -2970,6 +3050,7 @@ static void sfx_defer_service(void) {
 }
 static void sfx_init(void) {
     sfx_pending_id = -1; sfx_defer_id[0] = sfx_defer_id[1] = -1;
+    sfx_synth_state[0].active = 0; sfx_synth_state[1].active = 0;
     sfx_mining_wanted = sfx_engine_wanted = 0; sfx_a_mode = 0;
     sfx_fish_stop(); sfx_engine_stop(); sfx_orbit_stop();
 }
@@ -2987,10 +3068,11 @@ static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; 
  * other track plays once before the bag refills.
  *   channel 1 = arpeggio, 2 = lead, 3 = bass (saw wave), 4 = drums
  * Tracks 9-11 are dubstep: half-time drums, sub bass, wobble riff.
- * Tracks 24-27 are slow spooky sci-fi space tones in the Deep Relay /
+ * Tracks 25-27 are slow spooky sci-fi space tones in the Deep Relay /
  * Glass Orbit family: sparse pad arp, long sub bass, slow lead.
  * Track 24 FREE AS THE WIND is the title tune and always starts the
- * game; 25-27 are HAUNTED ORBIT, PALE COMET and VOID CAROUSEL. */
+ * game: a 112 BPM haunted music box, hook in from bar 1. Tracks
+ * 25-27 are HAUNTED ORBIT, PALE COMET and VOID CAROUSEL. */
 #ifndef MUS_W16
 #define MUS_W16(a) (*(volatile uint16_t *)(a))
 #endif
@@ -4451,65 +4533,76 @@ static const struct MusSec mus_sec23[9] = {
     {  8, 3, 5, 3, 0, 3,24, 6, 0, 0 }
 };
 
-/* ===== Track 24: "Free as the Wind" - 76 BPM slow spooky sci-fi, D minor.
- * The title tune, no longer a waltz: sparse pad arp and long sub
- * bass under a slow vibrato lead, Dm-Bb-F-A with an Eb Neapolitan
- * shadow in the break. Starts every game. ===== */
-static const uint8_t mus_chord_root24[8]  = { 26, 34, 29, 33, 31, 27, 36, 28 };
-static const uint8_t mus_chord_minor24[8] = { 1, 0, 0, 0, 1, 0, 0, 1 };
+/* ===== Track 24: "Free as the Wind" - 112 BPM spooky-whimsical, A minor.
+ * The title tune, rewritten again: the slow pad version droned, so
+ * this one is a haunted music box at a walking pace. The hook is in
+ * from bar 1 (no eight-bar pad intro), plucked arp on the eighths,
+ * boom-chick bass, sparse western drums, and a lead that keeps
+ * sliding through Eb against the E chord for the spook. Am-F-C-E
+ * verse/chorus, Dm-G-F-E lift, Bb shadow in the break. Still
+ * starts every game. ===== */
+static const uint8_t mus_chord_root24[8]  = { 33, 29, 36, 28, 26, 31, 34, 27 };
+static const uint8_t mus_chord_minor24[8] = { 1, 0, 0, 0, 1, 0, 0, 0 };
 static const uint8_t mus_prog24[4][8] = {
-    { 0,1,2,3,0,4,1,3 },
-    { 0,2,1,6,0,2,4,3 },
-    { 4,4,1,1,5,5,3,0 },
-    { 0,1,0,4,0,1,5,3 }
+    { 0,1,2,3,0,1,3,3 },   /* verse:  Am F C E Am F E E   */
+    { 4,5,1,3,4,5,1,3 },   /* lift:   Dm G F E Dm G F E   */
+    { 0,1,2,3,0,1,3,3 },   /* chorus: Am F C E Am F E E   */
+    { 0,3,1,3,0,3,6,3 }    /* break:  Am E F E Am E Bb E  */
 };
-static const uint8_t mus_arp_pat24[16] = { 0,MUS_R,MUS_R,2,MUS_R,MUS_R,1,MUS_R,3,MUS_R,MUS_R,2,MUS_R,MUS_R,1,MUS_R };
-static const uint8_t mus_lead_verse24[4][16] = {
-    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,73,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+static const uint8_t mus_arp_pat24[16] = { 0,MUS_R,1,MUS_R,2,MUS_R,1,MUS_R,3,MUS_R,2,MUS_R,1,MUS_R,2,MUS_R };
+static const uint8_t mus_lead_verse24[8][16] = {
+    { 76,MUS_H,MUS_H,MUS_H,79,MUS_H,76,MUS_H,72,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,76,MUS_H,72,MUS_H,69,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,MUS_H,76,MUS_H,72,MUS_H,74,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,75,MUS_H,71,MUS_H,68,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,79,MUS_H,81,MUS_H,79,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,81,MUS_H,79,MUS_H,76,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H },
+    { 75,MUS_H,MUS_H,MUS_H,71,MUS_H,68,MUS_H,71,MUS_H,MUS_H,MUS_H,75,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,68,MUS_H,MUS_H,MUS_H,80,MUS_H,MUS_H,MUS_H }
 };
 static const uint8_t mus_lead_pre24[4][16] = {
-    { 79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 82,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 86,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+    { 74,MUS_H,MUS_H,MUS_H,77,MUS_H,81,MUS_H,79,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,MUS_H,83,MUS_H,79,MUS_H,74,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,79,MUS_H,77,MUS_H,76,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H },
+    { 75,MUS_H,MUS_H,MUS_H,76,MUS_H,80,MUS_H,83,MUS_H,MUS_H,MUS_H,80,MUS_H,MUS_H,MUS_H }
 };
 static const uint8_t mus_lead_chorus24[8][16] = {
-    { 86,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 84,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 86,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,82,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 84,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 89,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,86,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 88,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,84,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 86,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,82,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 85,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+    { 84,MUS_H,MUS_H,MUS_H,81,MUS_H,79,MUS_H,76,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,84,MUS_H,81,MUS_H,77,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,MUS_H,79,MUS_H,76,MUS_H,79,MUS_H,MUS_H,MUS_H,84,MUS_H,MUS_H,MUS_H },
+    { 83,MUS_H,MUS_H,MUS_H,80,MUS_H,76,MUS_H,75,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,84,MUS_H,88,MUS_H,84,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H },
+    { 86,MUS_H,MUS_H,MUS_H,84,MUS_H,81,MUS_H,79,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H },
+    { 80,MUS_H,MUS_H,MUS_H,83,MUS_H,80,MUS_H,76,MUS_H,MUS_H,MUS_H,75,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,71,MUS_H,68,MUS_H,64,MUS_H,MUS_H,MUS_H,68,MUS_H,71,MUS_H }
 };
 static const uint8_t mus_lead_break24[8][16] = {
-    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,65,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,68,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 75,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 68,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
     { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,65,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 75,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+    { 71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
 };
 static const struct MusLead mus_lead_tab24[5] = {
     { 0,0,0,0 },
-    { mus_lead_verse24,  3, (uint16_t)(( 9u << 12) | (7u << 8) | (1u << 6)), 1 },
-    { mus_lead_pre24,    3, (uint16_t)(( 9u << 12) | (6u << 8) | (1u << 6)), 1 },
-    { mus_lead_chorus24, 7, (uint16_t)((10u << 12) | (7u << 8) | (1u << 6)), 1 },
-    { mus_lead_break24,  7, (uint16_t)(( 8u << 12) | (0u << 8) | (2u << 6)), 1 }
+    { mus_lead_verse24,  7, (uint16_t)((10u << 12) | (4u << 8) | (1u << 6)), 0 },
+    { mus_lead_pre24,    3, (uint16_t)((10u << 12) | (3u << 8) | (1u << 6)), 0 },
+    { mus_lead_chorus24, 7, (uint16_t)((11u << 12) | (3u << 8) | (2u << 6)), 1 },
+    { mus_lead_break24,  7, (uint16_t)(( 8u << 12) | (0u << 8) | (1u << 6)), 1 }
 };
-static const struct MusSec mus_sec24[6] = {
-    {  8,3,0,2,0,0,24,6,0,7 },
-    {  8,0,6,3,1,2,24,6,0,7 },
-    {  8,1,7,3,3,2,24,7,0,6 },
-    {  8,3,0,3,4,5,24,6,0,7 },
-    {  8,2,5,11,2,1,24,7,0,6 },
-    {  8,1,7,3,3,1,24,7,0,6 }
+static const struct MusSec mus_sec24[9] = {
+    { 4,0,16, 3,1,9,24,6,0,0 },  /* intro: hook + music-box tick */
+    { 8,0,14,11,1,6,24,7,0,0 },  /* verse: sparse western        */
+    { 8,1,14,11,2,6,24,7,0,0 },  /* lift                         */
+    { 8,2, 3,11,3,1,24,8,0,0 },  /* chorus: full drums           */
+    { 8,3,16, 3,4,9,24,6,0,0 },  /* break: tick + long notes     */
+    { 8,0,14,11,1,6,24,7,0,0 },  /* verse 2                      */
+    { 8,1,14,11,2,6,24,7,0,0 },  /* lift 2                       */
+    { 8,2, 3,11,3,1,24,8,0,0 },  /* chorus 2                     */
+    { 4,3,16, 3,4,9,24,6,0,0 }   /* outro: break, first 4 bars   */
 };
 
 /* ===== Track 25: "Haunted Orbit" - 70 BPM slow spooky sci-fi, G minor.
@@ -4743,7 +4836,7 @@ static const struct MusSong mus_songs[MUS_TRACK_COUNT] = {
     { mus_sec21, 9, 104,      2731,           mus_prog21,mus_chord_root21,mus_chord_minor21,mus_lead_tab21,mus_arp_pat21 },
     { mus_sec22,10, 112,      1683,           mus_prog22,mus_chord_root22,mus_chord_minor22,mus_lead_tab22,mus_arp_pat22 },
     { mus_sec23, 9,  96,      1950,           mus_prog23,mus_chord_root23,mus_chord_minor23,mus_lead_tab23,mus_arp_pat23 },
-    { mus_sec24, 6,  48,      3234,           mus_prog24,mus_chord_root24,mus_chord_minor24,mus_lead_tab24,mus_arp_pat24 },
+    { mus_sec24, 9,  64,      2194,           mus_prog24,mus_chord_root24,mus_chord_minor24,mus_lead_tab24,mus_arp_pat24 },
     { mus_sec25, 8,  64,      3511,           mus_prog25,mus_chord_root25,mus_chord_minor25,mus_lead_tab25,mus_arp_pat25 },
     { mus_sec26, 8,  64,      2926,           mus_prog26,mus_chord_root26,mus_chord_minor26,mus_lead_tab26,mus_arp_pat26 },
     { mus_sec27, 8,  64,      3840,           mus_prog27,mus_chord_root27,mus_chord_minor27,mus_lead_tab27,mus_arp_pat27 }
@@ -21036,7 +21129,7 @@ static void gcr_weather_tick(void) {
 static void gcr_wait_fresh_vblank(void) {
     music_update();
     for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) { }
-    sfx_defer_service(); /* synth in the present wait, not the tick */
+    sfx_defer_service(); /* synth chunks in the present wait, not the tick */
     for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) { }
 }
 static void gcr_present(void) {
@@ -48368,7 +48461,7 @@ static uint16_t do_last_clock=0;
 static int do_active=0, do_combat=0, do_boost_cd=0, do_boost_timer=0;
 static int do_thrust_dx=0, do_thrust_dy=0;
 static int do_braking=0, do_brake_latched=0, do_brake_wait_release=0;
-static int do_brake_fx=0, do_brake_fx_speed=0; /* retro-jet burst timer + speed it anchored from */
+static int do_brake_fx=0, do_brake_fx_speed=0; /* candle-jet burst timer + speed it anchored from (flames stay baby-sized at any speed) */
 static int do_turn_fx=0, do_turn_sign=1;
 static int do_face_dx=1, do_face_dy=0;
 static int do_paused=0, do_pause_page=0, do_pause_sel=0, do_exit_requested=0;
@@ -49673,7 +49766,7 @@ static int do_fire_mount(int slot,int copy,int mount_index,int total_mounts){
  }
  if(kind==1)sfx_orbit_event(SFX_DO_PLAYER_BEAM,slot+(ammo<<4)+(crit?128:0));
  else if(kind==2)sfx_orbit_event(SFX_DO_PLAYER_MISSILE,slot+(ammo<<4));
- else sfx_orbit_blaster(); /* bolts keep the soft pew */
+ else sfx_orbit_blaster(); /* bolts: the soft thunk-zap */
  if(do_ammo_just_emptied)sfx_orbit_event(SFX_DO_AMMO_EMPTY,ammo);
  return 1;
 }
@@ -51627,8 +51720,7 @@ static void do_draw(void){
  if(do_fshot_live){int sx=(int)(do_fshot_x_fp>>8),sy=(int)(do_fshot_y_fp>>8);
   do_track(sx-8,sy-8,sx+9,sy+9);}
  do_draw_fighter_shot();
- if(do_brake_fx>0)do_track(75,35,166,126); /* retro jets reach wider */
- else do_track(86,46,155,115);
+ do_track(86,46,155,115); /* candle-flame retro jets stay inside this */
  if(do_frame_blowout_timer>0)do_track(84,44,157,116);
  /* Exhaust starts at the rear of the active frame so nozzle art is never
   * buried under the flame core. Length scales with hull size / boost. */
@@ -51653,37 +51745,30 @@ static void do_draw(void){
     draw_filled_circle(bx,by,1,RGB15(31,20,6));
    }
   }
-  /* Braking retro jets: blue jets fire in all eight directions at
-   * once, longer and brighter the faster the ship anchored from,
-   * with a shock ring rolling out through them. Drawn before the
-   * hull so the jet bases tuck under it. */
+  /* Braking retro jets: baby candle flames, not a thousand
+   * gallons of fuel. One tiny flickering teardrop at the hull
+   * edge in each of the eight directions, 3-5 px long on any
+   * frame, guttering out for a frame now and then like a real
+   * candle. No shock ring, no starburst. Drawn before the hull
+   * so the flame bases tuck under it. */
   if(do_brake_fx>0){
    static const int8_t jet_dx[8]={1,1,0,-1,-1,-1,0,1};
    static const int8_t jet_dy[8]={0,1,1,1,0,-1,-1,-1};
-   int jetlen=6+(do_brake_fx_speed>210?10:(do_brake_fx_speed>120?7:4))
-             +(do_brake_fx>18?4:(do_brake_fx>8?2:0));
-   int inner=ebase*3/5;if(inner<4)inner=4;
-   int outer=ebase+jetlen;if(outer>42)outer=42;
+   int inner=ebase-3;if(inner<4)inner=4;
    uint16_t jet_mid=do_brake_fx>8?RGB15(6,20,31):RGB15(4,12,24);
    uint16_t jet_core=do_brake_fx>8?RGB15(20,30,31):RGB15(10,20,28);
    int jd;
    for(jd=0;jd<8;jd++){
     int dx=jet_dx[jd],dy=jet_dy[jd],px=-dy,py=dx;
-    int inr=inner,outr=outer+(((do_tick+(uint32_t)jd*3u)&1u)?2:-1);
-    if(dx&&dy){inr=inr*3/4;outr=outr*3/4;}
-    if(outr<=inr)outr=inr+2;
+    int inr=inner,flame=3+((int)((do_tick>>1)+(uint32_t)jd)&1);
+    int outr;
+    if(((do_tick+(uint32_t)jd*3u)&7u)==0)continue; /* candle gutters */
+    if(dx&&dy)inr=inr*3/4;
+    outr=inr+flame;
+    /* pale outer lick on one side, bright core down the middle */
     draw_line_15(x+dx*inr+px,y+dy*inr+py,x+dx*(outr-2)+px,y+dy*(outr-2)+py,jet_mid);
-    draw_line_15(x+dx*inr-px,y+dy*inr-py,x+dx*(outr-2)-px,y+dy*(outr-2)-py,jet_mid);
     draw_line_15(x+dx*inr,y+dy*inr,x+dx*outr,y+dy*outr,jet_core);
-    if(do_brake_fx>12)draw_filled_circle(x+dx*outr,y+dy*outr,1,jet_core);
-   }
-   if(do_brake_fx>12){
-    int ring=ebase+4+((26-do_brake_fx)>>1);if(ring>42)ring=42;
-    for(jd=0;jd<8;jd++){
-     int dx=jet_dx[jd],dy=jet_dy[jd];
-     int rr=(dx&&dy)?ring*3/4:ring;
-     draw_filled_circle(x+dx*rr,y+dy*rr,1,RGB15(3,10,28));
-    }
+    draw_filled_circle(x+dx*inr,y+dy*inr,1,jet_core); /* flame base */
    }
   }
  }
@@ -52469,7 +52554,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     if(speed>0){
      if(!do_brake_latched)
       sfx_orbit_event(SFX_DO_BRAKE,speed>210?2:(speed>120?1:0));
-     do_brake_fx=26;do_brake_fx_speed=speed; /* retro jets fire */
+     do_brake_fx=26;do_brake_fx_speed=speed; /* candle jets light */
      do_brake_latched=1;
      do_brake_wait_release=0;
     }
@@ -52722,8 +52807,8 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  /* Engine follows actual thrust: afterburner while the booster
   * fires, thruster only while the D-pad is thrusting, silent coast. */
  sfx_engine_set(do_boost_timer>0?2:(((do_thrust_dx||do_thrust_dy)&&!do_braking)?1:0));
- /* Retro jets burn bright on the anchor, keep sputtering while the
-  * brake is still shedding speed, then fade out after the stop. */
+ /* Candle jets burn bright on the anchor, keep flickering while
+  * the brake is still shedding speed, then fade after the stop. */
  if(do_braking){if(do_brake_fx<14)do_brake_fx=14;}
  else if(do_brake_fx>0)do_brake_fx--;
  do_tick++;
