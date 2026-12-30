@@ -50201,12 +50201,16 @@ static void do_draw_mining_beam(void){
   draw_filled_circle(px,py,3,RGB15(13,19,23));
   draw_line_15(px-2,py,px,py-2,RGB15(26,29,29));draw_line_15(px,py-2,px+2,py,RGB15(31,31,31));draw_line_15(px+2,py,px,py+2,RGB15(18,23,26));
  }
- /* Charging bar remains visible while the rock is being drilled. */
- fill_rect(137,52,36,5,RGB15(1,3,7));draw_rect_outline(137,52,36,5,RGB15(9,16,20));
- {int fill=((total-do_mining_laser_timer)*32)/total;if(fill<1&&elapsed>0)fill=1;if(fill>32)fill=32;
-  for(i=0;i<fill;i++)fill_rect(139+i,54,1,1,RGB15((i*23+do_tick*3)&31,18,31));
+ /* Mining indication lives on the bottom row, in the free slot
+  * between the SPD/boost readout and CARGO: label over a wider
+  * charging bar, both anchored to the bottom edge. While the
+  * BEAM LOCKED warning is up it takes the label slot instead. */
+ fill_rect(132,154,54,5,RGB15(1,3,7));draw_rect_outline(132,154,54,5,RGB15(9,16,20));
+ {int fill=((total-do_mining_laser_timer)*50)/total;if(fill<1&&elapsed>0)fill=1;if(fill>50)fill=50;
+  for(i=0;i<fill;i++)fill_rect(134+i,156,1,1,RGB15((i*23+do_tick*3)&31,18,31));
  }
- draw_text_small(137,43,do_mine_lock?"LOCKED":"MINING",1,do_mine_lock?RGB15(10,28,31):RGB15(20,27,30));
+ if(do_mode_lock_timer<=0)
+  draw_text_small(132,146,do_mine_lock?"LOCKED":"MINING",1,do_mine_lock?RGB15(10,28,31):RGB15(20,27,30));
 }
 static uint16_t do_weapon_color(int slot,int ammo){
  static const uint16_t tint[10]={
@@ -51362,23 +51366,23 @@ static void do_draw_compass(void){
  int dx=do_station_x-120,dy=do_station_y-80,mag=do_approx_len(dx,dy);
  int cx=216,cy=18,ax=0,ay=0;
  uint16_t rim=RGB15(12,23,29),needle=RGB15(7,29,31);
- do_restore_bg_rect(202,4,232,32,1);
- do_restore_bg_rect(195,31,240,50,1);
- draw_filled_circle(cx,cy,12,RGB15(1,4,8));
- draw_filled_circle(cx,cy,10,RGB15(4,11,17));
- draw_line_15(cx,cy-10,cx,cy-7,rim);draw_line_15(cx+10,cy,cx+7,cy,rim);
- draw_line_15(cx,cy+10,cx,cy+7,rim);draw_line_15(cx-10,cy,cx-7,cy,rim);
- if(mag>0){ax=(dx*8)/mag;ay=(dy*8)/mag;}
+ do_restore_bg_rect(198,2,234,35,1);
+ do_restore_bg_rect(195,33,240,50,1);
+ draw_filled_circle(cx,cy,16,RGB15(1,4,8));
+ draw_filled_circle(cx,cy,14,RGB15(4,11,17));
+ draw_line_15(cx,cy-14,cx,cy-10,rim);draw_line_15(cx+14,cy,cx+10,cy,rim);
+ draw_line_15(cx,cy+14,cx,cy+10,rim);draw_line_15(cx-14,cy,cx-10,cy,rim);
+ if(mag>0){ax=(dx*10)/mag;ay=(dy*10)/mag;}
  draw_line_15(cx-ax/2,cy-ay/2,cx+ax,cy+ay,RGB15(4,13,17));
  draw_line_15(cx+ax,cy+ay,cx+ax-ay/2,cy+ay+ax/2,needle);
  draw_line_15(cx+ax,cy+ay,cx+ax+ay/2,cy+ay-ax/2,needle);
  draw_filled_circle(cx,cy,2,RGB15(26,29,31));
  {int bi;for(bi=0;bi<DO_SUPPLY_BOXES;bi++)if(do_box_live[bi]){
    int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
-   if(bmag>0)draw_filled_circle(cx+(bdx*9)/bmag,cy+(bdy*9)/bmag,((do_tick>>3)&1)?2:1,RGB15(8,28,31));
+   if(bmag>0)draw_filled_circle(cx+(bdx*12)/bmag,cy+(bdy*12)/bmag,((do_tick>>3)&1)?2:1,RGB15(8,28,31));
   }}
- draw_text_small(197,33,"BASE",1,RGB15(14,24,28));
- do_draw_u64_compact(197,41,(uint64_t)do_world_depth(),32,RGB15(20,27,29));
+ draw_text_small(197,35,"BASE",1,RGB15(14,24,28));
+ do_draw_u64_compact(197,43,(uint64_t)do_world_depth(),32,RGB15(20,27,29));
 }
 static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features);
 static void do_draw_cargo_gauge(void){
@@ -51409,7 +51413,7 @@ static void do_draw_ammo_hud(void){
   * Just the colored battery and the count beside it. */
  do_restore_bg_rect(2,2,88,18,1);
  do_draw_battery_icon(6,6,t,do_tick>>2);
- if(t==0)draw_text_small(24,6,"INF",1,RGB15(12,27,17));
+ if(t==0)do_draw_infinity(24,7,RGB15(10,28,18));
  else do_draw_number(24,6,do_ammo[t],RGB15(24,27,29));
  if(do_combat&&do_splitter_active&&do_bonus_equipped(4))draw_text_small(58,6,"SPLIT",1,RGB15(20,12,30));
 }
@@ -51580,15 +51584,16 @@ static void do_draw_moon_features(int cx,int cy){
  * clipped to the rect. Craters/apron paint a little outside the rect;
  * that area is background, a not-yet-erased old object (erased by its
  * own rect), or HUD (redrawn later this frame), so it is safe. */
-/* Deep-space backdrop: fixed stars and two dim far-off planets, painted
+/* Deep-space backdrop: fixed stars on black (planets removed), painted
  * only inside the rect being restored, so it costs almost nothing. */
 static uint8_t do_bg_sx[56],do_bg_sy[56],do_bg_sc[56];
 static uint8_t do_bg_ox[56],do_bg_oy[56]; /* where each star was last synced */
 static int32_t do_bg_fx[56],do_bg_fy[56]; /* star position, 1/10000 pixel */
 static int do_bg_ready=0;
+static int do_bg_skip_fill=0; /* set while the backbuffer was just cleared */
 static const uint16_t do_bg_starcol[4]={RGB15(9,9,11),RGB15(14,15,17),RGB15(20,21,23),RGB15(24,26,31)};
 static void do_bg_paint(int x0,int y0,int x1,int y1){
- int i,py;
+ int i;
  if(!do_bg_ready){
   unsigned q=0x2F6E2B1u;
   for(i=0;i<56;i++){
@@ -51602,31 +51607,10 @@ static void do_bg_paint(int x0,int y0,int x1,int y1){
  }
  if(x0<0)x0=0;if(y0<0)y0=0;if(x1>SCREEN_W)x1=SCREEN_W;if(y1>SCREEN_H)y1=SCREEN_H;
  if(x1<=x0||y1<=y0)return;
- fill_rect_px(x0,y0,x1-x0,y1-y0,RGB15(0,0,0));
- {static const int pcx[2]={168,44},pcy[2]={128,92},pr[2]={46,13};
-  static const uint16_t pa[2][2]={{RGB15(5,6,13),RGB15(7,8,17)},{RGB15(11,4,3),RGB15(14,6,4)}};
-  static const uint16_t pd[2]={RGB15(2,2,6),RGB15(5,2,2)};
-  int k;
-  for(k=0;k<2;k++){
-   int cx=pcx[k],cy=pcy[k],r=pr[k];
-   if(cx+r<x0||cx-r>=x1||cy+r<y0||cy-r>=y1)continue;
-   for(py=(cy-r>y0?cy-r:y0);py<=cy+r&&py<y1;py++){
-    int dy=py-cy,half=gcr_art_isqrt(r*r-dy*dy),l=cx-half,rr=cx+half,sp=cx+half/3;
-    uint16_t band=pa[k][(((dy+r)/(k?4:6))&1)];
-    if(rr>=x0&&l<x1){
-     int a=l>x0?l:x0,b=rr<x1-1?rr:x1-1;
-     if(a<=b){
-      int m=sp<a?a:(sp>b+1?b+1:sp);
-      if(m>a)fill_rect_px(a,py,m-a,1,band);
-      if(b+1>m)fill_rect_px(m,py,b+1-m,1,pd[k]);
-     }
-    }
-   }
-  }
- }
+ if(!do_bg_skip_fill)fill_rect_px(x0,y0,x1-x0,y1-y0,RGB15(0,0,0));
  for(i=0;i<56;i++){
   int sx=do_bg_sx[i],sy=do_bg_sy[i];
-  /* Stars only show on black sky, so a giant planet hides the stars behind it. */
+  /* Stars only show on black sky (the moon and ship hide the stars behind them). */
   if(sx>=x0&&sx<x1&&sy>=y0&&sy<y1&&VRAM[sy*SCREEN_W+sx]==0)VRAM[sy*SCREEN_W+sx]=do_bg_starcol[do_bg_sc[i]];
  }
 }
@@ -51644,7 +51628,9 @@ static void do_bg_move(int dx100,int dy100){
   while(fx<0)fx+=2400000;while(fx>=2400000)fx-=2400000;
   while(fy<0)fy+=1600000;while(fy>=1600000)fy-=1600000;
   do_bg_fx[i]=fx;do_bg_fy[i]=fy;
-  do_bg_sx[i]=(uint8_t)(fx/10000);do_bg_sy[i]=(uint8_t)(fy/10000);
+  {uint32_t qx=(uint32_t)(((uint64_t)(uint32_t)fx*429497u)>>32),qy=(uint32_t)(((uint64_t)(uint32_t)fy*429497u)>>32);
+   if(qx*10000u>(uint32_t)fx)qx--;if(qy*10000u>(uint32_t)fy)qy--;
+   do_bg_sx[i]=(uint8_t)qx;do_bg_sy[i]=(uint8_t)qy;}
  }
 }
 /* Apply moved stars to the backbuffer without repainting whole rectangles:
@@ -51746,12 +51732,14 @@ static void do_clear_backbuffer_fast(void){
   * contend with the CPU as it paints the same EWRAM frame buffer. The
   * existing aligned 32-bit clear is faster overall and race-free. */
  clear_vram_fast(RGB15(0,0,0));
+ do_bg_skip_fill=1;
  do_bg_paint(0,0,SCREEN_W,SCREEN_H);
+ do_bg_skip_fill=0;
 }
 static void do_draw_mode_lamp(void){
  if(do_mode_lock_timer>0){
-  do_track(116,146,176,160);
-  draw_text_small(118,149,"BEAM LOCKED",1,
+  do_track(132,144,188,160);
+  draw_text_small(132,146,"BEAM LOCKED",1,
                   (do_tick&4)?RGB15(31,12,8):RGB15(31,24,10));
  }
  if(do_mode_flash_timer>0){
@@ -51761,9 +51749,9 @@ static void do_draw_mode_lamp(void){
   if(pct>100)pct=100;
   pct=(pct*pulse)/100;
   /* Bright blue on mining / red on combat, fading completely after the switch. */
-  draw_filled_circle(93,153,4,scale_rgb15_pct(c,(uint32_t)(pct/2)));
-  draw_filled_circle(93,153,2,scale_rgb15_pct(c,(uint32_t)pct));
-  if(pct>20)draw_filled_circle(93,153,1,RGB15(31,31,31));
+  draw_filled_circle(124,152,4,scale_rgb15_pct(c,(uint32_t)(pct/2)));
+  draw_filled_circle(124,152,2,scale_rgb15_pct(c,(uint32_t)pct));
+  if(pct>20)draw_filled_circle(124,152,1,RGB15(31,31,31));
  }
 }
 static void do_draw(void){
@@ -51794,14 +51782,14 @@ static void do_draw(void){
  hull_sig=do_hud_hash(hull_sig,do_shield_max);
  {int dx=do_station_x-120,dy=do_station_y-80,mag=do_approx_len(dx,dy),bi,box_any=0;
   compass_sig=2166136261u;
-  compass_sig=do_hud_hash(compass_sig,mag>0?(dx*8)/mag:0);
-  compass_sig=do_hud_hash(compass_sig,mag>0?(dy*8)/mag:0);
+  compass_sig=do_hud_hash(compass_sig,mag>0?(dx*10)/mag:0);
+  compass_sig=do_hud_hash(compass_sig,mag>0?(dy*10)/mag:0);
   compass_sig=do_hud_hash(compass_sig,do_world_depth());
   for(bi=0;bi<DO_SUPPLY_BOXES;bi++)if(do_box_live[bi]){
    int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
    if(bmag>0){box_any=1;
-    compass_sig=do_hud_hash(compass_sig,(bdx*9)/bmag);
-    compass_sig=do_hud_hash(compass_sig,(bdy*9)/bmag);}
+    compass_sig=do_hud_hash(compass_sig,(bdx*12)/bmag);
+    compass_sig=do_hud_hash(compass_sig,(bdy*12)/bmag);}
   }
   compass_sig=do_hud_hash(compass_sig,box_any?((int)((do_tick>>3)&1u)):0);
  }
@@ -51814,7 +51802,7 @@ static void do_draw(void){
  speed_sig=do_hud_hash(speed_sig,do_mode_flash_timer);
  speed_sig=do_hud_hash(speed_sig,do_mode_flash_combat);
  speed_sig=do_hud_hash(speed_sig,do_mode_flash_timer>0?((do_tick&4)?1:0):0);
- speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer>0);
+ speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer);
  speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer>0?((do_tick&4)?1:0):0);
  full_frame=(do_full_frame||!do_prev_station_valid||
     do_abs_int(do_station_x-do_prev_station_x)>20||
@@ -52013,7 +52001,7 @@ static void do_draw(void){
  if(do_mining_laser_timer>0){int tx=do_mining_laser_x,ty=do_mining_laser_y;
   int bx0=tx<120?tx:120,bx1=tx>120?tx:120;
   int by0=ty<80?ty:80,by1=ty>80?ty:80;
-  do_track(bx0-8,by0-8,bx1+9,by1+9);do_track(134,40,176,60);}
+  do_track(bx0-8,by0-8,bx1+9,by1+9);do_track(132,144,188,160);}
  do_draw_mining_beam();
  {int wi;for(wi=0;wi<DO_BEAMS;wi++)if(do_beam_live[wi]){
    int bx0=do_beam_sx[wi]<do_beam_tx[wi]?do_beam_sx[wi]:do_beam_tx[wi];
@@ -52366,7 +52354,7 @@ static void do_draw_pause_body(void){
  }else if(do_pause_page==1){
   static const char *const names[6]={"OPALESCENT","RED LASER","GREEN LASER","BLUE LASER","ORANGE LASER","PURPLE LASER"};
   do_menu_text(66,26,"SELECT LASER AMMO",RGB15(22,27,30));
-  for(i=0;i<6;i++){int yy=46+i*15,active=(do_ammo_equipped==i);if(i==do_ammo_cursor)do_menu_text(40,yy,">",RGB15(31,25,8));do_draw_battery_icon(54,yy-1,i,do_tick>>2);do_menu_text(78,yy,names[i],active?do_laser_color(i,do_tick>>2):RGB15(16,20,24));if(i==0)draw_text_small(186,yy+1,"INF",1,RGB15(9,25,16));else do_draw_number(186,yy+1,do_ammo[i],RGB15(23,25,28));}
+  for(i=0;i<6;i++){int yy=46+i*15,active=(do_ammo_equipped==i);if(i==do_ammo_cursor)do_menu_text(40,yy,">",RGB15(31,25,8));do_draw_battery_icon(54,yy-1,i,do_tick>>2);do_menu_text(78,yy,names[i],active?do_laser_color(i,do_tick>>2):RGB15(16,20,24));if(i==0)do_draw_infinity(186,yy+2,RGB15(10,28,18));else do_draw_number(186,yy+1,do_ammo[i],RGB15(23,25,28));}
   draw_text_small(64,140,"A EQUIP   UP/DOWN",1,RGB15(16,22,25));if(do_ammo_notice>0)draw_text_small(168,140,"NO STOCK",1,RGB15(31,12,8));
  }else if(do_pause_page==2){
   for(i=0;i<6;i++){int xx=10+i*37;const char *tabs[6]={"MATS","AMMO","GUNS","MINE","SHLD","GEAR"};if(i==do_inv_tab){fill_rect(xx,9,35,14,RGB15(6,16,21));draw_rect_outline(xx,9,35,14,RGB15(9,25,29));}draw_text_small(xx+7,13,tabs[i],1,i==do_inv_tab?RGB15(22,30,31):RGB15(15,20,23));}
@@ -52384,7 +52372,7 @@ static void do_draw_pause_body(void){
    do_draw_coin_icon(20,117);do_draw_u64_compact(30,114,(uint64_t)(do_gold<0?0:do_gold),56,RGB15(27,22,9));
    draw_text_small(94,114,"BLUEPRINTS",1,RGB15(19,15,27));do_draw_number(150,114,do_blueprint_count(),RGB15(24,21,30));draw_text_small(162,114,"/13",1,RGB15(15,18,22));
   }else if(do_inv_tab==1){
-   for(i=0;i<6;i++){int yy=32+i*16;if(i==do_inv_cursor)do_menu_text(10,yy,">",RGB15(31,25,8));do_draw_battery_icon(26,yy-1,i,do_tick>>2);draw_text_small_fit(48,yy+1,do_ammo_name(i),92,do_laser_color(i,do_tick>>2));if(i==0)draw_text_small(148,yy+1,"INFINITE",1,RGB15(10,26,16));else do_draw_u64_compact(148,yy+1,(uint64_t)(do_ammo[i]<0?0:do_ammo[i]),48,RGB15(24,27,29));if(i==do_ammo_equipped)draw_text_small(206,yy+1,"ON",1,RGB15(10,26,16));}
+   for(i=0;i<6;i++){int yy=32+i*16;if(i==do_inv_cursor)do_menu_text(10,yy,">",RGB15(31,25,8));do_draw_battery_icon(26,yy-1,i,do_tick>>2);draw_text_small_fit(48,yy+1,do_ammo_name(i),92,do_laser_color(i,do_tick>>2));if(i==0)do_draw_infinity(148,yy+2,RGB15(10,28,18));else do_draw_u64_compact(148,yy+1,(uint64_t)(do_ammo[i]<0?0:do_ammo[i]),48,RGB15(24,27,29));if(i==do_ammo_equipped)draw_text_small(206,yy+1,"ON",1,RGB15(10,26,16));}
   }else{
    int cat=do_inv_tab-2,slots=do_inventory_slot_count(do_inv_tab),top=do_inv_cursor-2;
    if(top<0)top=0;if(top>slots-5&&slots>5)top=slots-5;
