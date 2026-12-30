@@ -48710,19 +48710,22 @@ static int do_spawn_position_clear(int x,int y,int player_clearance){
  return 1;
 }
 static int do_collector_cap(void){
+ /* Layer 1: collectors live only near the moon base (300..750). */
  int depth=do_world_depth();
- if(depth>=10000)return 0;
- if(depth<300)return 0;
+ if(depth<300||depth>=750)return 0;
  return 1; /* never more than one squid collector spawned */
 }
 static int do_fighter_cap(void){
- int depth=do_world_depth(),cap;
- if(depth<750)cap=0;
- else if(depth<1250)cap=1;
- else if(depth<10000)cap=2;
- else if(depth<25000)cap=3;
- else cap=DO_NORMAL_FIGHTERS;
- return cap>DO_NORMAL_FIGHTERS?DO_NORMAL_FIGHTERS:cap;
+ /* Layer 2 and out: ONE hostile at a time, they just get stronger. */
+ return do_world_depth()<750?0:1;
+}
+/* Global one-enemy rule: collectors, fighters and bosses all share it. */
+static int do_any_enemy_alive(void){
+ int i;
+ for(i=0;i<DO_ENEMIES;i++)if(do_erespawn[i]==0&&do_ehp[i]>0)return 1;
+ for(i=0;i<DO_NORMAL_FIGHTERS;i++)if(do_frespawn[i]==0&&do_fhp[i]>0)return 1;
+ if(do_boss_kind>=0&&do_fhp[DO_BOSS_SLOT]>0)return 1;
+ return 0;
 }
 static int do_spawn_separated(int x,int y){
  int i,dx,dy;
@@ -48794,6 +48797,7 @@ static void do_spawn_loot_pod(int x,int y){
 static void do_spawn_enemy(int i){
  int tries,x=8,y=24,j;
  if(i>=do_collector_cap()){do_ehp[i]=0;do_erespawn[i]=300;return;}
+ if(do_any_enemy_alive()){do_ehp[i]=0;do_erespawn[i]=120;return;}
  for(j=0;j<DO_ENEMIES;j++)if(j!=i&&do_erespawn[j]==0&&do_ehp[j]>0){do_ehp[i]=0;do_erespawn[i]=300;return;}
  if(do_enemy_spawn_cd>0){do_ehp[i]=0;do_erespawn[i]=90;return;}
  for(tries=0;tries<96;tries++){
@@ -48869,6 +48873,7 @@ static void do_update_enemies(void){
 static void do_spawn_fighter(int i){
  int tries,x=8,y=20,depth=do_world_depth(),kind=0;
  if(i>=do_fighter_cap()){do_fhp[i]=0;do_frespawn[i]=600;return;}
+ if(do_any_enemy_alive()){do_fhp[i]=0;do_frespawn[i]=120;return;}
  if(do_enemy_spawn_cd>0){do_fhp[i]=0;do_frespawn[i]=120;return;}
  for(tries=0;tries<96;tries++){
   int edge=(int)(do_rand()&3u);
@@ -48990,6 +48995,7 @@ static void do_refresh_target(void){
 static void do_spawn_boss(void){
  int tries,x=8,y=20,depth=do_world_depth(),kind=0;
  if(depth<1100||do_boss_kind>=0)return;
+ if(do_any_enemy_alive())return; /* one enemy on screen, bosses included */
  if(depth>=10000)kind=2;
  else if(depth>=2500 && (do_rand()%100u)<55u)kind=2;
  else if(depth>=1500 && (do_rand()%100u)<18u)kind=2;
@@ -50419,6 +50425,13 @@ static int do_speed_value(void){
  /* Fast integer approximation of vector speed; no floating point on GBA. */
  return hi+(lo/2);
 }
+/* Afterburner: each press kicks the ship a little past max speed, held
+ * while the burner fires, then eased back down to max speed. */
+static int do_boost_bump(void){int b=(do_frame_boost_speed()-do_frame_cruise_speed())/3;return b<10?10:b;}
+static void do_limit_speed_soft(int limit){
+ int sp=do_speed_value();
+ if(sp>limit){int ns=sp-3;if(ns<limit)ns=limit;do_vx=(do_vx*ns)/sp;do_vy=(do_vy*ns)/sp;}
+}
 static void do_draw_asteroid(int i){
  static const uint16_t base[5]={RGB15(6,7,9),RGB15(3,10,20),RGB15(18,7,2),RGB15(11,4,18),RGB15(4,10,16)};
  static const uint16_t mid[5]={RGB15(11,12,14),RGB15(6,16,26),RGB15(24,12,4),RGB15(18,8,26),RGB15(10,18,24)};
@@ -51567,10 +51580,55 @@ static void do_draw_moon_features(int cx,int cy){
  * clipped to the rect. Craters/apron paint a little outside the rect;
  * that area is background, a not-yet-erased old object (erased by its
  * own rect), or HUD (redrawn later this frame), so it is safe. */
+/* Deep-space backdrop: fixed stars and two dim far-off planets, painted
+ * only inside the rect being restored, so it costs almost nothing. */
+static uint8_t do_bg_sx[56],do_bg_sy[56],do_bg_sc[56];
+static int do_bg_ready=0;
+static void do_bg_paint(int x0,int y0,int x1,int y1){
+ static const uint16_t starcol[4]={RGB15(9,9,11),RGB15(14,15,17),RGB15(20,21,23),RGB15(24,26,31)};
+ int i,py;
+ if(!do_bg_ready){
+  unsigned q=0x2F6E2B1u;
+  for(i=0;i<56;i++){
+   q=q*1664525u+1013904223u;do_bg_sx[i]=(uint8_t)((q>>16)%240u);
+   q=q*1664525u+1013904223u;do_bg_sy[i]=(uint8_t)((q>>16)%160u);
+   q=q*1664525u+1013904223u;do_bg_sc[i]=(uint8_t)(((q>>16)%10u)<5?0:(((q>>16)%10u)<8?1:(((q>>16)%10u)<9?2:3)));
+  }
+  do_bg_ready=1;
+ }
+ if(x0<0)x0=0;if(y0<0)y0=0;if(x1>SCREEN_W)x1=SCREEN_W;if(y1>SCREEN_H)y1=SCREEN_H;
+ if(x1<=x0||y1<=y0)return;
+ fill_rect_px(x0,y0,x1-x0,y1-y0,RGB15(0,0,0));
+ {static const int pcx[2]={168,44},pcy[2]={128,92},pr[2]={46,13};
+  static const uint16_t pa[2][2]={{RGB15(5,6,13),RGB15(7,8,17)},{RGB15(11,4,3),RGB15(14,6,4)}};
+  static const uint16_t pd[2]={RGB15(2,2,6),RGB15(5,2,2)};
+  int k;
+  for(k=0;k<2;k++){
+   int cx=pcx[k],cy=pcy[k],r=pr[k];
+   if(cx+r<x0||cx-r>=x1||cy+r<y0||cy-r>=y1)continue;
+   for(py=(cy-r>y0?cy-r:y0);py<=cy+r&&py<y1;py++){
+    int dy=py-cy,half=gcr_art_isqrt(r*r-dy*dy),l=cx-half,rr=cx+half,sp=cx+half/3;
+    uint16_t band=pa[k][(((dy+r)/(k?4:6))&1)];
+    if(rr>=x0&&l<x1){
+     int a=l>x0?l:x0,b=rr<x1-1?rr:x1-1;
+     if(a<=b){
+      int m=sp<a?a:(sp>b+1?b+1:sp);
+      if(m>a)fill_rect_px(a,py,m-a,1,band);
+      if(b+1>m)fill_rect_px(m,py,b+1-m,1,pd[k]);
+     }
+    }
+   }
+  }
+ }
+ for(i=0;i<56;i++){
+  int sx=do_bg_sx[i],sy=do_bg_sy[i];
+  if(sx>=x0&&sx<x1&&sy>=y0&&sy<y1)VRAM[sy*SCREEN_W+sx]=starcol[do_bg_sc[i]];
+ }
+}
 static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features){
  int cx=do_moon_x+DO_MOON_R,cy=do_moon_y+DO_MOON_R,r=DO_MOON_R,py,half=-1;
  if(x1<=x0||y1<=y0)return;
- fill_rect_px(x0,y0,x1-x0,y1-y0,RGB15(0,0,0));
+ do_bg_paint(x0,y0,x1,y1);
  if(cx+r<x0||cx-r>=x1||cy+r<y0||cy-r>=y1)return;
  {
   int top=y0>cy-r?y0:cy-r;
@@ -51613,7 +51671,7 @@ static void do_moon_shift_update(void){
   do_moon_x=qx;do_moon_y=qy;return;
  }
  do_dirty_add(mincx-r-2,mincy-r-2,maxcx+r+3,maxcy+r+3);
- fill_rect_px(do_moon_x-2,do_moon_y-2,DO_MOON_DIAM,DO_MOON_DIAM,RGB15(0,0,0));
+ do_bg_paint(do_moon_x-2,do_moon_y-2,do_moon_x-2+DO_MOON_DIAM,do_moon_y-2+DO_MOON_DIAM);
  do_moon_x=qx;do_moon_y=qy;
  do_draw_station();
 }
@@ -51640,6 +51698,7 @@ static void do_clear_backbuffer_fast(void){
   * contend with the CPU as it paints the same EWRAM frame buffer. The
   * existing aligned 32-bit clear is faster overall and race-free. */
  clear_vram_fast(RGB15(0,0,0));
+ do_bg_paint(0,0,SCREEN_W,SCREEN_H);
 }
 static void do_draw_mode_lamp(void){
  if(do_mode_lock_timer>0){
@@ -52670,8 +52729,8 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   int iy=((keys&KEY_DOWN)?1:0)-((keys&KEY_UP)?1:0);
   int speed=do_speed_value();
   int input_down=(ix||iy);
-  int cruise=do_frame_cruise_speed();flight_speed_limit=(speed>cruise)?speed:cruise;
-  if(do_boost_timer>0 || ((pressed&KEY_L)&&!(keys&KEY_SELECT)&&do_boost_cd==0))flight_speed_limit=do_frame_boost_speed();
+  int cruise=do_frame_cruise_speed();flight_speed_limit=cruise;
+  if(do_boost_timer>0 || ((pressed&KEY_L)&&!(keys&KEY_SELECT)&&do_bonus_equipped(0)&&do_boost_cd==0))flight_speed_limit=cruise+do_boost_bump();
   do_thrust_dx=do_thrust_dy=0;
   do_braking=0;
   do_turn_fx=0;
@@ -52745,16 +52804,15 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
 
   /* Bound the complete vector, not independent axes. Existing booster
    * overspeed is retained; ordinary flight tops out at the cruise limit. */
-  speed=do_speed_value();
-  if(speed>flight_speed_limit){
-   do_vx=(do_vx*flight_speed_limit)/speed;
-   do_vy=(do_vy*flight_speed_limit)/speed;
-  }
+  do_limit_speed_soft(flight_speed_limit);
  }
  /* L fires the starter core's two-second booster. Cooldown begins only
   * when the boost expires, or immediately when R cancels it. */
  if((pressed&KEY_L)&&!(keys&KEY_SELECT)&&do_bonus_equipped(0)&&do_boost_cd==0&&do_boost_timer==0&&!do_braking&&!do_brake_latched)
-  do_boost_timer=do_boost_duration();
+  {do_boost_timer=do_boost_duration();
+   {int sp=do_speed_value(),cap=do_frame_cruise_speed()+do_boost_bump(),t=sp+do_boost_bump();
+    if(t>cap)t=cap;
+    if(sp>0){do_vx=(do_vx*t)/sp;do_vy=(do_vy*t)/sp;}}}
  if(do_boost_timer>0 && !do_braking && !do_brake_latched){
   int speed=do_speed_value();
   const int boost_accel=1;
@@ -52771,13 +52829,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  }
  /* No passive drag: momentum is retained until the pilot steers or triggers
   * whole-vector counter-thrust. Booster speed is retained after L times out. */
- {
-  int speed=do_speed_value();
-  if(speed>flight_speed_limit){
-   do_vx=(do_vx*flight_speed_limit)/speed;
-   do_vy=(do_vy*flight_speed_limit)/speed;
-  }
- }
+ do_limit_speed_soft(flight_speed_limit);
 
  if(do_mine_lock){
   do_mine_orbit_velocity();
