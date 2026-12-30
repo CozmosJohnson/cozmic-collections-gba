@@ -1840,7 +1840,23 @@ static void sfx_set_volume(int lvl) {
     if (lvl > 10) lvl = 10;
     sfx_vol_lvl = (uint8_t)lvl;
 }
-static void sfx_init(void) { }
+/* Fish-catch sound: a splash with a rising bloop, then a few wet flops.
+ * It borrows square 1 and the noise channel for about 0.7 s; the music
+ * skips those two voices while it plays (see sfx_fish_on) and picks them
+ * back up right after. Everything else in the song keeps going. */
+#ifndef MUS_W16
+#define MUS_W16(a) (*(volatile uint16_t *)(a))
+#endif
+static uint8_t sfx_fish_on, sfx_fish_stage;
+static uint32_t sfx_fish_t0;
+static uint32_t mus_clock(void); /* defined below with the music engine */
+static uint16_t sfx_lvl(int base) { /* scale a 0..15 channel volume by the SFX slider */
+    int v = base * (int)sfx_vol_lvl / 10;
+    if (v < 1) v = 1;
+    if (v > 15) v = 15;
+    return (uint16_t)v;
+}
+static void sfx_init(void) { sfx_fish_on = 0; sfx_fish_stage = 0; }
 static __attribute__((unused)) void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) { (void)rate; (void)len_ticks; (void)duty; }
 static __attribute__((unused)) void sfx_stop(void) { }
 static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; (void)total; (void)reversing; }
@@ -2227,6 +2243,7 @@ static uint32_t mus_clock(void) {
 }
 
 static void mus_noise(uint16_t env, uint16_t freq) {
+    if (sfx_fish_on) return; /* the fish sound owns the noise channel */
     MUS_W16(0x04000078) = env;
     MUS_W16(0x0400007C) = (uint16_t)(0xC000u | freq);
 }
@@ -2272,7 +2289,7 @@ static void mus_play_step(uint32_t pos, uint32_t now) {
     }
 
     /* arpeggio (channel 1) */
-    if (sc->layers & 2) {
+    if ((sc->layers & 2) && !sfx_fish_on) {
         uint8_t t = sg->arp[st];
         int semi = (t == 0) ? 0 : (t == 1) ? third : (t == 2) ? 7 : 12;
         int m = root + (int)sc->arp_oct + semi - MUS_MELODY_SEMITONES_DOWN;
@@ -2348,9 +2365,43 @@ static void music_init(void) {
     mus_on = 0xA5;
 }
 
+/* flop times (16384 ticks = 1 s), channel volumes and noise pitches */
+static const uint16_t sfx_flop_at[4]  = { 3277, 5570, 7537, 9175 };
+static const uint8_t  sfx_flop_vol[4] = { 11, 9, 7, 5 };
+static const uint8_t  sfx_flop_pit[4] = { 0x52, 0x62, 0x42, 0x72 };
+#define SFX_FISH_END 11469u
+static void sfx_fish_tick(uint32_t now) {
+    if (!sfx_fish_on) return;
+    uint32_t e = now - sfx_fish_t0;
+    if (e >= SFX_FISH_END) {
+        MUS_W16(0x04000060) = 0;      /* sweep off, as the music expects */
+        MUS_W16(0x04000062) = 0;
+        sfx_fish_on = 0;
+        return;
+    }
+    while (sfx_fish_stage < 4 && e >= sfx_flop_at[sfx_fish_stage]) {
+        int i = sfx_fish_stage++;
+        /* short slap of noise, a little different each time */
+        MUS_W16(0x04000078) = (uint16_t)(((uint32_t)sfx_lvl(sfx_flop_vol[i]) << 12) | (1u << 8) | 52u);
+        MUS_W16(0x0400007C) = (uint16_t)(0xC000u | sfx_flop_pit[i]);
+    }
+}
+static void sfx_fish_catch(void) {
+    if (mus_on != 0xA5) return;
+    sfx_fish_on = 1; sfx_fish_stage = 0; sfx_fish_t0 = mus_clock();
+    /* splash: a burst of noise that dies away */
+    MUS_W16(0x04000078) = (uint16_t)(((uint32_t)sfx_lvl(13) << 12) | (2u << 8));
+    MUS_W16(0x0400007C) = (uint16_t)(0x8000u | (4u << 4) | 1u);
+    /* bloop: square 1 sweeping upward */
+    MUS_W16(0x04000060) = 0x0033;
+    MUS_W16(0x04000062) = (uint16_t)(((uint32_t)sfx_lvl(11) << 12) | (2u << 8) | (2u << 6));
+    MUS_W16(0x04000064) = (uint16_t)(0x8000u | 900u);
+}
+
 static void music_update(void) {
     if (mus_on != 0xA5) return;
     uint32_t now = mus_clock();
+    sfx_fish_tick(now);
     int32_t d = (int32_t)(now - mus_next);
     if (d >= 0) {
         const uint32_t step = mus_cur->step_ticks;
@@ -17251,6 +17302,7 @@ static void gcr_catch_hold_set(const char *title, const char *detail, int fish_i
     gcr_catch_scroll = 0;
     gcr_catch_quality = -1;
     gcr_catch_lock = 12; /* a mashed cast press cannot skip the fish */
+    sfx_fish_catch();    /* splash and flop: fish, junk, bags, cheese, all of it */
     if (gcr_catch_fish_idx < -1 || gcr_catch_fish_idx >= GCR_FISH)
         gcr_catch_fish_idx = -1;
     gcr_catch_title[sizeof(gcr_catch_title) - 1] = '\0';
@@ -17417,6 +17469,10 @@ static int gcr_popup_kind;              /* 0 none 1 season 2 day */
 static int gcr_popup_lock;              /* frames before A/B can close */
 static int gcr_popup_msg_i;             /* which line in the active table */
 static int gcr_popup_drawn;             /* popup already presented once */
+/* tournament prize window (popup kind 3) */
+static int gcr_tp_score, gcr_tp_xp, gcr_tp_won, gcr_tp_wins, gcr_tp_newbest;
+static int gcr_tp_eggs, gcr_tp_egg_new;
+static char gcr_tp_item[72];
 static int gcr_season_msg_rot;          /* rotation so lines rarely repeat */
 static int gcr_day_msg_rot[4];
 static const char *const gcr_season_name[4] = {"SPRING", "SUMMER", "AUTUMN", "WINTER"};
@@ -18045,9 +18101,59 @@ static void gcr_popup_show_day(void) {
     gcr_popup_msg_i = gcr_day_msg_rot[p] % GCR_MSG_COUNT;
     gcr_day_msg_rot[p] = (gcr_day_msg_rot[p] + 1) % GCR_MSG_COUNT;
 }
+static void gcr_tpop_draw(void) {
+    char buf[48];
+    int y = 22;
+    bgs_off();
+    gcr_backbuffer_begin_from_screen();
+    for (int py = 8; py < 152; py++)
+        for (int px = 8; px < 232; px++)
+            if (((px + py) & 1) == 0) {
+                uint16_t c = VRAM[py * SCREEN_W + px];
+                VRAM[py * SCREEN_W + px] = (uint16_t)((c >> 1) & 0x3DEF);
+            }
+    gcr_panel(14, 14, 212, 132);
+    gcr_text_c(120, y, gcr_tp_won ? "TOURNAMENT WON!" : "TOURNAMENT OVER", RGB15(31, 26, 10));
+    y += 13;
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "SCORE ");
+    gcr_cat_int(buf, (int)sizeof(buf), gcr_tp_score);
+    gcr_text_c(120, y, buf, RGB15(31, 30, 24));
+    y += 12;
+    if (gcr_tp_newbest) {
+        gcr_text_c(120, y, "NEW BEST SCORE!", RGB15(20, 28, 31));
+        y += 11;
+    }
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "+");
+    gcr_cat_int(buf, (int)sizeof(buf), gcr_tp_xp);
+    gcr_cat(buf, (int)sizeof(buf), " XP BANK");
+    gcr_text_c(120, y, buf, RGB15(28, 28, 26));
+    y += 11;
+    buf[0] = '\0';
+    gcr_cat(buf, (int)sizeof(buf), "+");
+    gcr_cat_int(buf, (int)sizeof(buf), gcr_tp_eggs);
+    gcr_cat(buf, (int)sizeof(buf), gcr_tp_eggs == 1 ? " EGG" : " EGGS");
+    if (gcr_tp_egg_new) gcr_cat(buf, (int)sizeof(buf), "  NEW KIND!");
+    gcr_text_c(120, y, buf, RGB15(28, 28, 26));
+    y += 11;
+    if (gcr_tp_won) {
+        buf[0] = '\0';
+        gcr_cat(buf, (int)sizeof(buf), "TROPHY! WINS: ");
+        gcr_cat_int(buf, (int)sizeof(buf), gcr_tp_wins);
+        gcr_text_c(120, y, buf, RGB15(31, 26, 10));
+        y += 11;
+    }
+    if (gcr_tp_item[0]) {
+        gcr_text_c_wrap2(120, y, gcr_tp_item, 196, RGB15(20, 31, 20));
+    }
+    gcr_text_c(120, 130, "A / SEL  CONTINUE", RGB15(20, 24, 28));
+    gcr_present();
+}
 static void gcr_popup_draw(void) {
     const char *title;
     const char *body;
+    if (gcr_popup_kind == 3) { gcr_tpop_draw(); return; }
     if (gcr_popup_kind == 1) {
         title = "SEASON CHANGE";
         body = gcr_season_msgs[gcr_season & 3][gcr_popup_msg_i % GCR_MSG_COUNT];
@@ -20336,25 +20442,37 @@ static void gcr_tourney_finish(void) {
     }
     int score = gcr_tourney_score;
     int best = gcr_b2_u16(GCR_B2_HEADER + 9);
+    gcr_tp_newbest = score > best;
     if (score > best) gcr_b2_u16_set(GCR_B2_HEADER + 9, score > 65535 ? 65535 : score);
     int prize_xp = 200 + score / 2;
     g_records.crypt_xp_bank += (uint32_t)prize_xp;
-    char buf[80];
-    buf[0] = '\0';
+    gcr_tp_score = score;
+    gcr_tp_xp = prize_xp;
+    gcr_tp_won = 0;
+    gcr_tp_wins = 0;
     if (score >= 1800) {
         if (g_crypt_blob2[GCR_B2_HEADER + 8] < 255)
             g_crypt_blob2[GCR_B2_HEADER + 8]++;
-        gcr_cat(buf, (int)sizeof(buf), "TOURNAMENT WON! SCORE ");
-    } else {
-        gcr_cat(buf, (int)sizeof(buf), "TOURNAMENT SCORE ");
+        gcr_tp_won = 1;
+        gcr_tp_wins = g_crypt_blob2[GCR_B2_HEADER + 8];
     }
-    gcr_cat_int(buf, (int)sizeof(buf), score);
-    gcr_cat(buf, (int)sizeof(buf), " +");
-    gcr_cat_int(buf, (int)sizeof(buf), prize_xp);
-    gcr_cat(buf, (int)sizeof(buf), " XP BANK");
-    gcr_toast_set(buf);
-    gcr_egg_find(12);
-    if (!gcr_roll_tackle(35)) gcr_roll_collect(35);
+    /* every prize below reports through the toast line; catch it for
+     * the prize window instead of letting each one overwrite the last */
+    gcr_toast_t = 0;
+    gcr_toast[0] = '\0';
+    gcr_tp_eggs = gcr_egg_find(12);
+    gcr_tp_egg_new = gcr_last_egg_new;
+    gcr_tp_item[0] = '\0';
+    {
+        int got = gcr_roll_tackle(35);
+        if (!got) got = gcr_roll_collect(35);
+        if (got) {
+            if (gcr_toast[0]) gcr_cat(gcr_tp_item, (int)sizeof(gcr_tp_item), gcr_toast);
+            else gcr_cat(gcr_tp_item, (int)sizeof(gcr_tp_item), "A BONUS FIND IN YOUR CABIN");
+        }
+    }
+    gcr_toast_t = 0;
+    gcr_toast[0] = '\0';
     gcr_tourney_active = 0;
     gcr_tourney_score = 0;
     gcr_fish_casts = -1;
@@ -20364,6 +20482,10 @@ static void gcr_tourney_finish(void) {
     gcr_snapshot_run();
     gcr_state = GS_CABIN;
     gcr_cabin_draw();
+    /* prize window over the tournament room; A / Select closes it */
+    gcr_popup_kind = 3;
+    gcr_popup_drawn = 0;
+    gcr_popup_lock = 45;
 }
 static void gcr_arrival_draw(void) {
     char buf[80];
