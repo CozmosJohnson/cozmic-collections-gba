@@ -2419,8 +2419,8 @@ sfx_do_meta[SFX_DO_COUNT] = {
     {1536,3,2,2500,6}, /* BRAKE        */
     {1024,3,2,2500,5}, /* BRAKE_STOP   */
     {1536,2,2,0,6},    /* BOOST_READY  */
-    {1024,4,2,0,7},    /* ENEMY_BLASTER*/
-    {1536,5,2,0,9},    /* BOSS_BLASTER */
+    {1024,4,2,3000,7},/* ENEMY_BLASTER*/
+    {1536,5,2,2500,9},/* BOSS_BLASTER */
     {2048,3,0,1100,9}, /* PLAYER_BEAM  */
     {4096,4,0,2400,11},/* PLAYER_MISSILE*/
     {1024,3,0,1300,6}, /* HIT          */
@@ -2429,11 +2429,11 @@ sfx_do_meta[SFX_DO_COUNT] = {
     {4096,5,3,2400,12},/* ENEMY_DOWN   */
     {6144,6,1,0,11},   /* BOSS_SPAWN   */
     {8192,7,3,0,14},   /* BOSS_DOWN    */
-    {2048,4,2,0,9},    /* SHIELD_HIT   */
+    {2048,4,2,2500,9},/* SHIELD_HIT   */
     {4096,6,3,0,12},   /* SHIELD_BREAK */
     {4096,6,3,0,13},   /* SHIELD_NOVA  */
     {2048,4,3,3000,8}, /* SHIELD_REFLECT*/
-    {2048,5,2,0,11},   /* HULL_HIT     */
+    {2048,5,2,2500,11},/* HULL_HIT     */
     {3072,6,3,0,10},   /* LOW_HULL     */
     {6144,7,1,0,13},   /* EJECT        */
     {2048,3,2,0,7},    /* SHIELD_FULL  */
@@ -2442,13 +2442,14 @@ sfx_do_meta[SFX_DO_COUNT] = {
     {4608,6,1,0,11},   /* BLUEPRINT    */
     {2304,4,2,0,9},    /* LOOT_POD     */
     {2048,3,1,0,7},    /* MINING_START */
-    {2048,4,1,0,8},    /* MINING_GEM: A, so the B hum cannot drop it */
-    {4096,5,3,0,11},   /* ASTEROID_BREAK*/
+    {2048,4,1,2000,8}, /* MINING_GEM: A, so the B hum cannot drop it */
+    {4096,5,3,3000,11},/* ASTEROID_BREAK*/
     {6144,6,1,0,11},   /* LEVEL_UP     */
     {2048,4,3,0,8},    /* AMMO_EMPTY   */
     {1536,4,3,4000,8}  /* CRIT         */
 };
 static uint32_t sfx_do_last[SFX_DO_COUNT];
+static uint32_t sfx_do_global_last; /* smoothness: last Dark Orbit event start */
 
 typedef struct { int16_t at, dur, f0, f1; uint8_t amp, kind; } SfxNote;
 typedef struct { int16_t at, dur; uint8_t amp, lp, hp, swell; } SfxNoise;
@@ -2969,6 +2970,12 @@ static void sfx_orbit_event(int id, int variant) {
     if (sfx_do_meta[id].throttle
         && (now - sfx_do_last[id]) < (uint32_t)sfx_do_meta[id].throttle)
         return;
+    /* Smoothness: ordinary sounds (prio < 6) may not start closer than
+     * ~75 ms apart, so a busy fight cannot stack synth work in one frame.
+     * Must-hear sounds (prio 6+) always pass. */
+    if (sfx_do_meta[id].prio < 6
+        && (now - sfx_do_global_last) < 1200u)
+        return;
     prio = sfx_do_meta[id].prio;
     chan = sfx_do_meta[id].chan;
     pref = (chan == 0 || chan == 2) ? 0 : 1; /* 0 = B, 1 = A */
@@ -2989,7 +2996,7 @@ static void sfx_orbit_event(int id, int variant) {
                 && (now - sfx_orbit_t0) < 400u && busy < prio)
                 busy = prio;
             if (busy < prio) {
-                sfx_do_last[id] = now;
+                sfx_do_last[id] = now; sfx_do_global_last = now;
                 sfx_do_reserve_b(id, variant, now);
                 return;
             }
@@ -3000,7 +3007,7 @@ static void sfx_orbit_event(int id, int variant) {
                 && (now - sfx_a_t0) < 400u && busy < prio)
                 busy = prio;
             if (busy < prio) {
-                sfx_do_last[id] = now;
+                sfx_do_last[id] = now; sfx_do_global_last = now;
                 sfx_do_reserve_a(id, variant, now);
                 return;
             }
@@ -48733,7 +48740,7 @@ static int do_spawn_separated(int x,int y){
  * Every respawn uses the same station exclusion check. */
 static void do_spawn_asteroid(int i){
  int tries,x= -48,y= -48;
- for(tries=0;tries<96;tries++){
+ for(tries=0;tries<24;tries++){
   int edge=(int)(do_rand()&3u);
   if(edge==0){x=-20;y=-14+(int)(do_rand()%188u);}
   else if(edge==1){x=260;y=-14+(int)(do_rand()%188u);}
@@ -48743,7 +48750,7 @@ static void do_spawn_asteroid(int i){
  }
  /* Corners are the last-resort reserve positions; if the station is near one,
   * the next update will retry rather than filling the safe perimeter. */
- if(tries>=96){x=-72;y=-62;}
+ if(tries>=24){x=-72;y=-62;}
  do_rx[i]=x;do_ry[i]=y;do_rarity[i]=(uint8_t)do_pick_asteroid_rarity(x,y);
  do_rr[i]=7+(int)(do_rand()%8u)+(int)do_rarity[i];
  do_rhp[i]=3+(int)(do_rand()%5u)+(int)do_rarity[i]*2;
@@ -48788,7 +48795,7 @@ static void do_spawn_enemy(int i){
  int tries,x=8,y=24,j;
  if(i>=do_collector_cap()){do_ehp[i]=0;do_erespawn[i]=300;return;}
  for(j=0;j<DO_ENEMIES;j++)if(j!=i&&do_erespawn[j]==0&&do_ehp[j]>0){do_ehp[i]=0;do_erespawn[i]=300;return;}
- if(do_enemy_spawn_cd>0){do_ehp[i]=0;do_erespawn[i]=45;return;}
+ if(do_enemy_spawn_cd>0){do_ehp[i]=0;do_erespawn[i]=90;return;}
  for(tries=0;tries<96;tries++){
   int edge=(int)(do_rand()&3u);
   if(edge==0){x=-20;y=14+(int)(do_rand()%132u);}
@@ -48798,7 +48805,7 @@ static void do_spawn_enemy(int i){
   if(do_spawn_position_clear(x,y,110)&&do_spawn_separated(x,y))break;
  }
  if(tries>=96){do_ehp[i]=0;do_erespawn[i]=600;return;}
- do_enemy_spawn_cd=720+(int)(do_rand()%480u);
+ do_enemy_spawn_cd=1200+(int)(do_rand()%600u);
  do_ex_fp[i]=x*256;do_ey_fp[i]=y*256;
  {int depth=do_world_depth();do_ehp[i]=1000+(depth/80)*35;if(do_ehp[i]>2600)do_ehp[i]=2600;do_emaxhp[i]=do_ehp[i];}
  do_erespawn[i]=0;do_eroam_timer[i]=45+(int)(do_rand()%90u);
@@ -48862,7 +48869,7 @@ static void do_update_enemies(void){
 static void do_spawn_fighter(int i){
  int tries,x=8,y=20,depth=do_world_depth(),kind=0;
  if(i>=do_fighter_cap()){do_fhp[i]=0;do_frespawn[i]=600;return;}
- if(do_enemy_spawn_cd>0){do_fhp[i]=0;do_frespawn[i]=60;return;}
+ if(do_enemy_spawn_cd>0){do_fhp[i]=0;do_frespawn[i]=120;return;}
  for(tries=0;tries<96;tries++){
   int edge=(int)(do_rand()&3u);
   if(edge==0){x=-24;y=14+(int)(do_rand()%132u);}
@@ -48872,7 +48879,7 @@ static void do_spawn_fighter(int i){
   if(do_spawn_position_clear(x,y,130)&&do_spawn_separated(x,y))break;
  }
  if(tries>=96){do_fhp[i]=0;do_frespawn[i]=900;return;}
- do_enemy_spawn_cd=600+(int)(do_rand()%420u);
+ do_enemy_spawn_cd=1000+(int)(do_rand()%500u);
  do_fx_fp[i]=x*256;do_fy_fp[i]=y*256;
  if(depth>=10000){int q=(int)(do_rand()%3u);kind=(q==0)?3:((q==1)?4:5);}
  else if(depth>=2600){int q=(int)(do_rand()%3u);kind=(q==0)?3:((q==1)?4:5);}
@@ -52815,18 +52822,23 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    * new world position and preserve the quiet-zone radius exactly. */
   do_station_x-=step_x;do_station_y-=step_y;
   /* No station collision: fly freely over the visible station surface. */
+  {int rock_spawned=0; /* smoothness: at most one rock spawn per frame */
   for(i=0;i<DO_ROCKS;i++){
-   if(do_rhp[i]<0){if(++do_rhp[i]==0)do_spawn_asteroid(i);continue;}
+   if(do_rhp[i]<0){
+    if(do_rhp[i]==-1){if(rock_spawned)continue;rock_spawned=1;do_rhp[i]=0;do_spawn_asteroid(i);continue;}
+    do_rhp[i]++;continue;
+   }
    if(do_rhp[i]>0){
     do_rx[i]-=step_x;do_ry[i]-=step_y;
     /* The rock under the beam is never recycled out from under
      * it, even if the orbit carries it into the station quiet
-     * zone; it retires normally once the beam stops. */
+     * zone; it retires normally once the beam stops. Retired rocks
+     * wait 1-2.5 s before coming back instead of respawning at once. */
     if(!(do_mining_laser_timer>0&&i==do_mining_target)
        &&(do_rx[i]<-24||do_rx[i]>264||do_ry[i]<-20||do_ry[i]>180||
-       do_in_station_safe_zone(do_rx[i],do_ry[i])))do_spawn_asteroid(i);
+       do_in_station_safe_zone(do_rx[i],do_ry[i])))do_rhp[i]=-(60+(int)(do_rand()%90u));
    }
-  }
+  }}
   /* Keep pickups in world space. A box that drifts into the station's quiet
    * perimeter or off-screen is retired and waits before another rare spawn. */
   for(i=0;i<DO_SUPPLY_BOXES;i++){
