@@ -1850,9 +1850,9 @@ static int roll_unload_frames(uint32_t *seed) {
  * used here (it is the starfield / Dark Orbit catch-up clock).
  * The MUSIC slider scales only music envelopes / the bass wave
  * (mus_lvl()); the SFX slider scales only sample amplitudes. So
- * MUSIC 1 + SFX 8 = very light music with loud effects. */
+ * MUSIC 3 + SFX 7 = light music with clear effects. */
 static __attribute__((unused)) int sfx_enabled = 1;
-static uint8_t sfx_vol_lvl = 8; /* independent 0..10 setting, 0 = off */
+static uint8_t sfx_vol_lvl = 7; /* independent 0..10 setting, 0 = off */
 static void sfx_fish_stop(void);
 static void sfx_orbit_stop(void);
 static void sfx_set_volume(int lvl) {
@@ -1881,8 +1881,8 @@ static uint32_t sfx_orbit_t0;
 static uint32_t sfx_orbit_last_blaster;
 static uint8_t sfx_orbit_variant;
 static uint8_t sfx_orbit_baked_lvl; /* SFX level baked into the buffers */
-EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_blaster_buf[3][1024];
-EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_mining_buf[4096];
+EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_blaster_buf[3][1280]; /* 760 used + silence guard */
+EWRAM_BSS static __attribute__((aligned(4))) int8_t sfx_mining_buf[8704]; /* 8192 loop + silence guard */
 static void sfx_fish_stop(void) { /* Direct Sound A off; music untouched */
     *(volatile uint32_t *)0x040000C4u = 0; /* DMA1 off */
     if (!sfx_orbit_mode) MUS_W16(0x04000106) = 0; /* timer 1 off */
@@ -1896,71 +1896,120 @@ static void sfx_orbit_stop(void) { /* Direct Sound B off; music untouched */
 /* Pre-synthesise both effects at the current SFX level, once, so
  * firing a blaster in flight never synthesises anything (no hitch).
  * Re-baked only if the SFX slider moved since the last bake.
- * Blaster: one soft low triangle sweep, about 620 -> 210 Hz over
- * 110 ms with a muffled thump and a quiet octave harmonic so a
- * tiny handheld speaker can actually reproduce it, then silence.
- * Three near-identical pitches cycle so a long firefight does
- * not drone on one note. Nothing here is high or harsh: it is
- * meant to be heard forever.
- * Mining: a seamless 0.5 s low hum. The weight sits at 220/330
- * (110 alone is inaudible on a 1.5 inch speaker) over a 110/165
- * foundation, gentle 10 Hz tremolo. Every component completes a
- * whole number of cycles in the loop, so it never clicks round.
+ * Blaster: a proper pew. Square-plus-triangle sweep falling
+ * exponentially about 1420 -> 240 Hz over 93 ms, a short noise snap
+ * on the attack and a quiet sub thump underneath, then a silence
+ * guard tail. The old soft 620 -> 210 Hz triangle read as a boop.
+ * Three near-identical pitches cycle so a long firefight does not
+ * drone on one note.
+ * Mining: a seamless 1 s loop of laser buzz (160 Hz saw bite over
+ * a 320/480/640 triangle stack, 960 Hz whine chopped at 32 Hz)
+ * plus sucking hiss pulsing twice a second and random rock
+ * crumble crackles in band-passed noise. Every tonal component
+ * completes a whole number of cycles in the loop and the noise
+ * filters are baked round twice so their state wraps too; the
+ * gain dips at the loop boundary. Sound DMA does NOT loop a
+ * buffer by itself, it just keeps reading past the end, so
+ * sfx_orbit_tick() restarts the mining DMA source before the
+ * loop runs out (the old 0.5 s buffer played half a second of
+ * hum and then whatever EWRAM followed it).
  * NOTE: FIFO B must be clocked by timer 1 (SOUNDCNT_H bit14).
  * With bit14 clear it runs off timer 0 at ~0.25 Hz and these
  * effects are effectively frozen silent. */
 static void sfx_orbit_bake(void) {
-    static const uint16_t f0[3] = { 620, 580, 660 };
-    static const uint16_t f1[3] = { 210, 195, 225 };
-    static const uint16_t mf[5] = { 110, 165, 220, 330, 440 };
-    static const int8_t mw[5] = { 34, 26, 44, 30, 16 };
+    static const uint16_t f0[3] = { 1420, 1310, 1530 };
     int lvl = (int)sfx_vol_lvl;
     if (lvl < 0) lvl = 0;
     if (lvl > 10) lvl = 10;
     for (int v = 0; v < 3; v++) {
-        uint32_t ph = 0x4000u, rng = 0x12345678u + (uint32_t)v * 0x9E37u;
+        uint32_t ph = 0, ph2 = 0, rng = 0x12345678u + (uint32_t)v * 0x9E37u;
         int step = ((int)f0[v] * 8) << 8;
-        int dstep = (((int)f0[v] - (int)f1[v]) * 8 << 8) / 900;
-        int env = 256 << 8, lp = 0, peak = lvl * 11;
-        for (int t = 0; t < 1024; t++) {
-            if (t >= 900) { sfx_blaster_buf[v][t] = 0; continue; }
-            ph = (ph + (uint32_t)(step >> 8)) & 0xFFFFu; step -= dstep;
-            int e = (t < 16) ? t * 16 : (env >> 8);
-            if (t >= 16) env -= env >> 8;
+        int env = 256 << 8, lp = 0, hp_lp = 0, peak = lvl * 10;
+        for (int t = 0; t < 1280; t++) {
+            if (t >= 760) { sfx_blaster_buf[v][t] = 0; continue; }
+            ph = (ph + (uint32_t)(step >> 8)) & 0xFFFFu;
+            step -= (step >> 9) + (step >> 11); /* exponential fall */
+            ph2 = (ph2 + (uint32_t)(1280 - t)) & 0xFFFFu; /* sub 160->67 Hz */
+            int e = (t < 6) ? (t + 1) * 42 : (env >> 8);
+            if (e > 256) e = 256;
+            if (t >= 6) env -= (env >> 8) + (env >> 10);
             int p = (int)(ph >> 8);
             int tri = (p < 128) ? p * 2 - 128 : 383 - p * 2;
-            int p2 = (int)((ph << 1) >> 8) & 255; /* quiet octave up */
-            int tri2 = (p2 < 128) ? p2 * 2 - 128 : 383 - p2 * 2;
-            int mix = ((tri * e) >> 8) + ((tri2 * e) >> 10);
+            int raw = ((p < 128) ? 96 : -96) + (tri >> 2); /* square bite */
+            lp += ((raw - lp) * 3) >> 2; /* take the aliasing edge off */
+            int mix = lp;
             rng = rng * 1664525u + 1013904223u;
-            lp += ((int)((rng >> 24) & 0xFFu) - 128 - lp) >> 3;
-            if (t < 96) mix += (lp * (96 - t)) >> 9; /* soft thump */
-            int out = (mix * peak) >> 7;
+            int noise = (int)((rng >> 24) & 0xFFu) - 128;
+            int hp = noise - hp_lp;
+            hp_lp += (noise - hp_lp) >> 2;
+            if (t < 140) mix += (hp * (140 - t)) >> 8; /* attack snap */
+            int p2 = (int)(ph2 >> 8);
+            int tri2 = (p2 < 128) ? p2 * 2 - 128 : 383 - p2 * 2;
+            mix += (tri2 * e) >> 11; /* quiet sub thump */
+            int out = (((mix * e) >> 8) * peak) >> 7;
             if (out > 127) out = 127;
             if (out < -127) out = -127;
             sfx_blaster_buf[v][t] = (int8_t)out;
         }
     }
     {
-        uint32_t ph[5] = { 0x4000u, 0x4000u, 0x4000u, 0x4000u, 0x4000u };
-        uint32_t lph = 0x4000u;
-        int peak = lvl * 7; /* continuous sound: quieter than a shot */
-        for (int t = 0; t < 4096; t++) {
-            int mix = 0;
-            for (int i = 0; i < 5; i++) {
-                ph[i] = (ph[i] + (uint32_t)mf[i] * 8u) & 0xFFFFu;
-                int p = (int)(ph[i] >> 8);
-                int tri = (p < 128) ? p * 2 - 128 : 383 - p * 2;
-                mix += (tri * (int)mw[i]) >> 7;
+        int peak = lvl * 11; /* continuous, but it has to be heard */
+        int lp_noise = 0, lp_slow = 0, buzz_lp = 0, crumble = 0;
+        for (int pass = 0; pass < 2; pass++) { /* pass 1 settles filters */
+            uint32_t rng = 0x2468ACE0u;
+            uint32_t ph160 = 0x4000u, ph320 = 0x4000u, ph480 = 0x4000u;
+            uint32_t ph640 = 0x4000u, ph960 = 0x4000u, ph_mod = 0x4000u;
+            for (int t = 0; t < 8192; t++) {
+                ph160 = (ph160 + 1280u) & 0xFFFFu; /* 160 Hz saw buzz */
+                ph320 = (ph320 + 2560u) & 0xFFFFu;
+                ph480 = (ph480 + 3840u) & 0xFFFFu;
+                ph640 = (ph640 + 5120u) & 0xFFFFu;
+                ph960 = (ph960 + 7680u) & 0xFFFFu; /* laser whine */
+                ph_mod = (ph_mod + 256u) & 0xFFFFu; /* 32 Hz chop */
+                int saw = (int)(ph160 >> 8) - 128;
+                buzz_lp += (saw - buzz_lp) >> 1;
+                int mix = (buzz_lp * 42) >> 7;
+                int p;
+                p = (int)(ph320 >> 8);
+                mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 28) >> 7;
+                p = (int)(ph480 >> 8);
+                mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 18) >> 7;
+                p = (int)(ph640 >> 8);
+                mix += (((p < 128) ? p * 2 - 128 : 383 - p * 2) * 12) >> 7;
+                p = (int)(ph_mod >> 8);
+                int mod = (p < 128) ? p * 2 - 128 : 383 - p * 2;
+                p = (int)(ph960 >> 8);
+                int whine = ((p < 128) ? p * 2 - 128 : 383 - p * 2);
+                mix += (((whine * 20) >> 7) * (176 + (mod >> 1))) >> 8;
+                rng = rng * 1664525u + 1013904223u;
+                int noise = (int)((rng >> 24) & 0xFFu) - 128;
+                lp_noise += (noise - lp_noise) >> 2;
+                lp_slow += (noise - lp_slow) >> 5;
+                int band = lp_noise - lp_slow; /* rock body */
+                int hp = noise - lp_noise;     /* hiss / crackle */
+                int s = t & 4095;              /* two suck pulses a second */
+                int suck = (s < 2048) ? (s >> 3) : ((4096 - s) >> 3);
+                mix += band >> 1;
+                mix += ((hp * suck) >> 8) >> 2; /* minerals being sucked in */
+                if (((rng >> 12) & 0x1FFu) == 0) crumble = 255;
+                if (crumble > 0) {
+                    mix += (hp * crumble) >> 9;
+                    mix += (band * crumble) >> 8;
+                    crumble -= (crumble >> 5) + 1;
+                    if (crumble < 0) crumble = 0;
+                }
+                int ltri = (t < 4096) ? ((t >> 4) - 128) : (383 - (t >> 4));
+                int g = 192 + (ltri >> 2); /* dip at the loop boundary */
+                int bf = 256;              /* extra fade right at the seam */
+                if (t < 256) bf = 128 + (t >> 1);
+                else if (t >= 7936) bf = 128 + ((8192 - t) >> 1);
+                int out = (((((mix * g) >> 8) * bf) >> 8) * peak) >> 7;
+                if (out > 127) out = 127;
+                if (out < -127) out = -127;
+                if (pass) sfx_mining_buf[t] = (int8_t)out;
             }
-            lph = (lph + 80u) & 0xFFFFu; /* 10 Hz tremolo */
-            int lp = (int)(lph >> 8);
-            int ltri = (lp < 128) ? lp * 2 - 128 : 383 - lp * 2;
-            int out = (((mix * (208 + (ltri >> 2))) >> 8) * peak) >> 7;
-            if (out > 127) out = 127;
-            if (out < -127) out = -127;
-            sfx_mining_buf[t] = (int8_t)out;
         }
+        for (int t = 8192; t < 8704; t++) sfx_mining_buf[t] = 0; /* guard */
     }
     sfx_orbit_baked_lvl = (uint8_t)lvl;
 }
@@ -1994,20 +2043,38 @@ static void sfx_orbit_blaster(void) {
  * warp and exit can never leave it humming. Idempotent. */
 static void sfx_orbit_mining_set(int on) {
     if (on && sfx_vol_lvl > 0) {
-        if (sfx_orbit_mode != 2) sfx_orbit_start(sfx_mining_buf, 2);
+        if (sfx_orbit_mode != 2 || sfx_orbit_baked_lvl != sfx_vol_lvl)
+            sfx_orbit_start(sfx_mining_buf, 2);
     } else if (sfx_orbit_mode == 2) sfx_orbit_stop();
 }
 static void sfx_orbit_tick(uint32_t now) {
-    /* Blaster buffer is 125 ms with a silence tail; stop after it. */
-    if (sfx_orbit_mode == 1 && (now - sfx_orbit_t0) >= 2600u)
+    /* Blaster sound is 760 samples (1520 clock ticks) plus silence
+     * guard. Stop well inside the guard: sound DMA never wraps, so
+     * the old 2600-tick stop read into the next variant and fired
+     * a second little boop after every shot. */
+    if (sfx_orbit_mode == 1 && (now - sfx_orbit_t0) >= 1250u)
         sfx_orbit_stop();
+    /* Mining loop is 8192 samples (16384 ticks). Restart the DMA
+     * source just before it ends, without resetting the FIFO, so
+     * the queued tail plays out and the loop head follows it. */
+    else if (sfx_orbit_mode == 2 && (now - sfx_orbit_t0) >= 15984u) {
+        if (sfx_orbit_baked_lvl != sfx_vol_lvl) {
+            sfx_orbit_start(sfx_mining_buf, 2); /* slider moved: re-bake */
+        } else {
+            *(volatile uint32_t *)0x040000D0u = 0; /* DMA2 off */
+            *(volatile uint32_t *)0x040000C8u = (uint32_t)sfx_mining_buf;
+            *(volatile uint32_t *)0x040000CCu = 0x040000A4u; /* FIFO B */
+            *(volatile uint32_t *)0x040000D0u = 0xB6400004u;
+            sfx_orbit_t0 = now;
+        }
+    }
 }
 static void sfx_init(void) { sfx_fish_stop(); sfx_orbit_stop(); }
 static __attribute__((unused)) void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) { (void)rate; (void)len_ticks; (void)duty; }
 static __attribute__((unused)) void sfx_stop(void) { sfx_fish_stop(); }
 static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; (void)total; (void)reversing; }
 
-/* ===== Background music: fourteen original synth / sci-fi / arcade tracks =====
+/* ===== Background music: seventeen original synth / sci-fi / arcade tracks =====
  * Uses only the four built-in GBA sound channels, so it adds no ROM data
  * and no interrupts. A hardware clock (timers 2+3) keeps the tempo steady
  * even if a screen is slow; music_update() is called from every vsync.
@@ -2932,6 +2999,189 @@ static const struct MusSec mus_sec14[9] = {
     {  8, 3,14, 3, 4, 2,24, 5, 0, 7 }
 };
 
+/* ===== Track 15: "Mimic Bloom" - 124 BPM funk-pop, E minor. Syncopated stab lead, syncopated sub verse, driving-eighths chorus, Em-C-G-D with an Am-B turnaround. ===== */
+static const uint8_t mus_chord_root15[8]  = { 28, 36, 31, 38, 33, 35, 29, 40 };
+static const uint8_t mus_chord_minor15[8] = { 1, 0, 0, 0, 1, 0, 0, 0 };
+static const uint8_t mus_prog15[4][8] = {
+    { 0, 0, 1, 3, 0, 0, 4, 5 },
+    { 1, 3, 2, 4, 1, 3, 0, 5 },
+    { 4, 4, 1, 1, 3, 3, 5, 5 },
+    { 0, 1, 4, 3, 0, 1, 5, 0 }
+};
+static const uint8_t mus_arp_pat15[16] = { 0, 3, 1, 2, 0, 3, 2, 1, 0, 3, 1, 2, 3, 2, 1, 0 };
+static const uint8_t mus_lead_verse15[4][16] = {
+    { 76,MUS_H,MUS_R,79,MUS_R,MUS_R,76,MUS_R,74,MUS_H,MUS_R,71,MUS_R,74,MUS_H,MUS_R },
+    { 72,MUS_H,MUS_R,76,MUS_R,MUS_R,79,MUS_R,76,MUS_H,MUS_R,74,MUS_R,72,MUS_H,MUS_R },
+    { 74,MUS_H,MUS_R,79,MUS_R,MUS_R,83,MUS_R,81,MUS_H,MUS_R,79,MUS_R,76,MUS_H,MUS_R },
+    { 76,MUS_H,MUS_R,81,MUS_R,MUS_R,79,MUS_R,78,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_pre15[4][16] = {
+    { 76,MUS_R,MUS_R,79,MUS_R,MUS_R,81,MUS_R,83,MUS_R,MUS_R,81,MUS_R,MUS_R,79,MUS_R },
+    { 77,MUS_R,MUS_R,81,MUS_R,MUS_R,84,MUS_R,83,MUS_R,MUS_R,81,MUS_R,MUS_R,79,MUS_R },
+    { 79,MUS_R,MUS_R,83,MUS_R,MUS_R,86,MUS_R,83,MUS_R,MUS_R,81,MUS_R,MUS_R,79,MUS_R },
+    { 78,MUS_R,MUS_R,83,MUS_R,MUS_R,86,MUS_R,88,MUS_R,MUS_R,86,MUS_R,MUS_R,83,MUS_R }
+};
+static const uint8_t mus_lead_chorus15[8][16] = {
+    { 88,MUS_H,MUS_H,86,MUS_H,MUS_H,83,MUS_H,81,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,83,MUS_H,MUS_H,81,MUS_H,79,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
+    { 83,MUS_H,MUS_H,86,MUS_H,MUS_H,88,MUS_H,86,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,79,MUS_H,MUS_H,76,MUS_H,74,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_R },
+    { 88,MUS_H,MUS_H,91,MUS_H,MUS_H,88,MUS_H,86,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,88,MUS_H,MUS_H,86,MUS_H,83,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H },
+    { 83,MUS_H,MUS_H,81,MUS_H,MUS_H,79,MUS_H,81,MUS_H,MUS_H,MUS_H,78,MUS_H,MUS_H,MUS_H },
+    { 83,MUS_H,MUS_H,86,MUS_H,MUS_H,88,MUS_H,86,MUS_H,MUS_H,83,MUS_H,76,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_break15[8][16] = {
+    { 64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R },
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 78,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R }
+};
+static const struct MusLead mus_lead_tab15[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse15, 3, (uint16_t)((11u << 12) | (4u << 8) | (1u << 6)), 1 },
+    { mus_lead_pre15, 3, (uint16_t)((11u << 12) | (2u << 8) | (0u << 6)), 0 },
+    { mus_lead_chorus15, 7, (uint16_t)((12u << 12) | (4u << 8) | (1u << 6)), 1 },
+    { mus_lead_break15, 7, (uint16_t)((8u << 12) | (0u << 8) | (2u << 6)), 0 }
+};
+static const struct MusSec mus_sec15[10] = {
+    {  8,  3,  2,  2,  0,  0, 36,  9,  0,  0 },
+    {  8,  3,  3,  3,  0,  3, 24,  7,  0,  0 },
+    { 16,  0,  3, 11,  1,  3, 24,  7,  0,  0 },
+    {  8,  2, 10, 11,  2,  4, 24,  8,  0,  0 },
+    { 16,  1,  4, 11,  3,  4, 24,  8,  0,  0 },
+    {  8,  3,  5,  3,  4,  2, 24,  7,  0,  6 },
+    {  8,  0,  3, 11,  1,  3, 24,  7,  0,  0 },
+    {  8,  2, 10, 11,  2,  4, 24,  8,  0,  0 },
+    { 16,  1,  4, 11,  3,  4, 24,  8,  2,  0 },
+    {  8,  3,  2,  3,  0,  3, 36,  8,  0,  0 }
+};
+
+/* ===== Track 16: "Cabin Lantern" - 84 BPM warm lo-fi, C major. Sparse drums, pad arp, soft wide-duty lead, C-Am-F-G. ===== */
+static const uint8_t mus_chord_root16[8]  = { 36, 33, 29, 31, 38, 28, 34, 33 };
+static const uint8_t mus_chord_minor16[8] = { 0, 1, 0, 0, 1, 1, 0, 0 };
+static const uint8_t mus_prog16[4][8] = {
+    { 0, 1, 2, 3, 0, 1, 2, 3 },
+    { 2, 3, 0, 1, 2, 3, 1, 1 },
+    { 4, 5, 2, 3, 4, 5, 2, 3 },
+    { 1, 2, 0, 3, 1, 2, 3, 3 }
+};
+static const uint8_t mus_arp_pat16[16] = { 0, MUS_R, 2, MUS_R, 1, MUS_R, 3, MUS_R, 2, MUS_R, 1, MUS_R, 0, MUS_R, 2, MUS_R };
+static const uint8_t mus_lead_verse16[4][16] = {
+    { 72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_pre16[4][16] = {
+    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,84,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_chorus16[8][16] = {
+    { 84,MUS_H,MUS_H,81,MUS_H,MUS_H,79,MUS_H,76,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,79,MUS_H,MUS_H,76,MUS_H,74,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,81,MUS_H,MUS_H,84,MUS_H,81,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,79,MUS_H,MUS_H,81,MUS_H,79,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,86,MUS_H,MUS_H,84,MUS_H,81,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,84,MUS_H,MUS_H,86,MUS_H,84,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,76,MUS_H,MUS_H,74,MUS_H,76,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,76,MUS_H,MUS_H,79,MUS_H,76,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_break16[8][16] = {
+    { 64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,67,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 65,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 67,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,65,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 67,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R }
+};
+static const struct MusLead mus_lead_tab16[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse16, 3, (uint16_t)((9u << 12) | (7u << 8) | (2u << 6)), 1 },
+    { mus_lead_pre16, 3, (uint16_t)((8u << 12) | (6u << 8) | (2u << 6)), 1 },
+    { mus_lead_chorus16, 7, (uint16_t)((10u << 12) | (7u << 8) | (2u << 6)), 1 },
+    { mus_lead_break16, 7, (uint16_t)((7u << 12) | (0u << 8) | (2u << 6)), 0 }
+};
+static const struct MusSec mus_sec16[8] = {
+    {  8,  3,  6,  2,  0,  0, 24,  6,  0,  7 },
+    { 16,  0, 14,  3,  1,  1, 24,  6,  0,  7 },
+    {  8,  2,  7,  3,  2,  1, 24,  6,  0,  7 },
+    { 16,  1,  7, 11,  3,  1, 24,  7,  0,  6 },
+    {  8,  3,  6,  3,  4,  2, 24,  6,  0,  7 },
+    {  8,  0, 14,  3,  1,  1, 24,  6,  0,  7 },
+    { 16,  1,  7, 11,  3,  1, 24,  7,  0,  6 },
+    {  8,  3,  6,  2,  0,  0, 24,  5,  0,  7 }
+};
+
+/* ===== Track 17: "Egg Parade" - 156 BPM arcade march, G major. Boom-chick verse, train-shuffle build, driving chorus, G-C-D-Em. ===== */
+static const uint8_t mus_chord_root17[8]  = { 31, 36, 38, 28, 33, 35, 33, 30 };
+static const uint8_t mus_chord_minor17[8] = { 0, 0, 0, 1, 1, 1, 0, 1 };
+static const uint8_t mus_prog17[4][8] = {
+    { 0, 1, 0, 2, 0, 1, 2, 2 },
+    { 1, 2, 0, 3, 1, 2, 0, 0 },
+    { 4, 5, 1, 2, 4, 5, 1, 2 },
+    { 3, 4, 1, 2, 3, 4, 2, 2 }
+};
+static const uint8_t mus_arp_pat17[16] = { 0, 1, 2, 3, 3, 2, 1, 0, 0, 1, 2, 3, 2, 1, 2, 3 };
+static const uint8_t mus_lead_verse17[4][16] = {
+    { 79,MUS_H,83,MUS_H,86,MUS_H,83,MUS_H,79,MUS_H,83,MUS_H,91,MUS_H,86,MUS_H },
+    { 84,MUS_H,88,MUS_H,91,MUS_H,88,MUS_H,84,MUS_H,81,MUS_H,79,MUS_H,76,MUS_H },
+    { 79,MUS_H,83,MUS_H,86,MUS_H,91,MUS_H,90,MUS_H,86,MUS_H,83,MUS_H,79,MUS_H },
+    { 86,MUS_H,90,MUS_H,93,MUS_H,90,MUS_H,86,MUS_H,83,MUS_H,79,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_pre17[4][16] = {
+    { 81,MUS_R,MUS_R,83,MUS_R,MUS_R,84,MUS_R,86,MUS_R,MUS_R,88,MUS_R,MUS_R,86,MUS_R },
+    { 83,MUS_R,MUS_R,86,MUS_R,MUS_R,88,MUS_R,90,MUS_R,MUS_R,88,MUS_R,MUS_R,86,MUS_R },
+    { 84,MUS_R,MUS_R,88,MUS_R,MUS_R,91,MUS_R,93,MUS_R,MUS_R,91,MUS_R,MUS_R,88,MUS_R },
+    { 86,MUS_R,MUS_R,90,MUS_R,MUS_R,93,MUS_R,95,MUS_R,MUS_R,93,MUS_R,MUS_R,90,MUS_R }
+};
+static const uint8_t mus_lead_chorus17[8][16] = {
+    { 91,MUS_H,MUS_H,88,MUS_H,MUS_H,86,MUS_H,83,MUS_H,MUS_H,MUS_H,86,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,88,MUS_H,MUS_H,91,MUS_H,88,MUS_H,MUS_H,MUS_H,84,MUS_H,MUS_H,MUS_H },
+    { 86,MUS_H,MUS_H,90,MUS_H,MUS_H,93,MUS_H,90,MUS_H,MUS_H,MUS_H,86,MUS_H,MUS_H,MUS_H },
+    { 88,MUS_H,MUS_H,86,MUS_H,MUS_H,83,MUS_H,79,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_R },
+    { 91,MUS_H,MUS_H,93,MUS_H,MUS_H,95,MUS_H,93,MUS_H,MUS_H,MUS_H,91,MUS_H,MUS_H,MUS_H },
+    { 88,MUS_H,MUS_H,91,MUS_H,MUS_H,93,MUS_H,91,MUS_H,MUS_H,MUS_H,88,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,86,MUS_H,MUS_H,88,MUS_H,86,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H },
+    { 86,MUS_H,MUS_H,83,MUS_H,MUS_H,79,MUS_H,83,MUS_H,MUS_H,MUS_H,91,MUS_H,MUS_H,MUS_R }
+};
+static const uint8_t mus_lead_break17[8][16] = {
+    { 67,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H },
+    { 72,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,MUS_H,78,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,78,MUS_H,MUS_H,MUS_R },
+    { 79,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H,86,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,67,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_R }
+};
+static const struct MusLead mus_lead_tab17[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse17, 3, (uint16_t)((11u << 12) | (3u << 8) | (1u << 6)), 0 },
+    { mus_lead_pre17, 3, (uint16_t)((11u << 12) | (2u << 8) | (0u << 6)), 0 },
+    { mus_lead_chorus17, 7, (uint16_t)((12u << 12) | (3u << 8) | (1u << 6)), 0 },
+    { mus_lead_break17, 7, (uint16_t)((9u << 12) | (5u << 8) | (0u << 6)), 1 }
+};
+static const struct MusSec mus_sec17[9] = {
+    {  8,  3,  3,  2,  0,  0, 36,  9,  0,  0 },
+    { 16,  0,  3, 11,  1,  6, 24,  7,  0,  0 },
+    {  8,  2, 13, 11,  2,  7, 24,  8,  0,  0 },
+    { 16,  1,  4, 11,  3,  0, 24,  8,  0,  0 },
+    {  8,  3,  5,  3,  4,  6, 24,  7,  0,  0 },
+    {  8,  0,  3, 11,  1,  6, 24,  7,  0,  0 },
+    {  8,  2, 13, 11,  2,  7, 24,  8,  0,  0 },
+    { 16,  1,  4, 11,  3,  0, 24,  8,  0,  0 },
+    {  8,  3,  3,  3,  0,  6, 36,  8,  0,  0 }
+};
+
 /* One entry per track: everything that differs between the songs.
  * Adding a song is just one more entry here (plus its data above):
  * the shuffle bag sizes itself from MUS_TRACK_COUNT. */
@@ -2940,12 +3190,13 @@ struct MusSong {
     const uint8_t (*prog)[8]; const uint8_t *croot; const uint8_t *cminor;
     const struct MusLead *lead; const uint8_t *arp;
 };
-#define MUS_TRACK_COUNT 14
+#define MUS_TRACK_COUNT 17
 static const char *const mus_track_names[MUS_TRACK_COUNT] = {
     "STARFALL DRIVE", "NIGHT DRIVE", "NEON RUNNER", "VOID SIGNAL", "ARCADE ASCENT",
     "DEEP RELAY", "GLASS ORBIT", "COLD STAR",
     "WOBBLE ORBIT", "SUB RELIC", "VOID WOBBLE",
-    "GHOST TRAIL", "NEON SUNDOWN", "LASER LASSO"
+    "GHOST TRAIL", "NEON SUNDOWN", "LASER LASSO",
+    "MIMIC BLOOM", "CABIN LANTERN", "EGG PARADE"
 };
 static const struct MusSong mus_songs[MUS_TRACK_COUNT] = {
     { mus_sec,  10, MUS_BARS, MUS_STEP_TICKS, mus_prog,  mus_chord_root,  mus_chord_minor,  mus_lead_tab,  mus_arp_pat  },
@@ -2961,7 +3212,10 @@ static const struct MusSong mus_songs[MUS_TRACK_COUNT] = {
     { mus_sec11,10, 96,      1781,           mus_prog11,mus_chord_root11,mus_chord_minor11,mus_lead_tab11,mus_arp_pat11 },
     { mus_sec12, 9, 96,      1755,           mus_prog12,mus_chord_root12,mus_chord_minor12,mus_lead_tab12,mus_arp_pat12 },
     { mus_sec13, 8, 80,      2194,           mus_prog13,mus_chord_root13,mus_chord_minor13,mus_lead_tab13,mus_arp_pat13 },
-    { mus_sec14, 9, 96,      1536,           mus_prog14,mus_chord_root14,mus_chord_minor14,mus_lead_tab14,mus_arp_pat14 }
+    { mus_sec14, 9, 96,      1536,           mus_prog14,mus_chord_root14,mus_chord_minor14,mus_lead_tab14,mus_arp_pat14 },
+    { mus_sec15,10, 104,      1982,           mus_prog15,mus_chord_root15,mus_chord_minor15,mus_lead_tab15,mus_arp_pat15 },
+    { mus_sec16, 8,  88,      2926,           mus_prog16,mus_chord_root16,mus_chord_minor16,mus_lead_tab16,mus_arp_pat16 },
+    { mus_sec17, 9,  96,      1575,           mus_prog17,mus_chord_root17,mus_chord_minor17,mus_lead_tab17,mus_arp_pat17 }
 };
 static const struct MusSong *mus_cur;   /* set in music_init() */
 static uint8_t  mus_vol_lvl;            /* 0..10 (0 = off), set in music_init() */
@@ -3227,10 +3481,10 @@ static void pause_opt_adjust(int dir) {
 
 static void music_init(void) {
     MUS_W16(0x04000084) = 0x0080;          /* sound master on          */
-    mus_cur = &mus_songs[0]; mus_track = 0; mus_vol_lvl = 8;
-    music_set_volume(8);                   /* fixed master, all 4 ch L+R */
+    mus_cur = &mus_songs[0]; mus_track = 0; mus_vol_lvl = 3;
+    music_set_volume(3);                   /* fixed master, all 4 ch L+R */
     MUS_W16(0x04000060) = 0;               /* no pitch sweep            */
-    mus_wave_write();                      /* bass saw, scaled to MUSIC 8 */
+    mus_wave_write();                      /* bass saw, scaled to MUSIC 3 */
     /* free-running clock: timer 2 (16384 Hz) cascaded into timer 3 */
     MUS_W16(0x0400010A) = 0; MUS_W16(0x0400010E) = 0;
     MUS_W16(0x04000108) = 0; MUS_W16(0x0400010C) = 0;
@@ -9993,7 +10247,7 @@ static uint32_t save_whash = 0;
 /* What is currently in SRAM, to notice changes */
 static uint32_t save_seen_mana = 0;
 static int save_seen_active = 0;
-static uint8_t save_seen_mus_vol = 8, save_seen_sfx_vol = 8, save_seen_track = 0;
+static uint8_t save_seen_mus_vol = 3, save_seen_sfx_vol = 7, save_seen_track = 0;
 static uint8_t save_seen_counts[DECK_SLOT_COUNT];
 static struct SessionRecords save_seen_records;
 static void gcr_clock_save(void); /* weather clock, defined below */
@@ -10182,8 +10436,8 @@ static void save_load(void) {
     if (prismatic_mana > MANA_MAX_DISPLAY) prismatic_mana = MANA_MAX_DISPLAY;
     active_deck_slot = (p[4] < DECK_SLOT_COUNT) ? p[4] : 0;
     /* p[5..7] were reserved zero bytes in older saves; old data safely defaults. */
-    mus_vol_lvl = (p[5] == 0x80u) ? 0 : (p[5] >= 1 && p[5] <= 10) ? p[5] : 8;
-    sfx_set_volume((p[6] == 0x80u) ? 0 : (p[6] >= 1 && p[6] <= 10) ? p[6] : 8);
+    mus_vol_lvl = (p[5] == 0x80u) ? 0 : (p[5] >= 1 && p[5] <= 10) ? p[5] : 3;
+    sfx_set_volume((p[6] == 0x80u) ? 0 : (p[6] >= 1 && p[6] <= 10) ? p[6] : 7);
     music_set_track((p[7] < MUS_TRACK_COUNT) ? p[7] : 0);
     music_set_volume(mus_vol_lvl);
     p += 8;
