@@ -830,6 +830,7 @@ static void screen_shake_tick(void) {
 static int g_screen_hidden = 0;
 static void screen_hide(void) { /* no blank frame: hiding BG2 until the next vsync flashed every menu */ }
 static void music_update(void);
+static void sfx_key_poll(void); /* SFX key-press blip, defined with the sound engine */
 /* Keeps the music in time while a slow redraw is running: drawing code
  * calls this, and every 12th call runs music_update(). Cheap enough to
  * call once per row or per letter. */
@@ -837,7 +838,7 @@ static uint8_t g_music_poll_ctr;
 static inline void music_poll(void) {
     if (++g_music_poll_ctr >= 12u) { g_music_poll_ctr = 0; music_update(); }
 }
-static void vsync(void) { music_update(); for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) {} for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) {} if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; } g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
+static void vsync(void) { music_update(); sfx_key_poll(); for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) {} for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) {} if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; } g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 /* Menu crystal bezel (draw_menu_crystal_finish) state: 1 while the
  * 5,5,230x150 bezel is intact on screen. A full clear erases it;
@@ -1832,13 +1833,21 @@ static int roll_unload_frames(uint32_t *seed) {
     return frames;
 }
 
-/* --- SFX channel reserved for future effects --- */
-static __attribute__((unused)) int sfx_enabled = 0;
-static uint8_t sfx_vol_lvl = 8; /* independent 1..10 setting; no SFX are currently emitted */
+/* --- SFX: key presses and the fish catch, on the SFX slider ONLY ---
+ * MUSIC and SFX are fully separate. The GBA master volume / PSG ratio
+ * registers are shared by every channel, so neither slider touches
+ * them any more: they sit at a fixed full level (see music_set_volume)
+ * and each side scales only its own channel envelopes. Music scales
+ * arp / lead / drums / bass-wave by mus_lvl(); everything in this SFX
+ * section scales by sfx_lvl(). So MUSIC 1 + SFX 8 = very light music
+ * with loud key blips and a loud splash, and MUSIC 10 + SFX 1 = loud
+ * music with barely-there blips and splash. */
+static __attribute__((unused)) int sfx_enabled = 1;
+static uint8_t sfx_vol_lvl = 8; /* independent 1..10 setting */
 static void sfx_set_volume(int lvl) {
     if (lvl < 1) lvl = 1;
     if (lvl > 10) lvl = 10;
-    sfx_vol_lvl = (uint8_t)lvl;
+    sfx_vol_lvl = (uint8_t)lvl; /* SFX only: no music/master registers */
 }
 /* Fish-catch sound: a splash with a rising bloop, then a few wet flops.
  * It borrows square 1 and the noise channel for about 0.7 s; the music
@@ -1847,8 +1856,11 @@ static void sfx_set_volume(int lvl) {
 #ifndef MUS_W16
 #define MUS_W16(a) (*(volatile uint16_t *)(a))
 #endif
-static uint8_t sfx_fish_on, sfx_fish_stage;
+static uint8_t sfx_fish_on, sfx_fish_stage, sfx_fish_bloop2;
 static uint32_t sfx_fish_t0;
+static uint8_t sfx_key_on, sfx_key_started; /* key blip borrowing square 1 */
+static uint32_t sfx_key_until;
+static uint16_t sfx_key_prev;
 static uint32_t mus_clock(void); /* defined below with the music engine */
 static uint16_t sfx_lvl(int base) { /* scale a 0..15 channel volume by the SFX slider */
     int v = base * (int)sfx_vol_lvl / 10;
@@ -1856,7 +1868,10 @@ static uint16_t sfx_lvl(int base) { /* scale a 0..15 channel volume by the SFX s
     if (v > 15) v = 15;
     return (uint16_t)v;
 }
-static void sfx_init(void) { sfx_fish_on = 0; sfx_fish_stage = 0; }
+static void sfx_init(void) {
+    sfx_fish_on = 0; sfx_fish_stage = 0; sfx_fish_bloop2 = 0;
+    sfx_key_on = 0; sfx_key_started = 0; sfx_key_until = 0; sfx_key_prev = 0;
+}
 static __attribute__((unused)) void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) { (void)rate; (void)len_ticks; (void)duty; }
 static __attribute__((unused)) void sfx_stop(void) { }
 static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; (void)total; (void)reversing; }
@@ -2224,10 +2239,52 @@ static const struct MusSong *mus_cur;   /* set in music_init() */
 static uint8_t  mus_vol_lvl;            /* 1..10, set in music_init() */
 static uint8_t  mus_track;              /* 0..MUS_TRACK_COUNT-1 */
 
-/* Sound level 1..10 -> master volume (0..7) and PSG ratio (1 = 50%, 2 = 100%).
- * Loudness steps up from 6% to 100%; level 8 matches the old fixed volume. */
-static const uint8_t mus_vol_master[10] = { 0, 1, 2, 3, 4, 6, 4, 5, 6, 7 };
-static const uint8_t mus_vol_ratio[10]  = { 1, 1, 1, 1, 1, 1, 2, 2, 2, 2 };
+/* MUSIC level 1..10 -> gain for the MUSIC channels only, in 16ths.
+ * This used to drive the shared master volume / PSG ratio, which also
+ * turned every SFX (key presses, fish splash) up and down with the
+ * music: at MUSIC 1 the splash was scaled to about 6% and inaudible
+ * no matter what SFX was set to. Now the master sits fixed at full
+ * and only music envelopes / the bass wave are scaled by this table,
+ * keeping the same loudness steps as before (6%..100%, 8 = old level). */
+static const uint8_t mus_vol_gain[10] = { 1, 2, 3, 4, 5, 7, 10, 12, 14, 16 };
+static uint16_t mus_lvl(int base) { /* scale a 0..15 music volume by the MUSIC slider */
+    int lvl = (int)mus_vol_lvl;
+    if (lvl < 1) lvl = 1;
+    if (lvl > 10) lvl = 10;
+    int v = (base * (int)mus_vol_gain[lvl - 1] + 8) / 16;
+    if (base > 0 && v < 1) v = 1; /* MUSIC 1 is very light, not silent */
+    if (v > 15) v = 15;
+    return (uint16_t)v;
+}
+static uint16_t mus_env(uint16_t env) { /* music envelope: scale volume, keep duty/decay */
+    return (uint16_t)((env & 0x0FFFu) | ((uint32_t)mus_lvl((int)(env >> 12)) << 12));
+}
+/* Bass is the wave channel, which has no 0..15 envelope, so its MUSIC
+ * volume lives in the wave itself: rewrite the saw in both banks with
+ * its swing around the centre scaled by the MUSIC gain. SFX never use
+ * the wave channel, so this cannot touch them. */
+static void mus_wave_write(void) {
+    int lvl = (int)mus_vol_lvl;
+    if (lvl < 1) lvl = 1;
+    if (lvl > 10) lvl = 10;
+    int g = (int)mus_vol_gain[lvl - 1];
+    MUS_W16(0x04000070) = 0x0000;          /* wave DAC off while writing */
+    for (int pass = 0; pass < 2; pass++) {
+        for (int j = 0; j < 8; j++) {
+            uint16_t word = 0;
+            for (int k = 0; k < 2; k++) {
+                int s = 2 * j + k;         /* saw sample 0..15 */
+                int sv = (240 + (2 * s - 15) * g + 16) / 32;
+                if (sv < 0) sv = 0;
+                if (sv > 15) sv = 15;
+                word = (uint16_t)(word | ((uint16_t)(sv * 17) << (8 * k)));
+            }
+            MUS_W16(0x04000090 + 2 * j) = word;
+        }
+        MUS_W16(0x04000070) = 0x0040;      /* other bank */
+    }
+    MUS_W16(0x04000070) = 0x00C0;          /* play, 32-sample wave */
+}
 
 static uint8_t  mus_on;
 static uint16_t mus_pos;
@@ -2244,7 +2301,7 @@ static uint32_t mus_clock(void) {
 
 static void mus_noise(uint16_t env, uint16_t freq) {
     if (sfx_fish_on) return; /* the fish sound owns the noise channel */
-    MUS_W16(0x04000078) = env;
+    MUS_W16(0x04000078) = mus_env(env); /* drums are music: MUSIC slider only */
     MUS_W16(0x0400007C) = (uint16_t)(0xC000u | freq);
 }
 
@@ -2289,12 +2346,12 @@ static void mus_play_step(uint32_t pos, uint32_t now) {
     }
 
     /* arpeggio (channel 1) */
-    if ((sc->layers & 2) && !sfx_fish_on) {
+    if ((sc->layers & 2) && !sfx_fish_on && !sfx_key_on) { /* SFX borrow square 1 */
         uint8_t t = sg->arp[st];
         int semi = (t == 0) ? 0 : (t == 1) ? third : (t == 2) ? 7 : 12;
         int m = root + (int)sc->arp_oct + semi - MUS_MELODY_SEMITONES_DOWN;
         uint16_t estep = (sc->arp_vol >= 10) ? 3u : 2u;
-        MUS_W16(0x04000062) = (uint16_t)(((uint32_t)sc->arp_vol << 12) | (estep << 8) | (1u << 6));
+        MUS_W16(0x04000062) = (uint16_t)(((uint32_t)mus_lvl(sc->arp_vol) << 12) | (estep << 8) | (1u << 6));
         MUS_W16(0x04000064) = (uint16_t)(0x8000u | mus_sq_n[m]);
     }
 
@@ -2308,7 +2365,7 @@ static void mus_play_step(uint32_t pos, uint32_t now) {
             if (mus_lead_on) { MUS_W16(0x04000068) = 0; mus_lead_on = 0; }
         } else if (v != MUS_H) {
             uint16_t n = mus_sq_n[(int)v + sc->trans - MUS_MELODY_SEMITONES_DOWN];
-            MUS_W16(0x04000068) = ld->env;
+            MUS_W16(0x04000068) = mus_env(ld->env); /* lead is music: MUSIC slider only */
             MUS_W16(0x0400006C) = (uint16_t)(0x8000u | n);
             mus_lead_on = 1; mus_lead_vib = ld->vib; mus_lead_n = n; mus_lead_last = n; mus_lead_t0 = now;
         }
@@ -2319,9 +2376,14 @@ static void music_set_volume(int lvl) {
     if (lvl < 1) lvl = 1;
     if (lvl > 10) lvl = 10;
     mus_vol_lvl = (uint8_t)lvl;
-    uint16_t m = mus_vol_master[lvl - 1];
-    MUS_W16(0x04000080) = (uint16_t)(0xFF00u | (m << 4) | m);
-    MUS_W16(0x04000082) = (uint16_t)mus_vol_ratio[lvl - 1];
+    /* Shared master / PSG ratio: FIXED at full, all 4 channels L+R.
+     * Neither slider moves these, so MUSIC can never turn SFX down
+     * and SFX can never turn the music down. The MUSIC level itself
+     * is applied per music channel in mus_play_step() / mus_noise()
+     * and to the bass wave here. */
+    MUS_W16(0x04000080) = 0xFF77u;
+    MUS_W16(0x04000082) = 2u;              /* PSG ratio 100% */
+    if (mus_on == 0xA5) mus_wave_write();  /* rescale bass to new level */
 }
 
 /* Switch song: silence every channel, then start the new one from bar 1. */
@@ -2343,18 +2405,9 @@ static void music_set_track(int t) {
 static void music_init(void) {
     MUS_W16(0x04000084) = 0x0080;          /* sound master on          */
     mus_cur = &mus_songs[0]; mus_track = 0; mus_vol_lvl = 8;
-    music_set_volume(8);                   /* all 4 channels, L+R       */
+    music_set_volume(8);                   /* fixed master, all 4 ch L+R */
     MUS_W16(0x04000060) = 0;               /* no pitch sweep            */
-    /* saw wave in both wave banks (so it works whichever bank plays) */
-    MUS_W16(0x04000070) = 0x0000;
-    for (int pass = 0; pass < 2; pass++) {
-        for (int j = 0; j < 8; j++) {
-            uint16_t b0 = (uint16_t)((2 * j) * 17), b1 = (uint16_t)((2 * j + 1) * 17);
-            MUS_W16(0x04000090 + 2 * j) = (uint16_t)(b0 | (b1 << 8));
-        }
-        MUS_W16(0x04000070) = 0x0040;
-    }
-    MUS_W16(0x04000070) = 0x00C0;          /* play, 32-sample wave      */
+    mus_wave_write();                      /* bass saw, scaled to MUSIC 8 */
     /* free-running clock: timer 2 (16384 Hz) cascaded into timer 3 */
     MUS_W16(0x0400010A) = 0; MUS_W16(0x0400010E) = 0;
     MUS_W16(0x04000108) = 0; MUS_W16(0x0400010C) = 0;
@@ -2367,7 +2420,7 @@ static void music_init(void) {
 
 /* flop times (16384 ticks = 1 s), channel volumes and noise pitches */
 static const uint16_t sfx_flop_at[4]  = { 3277, 5570, 7537, 9175 };
-static const uint8_t  sfx_flop_vol[4] = { 11, 9, 7, 5 };
+static const uint8_t  sfx_flop_vol[4] = { 13, 11, 9, 7 }; /* SFX slider only */
 static const uint8_t  sfx_flop_pit[4] = { 0x52, 0x62, 0x42, 0x72 };
 #define SFX_FISH_END 11469u
 static void sfx_fish_tick(uint32_t now) {
@@ -2376,8 +2429,14 @@ static void sfx_fish_tick(uint32_t now) {
     if (e >= SFX_FISH_END) {
         MUS_W16(0x04000060) = 0;      /* sweep off, as the music expects */
         MUS_W16(0x04000062) = 0;
-        sfx_fish_on = 0;
+        sfx_fish_on = 0; sfx_fish_bloop2 = 0;
         return;
+    }
+    if (!sfx_fish_bloop2 && e >= 4096u) { /* second, higher bloop */
+        sfx_fish_bloop2 = 1;
+        MUS_W16(0x04000060) = 0x0022;
+        MUS_W16(0x04000062) = (uint16_t)(((uint32_t)sfx_lvl(10) << 12) | (2u << 8) | (2u << 6));
+        MUS_W16(0x04000064) = (uint16_t)(0x8000u | 1200u);
     }
     while (sfx_fish_stage < 4 && e >= sfx_flop_at[sfx_fish_stage]) {
         int i = sfx_fish_stage++;
@@ -2388,20 +2447,50 @@ static void sfx_fish_tick(uint32_t now) {
 }
 static void sfx_fish_catch(void) {
     if (mus_on != 0xA5) return;
-    sfx_fish_on = 1; sfx_fish_stage = 0; sfx_fish_t0 = mus_clock();
-    /* splash: a burst of noise that dies away */
-    MUS_W16(0x04000078) = (uint16_t)(((uint32_t)sfx_lvl(13) << 12) | (2u << 8));
+    sfx_fish_on = 1; sfx_fish_stage = 0; sfx_fish_bloop2 = 0;
+    sfx_key_on = 0; /* splash wins over any key blip */
+    sfx_fish_t0 = mus_clock();
+    /* splash: a burst of noise that dies away, SFX slider only */
+    MUS_W16(0x04000078) = (uint16_t)(((uint32_t)sfx_lvl(15) << 12) | (2u << 8));
     MUS_W16(0x0400007C) = (uint16_t)(0x8000u | (4u << 4) | 1u);
     /* bloop: square 1 sweeping upward */
     MUS_W16(0x04000060) = 0x0033;
-    MUS_W16(0x04000062) = (uint16_t)(((uint32_t)sfx_lvl(11) << 12) | (2u << 8) | (2u << 6));
+    MUS_W16(0x04000062) = (uint16_t)(((uint32_t)sfx_lvl(13) << 12) | (2u << 8) | (2u << 6));
     MUS_W16(0x04000064) = (uint16_t)(0x8000u | 900u);
+}
+
+/* Key-press blip: SFX slider only, never the MUSIC slider. A short
+ * soft square-1 tick on each newly pressed button (d-pad low, A/START
+ * high, B/SELECT lower, L/R in between). The music arp skips square 1
+ * for the ~55 ms it plays; lead, bass and drums keep going. It never
+ * plays over the fish splash. Polled from vsync(), so every screen
+ * gets it with no per-screen wiring, and changing SFX in Options
+ * blips at the new SFX level while changing MUSIC blips unchanged. */
+static void sfx_key_tick(uint32_t now) {
+    if (sfx_key_on && (int32_t)(now - sfx_key_until) >= 0) sfx_key_on = 0;
+}
+static void sfx_key_poll(void) {
+    uint16_t keys = (uint16_t)(~REG_KEYINPUT & KEY_ANY_MASK);
+    if (!sfx_key_started) { sfx_key_started = 1; sfx_key_prev = keys; return; }
+    uint16_t pressed = (uint16_t)(keys & ~sfx_key_prev);
+    sfx_key_prev = keys;
+    if (!pressed || mus_on != 0xA5 || sfx_fish_on) return;
+    uint16_t freq = 1798u;                                  /* d-pad */
+    if (pressed & (KEY_A | KEY_START)) freq = 1890u;
+    else if (pressed & (KEY_B | KEY_SELECT)) freq = 1714u;
+    else if (pressed & (KEY_L | KEY_R)) freq = 1849u;
+    sfx_key_on = 1;
+    sfx_key_until = mus_clock() + 900u;                     /* ~55 ms */
+    MUS_W16(0x04000060) = 0;                                /* sweep off */
+    MUS_W16(0x04000062) = (uint16_t)(((uint32_t)sfx_lvl(9) << 12) | (1u << 8) | (1u << 6) | 52u);
+    MUS_W16(0x04000064) = (uint16_t)(0xC000u | freq);       /* trigger + length */
 }
 
 static void music_update(void) {
     if (mus_on != 0xA5) return;
     uint32_t now = mus_clock();
     sfx_fish_tick(now);
+    sfx_key_tick(now);
     int32_t d = (int32_t)(now - mus_next);
     if (d >= 0) {
         const uint32_t step = mus_cur->step_ticks;
