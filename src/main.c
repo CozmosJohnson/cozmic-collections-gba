@@ -1947,11 +1947,14 @@ static void sfx_orbit_stop(void) { /* Direct Sound B off; music untouched */
 /* Pre-synthesise both effects at the current SFX level, once, so
  * firing a blaster in flight never synthesises anything (no hitch).
  * Re-baked only if the SFX slider moved since the last bake.
- * Blaster (thunk-zap take): no crack, no hollow pulse, no high
- * pew. A round triangle body thunks out around 640 Hz and drops
- * to a low 190 Hz thump in about 60 ms, with a quiet sub under it
- * and just a breath of filtered air on the front. Three close
- * pitches cycle so a long firefight does not drone on one note.
+ * Blaster (crackle-zap take): a little crack of lightning, not
+ * a thunk and not a cartoon pew. A short highpassed noise snap
+ * and phase jitter on the front, a triangle body with a soft
+ * third-harmonic edge dropping fast from about 1040 Hz then
+ * gliding to about 400, octave sparkle that dies by the tail,
+ * and a second smaller snap partway through. No sub thump.
+ * Three close pitches cycle so a long firefight does not drone
+ * on one note.
  * Mining (soft take): no saw buzz, no whine, no crackle. A warm
  * seamless 1 s hum of triangles (110 Hz with a 111 Hz chorus
  * partner, 220/330/440 over it) swelling gently twice a second,
@@ -1966,36 +1969,45 @@ static void sfx_orbit_stop(void) { /* Direct Sound B off; music untouched */
  * With bit14 clear it runs off timer 0 at ~0.25 Hz and these
  * effects are effectively frozen silent. */
 static void sfx_bake_blaster(void) {
-    static const uint16_t f0[3] = { 640, 590, 690 };
+    static const uint16_t f0[3] = { 1040, 980, 1110 };
     int lvl = (int)sfx_vol_lvl;
     if (lvl < 0) lvl = 0;
     if (lvl > 10) lvl = 10;
     for (int v = 0; v < 3; v++) {
-        uint32_t ph = 0x4000u, ph2 = 0x4000u, rng = 0x12345678u + (uint32_t)v * 0x9E37u;
+        uint32_t ph = 0x4000u, rng = 0x12345678u + (uint32_t)v * 0x9E37u;
         int step = ((int)f0[v] * 8) << 8;
-        int env = 256 << 8, nlp = 0, peak = lvl * 9;
+        int env = 256 << 8, prev_noise = 0, peak = lvl * 9;
         for (int t = 0; t < 1280; t++) {
             if (t >= 512) { sfx_blaster_buf[v][t] = 0; continue; }
-            ph = (ph + (uint32_t)(step >> 8)) & 0xFFFFu;
-            step -= (step >> 8) + (step >> 10); /* pitch sinks to a thump */
-            ph2 = (ph2 + (uint32_t)(step >> 9)) & 0xFFFFu; /* sub at f/2 */
-            int e;
-            if (t < 4) e = (t + 1) * 64; /* soft attack, no click */
-            else { env -= (env >> 6) + (env >> 9); e = env >> 8; }
-            if (e > 256) e = 256;
-            if (t >= 384) e = (e * (512 - t)) >> 7; /* clean tail to zero */
-            int p = (int)(ph >> 8);
-            int mix = (p < 128) ? p * 2 - 128 : 383 - p * 2; /* round body */
-            int po = (int)((ph >> 7) & 0xFFu); /* faint octave, not sparkle */
-            mix += ((po < 128) ? po * 2 - 128 : 383 - po * 2) >> 2;
-            int p2 = (int)(ph2 >> 8);
-            mix += ((p2 < 128) ? p2 * 2 - 128 : 383 - p2 * 2) >> 2;
             rng = rng * 1664525u + 1013904223u;
             int noise = (int)((rng >> 24) & 0xFFu) - 128;
-            nlp += (noise - nlp) >> 2; /* breath of air, lowpassed soft */
-            if (t < 64) mix += (nlp * (64 - t)) >> 8;
-            if (mix > 160) mix = 160 + ((mix - 160) >> 1); /* soft clip */
-            if (mix < -160) mix = -160 + ((mix + 160) >> 1);
+            int crack = noise - prev_noise; /* highpassed: the snap */
+            prev_noise = noise;
+            if (t < 128) /* phase jitter while the crackle lasts */
+                ph = (uint32_t)((int)ph
+                     + (((int)((rng >> 16) & 31u) - 16) * 10)) & 0xFFFFu;
+            ph = (ph + (uint32_t)(step >> 8)) & 0xFFFFu;
+            if (t < 64) step -= (step >> 7); /* fast drop off the crack */
+            else step -= (step >> 10);       /* then a settling glide */
+            int e;
+            if (t < 4) e = (t + 1) * 64; /* fast attack, no click */
+            else { env -= (env >> 7) + (env >> 10); e = env >> 8; }
+            if (e > 256) e = 256;
+            if (t >= 384) e = (e * (512 - t)) >> 7; /* clean tail */
+            int p = (int)(ph >> 8);
+            int mix = (p < 128) ? p * 2 - 128 : 383 - p * 2;
+            int p3 = (int)((ph * 3u >> 8) & 0xFFu); /* electric edge */
+            mix += ((p3 < 128) ? p3 * 2 - 128 : 383 - p3 * 2) >> 2;
+            if (t < 128) { /* octave sparkle, gone by the tail */
+                int po = (int)((ph >> 7) & 0xFFu);
+                mix += (((po < 128) ? po * 2 - 128 : 383 - po * 2)
+                        * (128 - t)) >> 10;
+            }
+            if (t < 96) mix += (crack * (96 - t)) >> 10;
+            if (t >= 128 && t < 160) /* second, smaller snap */
+                mix += (crack * (160 - t)) >> 10;
+            if (mix > 152) mix = 152 + ((mix - 152) >> 1);
+            if (mix < -152) mix = -152 + ((mix + 152) >> 1);
             int out = (((mix * e) >> 8) * peak) >> 7;
             if (out > 127) out = 127;
             if (out < -127) out = -127;
@@ -2592,14 +2604,16 @@ static void sfx_synth_begin(SfxSynth *s, int id, int variant,
         NOISE(0,128,30,1,60,0); break;
     case SFX_DO_BOOST_READY: /* tiny ready chirp */
         NOTE(0,640,880,880,44,1); NOTE(384,1024,1319,1319,48,1); break;
-    case SFX_DO_ENEMY_BLASTER: { /* thunk-zap like yours, lower and
-        duller; variant = fighter kind, meaner kinds sit lower */
-        int f = 520 - variant * 24; if (f < 400) f = 400;
-        NOTE(0,640,f,f/3,76,2); NOTE(0,640,f/2,f/6,30,0);
-        NOISE(0,128,36,2,50,0); break; }
-    case SFX_DO_BOSS_BLASTER: /* deep boss thunk-zap */
-        NOTE(0,1024,300-variant*16,120,92,2);
-        NOTE(0,1024,90,55,60,3); NOISE(0,192,44,2,50,0); break;
+    case SFX_DO_ENEMY_BLASTER: { /* crackle-zap like yours, lower
+        and duller; variant = fighter kind, meaner kinds sit lower */
+        int f = 720 - variant * 36; if (f < 560) f = 560;
+        NOTE(0,768,f,300-variant*20,72,2);
+        NOTE(0,384,f*2,620,26,1);
+        NOISE(0,192,54,0,95,0); NOISE(128,128,30,0,90,0); break; }
+    case SFX_DO_BOSS_BLASTER: /* deep boss crackle-zap */
+        NOTE(0,1024,500-variant*24,190,84,2);
+        NOTE(0,512,1000,420,30,1); NOTE(0,1024,130,82,36,3);
+        NOISE(0,256,62,0,95,0); NOISE(160,160,36,0,90,0); break;
     case SFX_DO_PLAYER_BEAM: { /* zap; variant = slot + ammo*16 +
         crit*128, each beam weapon its own pitch */
         static const int16_t base[10] =
@@ -3070,9 +3084,10 @@ static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; 
  * Tracks 9-11 are dubstep: half-time drums, sub bass, wobble riff.
  * Tracks 25-27 are slow spooky sci-fi space tones in the Deep Relay /
  * Glass Orbit family: sparse pad arp, long sub bass, slow lead.
- * Track 24 FREE AS THE WIND is the title tune and always starts the
- * game: a 112 BPM haunted music box, hook in from bar 1. Tracks
- * 25-27 are HAUNTED ORBIT, PALE COMET and VOID CAROUSEL. */
+ * Track 20 AFTERBURNER is the title tune and always starts the
+ * game: 148 BPM boss drive, hook in from bar 1. Track 24 FREE
+ * AS THE WIND is a 112 BPM haunted music box; tracks 25-27 are
+ * HAUNTED ORBIT, PALE COMET and VOID CAROUSEL. */
 #ifndef MUS_W16
 #define MUS_W16(a) (*(volatile uint16_t *)(a))
 #endif
@@ -4295,8 +4310,9 @@ static const struct MusSec mus_sec19[9] = {
 };
 
 /* ===== Track 20: "Afterburner" - 148 BPM boss drive, C minor.
+ * The title tune: starts on the main title every single game.
  * Driving 16th bass, stab build, octave-jump chorus lead over
- * Cm-Ab-Eb-Bb with an Fm-G turnaround. */
+ * Cm-Ab-Eb-Bb with an Fm-G turnaround. ===== */
 static const uint8_t mus_chord_root20[8]  = { 36, 32, 39, 34, 29, 31, 37, 35 };
 static const uint8_t mus_chord_minor20[8] = { 1, 0, 0, 0, 1, 0, 0, 1 };
 static const uint8_t mus_prog20[4][8] = {
@@ -4534,13 +4550,13 @@ static const struct MusSec mus_sec23[9] = {
 };
 
 /* ===== Track 24: "Free as the Wind" - 112 BPM spooky-whimsical, A minor.
- * The title tune, rewritten again: the slow pad version droned, so
+ * Rewritten again: the slow pad version droned, so
  * this one is a haunted music box at a walking pace. The hook is in
  * from bar 1 (no eight-bar pad intro), plucked arp on the eighths,
  * boom-chick bass, sparse western drums, and a lead that keeps
  * sliding through Eb against the E chord for the spook. Am-F-C-E
- * verse/chorus, Dm-G-F-E lift, Bb shadow in the break. Still
- * starts every game. ===== */
+ * verse/chorus, Dm-G-F-E lift, Bb shadow in the break. In the
+ * shuffle with the rest now. ===== */
 static const uint8_t mus_chord_root24[8]  = { 33, 29, 36, 28, 26, 31, 34, 27 };
 static const uint8_t mus_chord_minor24[8] = { 1, 0, 0, 0, 1, 0, 0, 0 };
 static const uint8_t mus_prog24[4][8] = {
@@ -4801,7 +4817,7 @@ struct MusSong {
     uint8_t steps; /* steps per bar: 0 = the usual 16 (4/4), 12 = waltz (3/4) */
 };
 #define MUS_TRACK_COUNT 27
-#define MUS_TITLE_TRACK 23 /* FREE AS THE WIND: starts every game, no matter what */
+#define MUS_TITLE_TRACK 19 /* AFTERBURNER: starts every game, no matter what */
 static const char *const mus_track_names[MUS_TRACK_COUNT] = {
     "STARFALL DRIVE", "NIGHT DRIVE", "NEON RUNNER", "VOID SIGNAL", "ARCADE ASCENT",
     "DEEP RELAY", "GLASS ORBIT", "COLD STAR",
@@ -4863,7 +4879,7 @@ static uint8_t  mus_bag[MUS_TRACK_COUNT];
 static uint8_t  mus_bag_n;
 static uint8_t  mus_song_done;          /* last step played, advance next */
 static uint32_t mus_rng = 0x9E3779B9u;
-/* The title tune is fixed: FREE AS THE WIND starts on the main title
+/* The title tune is fixed: AFTERBURNER starts on the main title
  * every single game, brand new save or not, whatever track was saved,
  * and again whenever the player backs out to the PRESS START title.
  * No random first-press pick and no saved-track override. The shuffle
@@ -5159,7 +5175,7 @@ static void mus_stir_entropy(void) {
 }
 /* Start the title tune from bar 1. Used at boot (via save_load, fresh
  * or loaded), after RESET SAVE, and on landing back on the PRESS START
- * title, so the game always opens on FREE AS THE WIND. Stirring the
+ * title, so the game always opens on AFTERBURNER. Stirring the
  * entropy here keeps the shuffle order after it different each session
  * even though the opening song never changes. */
 static void mus_start_title_track(void) {
@@ -49766,7 +49782,7 @@ static int do_fire_mount(int slot,int copy,int mount_index,int total_mounts){
  }
  if(kind==1)sfx_orbit_event(SFX_DO_PLAYER_BEAM,slot+(ammo<<4)+(crit?128:0));
  else if(kind==2)sfx_orbit_event(SFX_DO_PLAYER_MISSILE,slot+(ammo<<4));
- else sfx_orbit_blaster(); /* bolts: the soft thunk-zap */
+ else sfx_orbit_blaster(); /* bolts: the crackle-zap */
  if(do_ammo_just_emptied)sfx_orbit_event(SFX_DO_AMMO_EMPTY,ammo);
  return 1;
 }
@@ -50071,14 +50087,20 @@ static void do_draw_boss_skull(int x,int y){
  draw_filled_circle(x-6,y+4,1,red);draw_filled_circle(x+6,y-4,1,red);
 }
 static void do_draw_fighter_shot(void){
- int x,y,vx,vy,tx,ty;
+ int x,y,vx,vy,ux,uy,px,py,hx,hy,mx,my;
  if(!do_fshot_live)return;
  x=(int)(do_fshot_x_fp>>8);y=(int)(do_fshot_y_fp>>8);
  vx=((int)do_fshot_vx_fp>0)-((int)do_fshot_vx_fp<0);vy=((int)do_fshot_vy_fp>0)-((int)do_fshot_vy_fp<0);
- tx=x-vx*5;ty=y-vy*5;
+ ux=vx*((vx&&vy)?4:6);uy=vy*((vx&&vy)?4:6); /* ~6 px along the shot */
+ px=-vy;py=vx;
+ hx=x+ux/3;hy=y+uy/3;mx=x-ux/2;my=y-uy/2;
  uint16_t shot=(do_fshot_kind>=3)?RGB15(23,7,31):(do_fshot_kind==2?RGB15(23,8,27):(do_fshot_kind==1?RGB15(31,15,4):RGB15(24,5,7)));
- draw_line_15(tx,ty,x,y,shot);
- draw_filled_circle(x,y,2,shot);draw_filled_circle(x,y,1,RGB15(31,28,18));
+ /* same tapered capsule as your bolts, in enemy colours */
+ draw_line_15(x-ux,y-uy,mx,my,dim_rgb15(shot,2));
+ draw_line_15(mx+px,my+py,hx+px,hy+py,dim_rgb15(shot,1));
+ draw_line_15(mx-px,my-py,hx-px,hy-py,dim_rgb15(shot,1));
+ draw_line_15(mx,my,hx,hy,shot);
+ draw_filled_circle(hx,hy,2,shot);draw_filled_circle(hx,hy,1,RGB15(31,28,18));
 }
 static void do_draw_laser_shot(int tx,int ty,int type,int timer,int duration){
  int dx=tx-120,dy=ty-80,mag=do_approx_len(dx,dy);
@@ -50190,16 +50212,24 @@ static void do_draw_weapon_effects(void){
    draw_line_15(x-ux+px,y-uy+py,x-ux-px,y-uy-py,glow);
    draw_filled_circle(x-ux,y-uy,2,RGB15(31,16,3));
    draw_filled_circle(x+ux,y+uy,1,glow);
-  }else{
-   int dx=do_proj_tx[i]-do_proj_sx[i],dy=do_proj_ty[i]-do_proj_sy[i];
-   int major=do_abs_int(dx)>do_abs_int(dy)?do_abs_int(dx):do_abs_int(dy);
-   int trail_x,trail_y;
-   if(major<1)major=1;
-   trail_x=x-(dx*6)/major;trail_y=y-(dy*6)/major;
-   draw_line_15(trail_x,trail_y,x,y,dim_rgb15(glow,1));
-   draw_filled_circle(x,y,2,glow);
-   draw_filled_circle(x,y,1,RGB15(31,31,31));
-  }
+   }else{ /* blaster bolt: tapered capsule with a white-hot head,
+     * glow shoulders and a fading tail, not a dot on a stick */
+    int dx=do_proj_tx[i]-do_proj_sx[i],dy=do_proj_ty[i]-do_proj_sy[i];
+    int mag=do_approx_len(dx,dy);if(mag<1)mag=1;
+    int ux=(dx*8)/mag,uy=(dy*8)/mag;   /* ~8 px along the shot */
+    int px=(-dy*2)/mag,py=(dx*2)/mag;  /* ~2 px across it */
+    int hx=x+ux/3,hy=y+uy/3;           /* head, ahead of centre */
+    int mx=x-ux/2,my=y-uy/2;           /* where the tail tapers */
+    draw_line_15(x-ux,y-uy,mx,my,dim_rgb15(glow,2));
+    draw_line_15(mx+px/2,my+py/2,hx+px/2,hy+py/2,dim_rgb15(glow,1));
+    draw_line_15(mx-px/2,my-py/2,hx-px/2,hy-py/2,dim_rgb15(glow,1));
+    draw_line_15(mx,my,hx,hy,glow);
+    draw_line_15(x,y,hx,hy,RGB15(31,31,31));
+    draw_filled_circle(hx,hy,2,glow);
+    draw_filled_circle(hx,hy,1,RGB15(31,31,31));
+    if((do_tick>>1)&1)draw_filled_circle(mx+px,my+py,1,dim_rgb15(glow,1));
+    else draw_filled_circle(mx-px,my-py,1,dim_rgb15(glow,1));
+   }
  }
 }
 static void do_save_capture(void){
@@ -51728,23 +51758,43 @@ static void do_draw(void){
   static const int8_t exhaust_base[DO_FRAME_SLOTS]={8,14,11,13,16,12,17,12,16,11,12,18,13,12,17,12,16,15,17,18,16,20,18,22,24,24,20,26};
   int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;
   int ebase=exhaust_base[f];
-  if((do_boost_timer>0||do_thrust_dx||do_thrust_dy)&&!do_braking){
-   int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;
-   int boost=do_boost_timer>0;
-   int base=ebase+(boost?2:0);
-   int tip=base+(boost?12:7);
-   int bx=x-fx*base,by=y-fy*base,tx=x-fx*tip,ty=y-fy*tip;
-   int spread=boost?3:2;
-   draw_line_15(bx+px*(spread+1),by+py*(spread+1),tx+px,ty+py,RGB15(18,6,2));
-   draw_line_15(bx-px*(spread+1),by-py*(spread+1),tx-px,ty-py,RGB15(18,6,2));
-   draw_line_15(bx+px*spread,by+py*spread,tx,ty,RGB15(31,10,2));
-   draw_line_15(bx-px*spread,by-py*spread,tx,ty,RGB15(31,18,4));
-   draw_line_15(bx,by,tx,ty,boost?RGB15(31,31,22):RGB15(31,28,14));
-   if(boost){
-    draw_filled_circle(tx,ty,1,RGB15(31,31,28));
-    draw_filled_circle(bx,by,1,RGB15(31,20,6));
+   if((do_boost_timer>0||do_thrust_dx||do_thrust_dy)&&!do_braking){
+    int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;
+    int boost=do_boost_timer>0;
+    if(f==0){
+     /* Silver Core: no red afterburner, ever. Normal thrust and
+      * the booster both burn as the same baby blue candle flame
+      * as the braking retro jets -- just one rear teardrop, a
+      * touch longer and two-sided on boost, so the starter core
+      * looks as weak as it is. Bigger frames keep the red flame
+      * and the big booster below. */
+     int dx=-fx,dy=-fy; /* flame points rearward */
+     int inr=ebase-2;if(inr<4)inr=4;
+     int flame=(boost?7:5)+((int)((do_tick>>1)&1u));
+     int outr;
+     if((do_tick&7u)==0&&flame>4)flame--; /* candle gutters */
+     if(dx&&dy){inr=inr*3/4;flame=flame*3/4;}
+     outr=inr+flame;
+     draw_line_15(x+dx*inr+px,y+dy*inr+py,x+dx*(outr-2)+px,y+dy*(outr-2)+py,RGB15(6,20,31));
+     if(boost)draw_line_15(x+dx*inr-px,y+dy*inr-py,x+dx*(outr-3)-px,y+dy*(outr-3)-py,RGB15(6,20,31));
+     draw_line_15(x+dx*inr,y+dy*inr,x+dx*outr,y+dy*outr,RGB15(20,30,31));
+     draw_filled_circle(x+dx*inr,y+dy*inr,1,RGB15(20,30,31)); /* flame base */
+    }else{
+     int base=ebase+(boost?2:0);
+     int tip=base+(boost?12:7);
+     int bx=x-fx*base,by=y-fy*base,tx=x-fx*tip,ty=y-fy*tip;
+     int spread=boost?3:2;
+     draw_line_15(bx+px*(spread+1),by+py*(spread+1),tx+px,ty+py,RGB15(18,6,2));
+     draw_line_15(bx-px*(spread+1),by-py*(spread+1),tx-px,ty-py,RGB15(18,6,2));
+     draw_line_15(bx+px*spread,by+py*spread,tx,ty,RGB15(31,10,2));
+     draw_line_15(bx-px*spread,by-py*spread,tx,ty,RGB15(31,18,4));
+     draw_line_15(bx,by,tx,ty,boost?RGB15(31,31,22):RGB15(31,28,14));
+     if(boost){
+      draw_filled_circle(tx,ty,1,RGB15(31,31,28));
+      draw_filled_circle(bx,by,1,RGB15(31,20,6));
+     }
+    }
    }
-  }
   /* Braking retro jets: baby candle flames, not a thousand
    * gallons of fuel. One tiny flickering teardrop at the hull
    * edge in each of the eight directions, 3-5 px long on any
@@ -54290,7 +54340,7 @@ reset_duel:
                     unload_to_press_start = 0;
                     title_screensaver_mode = 0;
                     duel_phase = PHASE_TITLE; skip_title = 0;
-                    mus_start_title_track(); /* title always opens on FREE AS THE WIND */
+                    mus_start_title_track(); /* title always opens on AFTERBURNER */
                     title_mask_ready = 0; title_star_prev_valid = 0; bgs_off();
                     vsync(); draw_title_frame(&rng_seed);
                 }
