@@ -48808,6 +48808,7 @@ static void do_defeat_boss(int x,int y){
  do_show_popup(4,gold,0,0,0);
  sfx_orbit_event(SFX_DO_BOSS_DOWN,kind);
 }
+static int do_frame_hull_max(void);
 static void do_update_fighters(void){
  int i;
  do_try_boss_encounter();
@@ -52114,9 +52115,9 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   }else if(pressed&(KEY_RIGHT|KEY_DOWN)){
    do_frame_cursor=(do_frame_cursor+1)%DO_FRAME_SLOTS;do_frame_notice=0;
   }else if(pressed&KEY_A){
-    do_frame_notice=45;
+    do_frame_notice=45;int frame_sfx=0;
     {
-     uint32_t bit=(1u<<do_frame_cursor);int frame_sfx=0;
+     uint32_t bit=(1u<<do_frame_cursor);
     if(!(do_frame_owned_mask&bit)){
      if(do_level>=(uint64_t)do_frame_req_level(do_frame_cursor) && (uint32_t)do_gold>=(uint32_t)do_frame_req_gold(do_frame_cursor)){
        do_gold-=do_frame_req_gold(do_frame_cursor);do_frame_owned_mask|=bit;do_frame_notice=60;frame_sfx=1;
