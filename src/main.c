@@ -831,11 +831,18 @@ static int g_screen_hidden = 0;
 static void screen_hide(void) { /* no blank frame: hiding BG2 until the next vsync flashed every menu */ }
 static void music_update(void);
 /* Keeps the music playing no matter what: drawing code calls this
- * once per row or per letter, and EVERY call checks whether the next
- * music step is due, so a heavy redraw after a key press can never
- * delay or skip a note. No key press makes any sound or touches any
- * music channel; keys only do what the game screen does with them. */
-static inline void music_poll(void) { music_update(); }
+ * once per row or per letter, so a heavy redraw after a key press can
+ * never delay or skip a note. No key press makes any sound or touches
+ * any music channel; keys only do what the game screen does with them.
+ * The check itself is throttled to every 128th call: Dark Orbit paints
+ * thousands of rows a frame and reading the hardware clock on every
+ * single one was measurable lag, while the fastest music step is over
+ * 100 ms apart and vsync still checks every frame, so a step is never
+ * delayed by more than a sliver of a redraw. */
+static inline void music_poll(void) {
+    static uint8_t skip;
+    if ((++skip & 127u) == 0) music_update();
+}
 static void vsync(void) { music_update(); for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) {} for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) {} if (g_screen_hidden) { REG_DISPCNT |= BG2_ENABLE; g_screen_hidden = 0; } g_coin_anim_frame++; screen_shake_tick(); bgs_tick(); }
 static void wait_frames(int n) { for (int i = 0; i < n; i++) vsync(); }
 /* Menu crystal bezel (draw_menu_crystal_finish) state: 1 while the
@@ -1105,10 +1112,10 @@ static uint16_t candy_ink(uint16_t c, int x) {
 }
 static void draw_text_5x7(int x, int y, const char *str, int scale, uint16_t color) {
     int cx = x;
+    uint16_t ink = candy_ink(color, cx); /* same for every letter */
     for (int i = 0; str[i] != '\0'; i++) {
         music_poll();
         const uint8_t *rows = glyph_5x7(str[i]);
-        uint16_t ink = candy_ink(color, cx);
         for (int r = 0; r < 7; r++) {
             uint8_t bits = rows[r];
             for (int c = 0; c < 5; c++) if (bits & (1 << (4 - c)))
@@ -1316,12 +1323,12 @@ static void draw_text_small(int x, int y, const char *str, int scale, uint16_t c
     int cx = x;
     int ui = (do_ui_font && scale == 1);
     int rh = ui ? 7 : 6;
+    uint16_t ink = candy_ink(do_ui_lift(color), cx); /* same every letter */
     for (int i = 0; str[i] != '\0'; i++) {
         music_poll();
         if (cx >= text_clip_x1) break;
         if (cx + 4 * scale > text_clip_x0) {
             const uint8_t *rows = ui ? do_ui_glyph(str[i]) : glyph_4x6(str[i]);
-            uint16_t ink = candy_ink(do_ui_lift(color), cx);
             for (int r = 0; r < rh; r++) {
                 uint8_t bits = rows[r];
                 if (!bits) continue;
@@ -1354,13 +1361,13 @@ static void draw_text_small_fit(int x, int y, const char *str, int max_w, uint16
     while (str[len] != '\0') len++;
     if (len <= 0) return;
     if (len * 5 <= max_w) { draw_text_small(x, y, str, 1, color); return; }
+    uint16_t ink = candy_ink(do_ui_lift(color), x); /* same every letter */
     for (int i = 0; i < len; i++) {
         int cx = x + (i * max_w) / len;
         if (cx >= text_clip_x1) break;
         if (cx + 3 <= text_clip_x0) continue;
         music_poll();
         const uint8_t *rows = glyph_3x6(str[i]);
-        uint16_t ink = candy_ink(do_ui_lift(color), cx);
         for (int r = 0; r < 6; r++) {
             uint8_t bits = rows[r];
             int py = y + r;
@@ -1398,11 +1405,11 @@ static void draw_text_fit(int x, int y, const char *str, int max_w, uint16_t col
     if (len <= 0) return;
     if (len * 6 <= max_w) { draw_text_5x7(x, y, str, 1, color); return; }
     if (len * 5 > max_w) { draw_text_small_fit(x, y + 1, str, max_w, color); return; }
+    uint16_t ink = candy_ink(color, x); /* same for every letter */
     for (int i = 0; i < len; i++) {
         int cx = x + (i * max_w) / len;
         music_poll();
         const uint8_t *rows = glyph_4x7(str[i]);
-        uint16_t ink = candy_ink(color, cx);
         for (int r = 0; r < 7; r++) {
             uint8_t bits = rows[r];
             int py = y + r;
@@ -1870,11 +1877,14 @@ static __attribute__((unused)) void sfx_tone(uint16_t rate, uint8_t len_ticks, u
 static __attribute__((unused)) void sfx_stop(void) { sfx_fish_stop(); }
 static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; (void)total; (void)reversing; }
 
-/* ===== Background music: five original 80s synth / sci-fi / arcade tracks =====
+/* ===== Background music: eight original synth / sci-fi / arcade tracks =====
  * Uses only the four built-in GBA sound channels, so it adds no ROM data
  * and no interrupts. A hardware clock (timers 2+3) keeps the tempo steady
  * even if a screen is slow; music_update() is called from every vsync.
- * Track 1: 104 bars at 128 BPM; each track loops independently.
+ * Track 1: 104 bars at 128 BPM. When a song ends the next one is
+ * picked from a shuffled bag (see mus_bag_pop): never just the next
+ * track down the list, never the same song twice in a row, and every
+ * other track plays once before the bag refills.
  *   channel 1 = arpeggio, 2 = lead, 3 = bass (saw wave), 4 = drums */
 #ifndef MUS_W16
 #define MUS_W16(a) (*(volatile uint16_t *)(a))
@@ -1911,13 +1921,15 @@ static const uint8_t mus_prog[4][8] = {
 };
 
 /* drum bits: 1 kick, 2 snare, 4 hat, 8 open hat */
-static const uint8_t mus_drum_pat[6][16] = {
+static const uint8_t mus_drum_pat[8][16] = {
     { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0 },
     { 1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0 },
     { 1,0,8,0, 1,0,8,0, 1,0,8,0, 1,0,8,0 },
     { 1,0,4,0, 2,0,4,1, 1,0,4,0, 2,0,4,0 },
     { 1,0,4,0, 2,0,8,0, 1,0,1,4, 2,0,8,4 },
-    { 1,0,0,0, 8,0,0,0, 1,0,0,0, 8,0,0,0 }
+    { 1,0,0,0, 8,0,0,0, 1,0,0,0, 8,0,0,0 },
+    { 1,0,0,0, 0,0,0,0, 0,0,0,8, 0,0,0,0 }, /* deep: one kick a bar */
+    { 1,0,0,0, 0,0,4,0, 0,0,0,0, 1,0,4,0 }  /* deep: slow pulse     */
 };
 static const uint8_t mus_bass_pat[3][16] = {
     { 1,1,2,1, 1,1,2,1, 1,1,2,1, 1,2,1,2 },
@@ -1969,8 +1981,10 @@ static const struct MusLead mus_lead_tab[5] = {
     { mus_lead_break,  7, (uint16_t)(( 9u << 12) | (0u << 8) | (2u << 6)), 1 }
 };
 
-struct MusSec { uint8_t bars, prog, drums, layers, lead, bass, arp_oct, arp_vol; int8_t trans; };
-/* layers: 1 bass, 2 arp, 8 drum fill at the end of each 8 bars */
+struct MusSec { uint8_t bars, prog, drums, layers, lead, bass, arp_oct, arp_vol; int8_t trans; uint8_t arp_decay; };
+/* layers: 1 bass, 2 arp, 8 drum fill at the end of each 8 bars.
+ * arp_decay 0 keeps the old plucky arp envelope; the slow tracks set
+ * it higher so each arp note swells and fades like a pad instead. */
 static const struct MusSec mus_sec[10] = {
     {  8, 0, 1, 2,  0, 0, 36, 12, 0 },  /* intro: arp + kick          */
     {  8, 0, 2, 3,  0, 0, 36, 10, 0 },  /* intro 2: bass + hats       */
@@ -2212,26 +2226,221 @@ static const struct MusSec mus_sec5[10] = {
     {16,1,4,11,3,0,24,10,2 }, { 8,3,2, 3,0,0,36,11,0 }
 };
 
-/* One entry per track: everything that differs between the songs. */
+/* ===== Track 6: "Deep Relay" - 72 BPM slow deep sci-fi, D minor ===== */
+static const uint8_t mus_chord_root6[8]  = { 38, 34, 29, 36, 31, 33, 39, 33 };
+static const uint8_t mus_chord_minor6[8] = { 1, 0, 0, 0, 1, 1, 0, 0 };
+static const uint8_t mus_prog6[4][8] = {
+    { 0,1,2,3,0,1,4,7 },
+    { 0,6,1,3,0,6,4,7 },
+    { 4,4,1,7,4,4,1,7 },
+    { 0,1,2,3,0,1,4,5 }
+};
+static const uint8_t mus_arp_pat6[16] = { 0,MUS_R,MUS_R,MUS_R,2,MUS_R,MUS_R,MUS_R,1,MUS_R,MUS_R,MUS_R,3,MUS_R,2,MUS_R };
+static const uint8_t mus_lead_verse6[4][16] = {
+    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,69,MUS_H,MUS_H,MUS_H },
+    { 70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_pre6[4][16] = {
+    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,73,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_chorus6[8][16] = {
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,75,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,70,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,84,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,84,MUS_H,MUS_H,MUS_H,86,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,82,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H },
+    { 82,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,73,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_break6[8][16] = {
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,65,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,62,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 67,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+};
+static const struct MusLead mus_lead_tab6[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse6, 3, (uint16_t)((10u << 12) | (7u << 8) | (1u << 6)), 1 },
+    { mus_lead_pre6, 3, (uint16_t)((9u << 12) | (6u << 8) | (1u << 6)), 0 },
+    { mus_lead_chorus6, 7, (uint16_t)((11u << 12) | (7u << 8) | (1u << 6)), 1 },
+    { mus_lead_break6, 7, (uint16_t)((8u << 12) | (0u << 8) | (2u << 6)), 1 }
+};
+static const struct MusSec mus_sec6[8] = {
+    {  8, 3, 0, 2, 0, 0,24, 7, 0, 7 },
+    {  8, 3, 6, 3, 0, 2,24, 7, 0, 7 },
+    {  8, 0, 6, 3, 1, 2,24, 6, 0, 7 },
+    {  8, 2, 5,11, 2, 1,24, 7, 0, 6 },
+    {  8, 1, 7, 3, 3, 1,24, 8, 0, 6 },
+    {  8, 3, 0, 3, 4, 2,24, 6, 0, 7 },
+    {  8, 1, 7, 3, 3, 1,24, 8, 0, 6 },
+    {  8, 3, 0, 2, 0, 0,24, 7, 0, 7 }
+};
+
+/* ===== Track 7: "Glass Orbit" - 66 BPM slow deep sci-fi, A minor ===== */
+static const uint8_t mus_chord_root7[8]  = { 33, 29, 36, 31, 28, 38, 34, 40 };
+static const uint8_t mus_chord_minor7[8] = { 1, 0, 0, 0, 1, 1, 0, 0 };
+static const uint8_t mus_prog7[4][8] = {
+    { 0,1,2,3,0,1,5,7 },
+    { 0,6,1,3,0,6,5,7 },
+    { 5,5,1,7,5,5,1,7 },
+    { 0,4,1,2,0,4,1,7 }
+};
+static const uint8_t mus_arp_pat7[16] = { 0,MUS_R,2,MUS_R,MUS_R,MUS_R,1,MUS_R,3,MUS_R,2,MUS_R,MUS_R,MUS_R,1,MUS_R };
+static const uint8_t mus_lead_verse7[4][16] = {
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_pre7[4][16] = {
+    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 80,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_chorus7[8][16] = {
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 82,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 84,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 83,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,84,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 86,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,82,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 80,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_break7[8][16] = {
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 67,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 65,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,68,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+};
+static const struct MusLead mus_lead_tab7[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse7, 3, (uint16_t)((9u << 12) | (7u << 8) | (1u << 6)), 1 },
+    { mus_lead_pre7, 3, (uint16_t)((8u << 12) | (6u << 8) | (1u << 6)), 0 },
+    { mus_lead_chorus7, 7, (uint16_t)((10u << 12) | (7u << 8) | (1u << 6)), 1 },
+    { mus_lead_break7, 7, (uint16_t)((8u << 12) | (0u << 8) | (2u << 6)), 1 }
+};
+static const struct MusSec mus_sec7[8] = {
+    {  8, 3, 0, 2, 0, 0,24, 6, 0, 7 },
+    {  8, 3, 6, 3, 0, 2,24, 6, 0, 7 },
+    {  8, 0, 6, 3, 1, 2,24, 6, 0, 7 },
+    {  8, 2, 5,11, 2, 1,24, 7, 0, 6 },
+    {  8, 1, 6, 3, 3, 2,24, 7, 0, 7 },
+    {  8, 3, 0, 3, 4, 2,24, 6, 0, 7 },
+    {  8, 1, 7, 3, 3, 1,24, 7, 0, 6 },
+    {  8, 3, 0, 2, 0, 0,24, 6, 0, 7 }
+};
+
+/* ===== Track 8: "Cold Star" - 78 BPM slow deep sci-fi, C sharp minor ===== */
+static const uint8_t mus_chord_root8[8]  = { 37, 33, 28, 35, 30, 38, 32, 35 };
+static const uint8_t mus_chord_minor8[8] = { 1, 0, 0, 0, 1, 0, 0, 1 };
+static const uint8_t mus_prog8[4][8] = {
+    { 0,1,2,3,0,1,4,6 },
+    { 0,5,1,3,0,5,4,6 },
+    { 4,4,5,6,4,4,5,6 },
+    { 0,4,1,2,0,4,7,6 }
+};
+static const uint8_t mus_arp_pat8[16] = { 0,MUS_R,MUS_R,2,MUS_R,MUS_R,1,MUS_R,0,MUS_R,MUS_R,2,MUS_R,3,MUS_R,2 };
+static const uint8_t mus_lead_verse8[4][16] = {
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,73,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 80,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 78,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,75,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_pre8[4][16] = {
+    { 78,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 86,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 75,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_chorus8[8][16] = {
+    { 85,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 86,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 83,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,78,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 85,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,88,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 86,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,83,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,78,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 80,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,75,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_break8[8][16] = {
+    { 73,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,73,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 73,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,68,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 66,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    { 68,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,75,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+};
+static const struct MusLead mus_lead_tab8[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse8, 3, (uint16_t)((10u << 12) | (7u << 8) | (1u << 6)), 1 },
+    { mus_lead_pre8, 3, (uint16_t)((9u << 12) | (6u << 8) | (1u << 6)), 0 },
+    { mus_lead_chorus8, 7, (uint16_t)((11u << 12) | (7u << 8) | (1u << 6)), 1 },
+    { mus_lead_break8, 7, (uint16_t)((8u << 12) | (0u << 8) | (2u << 6)), 1 }
+};
+static const struct MusSec mus_sec8[8] = {
+    {  8, 3, 0, 2, 0, 0,24, 7, 0, 7 },
+    {  8, 3, 6, 3, 0, 2,24, 7, 0, 7 },
+    {  8, 0, 7, 3, 1, 2,24, 6, 0, 7 },
+    {  8, 2, 5,11, 2, 1,24, 7, 0, 6 },
+    {  8, 1, 7, 3, 3, 1,24, 8, 0, 6 },
+    {  8, 3, 0, 3, 4, 2,24, 6, 0, 7 },
+    {  8, 1, 7, 3, 3, 1,24, 8, 0, 6 },
+    {  8, 3, 0, 2, 0, 0,24, 7, 0, 7 }
+};
+
+/* One entry per track: everything that differs between the songs.
+ * Adding a song is just one more entry here (plus its data above):
+ * the shuffle bag sizes itself from MUS_TRACK_COUNT. */
 struct MusSong {
     const struct MusSec *sec; uint8_t nsec; uint16_t bars; uint16_t step_ticks;
     const uint8_t (*prog)[8]; const uint8_t *croot; const uint8_t *cminor;
     const struct MusLead *lead; const uint8_t *arp;
 };
-#define MUS_TRACK_COUNT 5
+#define MUS_TRACK_COUNT 8
 static const char *const mus_track_names[MUS_TRACK_COUNT] = {
-    "STARFALL DRIVE", "NIGHT DRIVE", "NEON RUNNER", "VOID SIGNAL", "ARCADE ASCENT"
+    "STARFALL DRIVE", "NIGHT DRIVE", "NEON RUNNER", "VOID SIGNAL", "ARCADE ASCENT",
+    "DEEP RELAY", "GLASS ORBIT", "COLD STAR"
 };
 static const struct MusSong mus_songs[MUS_TRACK_COUNT] = {
     { mus_sec,  10, MUS_BARS, MUS_STEP_TICKS, mus_prog,  mus_chord_root,  mus_chord_minor,  mus_lead_tab,  mus_arp_pat  },
     { mus_sec2, 10, 112,      2234,           mus_prog2, mus_chord_root2, mus_chord_minor2, mus_lead_tab2, mus_arp_pat2 },
     { mus_sec3, 10, 112,      1862,           mus_prog3, mus_chord_root3, mus_chord_minor3, mus_lead_tab3, mus_arp_pat3 },
     { mus_sec4, 10, 112,      2560,           mus_prog4, mus_chord_root4, mus_chord_minor4, mus_lead_tab4, mus_arp_pat4 },
-    { mus_sec5, 10, 112,      1707,           mus_prog5, mus_chord_root5, mus_chord_minor5, mus_lead_tab5, mus_arp_pat5 }
+    { mus_sec5, 10, 112,      1707,           mus_prog5, mus_chord_root5, mus_chord_minor5, mus_lead_tab5, mus_arp_pat5 },
+    { mus_sec6,  8,  64,      3413,           mus_prog6, mus_chord_root6, mus_chord_minor6, mus_lead_tab6, mus_arp_pat6 },
+    { mus_sec7,  8,  64,      3724,           mus_prog7, mus_chord_root7, mus_chord_minor7, mus_lead_tab7, mus_arp_pat7 },
+    { mus_sec8,  8,  64,      3151,           mus_prog8, mus_chord_root8, mus_chord_minor8, mus_lead_tab8, mus_arp_pat8 }
 };
 static const struct MusSong *mus_cur;   /* set in music_init() */
 static uint8_t  mus_vol_lvl;            /* 1..10, set in music_init() */
 static uint8_t  mus_track;              /* 0..MUS_TRACK_COUNT-1 */
+/* Shuffle bag: every track except the one playing, in random order.
+ * A song ending pops the next track off the bag, so the order is
+ * never just down the list, a song never repeats back to back, and
+ * every other track plays once before the bag refills. Refills
+ * itself, so it keeps working as more tracks are added. */
+static uint8_t  mus_bag[MUS_TRACK_COUNT];
+static uint8_t  mus_bag_n;
+static uint8_t  mus_song_done;          /* last step played, advance next */
+static uint32_t mus_rng = 0x9E3779B9u;
 
 /* MUSIC level 1..10 -> gain for the MUSIC channels only, in 16ths.
  * This used to drive the shared master volume / PSG ratio, which also
@@ -2293,6 +2502,50 @@ static uint32_t mus_clock(void) {
     return ((uint32_t)hi2 << 16) | lo;
 }
 
+static uint32_t mus_rand(void) { /* xorshift32 */
+    mus_rng ^= mus_rng << 13;
+    mus_rng ^= mus_rng >> 17;
+    mus_rng ^= mus_rng << 5;
+    return mus_rng;
+}
+static void mus_bag_remove(int t) { /* a hand-picked track leaves the bag */
+    for (int i = 0; i < mus_bag_n; i++) {
+        if (mus_bag[i] == (uint8_t)t) {
+            mus_bag[i] = mus_bag[--mus_bag_n];
+            return;
+        }
+    }
+}
+static int mus_bag_pop(void) {
+    if (mus_bag_n == 0) {
+        int n = 0;
+        /* Seed from the hardware clock at refill time: how long the
+         * game has been running differs every session, so the order
+         * is not the same every time you play. */
+        mus_rng ^= mus_clock() * 2654435761u;
+        if (mus_rng == 0) mus_rng = 0x9E3779B9u;
+        for (int i = 0; i < MUS_TRACK_COUNT; i++)
+            if (i != mus_track) mus_bag[n++] = (uint8_t)i;
+        for (int i = n - 1; i > 0; i--) { /* Fisher-Yates */
+            int j = (int)(mus_rand() % (uint32_t)(i + 1));
+            uint8_t tmp = mus_bag[i]; mus_bag[i] = mus_bag[j]; mus_bag[j] = tmp;
+        }
+        mus_bag_n = (uint8_t)n;
+    }
+    return mus_bag[--mus_bag_n];
+}
+/* Song over: start the next shuffled track from its first step. The
+ * step schedule (mus_next) is left alone, so the new song starts
+ * exactly when the old one's last step finishes. */
+static void mus_advance_track(void) {
+    int t = mus_bag_pop();
+    mus_track = (uint8_t)t;
+    mus_cur = &mus_songs[mus_track];
+    mus_pos = 0; mus_song_done = 0;
+    mus_lead_on = 0; mus_lead_vib = 0;
+    MUS_W16(0x04000068) = 0; /* old lead tail ends with the song */
+}
+
 static void mus_noise(uint16_t env, uint16_t freq) {
     MUS_W16(0x04000078) = mus_env(env); /* drums are music: MUSIC slider only */
     MUS_W16(0x0400007C) = (uint16_t)(0xC000u | freq);
@@ -2341,11 +2594,14 @@ static void mus_play_step(uint32_t pos, uint32_t now) {
     /* arpeggio (channel 1) */
     if (sc->layers & 2) { /* arp always plays: nothing borrows square 1 */
         uint8_t t = sg->arp[st];
-        int semi = (t == 0) ? 0 : (t == 1) ? third : (t == 2) ? 7 : 12;
-        int m = root + (int)sc->arp_oct + semi - MUS_MELODY_SEMITONES_DOWN;
-        uint16_t estep = (sc->arp_vol >= 10) ? 3u : 2u;
-        MUS_W16(0x04000062) = (uint16_t)(((uint32_t)mus_lvl(sc->arp_vol) << 12) | (estep << 8) | (1u << 6));
-        MUS_W16(0x04000064) = (uint16_t)(0x8000u | mus_sq_n[m]);
+        if (t != MUS_R) { /* MUS_R rests: the slow tracks breathe */
+            int semi = (t == 0) ? 0 : (t == 1) ? third : (t == 2) ? 7 : 12;
+            int m = root + (int)sc->arp_oct + semi - MUS_MELODY_SEMITONES_DOWN;
+            uint16_t estep = sc->arp_decay ? sc->arp_decay
+                                           : ((sc->arp_vol >= 10) ? 3u : 2u);
+            MUS_W16(0x04000062) = (uint16_t)(((uint32_t)mus_lvl(sc->arp_vol) << 12) | (estep << 8) | (1u << 6));
+            MUS_W16(0x04000064) = (uint16_t)(0x8000u | mus_sq_n[m]);
+        }
     }
 
     /* lead (channel 2) */
@@ -2389,12 +2645,15 @@ static void music_set_track(int t) {
     if (t < 0) t += MUS_TRACK_COUNT;
     mus_track = (uint8_t)t;
     mus_cur = &mus_songs[mus_track];
+    mus_bag_remove(t);                     /* picked by hand: out of the bag */
+    mus_rng ^= mus_clock() * 2246822519u;  /* pick timing stirs the shuffle */
+    if (mus_rng == 0) mus_rng = 0x9E3779B9u;
     MUS_W16(0x04000062) = 0;               /* square 1 off */
     MUS_W16(0x04000068) = 0;               /* square 2 off */
     MUS_W16(0x04000078) = 0;               /* noise off    */
     MUS_W16(0x04000070) = 0x0040;          /* wave off ... */
     MUS_W16(0x04000070) = 0x00C0;          /* ... and ready */
-    mus_pos = 0; mus_lead_on = 0; mus_lead_vib = 0;
+    mus_pos = 0; mus_lead_on = 0; mus_lead_vib = 0; mus_song_done = 0;
     mus_next = mus_clock();
 }
 
@@ -2410,6 +2669,7 @@ static void music_init(void) {
     MUS_W16(0x0400010E) = 0x0084;
     MUS_W16(0x0400010A) = 0x0083;
     mus_pos = 0; mus_lead_on = 0; mus_lead_vib = 0; mus_lead_n = 0; mus_lead_last = 0; mus_lead_t0 = 0;
+    mus_bag_n = 0; mus_song_done = 0;
     mus_next = mus_clock();
     mus_on = 0xA5;
 }
@@ -2481,16 +2741,30 @@ static void music_update(void) {
     int32_t d = (int32_t)(now - mus_next);
     if (d >= 0) {
         const uint32_t step = mus_cur->step_ticks;
-        const uint32_t nsteps = (uint32_t)mus_cur->bars * 16u;
         uint32_t late = 0;
         while (d >= (int32_t)step && late < 2048u) { d -= (int32_t)step; late++; }
-        mus_pos = (uint16_t)(mus_pos + late);
-        while (mus_pos >= nsteps) mus_pos = (uint16_t)(mus_pos - nsteps);
         mus_next += (late + 1u) * step;
         if (late >= 2048u) mus_next = now + step;
+        /* The song ended on the previous step: the next track comes
+         * off the shuffle bag instead of looping this one or just
+         * taking the next track down the list. A long stall that
+         * jumps clean over a song end advances the same way. */
+        if (mus_song_done) mus_advance_track();
+        {
+            uint32_t adv = late;
+            int guard = 0;
+            while ((uint32_t)mus_pos + adv >= (uint32_t)mus_cur->bars * 16u
+                   && guard < 4) {
+                adv = (uint32_t)mus_pos + adv - (uint32_t)mus_cur->bars * 16u;
+                mus_advance_track();
+                guard++;
+            }
+            mus_pos = (uint16_t)(mus_pos + adv);
+            if (mus_pos >= mus_cur->bars * 16u) mus_pos = 0;
+        }
         mus_play_step(mus_pos, now);
         mus_pos++;
-        if (mus_pos >= nsteps) mus_pos = 0;
+        if (mus_pos >= mus_cur->bars * 16u) { mus_pos = 0; mus_song_done = 1; }
     }
     if (mus_lead_on && mus_lead_vib && (now - mus_lead_t0) > 1500u) {
         static const int8_t vib[8] = { 0, 1, 1, 0, 0, -1, -1, 0 };
@@ -45543,6 +45817,19 @@ static int do_full_frame=1,do_present_full=1;
 static int do_prev_station_x=0,do_prev_station_y=0,do_prev_station_valid=0;
 static int do_moon_x=0,do_moon_y=0;
 static int do_hud_xp_sig=-1,do_hud_cargo_sig=-1;
+/* Flight HUD cache: each gauge is only repainted when its signature
+ * changes, when something that flew over it last frame has moved off
+ * (its old rect overlaps the gauge), when the moon shifts under it,
+ * or on a full frame. World objects still draw after the HUD, so
+ * they still fly over the gauges exactly as before; the cache only
+ * skips repainting gauge pixels that are already correct. */
+static uint32_t do_hud_ammo_sig=0xFFFFFFFFu,do_hud_hull_sig=0xFFFFFFFFu;
+static uint32_t do_hud_compass_sig=0xFFFFFFFFu,do_hud_speed_sig=0xFFFFFFFFu;
+static uint64_t do_hud_level_sig=(uint64_t)-1;
+static int do_hud_ui_font_sig=-1;
+static uint32_t do_hud_hash(uint32_t h,int v){
+ return h^((uint32_t)v+0x9E3779B9u+(h<<6)+(h>>2));
+}
 static int do_suppress_draw=0,do_clock_valid=0,do_catchup_acc=0;
 static uint16_t do_last_clock=0;
 
@@ -47347,7 +47634,7 @@ static void do_save_apply(void){
  do_clamp_loadout_for_frame();do_apply_cargo_capacity();do_refresh_shield_stats(0);
 }
 static void do_init(void){
- int i; do_active=1;do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;do_prev_station_valid=0;do_hud_xp_sig=-1;do_hud_cargo_sig=-1;do_suppress_draw=0;do_clock_valid=0;do_catchup_acc=0;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
+ int i; do_active=1;do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;do_prev_station_valid=0;do_hud_xp_sig=-1;do_hud_cargo_sig=-1;do_hud_ammo_sig=do_hud_hull_sig=do_hud_compass_sig=do_hud_speed_sig=0xFFFFFFFFu;do_hud_level_sig=(uint64_t)-1;do_hud_ui_font_sig=-1;do_suppress_draw=0;do_clock_valid=0;do_catchup_acc=0;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
  do_current_target=-1;do_manual_target=0;do_a_hold_frames=0;do_a_hold_active=0;do_a_hold_consumed=0;
  do_inv_tab=0;do_inv_cursor=0;do_inv_notice=0;do_inv_notice_kind=0;
@@ -48423,31 +48710,34 @@ static void do_draw_ammo_hud(void){
  else do_draw_number(24,6,do_ammo[t],RGB15(24,27,29));
  if(do_combat&&do_splitter_active&&do_bonus_equipped(4))draw_text_small(58,6,"SPLIT",1,RGB15(20,12,30));
 }
-/* Hull and shield bars under the ammo readout. Silver Core hull is
- * a full bar with an infinity symbol instead of a number. */
+/* Hull and shield bars under the ammo readout, half their old width
+ * (32px instead of 64) with the number pulled in beside the bar, so
+ * the whole readout ends at x=100 instead of eating a third of the
+ * screen. Silver Core hull is a full bar with an infinity symbol
+ * instead of a number. */
 static void do_draw_hull_shield_hud(void){
  int mx=do_frame_hull_max(),fill;
- do_restore_bg_rect(2,19,132,38,1);
+ do_restore_bg_rect(2,19,100,38,1);
  draw_text_small(5,20,"HULL",1,RGB15(15,22,25));
- fill_rect(30,20,64,6,RGB15(2,4,6));draw_rect_outline(30,20,64,6,RGB15(9,13,16));
+ fill_rect(30,20,32,6,RGB15(2,4,6));draw_rect_outline(30,20,32,6,RGB15(9,13,16));
  if(do_frame_equipped==0){
-  fill_rect(31,21,62,4,RGB15(8,27,16));
-  do_draw_infinity(98,19,RGB15(10,28,18));
+  fill_rect(31,21,30,4,RGB15(8,27,16));
+  do_draw_infinity(66,19,RGB15(10,28,18));
  }else{
   int pct=mx>0?(do_frame_hull*100)/mx:0;
   uint16_t col=pct>50?RGB15(8,27,16):(pct>25?RGB15(31,24,6):RGB15(31,10,6));
-  fill=mx>0?(do_frame_hull*62)/mx:0;if(fill<0)fill=0;if(fill>62)fill=62;
+  fill=mx>0?(do_frame_hull*30)/mx:0;if(fill<0)fill=0;if(fill>30)fill=30;
   if(fill>0)fill_rect(31,21,fill,4,col);
-  do_draw_number(98,20,do_frame_hull,RGB15(24,27,29));
+  do_draw_number(66,20,do_frame_hull,RGB15(24,27,29));
  }
  draw_text_small(5,29,"SHLD",1,RGB15(15,22,25));
- fill_rect(30,29,64,6,RGB15(2,4,6));draw_rect_outline(30,29,64,6,RGB15(9,13,16));
+ fill_rect(30,29,32,6,RGB15(2,4,6));draw_rect_outline(30,29,32,6,RGB15(9,13,16));
  if(do_shield_is_equipped()){
-  fill=do_shield_max>0?(do_shield_charge*62)/do_shield_max:0;
-  if(fill<0)fill=0;if(fill>62)fill=62;
+  fill=do_shield_max>0?(do_shield_charge*30)/do_shield_max:0;
+  if(fill<0)fill=0;if(fill>30)fill=30;
   if(fill>0)fill_rect(31,30,fill,4,RGB15(8,20,31));
-  do_draw_number(98,29,do_shield_charge,RGB15(18,25,31));
- }else draw_text_small(98,29,"NONE",1,RGB15(15,18,21));
+  do_draw_number(66,29,do_shield_charge,RGB15(18,25,31));
+ }else draw_text_small(66,29,"NONE",1,RGB15(15,18,21));
 }
 static void do_draw_gold_icon(int x,int y,uint16_t col){
  draw_filled_circle(x,y,5,RGB15(12,8,1));
@@ -48681,19 +48971,58 @@ static void do_draw_mode_lamp(void){
 }
 static void do_draw(void){
  int i,x=120,y=80;
- int xp_sig,cargo_sig,xp_dirty,cargo_dirty,full_frame;
+ int xp_sig,cargo_sig,full_frame,hud_force,moon_old_x,moon_old_y;
+ int ammo_dirty,hull_dirty,compass_dirty,xp_dirty,cargo_dirty,speed_dirty;
+ uint32_t ammo_sig,hull_sig,compass_sig,speed_sig;
  title_star_prev_valid=0;
  if(bgs_on)bgs_off();
  gcr_backbuffer_begin();
  do_new_count=0;
  xp_sig=do_xp_bar_fill(48)*131+(int)(do_level&0x3FFu);
  cargo_sig=do_cargo_percent();
- xp_dirty=(xp_sig!=do_hud_xp_sig)||do_prev_overlaps(194,48,240,116);
- cargo_dirty=1;
- do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
+ /* One signature per gauge, covering everything that gauge paints:
+  * values, colors, blink phases. If the signature is unchanged and
+  * nothing flew over the gauge last frame, its pixels in the back
+  * buffer are already right and repainting them is pure lag. */
+ {int t=do_active_laser_type();
+  ammo_sig=do_hud_hash(do_hud_hash(do_hud_hash(2166136261u,t),
+   t?do_ammo[t]:0),
+   (do_combat&&do_splitter_active&&do_bonus_equipped(4))?1:0);}
+ hull_sig=2166136261u;
+ hull_sig=do_hud_hash(hull_sig,do_frame_equipped);
+ hull_sig=do_hud_hash(hull_sig,do_frame_hull);
+ hull_sig=do_hud_hash(hull_sig,do_frame_hull_max());
+ hull_sig=do_hud_hash(hull_sig,do_shield_is_equipped());
+ hull_sig=do_hud_hash(hull_sig,do_shield_charge);
+ hull_sig=do_hud_hash(hull_sig,do_shield_max);
+ {int dx=do_station_x-120,dy=do_station_y-80,mag=do_approx_len(dx,dy),bi,box_any=0;
+  compass_sig=2166136261u;
+  compass_sig=do_hud_hash(compass_sig,mag>0?(dx*8)/mag:0);
+  compass_sig=do_hud_hash(compass_sig,mag>0?(dy*8)/mag:0);
+  compass_sig=do_hud_hash(compass_sig,do_world_depth());
+  for(bi=0;bi<DO_SUPPLY_BOXES;bi++)if(do_box_live[bi]){
+   int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
+   if(bmag>0){box_any=1;
+    compass_sig=do_hud_hash(compass_sig,(bdx*9)/bmag);
+    compass_sig=do_hud_hash(compass_sig,(bdy*9)/bmag);}
+  }
+  compass_sig=do_hud_hash(compass_sig,box_any?((int)((do_tick>>3)&1u)):0);
+ }
+ speed_sig=2166136261u;
+ speed_sig=do_hud_hash(speed_sig,do_speed_value());
+ speed_sig=do_hud_hash(speed_sig,do_frame_cruise_speed());
+ speed_sig=do_hud_hash(speed_sig,do_frame_boost_speed());
+ speed_sig=do_hud_hash(speed_sig,do_boost_timer>0);
+ speed_sig=do_hud_hash(speed_sig,do_boost_cd>0);
+ speed_sig=do_hud_hash(speed_sig,do_mode_flash_timer);
+ speed_sig=do_hud_hash(speed_sig,do_mode_flash_combat);
+ speed_sig=do_hud_hash(speed_sig,do_mode_flash_timer>0?((do_tick&4)?1:0):0);
+ speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer>0);
+ speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer>0?((do_tick&4)?1:0):0);
  full_frame=(do_full_frame||!do_prev_station_valid||
     do_abs_int(do_station_x-do_prev_station_x)>20||
     do_abs_int(do_station_y-do_prev_station_y)>20);
+ moon_old_x=do_moon_x;moon_old_y=do_moon_y;
  if(full_frame){
   do_present_full=1;do_dirty_count=0;
   do_moon_x=do_moon_anchor(do_station_x);
@@ -48711,19 +49040,46 @@ static void do_draw(void){
    do_restore_bg_rect(do_prev_rects[i][0],do_prev_rects[i][1],
                       do_prev_rects[i][2],do_prev_rects[i][3],1);
  }
+ /* A gauge also repaints when last frame's object rects overlap it:
+  * erasing those objects restored background over the gauge, so it
+  * has to be painted again before this frame's objects go over it.
+  * Full frames, a moon shift under the gauges, and a font change
+  * repaint everything. */
+ hud_force=full_frame||do_moon_x!=moon_old_x||do_moon_y!=moon_old_y
+  ||do_ui_font!=do_hud_ui_font_sig;
+ ammo_dirty=hud_force||ammo_sig!=do_hud_ammo_sig||do_prev_overlaps(2,2,88,18);
+ hull_dirty=hud_force||hull_sig!=do_hud_hull_sig||do_prev_overlaps(2,19,100,38);
+ compass_dirty=hud_force||compass_sig!=do_hud_compass_sig||do_prev_overlaps(194,2,240,50);
+ xp_dirty=hud_force||xp_sig!=do_hud_xp_sig||do_level!=do_hud_level_sig
+  ||do_prev_overlaps(194,48,240,116);
+ cargo_dirty=hud_force||cargo_sig!=do_hud_cargo_sig||do_prev_overlaps(188,146,240,160);
+ speed_dirty=hud_force||speed_sig!=do_hud_speed_sig||do_prev_overlaps(2,146,132,160);
+ do_hud_ammo_sig=ammo_sig;do_hud_hull_sig=hull_sig;
+ do_hud_compass_sig=compass_sig;do_hud_speed_sig=speed_sig;
+ do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
+ do_hud_level_sig=do_level;do_hud_ui_font_sig=do_ui_font;
  /* HUD first, world objects over it: the HUD erase rects can no
   * longer black out aliens, fighters or asteroids passing behind
-  * the gauges. Objects fly over the readouts instead. */
+  * the gauges. Objects fly over the readouts instead. The cache
+  * keeps that order: a skipped gauge is simply left as painted,
+  * and everything below still draws on top of it. */
  if(do_toast_timer[0]>0||do_toast_timer[1]>0||do_toast_timer[2]>0||do_toast_timer[3]>0)
   do_track(2,50,96,110);
- do_track(2,19,132,38);do_draw_ammo_hud();do_draw_hull_shield_hud();do_draw_compass();do_draw_xp_side_gauge();do_draw_cargo_gauge();do_draw_loot_popup();
- do_restore_bg_rect(2,146,132,160,1);
- draw_text_small(5,149,"SPD",1,RGB15(12,17,19));do_draw_number(23,149,do_speed_value(),(do_boost_timer>0||do_speed_value()>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
- /* Compact 35-pixel speed gauge: 27 pixels for cruise, 7 for booster overrun. */
- fill_rect(45,151,36,4,RGB15(2,4,6));draw_rect_outline(45,151,36,4,RGB15(9,13,16));
- {int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();if(speed<=cruise)green=(speed*27)/cruise;else{green=27;red=((speed-cruise)*7)/(boost-cruise);}if(green>27)green=27;if(red>7)red=7;if(green>0)fill_rect(46,152,green,2,RGB15(6,27,10));if(red>0)fill_rect(73,152,red,2,RGB15(31,6,5));}
- {uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);fill_rect(108,149,7,7,bc);draw_rect_outline(108,149,7,7,RGB15(2,5,6));}
- do_draw_mode_lamp();
+ if(ammo_dirty)do_draw_ammo_hud();
+ if(hull_dirty)do_draw_hull_shield_hud();
+ if(compass_dirty)do_draw_compass();
+ if(xp_dirty)do_draw_xp_side_gauge();
+ if(cargo_dirty)do_draw_cargo_gauge();
+ do_draw_loot_popup();
+ if(speed_dirty){
+  do_restore_bg_rect(2,146,132,160,1);
+  draw_text_small(5,149,"SPD",1,RGB15(12,17,19));do_draw_number(23,149,do_speed_value(),(do_boost_timer>0||do_speed_value()>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
+  /* Compact 35-pixel speed gauge: 27 pixels for cruise, 7 for booster overrun. */
+  fill_rect(45,151,36,4,RGB15(2,4,6));draw_rect_outline(45,151,36,4,RGB15(9,13,16));
+  {int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();if(speed<=cruise)green=(speed*27)/cruise;else{green=27;red=((speed-cruise)*7)/(boost-cruise);}if(green>27)green=27;if(red>7)red=7;if(green>0)fill_rect(46,152,green,2,RGB15(6,27,10));if(red>0)fill_rect(73,152,red,2,RGB15(31,6,5));}
+  {uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);fill_rect(108,149,7,7,bc);draw_rect_outline(108,149,7,7,RGB15(2,5,6));}
+  do_draw_mode_lamp();
+ }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
  for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]&&do_bx[i]>-16&&do_bx[i]<256&&do_by[i]>-16&&do_by[i]<176){do_track(do_bx[i]-12,do_by[i]-12,do_bx[i]+13,do_by[i]+14);do_draw_supply_box(i);}
  for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){do_track(do_lx[i]-8,do_ly[i]-8,do_lx[i]+9,do_ly[i]+9);do_draw_loot_pod(i);}
@@ -48873,9 +49229,13 @@ static void do_draw(void){
   draw_text_small_fit(96,23,do_boss_name(do_boss_kind),108,
                       do_boss_kind==0?RGB15(31,16,10):(do_boss_kind==1?RGB15(25,13,31):RGB15(22,29,31)));
  }
- do_dirty_add(2,2,88,18);
- do_dirty_add(194,2,240,50);
- do_dirty_add(2,146,132,160);
+ /* Only repainted gauges need presenting; a cached gauge is already
+  * on screen, and anything flying over it presents via its own
+  * tracked rect. */
+ if(ammo_dirty)do_dirty_add(2,2,88,18);
+ if(hull_dirty)do_dirty_add(2,19,100,38);
+ if(compass_dirty)do_dirty_add(194,2,240,50);
+ if(speed_dirty)do_dirty_add(2,146,132,160);
  if(xp_dirty){do_dirty_add(196,49,240,70);do_dirty_add(228,58,240,114);}
  if(cargo_dirty)do_dirty_add(188,146,240,160);
  do_prev_count=do_new_count;
