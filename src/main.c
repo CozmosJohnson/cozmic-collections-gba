@@ -49736,10 +49736,10 @@ static void do_try_boss_encounter(void){
  if(do_boss_kind>=0)return;
  if(depth<1100)return;
  if(do_boss_spawn_timer>0){do_boss_spawn_timer--;return;}
- do_boss_spawn_timer=(depth>=25000)?240:((depth>=10000)?420:900);
+ do_boss_spawn_timer=(depth>=250000000)?240:((depth>=10000)?420:900);
  {
   unsigned chance;
-  if(depth>=25000)chance=28u;
+  if(depth>=250000000)chance=28u;
   else if(depth>=10000)chance=20u;
   else if(depth>=1700)chance=12u;
   else if(depth>=1400)chance=8u;
