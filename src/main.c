@@ -2152,9 +2152,9 @@ static void sfx_bake_engine(void) {
         for (int t = 4096; t < 4608; t++) sfx_thruster_buf[t] = 0;
     }
     {
-        /* Afterburner ignition: half a second of swelling roar, sub
-         * sweep 45 -> 90 Hz and crackle that settles into the loop. */
-        int peak = lvl * 10;
+        /* Afterburner ignition: same low, soft sub sweep, with its peak
+         * reduced sharply so a long boost no longer dominates the mix. */
+        int peak = lvl * 3;
         int lp = 0, lp2 = 0, crackle = 0;
         uint32_t rng = 0x2468ACE1u, ph = 0x4000u;
         for (int t = 0; t < 4096; t++) {
@@ -2185,10 +2185,9 @@ static void sfx_bake_engine(void) {
         for (int t = 4096; t < 4608; t++) sfx_boost_ignite_buf[t] = 0;
     }
     {
-        /* Afterburner sustain: one-second roar loop, 64/128/192 Hz
-         * rumble under filtered noise with sparse crackle. Louder
-         * than the thruster, still below the mining peak. */
-        int peak = lvl * 9;
+        /* Afterburner sustain: a restrained low rumble under filtered
+         * noise. Kept deliberately quiet for repeated long flights. */
+        int peak = lvl * 3;
         int lp = 0, lp2 = 0, crackle = 0;
         for (int pass = 0; pass < 2; pass++) {
             uint32_t rng = 0x0F1E2D3Cu;
@@ -49153,7 +49152,7 @@ static uint16_t do_last_clock=0;
  */
 /* Keep the home sector quiet and cheap to render. The active populations are
  * intentionally small; the player travels outward to find the resource field. */
-#define DO_ROCKS 2 /* keep the nearby field lean for steadier frame time */
+#define DO_ROCKS 1 /* half the previous field; one mineable asteroid remains available */
 #define DO_ENEMIES 3
 #define DO_NORMAL_FIGHTERS 2
 #define DO_BOSS_SLOT DO_NORMAL_FIGHTERS
@@ -49757,7 +49756,7 @@ static void do_defeat_boss(int x,int y){
  do_award_xp((uint32_t)do_scale_pct(kind==0?180:kind==1?520:1200,10));
  do_award_mana((uint32_t)do_scale_pct(kind==0?8:kind==1?18:35,10));
  do_prismatic_heart_leech();
- do_award_random_blueprint(1); /* Bosses always leave a plan while any remain undiscovered. */
+ do_award_random_blueprint(5u); /* Boss plans are rare now, not guaranteed on every kill. */
  primary=(kind==0)?6:((kind==1)?7:5);
  do_add_mineral_exact(primary,do_scale_pct(kind==0?8:(kind==1?14:3),10));
  do_toast_add(2,primary,do_last_mineral_gained);
@@ -49837,8 +49836,8 @@ static void do_update_fighters(void){
   if(!do_cloak_active && do_ffire_cd[i]==0 && !do_fshot_live && d2<170*170 && mag>0 &&
      x>=-4&&x<244&&y>=-4&&y<164){
    int base_damage=do_scale_pct((i==DO_BOSS_SLOT)?(kind==0?12:(kind==1?16:22)):(5+kind*2),3);
-   /* Enemy attacks resolve after a brief hidden travel delay. No enemy
-    * projectile, beam, animation, or firing sound is rendered. */
+   /* Damage resolves after a brief travel delay. Its only visual is the
+    * thin silent color-cycling line drawn from the source ship at render time. */
    do_fshot_live=1;do_fshot_ttl=7;
    do_fshot_x_fp=do_fx_fp[i];do_fshot_y_fp=do_fy_fp[i];
    do_fshot_vx_fp=(dx*768)/mag;do_fshot_vy_fp=(dy*768)/mag;
@@ -49849,8 +49848,8 @@ static void do_update_fighters(void){
  }
  if(do_cloak_active)do_fshot_live=0;
  if(do_fshot_live){
-  /* Hidden enemy attack: retain its short timing and damage calculation,
-   * but do not draw or play anything while it travels. */
+  /* Keep the short damage delay separate from the one-pixel visual cue;
+   * the enemy attack never plays a sound. */
   if(do_fshot_ttl>0)do_fshot_ttl--;
    if(do_fshot_ttl<=0){
    int raw_damage=do_fshot_damage>0?do_fshot_damage:6;
@@ -50441,7 +50440,7 @@ static void do_collect_loot_pod(int i){
  gained=DO_AMMO_MAX-do_ammo[kind];if(gained<0)gained=0;if(gained>ammo)gained=ammo;do_ammo[kind]+=gained;
  {int mat=do_add_random_mineral(resource);do_show_popup(3,gold,kind,gained,mat);do_toast_add(2,mat,do_last_mineral_gained);}
  do_award_xp(1);do_toast_add(1,0,1);
- do_award_random_blueprint(140); /* rare loot-pod plan chance; Salvage Crown improves it */
+ do_award_random_blueprint(700u); /* very rare loot-pod plan chance; Salvage Crown still helps */
  {uint32_t mana=1u+(do_rand()%2u);do_award_mana(mana);}
  do_loot_live[i]=0;do_loot_notice=90;
  sfx_orbit_event(SFX_DO_LOOT_POD,0);
@@ -50489,10 +50488,10 @@ static void do_collect_box(int i){
  /* Blueprint drops remain rare. A drop always lands on a plan not
   * currently held, so it never toasts a blueprint the player already
   * has and grants nothing. */
- {int denom=120-(do_void_tier()>100?100:do_void_tier())/2;
-  if(denom<36)denom=36;
-  /* Bonus boxes now make blueprint finds twice as likely as before. */
-  denom=(denom+1)/2;if(denom<18)denom=18;
+ {int tier=do_void_tier();
+  int denom=350-(tier>100?100:tier)/4;
+  if(denom<325)denom=325;
+  /* A bonus-box blueprint is now an exceptional find, not a routine reward. */
   do_box_got_blueprint=do_award_random_blueprint((unsigned)denom);}
  /* A BONUS BOX is a rare find: never replace it immediately after pickup. */
  do_box_live[i]=0;
@@ -50537,7 +50536,7 @@ static int do_damage_target(int target,int damage){
  bounty=do_add_gold(bounty);do_show_popup(4,bounty,0,0,0);
  do_award_mana((uint32_t)do_scale_pct(1,10));
  do_prismatic_heart_leech();
- do_award_random_blueprint(90); /* rare enemy plan chance; Salvage Crown improves it */
+ do_award_random_blueprint(500u); /* rare enemy plan chance; Salvage Crown still helps */
  if((do_rand()%100u)<(xp_reward>2?40u:33u))do_spawn_loot_pod(ex,ey);
  sfx_orbit_event(SFX_DO_ENEMY_DOWN,target<DO_ENEMIES?0:1);
  return 1;
@@ -50794,50 +50793,26 @@ static void do_draw_loot_pod(int i){
 }
 static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col);
 static void do_draw_enemy(int i){
- int x=(int)(do_ex_fp[i]>>8),y=(int)(do_ey_fp[i]>>8),w=(do_tick+i*5)>>2&3;
- uint16_t shell=RGB15(8,17,23),hi=RGB15(14,26,31),tent=RGB15(6,14,21);
- uint16_t core=RGB15(10,31,20);
- int px=(120>x)?1:((120<x)?-1:0),py=(80>y)?1:((80<y)?-1:0);
- if(do_world_depth()>=1800){shell=RGB15(16,7,24);hi=RGB15(26,12,31);tent=RGB15(10,5,18);core=RGB15(31,12,28);}
- if(do_ehit[i]>0){shell=RGB15(31,22,20);hi=RGB15(31,30,26);tent=RGB15(28,14,12);core=RGB15(31,31,31);}
- draw_line_15(x-6,y+4,x-11,y+8+(w&1),tent);
- draw_line_15(x-5,y+4,x-10,y+8+(w&1),tent);
- draw_line_15(x-11,y+8+(w&1),x-10,y+12,tent);
- draw_line_15(x-10,y+12,x-8,y+13,tent);
- draw_line_15(x+6,y+4,x+11,y+8+(w&1),tent);
- draw_line_15(x+5,y+4,x+10,y+8+(w&1),tent);
- draw_line_15(x+11,y+8+(w&1),x+10,y+12,tent);
- draw_line_15(x+10,y+12,x+8,y+13,tent);
- draw_line_15(x-2,y+6,x-5,y+11-((w>>1)&1),tent);
- draw_line_15(x-5,y+11-((w>>1)&1),x-3,y+14,tent);
- draw_line_15(x+2,y+6,x+5,y+11-((w>>1)&1),tent);
- draw_line_15(x+5,y+11-((w>>1)&1),x+3,y+14,tent);
- draw_filled_circle(x-9,y+3,3,RGB15(2,5,9));
- draw_filled_circle(x-9,y+3,2,shell);
- draw_filled_circle(x-9,y+3,1,core);
- draw_filled_circle(x+9,y+3,3,RGB15(2,5,9));
- draw_filled_circle(x+9,y+3,2,shell);
- draw_filled_circle(x+9,y+3,1,core);
- do_fill_triangle_scan(x-6,y-6,x-8,y-11,x-3,y-8,tent);
- do_fill_triangle_scan(x-2,y-8,x,y-12,x+2,y-8,tent);
- do_fill_triangle_scan(x+6,y-6,x+8,y-11,x+3,y-8,tent);
- draw_filled_circle(x,y+1,9,RGB15(2,5,9));
- draw_filled_circle(x,y,8,shell);
- draw_filled_circle(x,y-2,5,hi);
- draw_line_15(x-8,y+1,x+8,y+1,tent);
- draw_line_15(x-6,y-5,x-3,y+6,tent);
- draw_line_15(x+6,y-5,x+3,y+6,tent);
- draw_line_15(x-7,y-4,x-3,y-8,RGB15(22,29,31));
- draw_filled_circle(x,y-1,4,RGB15(2,5,9));
- draw_filled_circle(x,y-1,3,core);
- draw_filled_circle(x+px,y-1+py,1,RGB15(2,6,4));
- draw_filled_circle(x-1,y-3,1,RGB15(31,31,31));
- draw_line_15(x-10,y+12,x-3,y+11,tent);
- draw_line_15(x+10,y+12,x+3,y+11,tent);
- do_fill_triangle_scan(x,y+8,x-3,y+11,x+3,y+11,RGB15(6,22,10));
- do_fill_triangle_scan(x,y+15,x-3,y+11,x+3,y+11,RGB15(12,30,14));
- draw_line_15(x,y+8,x+3,y+11,RGB15(18,31,16));
- draw_filled_circle(x,y+11,1,RGB15(24,31,24));
+ int x=(int)(do_ex_fp[i]>>8),y=(int)(do_ey_fp[i]>>8);
+ int hit=do_ehit[i]>0;
+ uint16_t gold=hit?RGB15(31,30,23):RGB15(23,15,4);
+ uint16_t edge=hit?RGB15(31,31,28):RGB15(31,23,8);
+ uint16_t shade=hit?RGB15(29,23,15):RGB15(11,7,3);
+ uint16_t blue=RGB15(7,22,31);
+ /* Compact Egyptian glider: three filled plates, a sharp nose and two
+  * blue engine pixels. No tendrils, glow rings, or animated appendages. */
+ do_fill_triangle_scan(x,y-10,x-5,y+5,x+5,y+5,gold);
+ do_fill_triangle_scan(x-3,y-2,x-17,y+5,x-8,y+8,shade);
+ do_fill_triangle_scan(x+3,y-2,x+17,y+5,x+8,y+8,shade);
+ draw_line_15(x,y-10,x-17,y+5,edge);
+ draw_line_15(x,y-10,x+17,y+5,edge);
+ draw_line_15(x-17,y+5,x-8,y+8,edge);
+ draw_line_15(x+17,y+5,x+8,y+8,edge);
+ draw_line_15(x,y-7,x,y+6,edge);
+ draw_line_15(x-5,y+2,x+5,y+2,shade);
+ fill_rect(x-3,y-2,6,3,RGB15(20,13,4));
+ fill_rect(x-2,y-1,4,1,RGB15(31,25,12));
+ fill_rect(x-5,y+7,2,2,blue);fill_rect(x+3,y+7,2,2,blue);
 }
 /* Draw a readable GBA-scale laser: colored side glow, white-hot center,
  * a moving bolt head and a short impact spark. The line is deliberately
@@ -50846,125 +50821,54 @@ static void do_draw_enemy(int i){
 static void do_draw_fighter(int i){
  int x=(int)(do_fx_fp[i]>>8),y=(int)(do_fy_fp[i]>>8),kind=do_fkind[i];
  int hit=do_fhit[i]>0;
- uint16_t hull=hit?RGB15(31,22,14):RGB15(9,14,22);
- uint16_t edge=hit?RGB15(31,30,22):RGB15(18,24,30);
- uint16_t wing,cock,thr;
- if(kind==0){
-  wing=hit?RGB15(28,16,10):RGB15(5,9,15);cock=RGB15(28,6,4);thr=RGB15(31,14,4);
-  do_fill_triangle_scan(x,y-12,x-5,y+7,x+5,y+7,hull);
-  do_fill_triangle_scan(x-4,y+0,x-16,y+5,x-9,y+11,wing);
-  do_fill_triangle_scan(x+4,y+0,x+16,y+5,x+9,y+11,wing);
-  draw_line_15(x,y-12,x-5,y+8,edge);draw_line_15(x,y-12,x+5,y+8,edge);
-  draw_line_15(x-16,y+5,x-9,y+11,edge);draw_line_15(x+16,y+5,x+9,y+11,edge);
-  draw_filled_circle(x,y-4,2,cock);
-  fill_rect(x-3,y+6,2,3,thr);fill_rect(x+1,y+6,2,3,thr);
-  draw_filled_circle(x-2,y+9,1,RGB15(31,26,10));draw_filled_circle(x+2,y+9,1,RGB15(31,26,10));
- }else if(kind==1){
-  wing=hit?RGB15(24,18,12):RGB15(7,15,24);cock=RGB15(31,16,4);thr=RGB15(31,18,5);
-  do_fill_triangle_scan(x,y-11,x-6,y+6,x+6,y+6,hull);
-  do_fill_triangle_scan(x-5,y-1,x-18,y-7,x-12,y+5,wing);
-  do_fill_triangle_scan(x+5,y-1,x+18,y-7,x+12,y+5,wing);
-  draw_line_15(x,y-11,x-6,y+7,edge);draw_line_15(x,y-11,x+6,y+7,edge);
-  draw_line_15(x-18,y-7,x-12,y+5,edge);draw_line_15(x+18,y-7,x+12,y+5,edge);
-  draw_filled_circle(x,y-3,2,cock);
-  fill_rect(x-4,y+5,3,3,thr);fill_rect(x+1,y+5,3,3,thr);
-  draw_filled_circle(x-2,y+8,1,RGB15(31,28,12));draw_filled_circle(x+3,y+8,1,RGB15(31,28,12));
- }else if(kind==2){
-  wing=hit?RGB15(26,12,22):RGB15(14,6,20);cock=RGB15(22,8,31);thr=RGB15(20,8,28);
-  do_fill_triangle_scan(x,y-10,x-7,y+5,x+7,y+5,hull);
-  do_fill_triangle_scan(x-4,y+2,x-15,y+10,x-6,y+12,wing);
-  do_fill_triangle_scan(x+4,y+2,x+15,y+10,x+6,y+12,wing);
-  draw_line_15(x,y-10,x-7,y+6,edge);draw_line_15(x,y-10,x+7,y+6,edge);
-  draw_line_15(x-15,y+10,x-6,y+12,edge);draw_line_15(x+15,y+10,x+6,y+12,edge);
-  draw_filled_circle(x,y-2,3,cock);draw_filled_circle(x,y-2,1,RGB15(28,22,31));
-  fill_rect(x-3,y+5,2,3,thr);fill_rect(x+1,y+5,2,3,thr);
-  draw_filled_circle(x-2,y+8,1,RGB15(24,14,31));draw_filled_circle(x+2,y+8,1,RGB15(24,14,31));
- }else if(kind==3){
-  wing=hit?RGB15(28,14,10):RGB15(6,10,16);cock=RGB15(31,22,8);thr=RGB15(28,8,4);
-  do_fill_triangle_scan(x,y-12,x-10,y-2,x-8,y+9,hull);
-  do_fill_triangle_scan(x,y-12,x+10,y-2,x+8,y+9,hull);
-  do_fill_triangle_scan(x-8,y+0,x-19,y+3,x-14,y+11,wing);
-  do_fill_triangle_scan(x+8,y+0,x+19,y+3,x+14,y+11,wing);
-  draw_line_15(x,y-12,x-10,y-2,edge);draw_line_15(x,y-12,x+10,y-2,edge);
-  draw_line_15(x-10,y-2,x-8,y+9,edge);draw_line_15(x+10,y-2,x+8,y+9,edge);
-  draw_line_15(x-19,y+3,x-14,y+11,edge);draw_line_15(x+19,y+3,x+14,y+11,edge);
-  draw_filled_circle(x,y-1,4,RGB15(18,4,6));draw_filled_circle(x,y-1,2,cock);
-  fill_rect(x-6,y+7,3,3,thr);fill_rect(x+3,y+7,3,3,thr);
-  draw_filled_circle(x-4,y+10,1,RGB15(31,20,6));draw_filled_circle(x+5,y+10,1,RGB15(31,20,6));
- }else if(kind==4){
-  wing=hit?RGB15(28,18,12):RGB15(6,16,22);cock=RGB15(8,28,31);thr=RGB15(10,24,31);
-  do_fill_triangle_scan(x,y-16,x-4,y+9,x+4,y+9,hull);
-  do_fill_triangle_scan(x-3,y+1,x-15,y+12,x-5,y+12,wing);
-  do_fill_triangle_scan(x+3,y+1,x+15,y+12,x+5,y+12,wing);
-  draw_line_15(x,y-16,x-4,y+9,edge);draw_line_15(x,y-16,x+4,y+9,edge);
-  draw_line_15(x-15,y+12,x-5,y+12,cock);draw_line_15(x+15,y+12,x+5,y+12,cock);
-  draw_line_15(x,y-13,x,y+6,cock);
-  draw_filled_circle(x,y-5,2,cock);draw_filled_circle(x,y-5,1,RGB15(31,31,31));
-  fill_rect(x-2,y+8,4,3,thr);draw_filled_circle(x,y+12,1,RGB15(20,31,31));
- }else{
-  wing=hit?RGB15(28,16,10):RGB15(16,10,6);cock=RGB15(31,18,4);thr=RGB15(31,14,4);
-  do_fill_triangle_scan(x-12,y-11,x+12,y-11,x+20,y+2,hull);
-  do_fill_triangle_scan(x-12,y-11,x+20,y+2,x-20,y+2,hull);
-  do_fill_triangle_scan(x-20,y+2,x+20,y+2,x+12,y+11,wing);
-  do_fill_triangle_scan(x-20,y+2,x+12,y+11,x-12,y+11,wing);
-  draw_line_15(x-12,y-11,x+12,y-11,edge);
-  draw_line_15(x-12,y-11,x-20,y+2,edge);draw_line_15(x+12,y-11,x+20,y+2,edge);
-  draw_line_15(x-20,y+2,x-12,y+11,edge);draw_line_15(x+20,y+2,x+12,y+11,edge);
-  fill_rect(x-8,y-6,16,9,wing);draw_rect_outline(x-8,y-6,16,9,edge);
-  draw_filled_circle(x,y-2,3,cock);draw_filled_circle(x,y-2,1,RGB15(31,28,16));
-  draw_filled_circle(x-15,y+4,2,cock);draw_filled_circle(x+15,y+4,2,cock);
-  fill_rect(x-9,y+10,3,3,thr);fill_rect(x-2,y+11,4,3,thr);fill_rect(x+6,y+10,3,3,thr);
- }
+ int wing=(kind==0)?15:((kind==1)?18:((kind==2)?20:((kind==3)?22:((kind==4)?13:24))));
+ int tail=(kind==4)?10:((kind==5)?7:9);
+ uint16_t gold=hit?RGB15(31,30,22):RGB15(25,17,5);
+ uint16_t rim=hit?RGB15(31,31,28):RGB15(31,23,8);
+ uint16_t bronze=hit?RGB15(29,23,14):RGB15(12,8,3);
+ uint16_t blue=RGB15(7,23,31);
+ /* One low-cost Goa'uld-style glider family. Variants change only the
+  * wing span; all retain the same gold pyramid nose and blue engines. */
+ do_fill_triangle_scan(x,y-13,x-5,y+6,x+5,y+6,gold);
+ do_fill_triangle_scan(x-3,y-2,x-wing,y+5,x-8,y+9,bronze);
+ do_fill_triangle_scan(x+3,y-2,x+wing,y+5,x+8,y+9,bronze);
+ do_fill_triangle_scan(x-5,y+4,x,y+tail,x+5,y+4,gold);
+ draw_line_15(x,y-13,x-wing,y+5,rim);
+ draw_line_15(x,y-13,x+wing,y+5,rim);
+ draw_line_15(x-wing,y+5,x-8,y+9,rim);
+ draw_line_15(x+wing,y+5,x+8,y+9,rim);
+ draw_line_15(x,y-10,x,y+7,rim);
+ draw_line_15(x-5,y+1,x+5,y+1,bronze);
+ fill_rect(x-3,y-3,6,3,RGB15(17,11,3));
+ fill_rect(x-2,y-2,4,1,RGB15(31,25,12));
+ fill_rect(x-5,y+8,2,2,blue);fill_rect(x+3,y+8,2,2,blue);
 }
 static void do_draw_boss(int i){
- int x=(int)(do_fx_fp[i]>>8),y=(int)(do_fy_fp[i]>>8),kind=do_boss_kind;
- uint16_t shell,edge,core,plate,thr;
- if(kind==0){shell=RGB15(20,7,2);edge=RGB15(31,16,4);core=RGB15(31,26,8);plate=RGB15(14,5,2);thr=RGB15(31,12,3);}
- else if(kind==1){shell=RGB15(9,3,16);edge=RGB15(24,8,31);core=RGB15(18,4,28);plate=RGB15(5,2,10);thr=RGB15(20,6,28);}
- else{shell=RGB15(4,12,20);edge=RGB15(20,28,31);core=RGB15(28,30,31);plate=RGB15(3,8,14);thr=RGB15(10,22,31);}
- if(kind==0){
-  do_fill_triangle_scan(x,y-22,x-28,y-6,x-20,y+14,shell);
-  do_fill_triangle_scan(x,y-22,x+28,y-6,x+20,y+14,shell);
-  do_fill_triangle_scan(x-20,y+14,x,y+22,x,y-2,shell);
-  do_fill_triangle_scan(x+20,y+14,x,y+22,x,y-2,shell);
-  fill_rect(x-10,y-8,20,16,plate);
-  draw_line_15(x,y-22,x-28,y-6,edge);draw_line_15(x,y-22,x+28,y-6,edge);
-  draw_line_15(x-28,y-6,x-20,y+14,edge);draw_line_15(x+28,y-6,x+20,y+14,edge);
-  draw_line_15(x-20,y+14,x,y+22,edge);draw_line_15(x+20,y+14,x,y+22,edge);
-  draw_line_15(x-12,y-8,x-26,y-16,core);draw_line_15(x+12,y-8,x+26,y-16,core);
-  fill_rect(x-12,y+16,5,3,thr);fill_rect(x-4,y+18,4,3,thr);
-  fill_rect(x+1,y+18,4,3,thr);fill_rect(x+8,y+16,5,3,thr);
-  draw_filled_circle(x-9,y+19,1,RGB15(31,24,8));draw_filled_circle(x+10,y+19,1,RGB15(31,24,8));
- }else if(kind==1){
-  draw_filled_circle(x,y+2,24,RGB15(1,1,4));
-  draw_filled_circle(x,y,21,shell);
-  draw_filled_circle(x,y,14,plate);
-  for(int k=-1;k<=1;k++){
-   draw_line_15(x-26,y+k*9,x-13,y+k*4,edge);
-   draw_line_15(x+26,y+k*9,x+13,y+k*4,edge);
-  }
-  draw_line_15(x-18,y-17,x-7,y-5,edge);draw_line_15(x+18,y-17,x+7,y-5,edge);
-  draw_line_15(x-18,y+17,x-7,y+5,edge);draw_line_15(x+18,y+17,x+7,y+5,edge);
-  draw_filled_circle(x-20,y,2,thr);draw_filled_circle(x+20,y,2,thr);
-  draw_filled_circle(x,y-18,2,thr);draw_filled_circle(x,y+18,2,thr);
- }else{
-  do_fill_triangle_scan(x,y-24,x-30,y+2,x-16,y+18,shell);
-  do_fill_triangle_scan(x,y-24,x+30,y+2,x+16,y+18,shell);
-  do_fill_triangle_scan(x-16,y+18,x,y+24,x,y-2,shell);
-  do_fill_triangle_scan(x+16,y+18,x,y+24,x,y-2,shell);
-  for(int k=0;k<6;k++){
-   static const uint16_t pr[6]={RGB15(7,28,31),RGB15(31,7,22),RGB15(13,31,8),RGB15(31,21,4),RGB15(13,8,31),RGB15(31,31,31)};
-   draw_line_15(x,y-24,x-30+(k*10),y+2,pr[k]);
-   draw_line_15(x,y-24,x+30-(k*10),y+2,pr[(k+3)%6]);
-  }
-  fill_rect(x-14,y+16,6,3,thr);fill_rect(x-5,y+18,4,3,thr);
-  fill_rect(x+1,y+18,4,3,thr);fill_rect(x+8,y+16,6,3,thr);
- }
- draw_filled_circle(x,y,9,RGB15(1,2,6));draw_filled_circle(x,y,6,core);
- draw_filled_circle(x,y,2,RGB15(31,31,31));
- {int left=x-17,top=y-32;if(left<2)left=2;if(left>204)left=204;if(top<2)top=2;
+ int x=(int)(do_fx_fp[i]>>8),y=(int)(do_fy_fp[i]>>8);
+ uint16_t gold=RGB15(25,17,5),bright=RGB15(31,24,9),bronze=RGB15(13,8,2);
+ uint16_t blue=RGB15(6,21,31);
+ /* Simple gold pyramid carrier: broad triangular wings, one central keel,
+  * two blue engine marks. Identical lightweight geometry for every boss. */
+ do_fill_triangle_scan(x,y-21,x-31,y+7,x-19,y+15,gold);
+ do_fill_triangle_scan(x,y-21,x+31,y+7,x+19,y+15,gold);
+ do_fill_triangle_scan(x-19,y+15,x,y+22,x,y-5,bronze);
+ do_fill_triangle_scan(x+19,y+15,x,y+22,x,y-5,bronze);
+ draw_line_15(x,y-21,x-31,y+7,bright);
+ draw_line_15(x,y-21,x+31,y+7,bright);
+ draw_line_15(x-31,y+7,x-19,y+15,bright);
+ draw_line_15(x+31,y+7,x+19,y+15,bright);
+ draw_line_15(x-19,y+15,x,y+22,bright);
+ draw_line_15(x+19,y+15,x,y+22,bright);
+ draw_line_15(x,y-15,x,y+17,bright);
+ draw_line_15(x-12,y+2,x+12,y+2,bronze);
+ fill_rect(x-4,y-3,8,7,bronze);
+ fill_rect(x-2,y-2,4,3,bright);
+ fill_rect(x-13,y+13,4,3,blue);fill_rect(x+9,y+13,4,3,blue);
+ {int left=x-17,top=y-30;if(left<2)left=2;if(left>204)left=204;if(top<2)top=2;
   fill_rect(left,top,34,4,RGB15(1,2,5));
-  {int fill=(do_fhp[i]*30)/do_boss_max_hp(kind);if(fill<0)fill=0;if(fill>30)fill=30;if(fill>0)fill_rect(left+2,top+1,fill,2,edge);}
+  {int maxhp=do_boss_max_hp(do_boss_kind),fill=maxhp>0?(do_fhp[i]*30)/maxhp:0;
+   if(fill<0)fill=0;if(fill>30)fill=30;
+   if(fill>0)fill_rect(left+2,top+1,fill,2,bright);}
  }
 }
 static void do_draw_target_marker(void){
@@ -50991,78 +50895,45 @@ static void do_draw_boss_skull(int x,int y){
  fill_rect(x-1,y+1,2,1,dark);
  draw_filled_circle(x-6,y+4,1,red);draw_filled_circle(x+6,y-4,1,red);
 }
+static void do_track(int x0,int y0,int x1,int y1);
 static void do_draw_fighter_shot(void){
- /* Incoming enemy attacks are intentionally invisible. Their hit is shown
-  * only by the brief shield-impact flash at the struck side of the hull. */
+ static const uint16_t beam[4]={RGB15(5,18,31),RGB15(6,29,31),RGB15(16,12,31),RGB15(20,25,31)};
+ int source,x1,y1,x2=120,y2=80,left,right,top,bottom;
+ if(!do_fshot_live)return;
+ source=do_fshot_source-DO_ENEMIES;
+ if(source<0||source>=DO_FIGHTERS||do_fhp[source]<=0)return;
+ x1=(int)(do_fx_fp[source]>>8);y1=(int)(do_fy_fp[source]>>8);
+ left=x1<x2?x1:x2;right=x1>x2?x1:x2;
+ top=y1<y2?y1:y2;bottom=y1>y2?y1:y2;
+ do_track(left-1,top-1,right+2,bottom+2);
+ /* One pixel only: no glow, bolt, explosion, projectile sound, or shake. */
+ draw_line_15(x1,y1,x2,y2,beam[(do_tick>>1)&3]);
 }
 
 static void do_draw_laser_shot(int tx,int ty,int type,int timer,int duration){
  int dx=tx-120,dy=ty-80,mag=do_approx_len(dx,dy);
- int sx,sy,travel,bolt_x,bolt_y,phase=(do_tick>>1)&3;
- int ox,oy;
- uint16_t glow,core;
+ int sx,sy,travel,px,py;
+ uint16_t glow;
  if(mag<1||duration<1)return;
  sx=120+(dx*8)/mag;sy=80+(dy*8)/mag;
- ox=(do_abs_int(dx)>=do_abs_int(dy))?0:1;
- oy=(ox==0)?1:0;
- glow=do_laser_color(type,phase);
- core=RGB15(31,31,31);
- /* Five-pixel layered trace makes the beam obvious on the small display. */
- draw_line_15(sx+ox*2,sy+oy*2,tx+ox*2,ty+oy*2,dim_rgb15(glow,1));
- draw_line_15(sx-ox*2,sy-oy*2,tx-ox*2,ty-oy*2,dim_rgb15(glow,1));
- draw_line_15(sx+ox,sy+oy,tx+ox,ty+oy,glow);
- draw_line_15(sx-ox,sy-oy,tx-ox,ty-oy,glow);
- draw_line_15(sx,sy,tx,ty,core);
- /* Mining's pulse runs in reverse: it starts at the rock and reaches the hull. */
- travel=timer;
- if(travel<0)travel=0;if(travel>duration)travel=duration;
- bolt_x=sx+(dx*(travel*100/duration))/100;
- bolt_y=sy+(dy*(travel*100/duration))/100;
- draw_filled_circle(bolt_x,bolt_y,2,glow);
- draw_filled_circle(bolt_x,bolt_y,1,core);
- draw_filled_circle(sx,sy,2,RGB15(31,31,31));
- /* The target flashes at impact, with four short prismatic sparks. */
- if(timer<=6){
-  int r=2+((6-timer)&1);
-  uint16_t spark=do_laser_color(type,phase+2);
-  draw_filled_circle(tx,ty,r,spark);
-  draw_filled_circle(tx,ty,1,core);
-  draw_line_15(tx-5,ty,tx-2,ty,spark);
-  draw_line_15(tx+2,ty,tx+5,ty,spark);
-  draw_line_15(tx,ty-5,tx,ty-2,spark);
-  draw_line_15(tx,ty+2,tx,ty+5,spark);
- }
+ glow=do_laser_color(type,(do_tick>>2)&3);
+ draw_line_15(sx,sy,tx,ty,glow);
+ travel=timer;if(travel<0)travel=0;if(travel>duration)travel=duration;
+ px=sx+(dx*travel)/duration;py=sy+(dy*travel)/duration;
+ fill_rect(px,py,2,1,RGB15(25,30,31));
 }
 static void do_draw_mining_beam(void){
  int i,elapsed,tx=do_mining_laser_x,ty=do_mining_laser_y,total=do_mining_laser_total;
  if(do_mining_laser_timer<=0||total<=0)return;
  do_draw_laser_shot(tx,ty,0,do_mining_laser_timer,total);
- if(do_mining_laser_count()>1){int n=do_mining_laser_count(),j,dx=tx-120,dy=ty-80,ox=(do_abs_int(dx)>=do_abs_int(dy))?0:1,oy=(ox==0)?1:0;
-  for(j=0;j<n&&j<5;j++){int off=j-2;if(off)draw_line_15(120+ox*off,80+oy*off,tx+ox*off,ty+oy*off,(j&1)?RGB15(8,15,20):RGB15(14,22,27));}
- }
- if(do_bonus_equipped(2)&&((do_tick>>2)&1))draw_line_15(120,80,tx,ty,RGB15(31,14,3));
  elapsed=total-do_mining_laser_timer;
- for(i=0;i<4;i++){
-  int step=(elapsed*2+i*7)%total;
-  int px=tx+((120-tx)*step)/total,py=ty+((80-ty)*step)/total;
-  uint16_t peb=(i&1)?RGB15(22,25,27):RGB15(15,20,23);
-  draw_filled_circle(px,py,(i==3)?2:1,peb);
-  if(i==1||i==3)draw_filled_circle(px-1,py-1,1,RGB15(31,31,31));
- }
- {int step=(elapsed*2+11)%total,px=tx+((120-tx)*step)/total,py=ty+((80-ty)*step)/total;
-  draw_filled_circle(px,py,3,RGB15(13,19,23));
-  draw_line_15(px-2,py,px,py-2,RGB15(26,29,29));draw_line_15(px,py-2,px+2,py,RGB15(31,31,31));draw_line_15(px+2,py,px,py+2,RGB15(18,23,26));
- }
- /* Mining indication in its own bottom slot between the boost
-  * square and CARGO: label on the lamp line, charging bar on the
-  * same baseline as the speed bar. While the BEAM LOCKED warning
-  * is up it takes the label slot instead. */
- fill_rect(120,148,66,6,RGB15(1,3,7));draw_rect_outline(120,148,66,6,RGB15(9,16,20));
- {int fill=((total-do_mining_laser_timer)*64)/total;if(fill<1&&elapsed>0)fill=1;if(fill>64)fill=64;
-  for(i=0;i<fill;i++)fill_rect(121+i,150,1,2,RGB15((i*23+do_tick*3)&31,18,31));
- }
+ fill_rect(120,148,66,6,RGB15(1,3,7));
+ draw_rect_outline(120,148,66,6,RGB15(9,16,20));
+ {int fill=(elapsed*64)/total;if(fill<1&&elapsed>0)fill=1;if(fill>64)fill=64;
+  if(fill>0)fill_rect(121,150,fill,2,RGB15(8,23,31));}
  if(do_mode_lock_timer<=0)
-  draw_text_5x7(120,136,do_mine_lock?"LOCKED":"MINING",1,do_ui_lift(do_mine_lock?RGB15(10,28,31):RGB15(20,27,30)));
+  draw_text_5x7(120,136,do_mine_lock?"LOCKED":"MINING",1,
+                do_ui_lift(do_mine_lock?RGB15(10,28,31):RGB15(20,27,30)));
 }
 static uint16_t do_weapon_color(int slot,int ammo){
  static const uint16_t tint[10]={
@@ -51080,71 +50951,16 @@ static uint16_t do_weapon_color(int slot,int ammo){
 static void do_draw_weapon_effects(void){
  int i;
  for(i=0;i<DO_BEAMS;i++)if(do_beam_live[i]){
-  int sx=do_beam_sx[i],sy=do_beam_sy[i],tx=do_beam_tx[i],ty=do_beam_ty[i];
-  int dx=tx-sx,dy=ty-sy,ox=(do_abs_int(dx)>=do_abs_int(dy))?0:1,oy=ox?0:1;
-  uint16_t glow=do_weapon_color(do_beam_slot[i],do_beam_ammo[i]);
-  if(do_beam_crit[i])glow=RGB15(31,28,10);
-  if(do_beam_slot[i]==22){
-   static const uint16_t ray[5]={RGB15(7,28,31),RGB15(31,7,24),RGB15(18,31,8),RGB15(31,22,5),RGB15(17,8,31)};
-   int phase=(do_tick>>1)%5,k;
-   for(k=-3;k<=3;k++){
-    uint16_t rc=(k==0)?RGB15(31,31,31):ray[(phase+k+10)%5];
-    draw_line_15(sx+ox*k,sy+oy*k,tx+ox*k,ty+oy*k,rc);
-   }
-   draw_line_15(sx,sy,tx,ty,RGB15(31,31,31));
-   draw_filled_circle(tx,ty,5,ray[phase]);draw_filled_circle(tx,ty,3,RGB15(31,31,31));
-  }else{
-   draw_line_15(sx+ox,sy+oy,tx+ox,ty+oy,dim_rgb15(glow,1));
-   draw_line_15(sx-ox,sy-oy,tx-ox,ty-oy,dim_rgb15(glow,1));
-   draw_line_15(sx,sy,tx,ty,glow);
-   draw_filled_circle(tx,ty,do_beam_timer[i]>3?3:2,glow);
-   draw_filled_circle(tx,ty,1,RGB15(31,31,31));
-  }
+  uint16_t c=do_beam_crit[i]?RGB15(31,25,7):do_weapon_color(do_beam_slot[i],do_beam_ammo[i]);
+  draw_line_15(do_beam_sx[i],do_beam_sy[i],do_beam_tx[i],do_beam_ty[i],c);
  }
  for(i=0;i<DO_PROJECTILES;i++)if(do_proj_live[i]){
   int x,y;
-  uint16_t glow=do_weapon_color(do_proj_slot[i],do_proj_ammo[i]);
-  if(do_proj_crit[i])glow=RGB15(31,28,10);
+  uint16_t c=do_proj_crit[i]?RGB15(31,25,7):do_weapon_color(do_proj_slot[i],do_proj_ammo[i]);
   do_projectile_position(i,&x,&y);
-  if(do_proj_kind[i]==3){
-   int r=do_proj_splash[i]>0?(do_proj_splash[i]*(7-do_proj_timer[i]))/6:4-do_proj_timer[i];
-   if(r<2)r=2;if(r>30)r=30;
-   draw_filled_circle(x,y,r>5?5:r,dim_rgb15(glow,1));
-   draw_line_15(x-r,y,x-2,y,glow);draw_line_15(x+2,y,x+r,y,glow);
-   draw_line_15(x,y-r,x,y-2,glow);draw_line_15(x,y+2,x,y+r,glow);
-   draw_filled_circle(x,y,2,glow);draw_filled_circle(x,y,1,RGB15(31,31,31));
-  }else if(do_proj_kind[i]==2){
-   int tx=do_proj_tx[i],ty=do_proj_ty[i],dx,dy,mag,ux,uy,px,py;
-   if(do_target_is_alive(do_proj_target[i]))do_target_position(do_proj_target[i],&tx,&ty);
-   dx=tx-x;dy=ty-y;mag=do_approx_len(dx,dy);if(mag<1)mag=1;
-   ux=(dx*5)/mag;uy=(dy*5)/mag;px=(-dy*2)/mag;py=(dx*2)/mag;
-   draw_line_15(x-ux,y-uy,x+ux,y+uy,RGB15(24,25,27));
-   draw_line_15(x-ux+px,y-uy+py,x-ux-px,y-uy-py,glow);
-   draw_filled_circle(x-ux,y-uy,2,RGB15(31,16,3));
-   draw_filled_circle(x+ux,y+uy,1,glow);
-   }else{ /* Blaster bolts; the Minigun draws a tiny bright pinprick. */
-    int dx=do_proj_tx[i]-do_proj_sx[i],dy=do_proj_ty[i]-do_proj_sy[i];
-    int mag=do_approx_len(dx,dy);if(mag<1)mag=1;
-    if(do_proj_slot[i]==23){
-     int ux=(dx*2)/mag,uy=(dy*2)/mag;
-     draw_line_15(x-ux,y-uy,x+ux,y+uy,glow);
-     draw_filled_circle(x,y,1,RGB15(31,31,31));
-     continue;
-    }
-    int ux=(dx*8)/mag,uy=(dy*8)/mag;   /* ~8 px along the shot */
-    int px=(-dy*2)/mag,py=(dx*2)/mag;  /* ~2 px across it */
-    int hx=x+ux/3,hy=y+uy/3;           /* head, ahead of centre */
-    int mx=x-ux/2,my=y-uy/2;           /* where the tail tapers */
-    draw_line_15(x-ux,y-uy,mx,my,dim_rgb15(glow,2));
-    draw_line_15(mx+px/2,my+py/2,hx+px/2,hy+py/2,dim_rgb15(glow,1));
-    draw_line_15(mx-px/2,my-py/2,hx-px/2,hy-py/2,dim_rgb15(glow,1));
-    draw_line_15(mx,my,hx,hy,glow);
-    draw_line_15(x,y,hx,hy,RGB15(31,31,31));
-    draw_filled_circle(hx,hy,2,glow);
-    draw_filled_circle(hx,hy,1,RGB15(31,31,31));
-    if((do_tick>>1)&1)draw_filled_circle(mx+px,my+py,1,dim_rgb15(glow,1));
-    else draw_filled_circle(mx-px,my-py,1,dim_rgb15(glow,1));
-   }
+  /* All projectile families share one tiny 2x2 pixel. Their damage,
+   * homing and splash logic remain unchanged; only the expensive art goes. */
+  fill_rect(x,y,2,2,c);
  }
 }
 static void do_save_capture(void){
@@ -52807,85 +52623,54 @@ static void do_draw(void){
  for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){do_track(do_lx[i]-8,do_ly[i]-8,do_lx[i]+9,do_ly[i]+9);do_draw_loot_pod(i);}
  for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int ex=(int)(do_ex_fp[i]>>8),ey=(int)(do_ey_fp[i]>>8);if(ex>-12&&ex<252&&ey>-10&&ey<170){do_track(ex-8,ey-8,ex+9,ey+10);g_do_enemy_scale=1;g_do_enemy_cx=ex;g_do_enemy_cy=ey;do_draw_enemy(i);g_do_enemy_scale=0;}}
  for(i=0;i<DO_FIGHTERS;i++)if(do_fhp[i]>0&&do_frespawn[i]==0){int fx=(int)(do_fx_fp[i]>>8),fy=(int)(do_fy_fp[i]>>8);if(fx>-22&&fx<262&&fy>-22&&fy<182){
-   if(i==DO_BOSS_SLOT){int bl=fx-9,bt=fy-16;if(bl<2)bl=2;if(bl>220)bl=220;if(bt<2)bt=2;
-    do_track(fx-20,fy-19,fx+20,fy+16);do_track(bl-1,bt-1,bl+19,bt+3);g_do_enemy_scale=1;g_do_enemy_cx=fx;g_do_enemy_cy=fy;do_draw_boss(i);g_do_enemy_scale=0;}
+   if(i==DO_BOSS_SLOT){
+    /* Include the boss health strip above its lightweight pyramid hull. */
+    do_track(fx-22,fy-34,fx+22,fy+24);
+    g_do_enemy_scale=1;g_do_enemy_cx=fx;g_do_enemy_cy=fy;
+    do_draw_boss(i);g_do_enemy_scale=0;
+   }
    else{do_track(fx-12,fy-10,fx+13,fy+10);g_do_enemy_scale=1;g_do_enemy_cx=fx;g_do_enemy_cy=fy;do_draw_fighter(i);g_do_enemy_scale=0;}
   }}
  if(do_target_is_alive(do_current_target)){int tx,ty,tr=(do_current_target==DO_ENEMIES+DO_BOSS_SLOT)?18:10;
   do_target_position(do_current_target,&tx,&ty);
   if(tx>=-40&&tx<=280&&ty>=-38&&ty<=198)do_track(tx-tr-1,ty-tr-1,tx+tr+2,ty+tr+2);}
  do_draw_target_marker();
- /* No dirty rectangle is needed for enemy attacks: they are invisible. */
+ /* Enemy fire is one thin, silent color-cycling line. */
  do_draw_fighter_shot();
  do_track(86,46,155,115); /* candle-flame retro jets stay inside this */
  if(do_frame_blowout_timer>0)do_track(84,44,157,116);
- /* Exhaust starts at the rear of the active frame so nozzle art is never
-  * buried under the flame core. Length scales with hull size / boost. */
+ /* Compact blue thrusters on every hull. The rear flame is a clean
+  * three-tone taper; boost adds length, never a red/orange flare. */
  {
   static const int8_t exhaust_base[DO_FRAME_SLOTS]={8,14,11,13,16,12,17,12,16,11,12,18,13,12,17,12,16,15,17,18,16,20,18,22,24,24,20,26};
   int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;
-  int ebase=exhaust_base[f];
-   if((do_boost_timer>0||do_thrust_dx||do_thrust_dy)&&!do_braking){
-    int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;
-    int boost=do_boost_timer>0;
-    if(f==0){
-     /* Silver Core: no red afterburner, ever. Normal thrust and
-      * the booster both burn as the same baby blue candle flame
-      * as the braking retro jets -- just one rear teardrop, a
-      * touch longer and two-sided on boost, so the starter core
-      * looks as weak as it is. Bigger frames keep the red flame
-      * and the big booster below. */
-     int dx=-fx,dy=-fy; /* flame points rearward */
-     int inr=ebase-2;if(inr<4)inr=4;
-     int flame=(boost?7:5)+((int)((do_tick>>1)&1u));
-     int outr;
-     if((do_tick&7u)==0&&flame>4)flame--; /* candle gutters */
-     if(dx&&dy){inr=inr*3/4;flame=flame*3/4;}
-     outr=inr+flame;
-     draw_line_15(x+dx*inr+px,y+dy*inr+py,x+dx*(outr-2)+px,y+dy*(outr-2)+py,RGB15(6,20,31));
-     if(boost)draw_line_15(x+dx*inr-px,y+dy*inr-py,x+dx*(outr-3)-px,y+dy*(outr-3)-py,RGB15(6,20,31));
-     draw_line_15(x+dx*inr,y+dy*inr,x+dx*outr,y+dy*outr,RGB15(20,30,31));
-     draw_filled_circle(x+dx*inr,y+dy*inr,1,RGB15(20,30,31)); /* flame base */
-    }else{
-     int base=ebase+(boost?2:0);
-     int tip=base+(boost?12:7);
-     int bx=x-fx*base,by=y-fy*base,tx=x-fx*tip,ty=y-fy*tip;
-     int spread=boost?3:2;
-     draw_line_15(bx+px*(spread+1),by+py*(spread+1),tx+px,ty+py,RGB15(18,6,2));
-     draw_line_15(bx-px*(spread+1),by-py*(spread+1),tx-px,ty-py,RGB15(18,6,2));
-     draw_line_15(bx+px*spread,by+py*spread,tx,ty,RGB15(31,10,2));
-     draw_line_15(bx-px*spread,by-py*spread,tx,ty,RGB15(31,18,4));
-     draw_line_15(bx,by,tx,ty,boost?RGB15(31,31,22):RGB15(31,28,14));
-     if(boost){
-      draw_filled_circle(tx,ty,1,RGB15(31,31,28));
-      draw_filled_circle(bx,by,1,RGB15(31,20,6));
-     }
-    }
-   }
-  /* Braking retro jets: baby candle flames, not a thousand
-   * gallons of fuel. One tiny flickering teardrop at the hull
-   * edge in each of the eight directions, 3-5 px long on any
-   * frame, guttering out for a frame now and then like a real
-   * candle. No shock ring, no starburst. Drawn before the hull
-   * so the flame bases tuck under it. */
+  if((do_boost_timer>0||do_thrust_dx||do_thrust_dy)&&!do_braking){
+   int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;
+   int base=exhaust_base[f]-2;if(base<4)base=4;
+   int boost=do_boost_timer>0;
+   int tip=base+(boost?10:6);
+   int spread=boost?2:1;
+   int bx=x-fx*base,by=y-fy*base,tx=x-fx*tip,ty=y-fy*tip;
+   uint16_t outer=RGB15(3,10,24),mid=RGB15(5,19,31),core=RGB15(19,29,31);
+   draw_line_15(bx+px*spread,by+py*spread,tx+px,ty+py,outer);
+   draw_line_15(bx-px*spread,by-py*spread,tx-px,ty-py,outer);
+   draw_line_15(bx,by,tx,ty,boost?core:mid);
+   fill_rect(bx-1,by-1,2,2,mid);
+  }
+  /* Braking jets use the same blue palette and remain only a few pixels long. */
   if(do_brake_fx>0){
    static const int8_t jet_dx[8]={1,1,0,-1,-1,-1,0,1};
    static const int8_t jet_dy[8]={0,1,1,1,0,-1,-1,-1};
-   int inner=ebase-3;if(inner<4)inner=4;
-   uint16_t jet_mid=do_brake_fx>8?RGB15(6,20,31):RGB15(4,12,24);
-   uint16_t jet_core=do_brake_fx>8?RGB15(20,30,31):RGB15(10,20,28);
-   int jd;
+   int inner=exhaust_base[f]-3,jd;
+   if(inner<4)inner=4;
    for(jd=0;jd<8;jd++){
-    int dx=jet_dx[jd],dy=jet_dy[jd],px=-dy,py=dx;
-    int inr=inner,flame=3+((int)((do_tick>>1)+(uint32_t)jd)&1);
-    int outr;
-    if(((do_tick+(uint32_t)jd*3u)&7u)==0)continue; /* candle gutters */
-    if(dx&&dy)inr=inr*3/4;
-    outr=inr+flame;
-    /* pale outer lick on one side, bright core down the middle */
-    draw_line_15(x+dx*inr+px,y+dy*inr+py,x+dx*(outr-2)+px,y+dy*(outr-2)+py,jet_mid);
-    draw_line_15(x+dx*inr,y+dy*inr,x+dx*outr,y+dy*outr,jet_core);
-    draw_filled_circle(x+dx*inr,y+dy*inr,1,jet_core); /* flame base */
+    int dx=jet_dx[jd],dy=jet_dy[jd],length=3+((do_tick+(uint32_t)jd)&1u);
+    int inr=inner;
+    if(((do_tick+(uint32_t)jd*3u)&7u)==0)continue;
+    if(dx&&dy)inr=(exhaust_base[f]-3)*3/4;
+    if(inr<3)inr=3;
+    draw_line_15(x+dx*inr,y+dy*inr,
+                 x+dx*(inr+length),y+dy*(inr+length),RGB15(7,22,31));
    }
   }
  }
@@ -52928,19 +52713,19 @@ static void do_draw(void){
  if(do_mining_laser_timer>0){int tx=do_mining_laser_x,ty=do_mining_laser_y;
   int bx0=tx<120?tx:120,bx1=tx>120?tx:120;
   int by0=ty<80?ty:80,by1=ty>80?ty:80;
-  do_track(bx0-8,by0-8,bx1+9,by1+9);do_track(118,132,190,160);}
+  do_track(bx0-2,by0-2,bx1+3,by1+3);do_track(118,132,190,160);}
  do_draw_mining_beam();
  {int wi;for(wi=0;wi<DO_BEAMS;wi++)if(do_beam_live[wi]){
    int bx0=do_beam_sx[wi]<do_beam_tx[wi]?do_beam_sx[wi]:do_beam_tx[wi];
    int bx1=do_beam_sx[wi]>do_beam_tx[wi]?do_beam_sx[wi]:do_beam_tx[wi];
    int by0=do_beam_sy[wi]<do_beam_ty[wi]?do_beam_sy[wi]:do_beam_ty[wi];
    int by1=do_beam_sy[wi]>do_beam_ty[wi]?do_beam_sy[wi]:do_beam_ty[wi];
-   do_track(bx0-5,by0-5,bx1+6,by1+6);
+   do_track(bx0-1,by0-1,bx1+2,by1+2);
   }
   for(wi=0;wi<DO_PROJECTILES;wi++)if(do_proj_live[wi]){
-   int px,py,pr=do_proj_kind[wi]==3&&do_proj_splash[wi]>0?do_proj_splash[wi]+3:11;
+   int px,py;
    do_projectile_position(wi,&px,&py);
-   do_track(px-pr,py-pr,px+pr+1,py+pr+1);
+   do_track(px-1,py-1,px+3,py+3);
   }
  }
  do_draw_weapon_effects();
@@ -53920,21 +53705,29 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   /* Rear exhaust stays behind the ship's actual velocity, not the raw key. */
   do_thrust_dx=do_face_dx;do_thrust_dy=do_face_dy;
  }
- /* Convert ship velocity to slow, stable camera travel. The previous
-  * low-speed remap forced even a tiny nudge to move a full pixel, then let
-  * cruise move 1.4-2.7 pixels per simulation step. That magnified any missed
-  * display frame into a visible jump. Keep displacement in 1/100-pixel
-  * units: Silver Core cruise is about 0.75 px/frame, stronger frames top out
-  * at 1 px/frame, and small nudges build smoothly from a fraction of a pixel.
-  * The velocity/stat system itself is unchanged. */
+ /* Convert ship velocity into smooth fractional camera travel. Silver Core
+  * cruise is about 0.75 px/frame; a 54-speed hull reaches 1.25, and the
+  * fastest frames approach 1.8. Hundredths of a pixel preserve fine movement
+  * without restoring the old large jumps. */
  {
   int step_x,step_y,speed_now=do_speed_value();
   int screen_speed100=0,star_dx=0,star_dy=0;
   do_camx+=do_vx;do_camy+=do_vy;
   if(speed_now>0){
-   screen_speed100=do_warp_active?180:(speed_now*75)/27;
+   if(do_warp_active)screen_speed100=200;
+   else if(speed_now<=DO_SILVER_CORE_SPEED)
+    screen_speed100=(speed_now*75)/27;
+   else if(speed_now<=54)
+    screen_speed100=75+((speed_now-27)*50)/27;
+   else if(speed_now<=225)
+    screen_speed100=125+((speed_now-54)*40)/171;
+   else{
+    /* Silver Core = 0.75 px/frame; a 54-speed frame = 1.25;
+     * top-tier boost = 1.8. Upgrades stay noticeable across the fleet. */
+    screen_speed100=165+((speed_now-225)*15)/113;
+   }
+   if(screen_speed100>180)screen_speed100=180;
    if(screen_speed100<1)screen_speed100=1;
-   if(screen_speed100>(do_warp_active?180:100))screen_speed100=do_warp_active?180:100;
    star_dx=(do_vx*screen_speed100)/speed_now;
    star_dy=(do_vy*screen_speed100)/speed_now;
    do_move_frac_x+=star_dx;
