@@ -5428,9 +5428,9 @@ static struct Star3D *get_starfield_3d(void) {
     return stars;
 }
 
-/* Fixed starfield: 85% speed, ~60 stars (qty_pct=83 maps to 60 of 720) across whole game */
+/* Performance-tuned starfield: 85% speed, ~31 stars (qty_pct=43). */
 static int star_speed_pct = 85;
-static int star_qty_pct = 83;
+static int star_qty_pct = 43;
 static int star_spd_acc = 0;       /* fixed-point speed accumulator */
 
 /* Universal prismatic mana droplets wallet (session-persistent, max display for flex) */
@@ -53803,7 +53803,7 @@ int main(void) {
      * startup routine now performs the linker-section initialization too. */
     g_duel_max_hp = MAX_HP;
     text_clip_x0 = 0; text_clip_x1 = SCREEN_W;
-    star_speed_pct = 85; star_qty_pct = 83;
+    star_speed_pct = 85; star_qty_pct = 43;
     bgs_active_count = TITLE_STAR_COUNT;
     star_period_frames = 2;
     title_dust_seed = 0xFA12D057u;
