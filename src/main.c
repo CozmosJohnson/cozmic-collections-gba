@@ -50709,8 +50709,16 @@ static int do_fire_mount(int slot,int copy,int mount_index,int total_mounts){
 }
 static void do_update_mounts(void){
  int slot,copy,total,scan;
- for(slot=0;slot<DO_WEAPON_SLOTS;slot++)for(copy=0;copy<10;copy++)
-  if(do_mount_cd[slot][copy]>0)do_mount_cd[slot][copy]--;
+ /* Only equipped copies can ever fire, so only their cooldown cells need
+  * ticking. The old 24 x 10 scan visited 240 cells every frame, including
+  * empty weapon mounts; this keeps the same cooldown timing while avoiding
+  * almost all of that work on ordinary loadouts. */
+ for(slot=0;slot<DO_WEAPON_SLOTS;slot++){
+  int copies=do_inventory_equipped[0][slot];
+  if(copies>10)copies=10;
+  for(copy=0;copy<copies;copy++)
+   if(do_mount_cd[slot][copy]>0)do_mount_cd[slot][copy]--;
+ }
  if(!do_combat||do_mining_laser_timer>0)return;
  total=do_weapon_count();if(total<=0)return;
  if(do_mount_cursor<0||do_mount_cursor>=total)do_mount_cursor=0;
@@ -51330,6 +51338,24 @@ static void do_draw_asteroid(int i){
  uint16_t dark=base[tier],body=mid[tier],rim=edge[tier],hi=facet[tier];
  uint16_t shade[8];
  if(do_rainbow[i]){int ph=(int)(do_tick>>3);dark=do_rainbow_col(ph);body=do_rainbow_col(ph+4);rim=do_rainbow_col(ph+8);hi=RGB15(31,31,31);}
+ /* Long-range LOD: beyond 10 km, use a shaded, angular disc instead of
+  * eight scanline-filled triangles plus all of the small surface flecks.
+  * This keeps rare/rainbow colors and the jagged silhouette, but cuts a
+  * large amount of per-frame fill work in the deep-space travel zones. */
+ if(do_world_depth()>=10000){
+  if(r>1)draw_filled_circle(cx,cy,r-1,body);
+  for(j=0;j<8;j++){
+   uint16_t c=do_rainbow[i]?do_rainbow_col((int)(do_tick>>2)+j*2):
+                ((tier==4)?prism[j&3]:((j==0||j==1||j==7)?rim:dark));
+   draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],
+                cx+do_rpx[i][(j+1)&7],cy+do_rpy[i][(j+1)&7],c);
+  }
+  draw_line_15(cx-r/3,cy-r/4,cx+r/4,cy+r/5,dim_rgb15(dark,1));
+  if(tier>0){
+   draw_filled_circle(cx+r/4,cy-r/4,1,(tier==4)?prism[1]:hi);
+  }
+  return;
+ }
  shade[0]=body;shade[1]=rim;shade[2]=body;shade[3]=dark;
  shade[4]=dark;shade[5]=dark;shade[6]=body;shade[7]=rim;
  for(j=0;j<8;j++){
@@ -52316,18 +52342,17 @@ static void do_draw_compass(void){
 static void do_draw_cargo_gauge(void){
  int pct=do_cargo_percent();
  int digits=(pct>=100)?3:((pct>=10)?2:1);
- int pct_x=236-(digits*12+6); /* right-align value and percent as one unit */
+ int pct_x=236-(digits*6+6); /* compact 5x7 value + percent, right-aligned */
  uint16_t col=(pct>=90)?RGB15(31,12,7):(pct>=70?RGB15(31,22,6):RGB15(22,29,20));
  int fill=(pct*38)/100;if(fill>38)fill=38;
  do_restore_bg_rect(192,120,240,160,1);
- /* Crate icon + label, big percent, cargo bar: one right-aligned
-  * block that ends at y=154, clear of the bottom edge. */
+ /* Small crate, label and understated capacity percentage above the bar. */
  draw_rect_outline(196,122,8,8,RGB15(15,22,25));
  draw_line_15(196,122,203,129,RGB15(9,15,18));
  draw_line_15(203,122,196,129,RGB15(9,15,18));
  do_menu_text(206,122,"CARGO",RGB15(15,22,25));
- do_draw_number_big(pct_x,132,pct,col);
- draw_text_5x7(pct_x+digits*12+1,135,"%",1,do_ui_lift(col));
+ do_draw_number_m(pct_x,134,pct,col);
+ draw_text_5x7(pct_x+digits*6+1,134,"%",1,do_ui_lift(col));
  fill_rect(196,149,40,5,RGB15(2,4,6));draw_rect_outline(196,149,40,5,RGB15(9,13,16));
  if(fill>0)fill_rect(197,150,fill,3,col);
 }
@@ -52346,12 +52371,12 @@ static void do_draw_xp_side_gauge(void){
 }
 static void do_draw_ammo_hud(void){
  int t=do_active_laser_type();
- /* Colored battery plus a big count; green infinity for the starter
-  * laser, sized to sit on the same line as the battery. */
+ /* Colored battery plus a restrained 5x7 count; the starter infinity
+  * remains the same small glyph and sits on the same visual baseline. */
  do_restore_bg_rect(2,2,140,20,1);
  do_draw_battery_icon(4,6,t,do_tick>>2);
  if(t==0)do_draw_infinity(24,8,RGB15(10,28,18));
- else do_draw_number_big(24,4,do_ammo[t],RGB15(24,27,29));
+ else do_draw_number_m(24,7,do_ammo[t],RGB15(24,27,29));
  if(do_combat&&do_splitter_active&&do_bonus_equipped(4))do_menu_text(100,7,"SPLIT",RGB15(20,12,30));
 }
 /* Hull and shield: identical bars in one column, values in the next.
@@ -52524,7 +52549,7 @@ static void do_draw_moon_features(int cx,int cy){
  * own rect), or HUD (redrawn later this frame), so it is safe. */
 /* Deep-space backdrop: fixed stars on black (planets removed), painted
  * only inside the rect being restored, so it costs almost nothing. */
-#define DO_STARS 12 /* low-cost starfield for high-speed flight */
+#define DO_STARS 8 /* lean deep-space starfield; less background bookkeeping */
 static uint8_t do_bg_sx[DO_STARS],do_bg_sy[DO_STARS],do_bg_sc[DO_STARS];
 static uint8_t do_bg_ox[DO_STARS],do_bg_oy[DO_STARS]; /* last synced position */
 static int32_t do_bg_fx[DO_STARS],do_bg_fy[DO_STARS]; /* fractional 1/10000-pixel remainder only */
