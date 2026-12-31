@@ -49838,8 +49838,8 @@ static void do_update_fighters(void){
   if(!do_cloak_active && do_ffire_cd[i]==0 && !do_fshot_live && d2<170*170 && mag>0 &&
      x>=-4&&x<244&&y>=-4&&y<164){
    int base_damage=do_scale_pct((i==DO_BOSS_SLOT)?(kind==0?12:(kind==1?16:22)):(5+kind*2),3);
-   /* A short beam wind-up gives the pilot a readable warning. The shot
-    * stays anchored to the firing ship and resolves after six visible frames. */
+   /* Enemy attacks resolve after a brief hidden travel delay. No enemy
+    * projectile, beam, animation, or firing sound is rendered. */
    do_fshot_live=1;do_fshot_ttl=7;
    do_fshot_x_fp=do_fx_fp[i];do_fshot_y_fp=do_fy_fp[i];
    do_fshot_vx_fp=(dx*768)/mag;do_fshot_vy_fp=(dy*768)/mag;
@@ -49850,10 +49850,8 @@ static void do_update_fighters(void){
  }
  if(do_cloak_active)do_fshot_live=0;
  if(do_fshot_live){
-  int sx,sy,dx,dy;
-  /* Beam remains locked from the firing hull to the player's ship; no
-   * projectile simulation or homing-vector work is needed each frame. */
-  sx=(int)(do_fshot_x_fp>>8);sy=(int)(do_fshot_y_fp>>8);
+  /* Hidden enemy attack: retain its short timing and damage calculation,
+   * but do not draw or play anything while it travels. */
   if(do_fshot_ttl>0)do_fshot_ttl--;
    if(do_fshot_ttl<=0){
    int raw_damage=do_fshot_damage>0?do_fshot_damage:6;
@@ -49871,6 +49869,7 @@ static void do_update_fighters(void){
      do_shield_flash_x=120-(((int)do_fshot_vx_fp>0)-((int)do_fshot_vx_fp<0))*9;
      do_shield_flash_y=80-(((int)do_fshot_vy_fp>0)-((int)do_fshot_vy_fp<0))*9;
      do_shield_flash_timer=8;do_shield_recharge_timer=do_shield_recharge_delay();
+     /* Visual-only impact feedback: enemy attacks never produce hit audio. */
      reflect=do_shield_reflect_percent();
      if(reflect>0){
       int reflected=(raw_damage*reflect)/5;if(reflected<1)reflected=1;
@@ -49881,22 +49880,13 @@ static void do_update_fighters(void){
      if(before>0&&do_shield_charge==0&&nova>0){
       int ti;for(ti=0;ti<DO_ENEMIES+DO_FIGHTERS;ti++)
        if(do_target_is_alive(ti)&&do_target_distance2(ti)<=90*90)do_damage_target(ti,nova);
-      sfx_orbit_event(SFX_DO_SHIELD_NOVA,0);
-     }else if(before>0&&do_shield_charge==0)sfx_orbit_event(SFX_DO_SHIELD_BREAK,0);
-     else sfx_orbit_event(SFX_DO_SHIELD_HIT,resist/10);
-     if(reflect>0)sfx_orbit_event(SFX_DO_SHIELD_REFLECT,0);
+     }
     }else if(do_frame_equipped>0){
-     int hull_before=do_frame_hull,hull_max=do_frame_hull_max();
      int hull_resist=2*do_gear_count(17);if(hull_resist>40)hull_resist=40;
      hit_damage=(hit_damage*(100-hull_resist))/100;if(hit_damage<1)hit_damage=1;
      do_frame_hull-=hit_damage;if(do_frame_hull<0)do_frame_hull=0;
-     if(do_frame_hull==0)do_mining_frame_eject(); /* eject sound inside */
-     else{
-      sfx_orbit_event(SFX_DO_HULL_HIT,0);
-      if(hull_max>0&&hull_before*4>hull_max&&do_frame_hull*4<=hull_max)
-       sfx_orbit_event(SFX_DO_LOW_HULL,0);
-     }
-    }else sfx_orbit_event(SFX_DO_HULL_HIT,1); /* Silver Core clang */
+     if(do_frame_hull==0)do_mining_frame_eject(); /* eject is a separate critical event */
+    }
    do_fshot_live=0;
   }
  }
@@ -50983,27 +50973,10 @@ static void do_draw_boss_skull(int x,int y){
  draw_filled_circle(x-6,y+4,1,red);draw_filled_circle(x+6,y-4,1,red);
 }
 static void do_draw_fighter_shot(void){
- static const uint16_t prism[5]={
-  RGB15(5,25,31),RGB15(22,7,31),RGB15(5,31,14),
-  RGB15(31,23,4),RGB15(31,31,31)
- };
- int sx,sy,dx,dy,px,py,phase,k;
- if(!do_fshot_live)return;
- sx=(int)(do_fshot_x_fp>>8);sy=(int)(do_fshot_y_fp>>8);
- dx=120-sx;dy=80-sy;
- if(do_abs_int(dx)>=do_abs_int(dy)){px=0;py=1;}else{px=1;py=0;}
- phase=(int)((do_tick>>1)%5u);
- /* Five close, shifting color rails with a white-hot center: bright and
-  * unmistakably prismatic on the GBA screen, with no sound trigger. */
- for(k=-2;k<=2;k++){
-  int pi=(k+phase+7)%5;
-  uint16_t c=prism[pi];
-  draw_line_15(sx+px*k,sy+py*k,120+px*k,80+py*k,
-              (k==0)?RGB15(31,31,31):c);
- }
- draw_filled_circle(120,80,2,RGB15(31,31,31));
- draw_filled_circle(sx,sy,2,prism[(phase+1)%5]);
+ /* Incoming enemy attacks are intentionally invisible. Their hit is shown
+  * only by the brief shield-impact flash at the struck side of the hull. */
 }
+
 static void do_draw_laser_shot(int tx,int ty,int type,int timer,int duration){
  int dx=tx-120,dy=ty-80,mag=do_approx_len(dx,dy);
  int sx,sy,travel,bolt_x,bolt_y,phase=(do_tick>>1)&3;
@@ -52811,10 +52784,7 @@ static void do_draw(void){
   do_target_position(do_current_target,&tx,&ty);
   if(tx>=-40&&tx<=280&&ty>=-38&&ty<=198)do_track(tx-tr-1,ty-tr-1,tx+tr+2,ty+tr+2);}
  do_draw_target_marker();
- if(do_fshot_live){int sx=(int)(do_fshot_x_fp>>8),sy=(int)(do_fshot_y_fp>>8);
-  int x0=(sx<120?sx:120)-4,y0=(sy<80?sy:80)-4;
-  int x1=(sx>120?sx:120)+5,y1=(sy>80?sy:80)+5;
-  do_track(x0,y0,x1,y1);}
+ /* No dirty rectangle is needed for enemy attacks: they are invisible. */
  do_draw_fighter_shot();
  do_track(86,46,155,115); /* candle-flame retro jets stay inside this */
  if(do_frame_blowout_timer>0)do_track(84,44,157,116);
