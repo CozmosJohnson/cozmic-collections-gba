@@ -52280,8 +52280,8 @@ static void do_draw_compass(void){
    int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
    if(bmag>0)draw_filled_circle(cx+(bdx*18)/bmag,cy+(bdy*18)/bmag,((do_tick>>3)&1)?3:2,RGB15(8,28,31));
   }}
- do_menu_text(190,50,"BASE",RGB15(14,24,28));
- do_draw_u64_compact(190,59,(uint64_t)do_world_depth(),46,RGB15(20,27,29));
+ draw_text_small(190,50,"BASE",1,do_ui_lift(RGB15(14,24,28)));
+ do_draw_u64_compact(190,58,(uint64_t)do_world_depth(),38,RGB15(20,27,29));
 }
 static void do_draw_cargo_gauge(void){
  int pct=do_cargo_percent();
@@ -52296,12 +52296,12 @@ static void do_draw_xp_side_gauge(void){
  int fill=do_xp_bar_fill(50);
  do_restore_bg_rect(186,68,240,136,1);
  do_menu_text(190,70,"LV",RGB15(13,19,22));
- do_menu_text(224,70,"XP",RGB15(14,22,25));
- do_draw_u64_compact(190,80,do_level,34,RGB15(23,27,29));
- fill_rect(226,80,12,54,RGB15(1,4,8));
- fill_rect(228,82,8,50,RGB15(4,10,13));
- if(fill>0)fill_rect(228,132-fill,8,fill,RGB15(9,25,18));
- draw_rect_outline(226,80,12,54,RGB15(12,21,26));
+ do_menu_text(219,70,"XP",RGB15(14,22,25));
+ do_draw_u64_compact(190,80,do_level,28,RGB15(23,27,29));
+ fill_rect(222,80,12,54,RGB15(1,4,8));
+ fill_rect(224,82,8,50,RGB15(4,10,13));
+ if(fill>0)fill_rect(224,132-fill,8,fill,RGB15(9,25,18));
+ draw_rect_outline(222,80,12,54,RGB15(12,21,26));
 }
 static void do_draw_ammo_hud(void){
  int t=do_active_laser_type();
@@ -52318,26 +52318,26 @@ static void do_draw_ammo_hud(void){
 static void do_draw_hull_shield_hud(void){
  int mx=do_frame_hull_max(),fill;
  do_restore_bg_rect(2,25,116,50,1);
- do_menu_text(4,27,"HULL",RGB15(15,22,25));
- fill_rect(30,25,50,11,RGB15(2,4,6));draw_rect_outline(30,25,50,11,RGB15(9,13,16));
+ do_menu_text(4,26,"HULL",RGB15(15,22,25));
+ fill_rect(30,27,50,5,RGB15(2,4,6));draw_rect_outline(30,27,50,5,RGB15(9,13,16));
  if(do_frame_equipped==0){
-  fill_rect(31,26,48,9,RGB15(8,27,16));
-  do_draw_infinity_big(84,26,RGB15(10,28,18));
+  fill_rect(31,28,48,3,RGB15(8,27,16));
+  do_draw_infinity_big(84,25,RGB15(10,28,18));
  }else{
   int pct=mx>0?(do_frame_hull*100)/mx:0;
   uint16_t col=pct>50?RGB15(8,27,16):(pct>25?RGB15(31,24,6):RGB15(31,10,6));
   fill=mx>0?(do_frame_hull*48)/mx:0;if(fill<0)fill=0;if(fill>48)fill=48;
-  if(fill>0)fill_rect(31,26,fill,9,col);
-  do_draw_number_m(84,27,do_frame_hull,RGB15(24,27,29));
+  if(fill>0)fill_rect(31,28,fill,3,col);
+  do_draw_number_m(84,26,do_frame_hull,RGB15(24,27,29));
  }
- do_menu_text(4,40,"SHLD",RGB15(15,22,25));
- fill_rect(30,38,50,11,RGB15(2,4,6));draw_rect_outline(30,38,50,11,RGB15(9,13,16));
+ do_menu_text(4,38,"SHLD",RGB15(15,22,25));
+ fill_rect(30,39,50,5,RGB15(2,4,6));draw_rect_outline(30,39,50,5,RGB15(9,13,16));
  if(do_shield_is_equipped()){
   fill=do_shield_max>0?(do_shield_charge*48)/do_shield_max:0;
   if(fill<0)fill=0;if(fill>48)fill=48;
-  if(fill>0)fill_rect(31,39,fill,9,RGB15(8,20,31));
-  do_draw_number_m(84,40,do_shield_charge,RGB15(18,25,31));
- }else do_menu_text(84,40,"NONE",RGB15(15,18,21));
+  if(fill>0)fill_rect(31,40,fill,3,RGB15(8,20,31));
+  do_draw_number_m(84,38,do_shield_charge,RGB15(18,25,31));
+ }else do_menu_text(84,38,"NONE",RGB15(15,18,21));
 }
 static void do_draw_gold_icon(int x,int y,uint16_t col){
  draw_filled_circle(x,y,5,RGB15(12,8,1));
@@ -52768,16 +52768,16 @@ static void do_draw(void){
  if(speed_dirty){
   int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();
   uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);
-  do_restore_bg_rect(2,132,150,160,1);
+  do_restore_bg_rect(2,132,130,160,1);
   do_menu_text(4,147,"SPD",RGB15(12,17,19));
   do_draw_number_m(26,147,speed,(do_boost_timer>0||speed>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
   /* 60-pixel speed gauge: 46 pixels for cruise, 12 for booster overrun. */
-  fill_rect(64,147,60,10,RGB15(2,4,6));draw_rect_outline(64,147,60,10,RGB15(9,13,16));
+  fill_rect(50,147,60,10,RGB15(2,4,6));draw_rect_outline(50,147,60,10,RGB15(9,13,16));
   if(speed<=cruise)green=cruise>0?(speed*46)/cruise:0;else{green=46;red=boost>cruise?((speed-cruise)*12)/(boost-cruise):0;}
   if(green>46)green=46;if(red>12)red=12;
-  if(green>0)fill_rect(65,148,green,8,RGB15(6,27,10));
-  if(red>0)fill_rect(111,148,red,8,RGB15(31,6,5));
-  fill_rect(130,146,12,12,bc);draw_rect_outline(130,146,12,12,RGB15(2,5,6));
+  if(green>0)fill_rect(51,148,green,8,RGB15(6,27,10));
+  if(red>0)fill_rect(97,148,red,8,RGB15(31,6,5));
+  fill_rect(116,146,12,12,bc);draw_rect_outline(116,146,12,12,RGB15(2,5,6));
   do_draw_mode_lamp();
  }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
@@ -53724,6 +53724,18 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   }else do_mine_hold_frames=0;
  }else{
   do_mine_lock=0;do_mine_hold_frames=0;
+ }
+ if(do_mine_lock&&(pressed&KEY_R)){
+  /* R drops the lock, stops the beam and returns to Combat so the
+   * pilot can fight right away. The press is consumed (no brake). */
+  do_mine_lock=0;do_mine_hold_frames=0;
+  do_mining_laser_timer=0;do_mining_laser_total=0;do_mining_target=-1;
+  do_mode_lock_timer=0;
+  do_flight_mode=DO_MODE_COMBAT;do_speed_return_mode=DO_MODE_COMBAT;
+  do_combat=1;do_current_target=-1;do_manual_target=0;
+  do_braking=0;do_brake_latched=0;
+  keys&=(uint16_t)~KEY_R;pressed&=(uint16_t)~KEY_R;
+  sfx_orbit_event(SFX_DO_MODE_COMBAT,0);
  }
  if(do_mine_lock){
   /* Autopilot owns flight while locked: pad, brake and booster
