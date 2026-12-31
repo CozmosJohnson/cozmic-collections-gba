@@ -51061,16 +51061,16 @@ static void do_draw_mining_beam(void){
   draw_filled_circle(px,py,3,RGB15(13,19,23));
   draw_line_15(px-2,py,px,py-2,RGB15(26,29,29));draw_line_15(px,py-2,px+2,py,RGB15(31,31,31));draw_line_15(px+2,py,px,py+2,RGB15(18,23,26));
  }
- /* Mining indication lives on the bottom row, in the free slot
-  * between the SPD/boost readout and CARGO: label over a wider
-  * charging bar, both anchored to the bottom edge. While the
-  * BEAM LOCKED warning is up it takes the label slot instead. */
- fill_rect(132,154,54,5,RGB15(1,3,7));draw_rect_outline(132,154,54,5,RGB15(9,16,20));
- {int fill=((total-do_mining_laser_timer)*50)/total;if(fill<1&&elapsed>0)fill=1;if(fill>50)fill=50;
-  for(i=0;i<fill;i++)fill_rect(134+i,156,1,1,RGB15((i*23+do_tick*3)&31,18,31));
+ /* Mining indication in its own bottom slot between the boost
+  * square and CARGO: label on the lamp line, charging bar on the
+  * same baseline as the speed bar. While the BEAM LOCKED warning
+  * is up it takes the label slot instead. */
+ fill_rect(120,148,66,6,RGB15(1,3,7));draw_rect_outline(120,148,66,6,RGB15(9,16,20));
+ {int fill=((total-do_mining_laser_timer)*64)/total;if(fill<1&&elapsed>0)fill=1;if(fill>64)fill=64;
+  for(i=0;i<fill;i++)fill_rect(121+i,150,1,2,RGB15((i*23+do_tick*3)&31,18,31));
  }
  if(do_mode_lock_timer<=0)
-  draw_text_small(132,146,do_mine_lock?"LOCKED":"MINING",1,do_mine_lock?RGB15(10,28,31):RGB15(20,27,30));
+  draw_text_5x7(120,136,do_mine_lock?"LOCKED":"MINING",1,do_ui_lift(do_mine_lock?RGB15(10,28,31):RGB15(20,27,30)));
 }
 static uint16_t do_weapon_color(int slot,int ammo){
  static const uint16_t tint[10]={
@@ -52267,11 +52267,12 @@ static __attribute__((unused)) void do_draw_minimap(void){
 }
 static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features);
 static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features);
-/* Big HUD layout (bad-eyes friendly): every readout uses the 5x7 font or
- * bigger, bars are wider and taller, and the gauges fill more of the
- * screen. Dirty rects, kept in sync with do_draw():
- *   ammo (2,2,140,24)  hull+shield (2,25,116,50)  compass+base (186,1,240,68)
- *   xp (186,68,240,136)  cargo (186,136,240,160)  speed (2,132,150,160) */
+/* Flight HUD on one grid: 4px margins, left labels at x=4, every
+ * right-rail gauge flush to x=236, bottom row baselines at y=154.
+ * Nothing is clipped by a screen edge and no value floats beside its
+ * bar. Dirty rects, kept in sync with do_draw():
+ *   ammo (2,2,140,20)  hull+shield (2,20,116,42)  compass+base (192,2,240,54)
+ *   xp (192,54,240,120)  cargo (192,120,240,160)  speed+mining (2,130,190,160) */
 /* Tiny HUD infinity mark. Both the ammo and Silver Core symbols use this
  * 7x3 glyph so they stay readable without competing with the gauges. */
 static void do_draw_infinity_big(int x,int y,uint16_t col){
@@ -52290,90 +52291,94 @@ static void do_draw_number_m(int x,int y,int value,uint16_t color){
 }
 static void do_draw_compass(void){
  int dx=do_station_x-120,dy=do_station_y-80,mag=do_approx_len(dx,dy);
- /* 16px radius is about 16% smaller than the previous compass. It sits
-  * flush to the upper-right margin; the readout below shares a fixed edge
-  * so longer future depth values cannot collide with the HUD. */
- int cx=223,cy=17,ax=0,ay=0;
+ /* Flush to the right rail edge (x=236) like XP and CARGO below it.
+  * BASE and the distance share that same right edge, with a clear
+  * gap under the dial instead of crowding it. */
+ int cx=222,cy=18,ax=0,ay=0;
  uint16_t rim=RGB15(12,23,29),needle=RGB15(7,29,31);
- do_restore_bg_rect(186,1,240,68,1);
- draw_filled_circle(cx,cy,16,RGB15(1,4,8));
- draw_filled_circle(cx,cy,14,RGB15(4,11,17));
- draw_line_15(cx,cy-16,cx,cy-12,rim);draw_line_15(cx+16,cy,cx+12,cy,rim);
- draw_line_15(cx,cy+16,cx,cy+12,rim);draw_line_15(cx-16,cy,cx-12,cy,rim);
- if(mag>0){ax=(dx*11)/mag;ay=(dy*11)/mag;}
+ do_restore_bg_rect(192,2,240,54,1);
+ draw_filled_circle(cx,cy,14,RGB15(1,4,8));
+ draw_filled_circle(cx,cy,12,RGB15(4,11,17));
+ draw_line_15(cx,cy-14,cx,cy-11,rim);draw_line_15(cx+14,cy,cx+11,cy,rim);
+ draw_line_15(cx,cy+14,cx,cy+11,rim);draw_line_15(cx-14,cy,cx-11,cy,rim);
+ if(mag>0){ax=(dx*10)/mag;ay=(dy*10)/mag;}
  draw_line_15(cx-ax/2,cy-ay/2,cx+ax,cy+ay,RGB15(4,13,17));
  draw_line_15(cx+ax,cy+ay,cx+ax-ay/2,cy+ay+ax/2,needle);
  draw_line_15(cx+ax,cy+ay,cx+ax+ay/2,cy+ay-ax/2,needle);
  draw_filled_circle(cx,cy,2,RGB15(26,29,31));
  {int bi;for(bi=0;bi<DO_SUPPLY_BOXES;bi++)if(do_box_live[bi]){
    int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
-   if(bmag>0)draw_filled_circle(cx+(bdx*13)/bmag,cy+(bdy*13)/bmag,((do_tick>>3)&1)?2:1,RGB15(8,28,31));
+   if(bmag>0)draw_filled_circle(cx+(bdx*12)/bmag,cy+(bdy*12)/bmag,((do_tick>>3)&1)?2:1,RGB15(8,28,31));
   }}
- draw_text_small(214,36,"BASE",1,do_ui_lift(RGB15(14,24,28)));
- do_draw_u64_compact_right(238,44,(uint64_t)do_world_depth(),40,RGB15(20,27,29));
+ do_menu_text(212,35,"BASE",RGB15(14,24,28));
+ do_draw_u64_compact_right(236,44,(uint64_t)do_world_depth(),40,RGB15(20,27,29));
 }
 static void do_draw_cargo_gauge(void){
  int pct=do_cargo_percent();
  int digits=(pct>=100)?3:((pct>=10)?2:1);
- int pct_x=238-(digits*12+6); /* right-align value and percent as one unit */
+ int pct_x=236-(digits*12+6); /* right-align value and percent as one unit */
  uint16_t col=(pct>=90)?RGB15(31,12,7):(pct>=70?RGB15(31,22,6):RGB15(22,29,20));
- do_restore_bg_rect(186,136,240,160,1);
- /* Right-edge align the label and percentage as one tidy bottom-right
-  * block. The percentage keeps its own row for clean 1-3 digit growth. */
- do_menu_text(208,138,"CARGO",RGB15(15,22,25));
- do_draw_number_big(pct_x,146,pct,col);
- draw_text_5x7(pct_x+digits*12+1,149,"%",1,do_ui_lift(col));
+ int fill=(pct*38)/100;if(fill>38)fill=38;
+ do_restore_bg_rect(192,120,240,160,1);
+ /* Crate icon + label, big percent, cargo bar: one right-aligned
+  * block that ends at y=154, clear of the bottom edge. */
+ draw_rect_outline(196,122,8,8,RGB15(15,22,25));
+ draw_line_15(196,122,203,129,RGB15(9,15,18));
+ draw_line_15(203,122,196,129,RGB15(9,15,18));
+ do_menu_text(206,122,"CARGO",RGB15(15,22,25));
+ do_draw_number_big(pct_x,132,pct,col);
+ draw_text_5x7(pct_x+digits*12+1,135,"%",1,do_ui_lift(col));
+ fill_rect(196,149,40,5,RGB15(2,4,6));draw_rect_outline(196,149,40,5,RGB15(9,13,16));
+ if(fill>0)fill_rect(197,150,fill,3,col);
 }
 static void do_draw_xp_side_gauge(void){
- int fill=do_xp_bar_fill(50);
- do_restore_bg_rect(186,68,240,136,1);
- /* Right-align Level against the XP column, leaving a clear 2px gutter.
-  * Compact formatting preserves room as the level grows into larger values. */
- do_menu_text(208,70,"LV",RGB15(13,19,22));
- do_menu_text(223,70,"XP",RGB15(14,22,25));
- do_draw_u64_compact_right(220,80,do_level,18,RGB15(23,27,29));
- fill_rect(222,80,12,54,RGB15(1,4,8));
- fill_rect(224,82,8,50,RGB15(4,10,13));
- if(fill>0)fill_rect(224,132-fill,8,fill,RGB15(9,25,18));
- draw_rect_outline(222,80,12,54,RGB15(12,21,26));
+ int fill=do_xp_bar_fill(40);
+ do_restore_bg_rect(192,54,240,120,1);
+ /* Level on the header line with its label; the bar sits flush to
+  * the right edge with XP directly under it, same width as the bar. */
+ do_menu_text(196,56,"LV",RGB15(13,19,22));
+ do_draw_u64_compact_right(236,57,do_level,26,RGB15(23,27,29));
+ fill_rect(224,66,12,44,RGB15(1,4,8));
+ fill_rect(226,68,8,40,RGB15(4,10,13));
+ if(fill>0)fill_rect(226,108-fill,8,fill,RGB15(9,25,18));
+ draw_rect_outline(224,66,12,44,RGB15(12,21,26));
+ do_menu_text(224,112,"XP",RGB15(14,22,25));
 }
 static void do_draw_ammo_hud(void){
  int t=do_active_laser_type();
- /* Colored battery plus a big count; infinity for the starter laser. */
- do_restore_bg_rect(2,2,140,24,1);
- do_draw_battery_icon(5,6,t,do_tick>>2);
- if(t==0)do_draw_infinity_big(26,7,RGB15(10,28,18));
- else do_draw_number_big(26,5,do_ammo[t],RGB15(24,27,29));
- if(do_combat&&do_splitter_active&&do_bonus_equipped(4))do_menu_text(108,8,"SPLIT",RGB15(20,12,30));
+ /* Colored battery plus a big count; green infinity for the starter
+  * laser, sized to sit on the same line as the battery. */
+ do_restore_bg_rect(2,2,140,20,1);
+ do_draw_battery_icon(4,6,t,do_tick>>2);
+ if(t==0)do_draw_infinity(24,8,RGB15(10,28,18));
+ else do_draw_number_big(24,4,do_ammo[t],RGB15(24,27,29));
+ if(do_combat&&do_splitter_active&&do_bonus_equipped(4))do_menu_text(100,7,"SPLIT",RGB15(20,12,30));
 }
-/* Hull and shield: wide tall bars with the number beside them. Silver
- * Core hull is a full bar with an infinity symbol. Ends at x=116 so it
- * stays clear of the warp / cloak label in the top center. */
+/* Hull and shield: identical bars in one column, values in the next.
+ * Silver Core hull is a full bar with a green infinity symbol. */
 static void do_draw_hull_shield_hud(void){
  int mx=do_frame_hull_max(),fill;
- do_restore_bg_rect(2,25,116,50,1);
- do_menu_text(4,26,"HULL",RGB15(15,22,25));
- /* Hull is 50% shorter (25px); its value begins immediately after it. */
- fill_rect(30,27,25,5,RGB15(2,4,6));draw_rect_outline(30,27,25,5,RGB15(9,13,16));
+ do_restore_bg_rect(2,20,116,42,1);
+ do_menu_text(4,22,"HULL",RGB15(15,22,25));
+ fill_rect(30,22,44,7,RGB15(2,4,6));draw_rect_outline(30,22,44,7,RGB15(9,13,16));
  if(do_frame_equipped==0){
-  fill_rect(31,28,23,3,RGB15(8,27,16));
-  do_draw_infinity_big(59,25,RGB15(10,28,18));
+  fill_rect(31,23,42,5,RGB15(8,27,16));
+  do_draw_infinity(78,23,RGB15(10,28,18));
  }else{
   int pct=mx>0?(do_frame_hull*100)/mx:0;
   uint16_t col=pct>50?RGB15(8,27,16):(pct>25?RGB15(31,24,6):RGB15(31,10,6));
-  fill=mx>0?(do_frame_hull*23)/mx:0;if(fill<0)fill=0;if(fill>23)fill=23;
-  if(fill>0)fill_rect(31,28,fill,3,col);
-  do_draw_number_m(59,26,do_frame_hull,RGB15(24,27,29));
+  fill=mx>0?(do_frame_hull*42)/mx:0;if(fill<0)fill=0;if(fill>42)fill=42;
+  if(fill>0)fill_rect(31,23,fill,5,col);
+  do_draw_number_m(78,22,do_frame_hull,RGB15(24,27,29));
  }
- do_menu_text(4,38,"SHLD",RGB15(15,22,25));
- /* Shield is 33% shorter (34px), leaving room for large future values. */
- fill_rect(30,39,34,5,RGB15(2,4,6));draw_rect_outline(30,39,34,5,RGB15(9,13,16));
+ do_menu_text(4,32,"SHLD",RGB15(15,22,25));
+ fill_rect(30,32,44,7,RGB15(2,4,6));draw_rect_outline(30,32,44,7,RGB15(9,13,16));
  if(do_shield_is_equipped()){
-  fill=do_shield_max>0?(do_shield_charge*32)/do_shield_max:0;
-  if(fill<0)fill=0;if(fill>32)fill=32;
-  if(fill>0)fill_rect(31,40,fill,3,RGB15(8,20,31));
-  do_draw_number_m(69,38,do_shield_charge,RGB15(18,25,31));
- }else do_menu_text(69,38,"NONE",RGB15(15,18,21));
+  fill=do_shield_max>0?(do_shield_charge*42)/do_shield_max:0;
+  if(fill<0)fill=0;if(fill>42)fill=42;
+  if(fill>0)fill_rect(31,33,fill,5,RGB15(8,20,31));
+  do_draw_number_m(78,32,do_shield_charge,RGB15(18,25,31));
+ }else do_menu_text(78,32,"NONE",RGB15(15,18,21));
 }
 static void do_draw_gold_icon(int x,int y,uint16_t col){
  draw_filled_circle(x,y,5,RGB15(12,8,1));
@@ -52407,9 +52412,9 @@ static void do_draw_blueprint_icon(int x,int y,uint16_t col){
 static void do_draw_loot_popup(void){
  int i,row=0,any=0;
  for(i=0;i<DO_TOASTS;i++)if(do_toast_timer[i]>0)any=1;
- if(any)do_restore_bg_rect(2,50,96,132,1);
+ if(any)do_restore_bg_rect(2,44,96,124,1);
  for(i=0;i<DO_TOASTS;i++)if(do_toast_timer[i]>0){
-  int y=58+row*13;uint32_t fade=(do_toast_timer[i]<30)?(uint32_t)(do_toast_timer[i]*100/30):100u;
+  int y=50+row*12;uint32_t fade=(do_toast_timer[i]<30)?(uint32_t)(do_toast_timer[i]*100/30):100u;
   uint16_t col=scale_rgb15_pct(RGB15(27,29,27),fade);
   if(do_toast_kind[i]==0)do_draw_gold_icon(12,y+2,scale_rgb15_pct(RGB15(31,24,6),fade));
   else if(do_toast_kind[i]==1)do_draw_xp_icon(12,y+2,scale_rgb15_pct(RGB15(12,28,31),fade));
@@ -52686,16 +52691,18 @@ static void do_draw_mode_lamp(void){
                    (do_flight_mode==DO_MODE_SPEED)?RGB15(5,31,9):RGB15(5,16,31);
  /* Two steady status lamps only: autopilot OFF/ON, then the active
   * flight mode (red Combat, blue Loot, green Speed). No text or pulsing. */
- do_track(2,132,38,146);
- draw_filled_circle(9,138,6,RGB15(2,4,6));
- draw_filled_circle(9,138,4,auto_col);
- if(do_auto_boost)draw_filled_circle(9,138,2,RGB15(31,31,22));
- draw_filled_circle(27,138,6,RGB15(2,4,6));
- draw_filled_circle(27,138,4,mode_col);
- draw_filled_circle(27,138,2,RGB15(31,31,31));
+ do_track(2,130,38,146);
+ draw_filled_circle(10,138,6,RGB15(2,4,6));
+ draw_filled_circle(10,138,4,auto_col);
+ if(do_auto_boost)draw_filled_circle(10,138,2,RGB15(31,31,22));
+ draw_filled_circle(26,138,6,RGB15(2,4,6));
+ draw_filled_circle(26,138,4,mode_col);
+ draw_filled_circle(26,138,2,RGB15(31,31,31));
  if(do_mode_lock_timer>0){
-  do_track(42,132,112,144);
-  draw_text_5x7(44,134,"BEAM LOCKED",1,
+  /* Same slot the mining label uses, so the warning never lands
+   * on top of the lamps or the speed bar. */
+  do_track(118,132,190,146);
+  draw_text_5x7(120,136,"BEAM LOCKED",1,
                 (do_tick&4)?RGB15(31,12,8):RGB15(31,24,10));
  }
 }
@@ -52708,7 +52715,7 @@ static void do_draw(void){
  if(bgs_on)bgs_off();
  gcr_backbuffer_begin();
  do_new_count=0;
- xp_sig=do_xp_bar_fill(50)*131+(int)(do_level&0x3FFu);
+ xp_sig=do_xp_bar_fill(40)*131+(int)(do_level&0x3FFu);
  cargo_sig=do_cargo_percent();
  /* One signature per gauge, covering everything that gauge paints:
   * values, colors, blink phases. If the signature is unchanged and
@@ -52777,13 +52784,13 @@ static void do_draw(void){
   * repaint everything. */
  hud_force=full_frame||do_moon_x!=moon_old_x||do_moon_y!=moon_old_y
   ||do_ui_font!=do_hud_ui_font_sig;
- ammo_dirty=hud_force||ammo_sig!=do_hud_ammo_sig||do_prev_overlaps(2,2,140,24);
- hull_dirty=hud_force||hull_sig!=do_hud_hull_sig||do_prev_overlaps(2,25,116,50);
- compass_dirty=hud_force||compass_sig!=do_hud_compass_sig||do_prev_overlaps(186,1,240,68);
+ ammo_dirty=hud_force||ammo_sig!=do_hud_ammo_sig||do_prev_overlaps(2,2,140,20);
+ hull_dirty=hud_force||hull_sig!=do_hud_hull_sig||do_prev_overlaps(2,20,116,42);
+ compass_dirty=hud_force||compass_sig!=do_hud_compass_sig||do_prev_overlaps(192,2,240,54);
  xp_dirty=hud_force||xp_sig!=do_hud_xp_sig||do_level!=do_hud_level_sig
-  ||do_prev_overlaps(186,68,240,136);
- cargo_dirty=hud_force||cargo_sig!=do_hud_cargo_sig||do_prev_overlaps(186,136,240,160);
- speed_dirty=hud_force||speed_sig!=do_hud_speed_sig||do_prev_overlaps(2,132,150,160);
+  ||do_prev_overlaps(192,54,240,120);
+ cargo_dirty=hud_force||cargo_sig!=do_hud_cargo_sig||do_prev_overlaps(192,120,240,160);
+ speed_dirty=hud_force||speed_sig!=do_hud_speed_sig||do_prev_overlaps(2,130,118,160);
  do_hud_ammo_sig=ammo_sig;do_hud_hull_sig=hull_sig;
  do_hud_compass_sig=compass_sig;do_hud_speed_sig=speed_sig;
  do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
@@ -52794,7 +52801,7 @@ static void do_draw(void){
   * keeps that order: a skipped gauge is simply left as painted,
   * and everything below still draws on top of it. */
  {int ti,any=0;for(ti=0;ti<DO_TOASTS;ti++)if(do_toast_timer[ti]>0)any=1;
-  if(any)do_track(2,50,96,132);}
+  if(any)do_track(2,44,96,124);}
  if(ammo_dirty)do_draw_ammo_hud();
  if(hull_dirty)do_draw_hull_shield_hud();
  if(compass_dirty)do_draw_compass();
@@ -52804,16 +52811,17 @@ static void do_draw(void){
  if(speed_dirty){
   int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();
   uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);
-  do_restore_bg_rect(2,132,130,160,1);
-  do_menu_text(2,147,"SPD",RGB15(12,17,19));
-  do_draw_number_m(21,147,speed,(do_boost_timer>0||speed>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
-  /* Bring the gauge 3px closer to SPD while preserving room for 3 digits. */
-  fill_rect(41,147,60,10,RGB15(2,4,6));draw_rect_outline(41,147,60,10,RGB15(9,13,16));
-  if(speed<=cruise)green=cruise>0?(speed*46)/cruise:0;else{green=46;red=boost>cruise?((speed-cruise)*12)/(boost-cruise):0;}
-  if(green>46)green=46;if(red>12)red=12;
-  if(green>0)fill_rect(42,148,green,8,RGB15(6,27,10));
-  if(red>0)fill_rect(88,148,red,8,RGB15(31,6,5));
-  fill_rect(113,146,12,12,bc);draw_rect_outline(113,146,12,12,RGB15(2,5,6));
+  /* Whole bottom strip, mining slot included: the mining label/bar
+   * repaint later this frame, and a finished beam leaves no residue. */
+  do_restore_bg_rect(2,130,190,160,1);
+  do_menu_text(4,147,"SPD",RGB15(12,17,19));
+  do_draw_number_m(24,147,speed,(do_boost_timer>0||speed>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
+  fill_rect(46,148,52,6,RGB15(2,4,6));draw_rect_outline(46,148,52,6,RGB15(9,13,16));
+  if(speed<=cruise)green=cruise>0?(speed*38)/cruise:0;else{green=38;red=boost>cruise?((speed-cruise)*12)/(boost-cruise):0;}
+  if(green>38)green=38;if(red>12)red=12;
+  if(green>0)fill_rect(47,149,green,4,RGB15(6,27,10));
+  if(red>0)fill_rect(85,149,red,4,RGB15(31,6,5));
+  fill_rect(102,145,10,10,bc);draw_rect_outline(102,145,10,10,RGB15(2,5,6));
   do_draw_mode_lamp();
  }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
@@ -52951,7 +52959,7 @@ static void do_draw(void){
  if(do_mining_laser_timer>0){int tx=do_mining_laser_x,ty=do_mining_laser_y;
   int bx0=tx<120?tx:120,bx1=tx>120?tx:120;
   int by0=ty<80?ty:80,by1=ty>80?ty:80;
-  do_track(bx0-8,by0-8,bx1+9,by1+9);do_track(42,132,112,144);}
+  do_track(bx0-8,by0-8,bx1+9,by1+9);do_track(118,132,190,160);}
  do_draw_mining_beam();
  {int wi;for(wi=0;wi<DO_BEAMS;wi++)if(do_beam_live[wi]){
    int bx0=do_beam_sx[wi]<do_beam_tx[wi]?do_beam_sx[wi]:do_beam_tx[wi];
@@ -53024,12 +53032,12 @@ static void do_draw(void){
  /* Only repainted gauges need presenting; a cached gauge is already
   * on screen, and anything flying over it presents via its own
   * tracked rect. */
- if(ammo_dirty)do_dirty_add(2,2,140,24);
- if(hull_dirty)do_dirty_add(2,25,116,50);
- if(compass_dirty)do_dirty_add(186,1,240,68);
- if(speed_dirty)do_dirty_add(2,132,150,160);
- if(xp_dirty)do_dirty_add(186,68,240,136);
- if(cargo_dirty)do_dirty_add(186,136,240,160);
+ if(ammo_dirty)do_dirty_add(2,2,140,20);
+ if(hull_dirty)do_dirty_add(2,20,116,42);
+ if(compass_dirty)do_dirty_add(192,2,240,54);
+ if(speed_dirty)do_dirty_add(2,130,190,160);
+ if(xp_dirty)do_dirty_add(192,54,240,120);
+ if(cargo_dirty)do_dirty_add(192,120,240,160);
  do_prev_count=do_new_count;
  for(i=0;i<do_new_count;i++){
   do_prev_rects[i][0]=do_new_rects[i][0];
