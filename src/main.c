@@ -49167,8 +49167,8 @@ static uint16_t do_last_clock=0;
  * (disc area and per-row limb math dominate when the station fills the view). */
 #define DO_MOON_R 52
 #define DO_MOON_DIAM (DO_MOON_R * 2 + 5)
-#define DO_BOX_RESPAWN_MIN 300   /* 5 seconds at 60 Hz */
-#define DO_BOX_RESPAWN_JITTER 300 /* up to another 5 seconds */
+#define DO_BOX_RESPAWN_MIN 600   /* 10 seconds at 60 Hz */
+#define DO_BOX_RESPAWN_JITTER 600 /* up to another 10 seconds */
 /* Silver Core retains the starter 15% speed profile. Its defining passive is
  * INDESTRUCTIBLE: later damage systems must never reduce its hull to zero. */
 #define DO_SILVER_CORE_INDESTRUCTIBLE 1
@@ -49306,7 +49306,7 @@ static int16_t do_beam_sx[DO_BEAMS],do_beam_sy[DO_BEAMS],do_beam_tx[DO_BEAMS],do
 static uint8_t do_mount_cd[DO_WEAPON_SLOTS][10]; /* [weapon slot][copy] */
 static int do_mount_cursor=0;
 static int do_supply_notice=0, do_ammo_notice=0, do_mine_prompt=0;
-static int do_bx[DO_SUPPLY_BOXES],do_by[DO_SUPPLY_BOXES],do_box_live[DO_SUPPLY_BOXES],do_box_phase[DO_SUPPLY_BOXES];
+static int do_bx[DO_SUPPLY_BOXES],do_by[DO_SUPPLY_BOXES],do_box_live[DO_SUPPLY_BOXES];
 static int do_box_respawn[DO_SUPPLY_BOXES];
 /* Loot pods are smaller enemy drops, distinct from the larger BONUS BOXes. */
 static int do_lx[DO_LOOT_PODS],do_ly[DO_LOOT_PODS],do_loot_live[DO_LOOT_PODS],do_loot_phase[DO_LOOT_PODS],do_loot_next=0;
@@ -49492,11 +49492,10 @@ static void do_spawn_box(int i){
   int y=80+(diry[d]*dist*((dirx[d]&&diry[d])?71:100))/100;
   if(!do_spawn_position_clear(x,y,96))continue;
   do_bx[i]=x;do_by[i]=y;do_box_live[i]=1;do_box_respawn[i]=0;
-  do_box_phase[i]=(int)(do_rand()&7u);
   return;
  }
  do_box_live[i]=0;
- do_box_respawn[i]=240;
+ do_box_respawn[i]=480; /* give a failed placement 8 seconds before retry */
 }
 static void do_spawn_loot_pod(int x,int y){
  int slot=-1,k;
@@ -50472,21 +50471,28 @@ static void do_collect_box(int i){
  xp=do_scale_pct((3+(int)(do_rand()%5u))*tier,6);
  gold=do_scale_pct((2+(int)(do_rand()%4u))*tier,6);
  xp=(xp*do_salvage_reward_pct())/100;gold=(gold*do_salvage_reward_pct())/100;
+ xp*=2;gold*=2; /* bonus boxes now pay twice the XP and credits */
  kind=1+(int)(do_rand()%4u); /* Red through orange; purple is blueprint-crafted. */
- qty=do_scale_pct((1+(int)(do_rand()%4u))*tier,6);
+ qty=do_scale_pct((1+(int)(do_rand()%4u))*tier,6)*2;
  do_award_xp((uint32_t)xp);gold=do_add_gold(gold);
  {int gained=DO_AMMO_MAX-do_ammo[kind];if(gained<0)gained=0;if(gained>qty)gained=qty;do_ammo[kind]+=gained;qty=gained;}
  do_supply_notice=90;do_show_popup(2,xp,gold,kind,qty);
  /* Bonus boxes grant a small bonus of universal Cozmic Mana plus a
   * tier-scaled mineral, on top of the XP, gold and ammo above. The
   * mineral was missing: the box paid no material at all. */
- do_award_mana((uint32_t)do_scale_pct((int)(2u+(do_rand()%4u)),6));
- {int mat=do_add_random_mineral(do_scale_pct(tier,6));do_toast_add(2,mat,do_last_mineral_gained);}
+ do_award_mana((uint32_t)(2*do_scale_pct((int)(2u+(do_rand()%4u)),6)));
+ {int mat=do_add_random_mineral(2*do_scale_pct(tier,6));
+  /* The weighted mineral helper normally caps a rare diamond drop at one;
+   * bonus boxes are the exception and now deliver the promised second one. */
+  if(mat==5){do_add_mineral_exact(5,1);do_last_mineral_gained=2;}
+  do_toast_add(2,mat,do_last_mineral_gained);}
  /* Blueprint drops remain rare. A drop always lands on a plan not
   * currently held, so it never toasts a blueprint the player already
   * has and grants nothing. */
  {int denom=120-(do_void_tier()>100?100:do_void_tier())/2;
   if(denom<36)denom=36;
+  /* Bonus boxes now make blueprint finds twice as likely as before. */
+  denom=(denom+1)/2;if(denom<18)denom=18;
   do_box_got_blueprint=do_award_random_blueprint((unsigned)denom);}
  /* A BONUS BOX is a rare find: never replace it immediately after pickup. */
  do_box_live[i]=0;
@@ -50754,42 +50760,20 @@ static void do_projectile_position(int i,int *x,int *y){
   if(mag>0){*x+=(-dy*arc)/mag;*y+=(dx*arc)/mag;}
  }
 }
-/* The classic DarkOrbit bonus pickup is a small blue cube spinning in space.
- * This GBA version makes it a more dramatic exploded-nebula crate: one
- * detached armor shard orbits a luminous central energy cube. A 32-step
- * lookup keeps the rotation smooth without floating point or trig per frame. */
-static void do_draw_bonus_shard(int x,int y,int phase){
- uint16_t edge=(phase&1)?RGB15(8,25,31):RGB15(17,15,31);
- uint16_t face=(phase&1)?RGB15(5,15,24):RGB15(13,9,25);
- draw_line_15(x,y-3,x+3,y,edge);draw_line_15(x+3,y,x,y+3,edge);
- draw_line_15(x,y+3,x-3,y,edge);draw_line_15(x-3,y,x,y-3,edge);
- draw_line_15(x-1,y-1,x+1,y-1,face);
- draw_line_15(x-1,y,x+1,y,RGB15(20,27,31));
- draw_filled_circle(x,y,1,(phase&1)?RGB15(16,31,31):RGB15(24,18,31));
-}
+/* Compact bonus pickup: one steady energy crate, with no orbiting satellite,
+ * spin tables, halo animation, or extra surface highlights. */
 static void do_draw_supply_box(int i){
- static const int8_t orbit_x[32]={0,2,3,5,6,7,8,8,8,8,7,6,5,3,2,0,-2,-3,-5,-6,-7,-8,-8,-8,-8,-8,-7,-6,-5,-3,-2,0};
- static const int8_t orbit_y[32]={-8,-8,-7,-6,-5,-3,-2,0,2,3,5,6,7,8,8,8,8,8,7,6,5,3,2,0,-2,-3,-5,-6,-7,-8,-8,-8};
- int x=do_bx[i],y=do_by[i],p=((do_tick>>1)+do_box_phase[i])&31;
- int w=3+(do_abs_int(orbit_x[p])/3),spin=(p+8)&31;
- uint16_t cyan=RGB15(8,27,31),ice=RGB15(20,31,31),violet=RGB15(18,10,29);
- /* Nebula halo and the central rotating cube. */
- draw_filled_circle(x,y+2,10,RGB15(1,4,9));
- draw_filled_circle(x,y,7,RGB15(3,9,18));
- draw_filled_circle(x,y,4,RGB15(5,17,24));
- draw_line_15(x,y-6,x+w,y,ice);
- draw_line_15(x+w,y,x,y+6,cyan);
- draw_line_15(x,y+6,x-w,y,violet);
- draw_line_15(x-w,y,x,y-6,cyan);
- draw_line_15(x,y-6,x,y+6,RGB15(13,24,31));
- draw_line_15(x-w,y,x+w,y,RGB15(13,23,31));
- draw_line_15(x,y-4,x+w-1,y,RGB15(25,18,31));
- draw_line_15(x+w-1,y,x,y+4,RGB15(4,24,31));
- draw_filled_circle(x,y,3,RGB15(7,22,30));
- draw_filled_circle(x,y,2,(p&2)?RGB15(20,31,31):RGB15(16,23,31));
- draw_filled_circle(x,y,1,RGB15(31,31,31));
- /* One orbiting satellite only: extra shards/glints cost lag. */
- do_draw_bonus_shard(x+orbit_x[spin],y+orbit_y[spin],p);
+ int x=do_bx[i],y=do_by[i];
+ uint16_t cyan=RGB15(8,23,27),ice=RGB15(18,27,30),body=RGB15(3,10,17);
+ /* 25% smaller overall and deliberately flatter to reduce draw work. */
+ draw_filled_circle(x,y+1,8,RGB15(1,3,7));
+ draw_filled_circle(x,y,5,body);
+ draw_line_15(x,y-5,x+4,y,ice);
+ draw_line_15(x+4,y,x,y+5,cyan);
+ draw_line_15(x,y+5,x-4,y,cyan);
+ draw_line_15(x-4,y,x,y-5,ice);
+ draw_line_15(x-3,y,x+3,y,RGB15(10,20,24));
+ draw_filled_circle(x,y,1,RGB15(25,31,31));
 }
 static void do_draw_loot_pod(int i){
  int x=do_lx[i],y=do_ly[i],p=(do_tick+do_loot_phase[i])&15;
@@ -51254,7 +51238,7 @@ static void do_init(void){
  for(i=0;i<DO_NORMAL_FIGHTERS;i++){do_fhp[i]=0;do_frespawn[i]=1200+i*480;do_fhit[i]=0;}
  do_fhp[DO_BOSS_SLOT]=0;do_frespawn[DO_BOSS_SLOT]=0;do_boss_kind=-1;do_boss_spawn_timer=3600;
  do_fshot_live=0;do_fshot_ttl=0;do_fshot_damage=6;do_fshot_kind=0;do_fshot_source=-1;
- for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=180+(int)(do_rand()%180u);}
+ for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=360+(int)(do_rand()%360u);}
  for(i=0;i<DO_LOOT_PODS;i++){do_lx[i]=do_ly[i]=0;do_loot_live[i]=0;do_loot_phase[i]=0;}
  do_save_apply();
  sfx_orbit_event(SFX_DO_ENTER,0);
@@ -51332,58 +51316,18 @@ static void do_draw_asteroid(int i){
  static const uint16_t base[5]={RGB15(6,7,9),RGB15(3,10,20),RGB15(18,7,2),RGB15(11,4,18),RGB15(4,10,16)};
  static const uint16_t mid[5]={RGB15(11,12,14),RGB15(6,16,26),RGB15(24,12,4),RGB15(18,8,26),RGB15(10,18,24)};
  static const uint16_t edge[5]={RGB15(17,18,20),RGB15(10,24,31),RGB15(31,18,6),RGB15(26,12,31),RGB15(24,30,31)};
- static const uint16_t facet[5]={RGB15(21,22,23),RGB15(14,28,31),RGB15(31,26,14),RGB15(30,18,31),RGB15(31,31,31)};
  static const uint16_t prism[4]={RGB15(6,27,31),RGB15(31,9,25),RGB15(15,31,8),RGB15(31,22,5)};
- int cx=do_rx[i],cy=do_ry[i],r=do_rr[i],tier=do_rarity[i],shape=do_rshape[i]&3,j,k;
- uint16_t dark=base[tier],body=mid[tier],rim=edge[tier],hi=facet[tier];
- uint16_t shade[8];
- if(do_rainbow[i]){int ph=(int)(do_tick>>3);dark=do_rainbow_col(ph);body=do_rainbow_col(ph+4);rim=do_rainbow_col(ph+8);hi=RGB15(31,31,31);}
- /* Long-range LOD: beyond 10 km, use a shaded, angular disc instead of
-  * eight scanline-filled triangles plus all of the small surface flecks.
-  * This keeps rare/rainbow colors and the jagged silhouette, but cuts a
-  * large amount of per-frame fill work in the deep-space travel zones. */
- if(do_world_depth()>=10000){
-  if(r>1)draw_filled_circle(cx,cy,r-1,body);
-  for(j=0;j<8;j++){
-   uint16_t c=do_rainbow[i]?do_rainbow_col((int)(do_tick>>2)+j*2):
-                ((tier==4)?prism[j&3]:((j==0||j==1||j==7)?rim:dark));
-   draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],
-                cx+do_rpx[i][(j+1)&7],cy+do_rpy[i][(j+1)&7],c);
-  }
-  draw_line_15(cx-r/3,cy-r/4,cx+r/4,cy+r/5,dim_rgb15(dark,1));
-  if(tier>0){
-   draw_filled_circle(cx+r/4,cy-r/4,1,(tier==4)?prism[1]:hi);
-  }
-  return;
- }
- shade[0]=body;shade[1]=rim;shade[2]=body;shade[3]=dark;
- shade[4]=dark;shade[5]=dark;shade[6]=body;shade[7]=rim;
+ int cx=do_rx[i],cy=do_ry[i],r=do_rr[i],tier=do_rarity[i],j;
+ uint16_t dark=base[tier],body=mid[tier],rim=edge[tier];
+ /* One inexpensive asteroid style at every range: retain the colored,
+  * jagged silhouette but skip scanline triangles, craters, and six flecks. */
+ if(do_rainbow[i]){int ph=(int)(do_tick>>3);dark=do_rainbow_col(ph);body=do_rainbow_col(ph+4);rim=do_rainbow_col(ph+8);}
+ if(r>1)draw_filled_circle(cx,cy,r-1,body);
  for(j=0;j<8;j++){
-  int j2=(j+1)&7;
-  do_fill_triangle_scan(cx,cy,cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][j2],cy+do_rpy[i][j2],shade[j]);
- }
- for(j=0;j<8;j++){
-  uint16_t c=do_rainbow[i]?do_rainbow_col((int)(do_tick>>2)+j*2):((tier==4)?prism[j&3]:((j==0||j==1||j==7)?rim:dark));
-  draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][(j+1)&7],cy+do_rpy[i][(j+1)&7],c);
- }
- draw_line_15(cx+do_rpx[i][0],cy+do_rpy[i][0],cx-1,cy-2,hi);
- draw_line_15(cx+do_rpx[i][2],cy+do_rpy[i][2],cx+1,cy-1,dark);
- draw_line_15(cx+do_rpx[i][5],cy+do_rpy[i][5],cx,cy+2,dark);
- if(r>=8){
-  int crx=cx+((shape&1)?r/3:-r/3),cry=cy+r/4;
-  draw_filled_circle(crx,cry,r/5,dark);
-  draw_line_15(crx-r/5,cry-1,crx,cry-r/5,body);
-  if(r>=11){crx=cx-r/4;cry=cy-r/5;draw_filled_circle(crx,cry,r/6,dark);
-   draw_line_15(crx-r/6,cry,crx,cry-r/6,body);}
- }
- for(k=0;k<6;k++){
-  int h=i*41+shape*17+k*29;
-  int sx=cx+((h%(r+1))-r/2),sy=cy+(((h>>3)%(r+1))-r/2);
-  fill_rect(sx,sy,1,1,(k&1)?dark:hi);
- }
- if(tier>0){
-  draw_filled_circle(cx+r/4,cy-r/4,2,(tier==4)?prism[1]:hi);
-  draw_filled_circle(cx+r/4,cy-r/4,1,RGB15(31,31,31));
+  uint16_t c=do_rainbow[i]?do_rainbow_col((int)(do_tick>>3)+j*2):
+               ((tier==4)?prism[j&3]:((j==0||j==1||j==7)?rim:dark));
+  draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],
+               cx+do_rpx[i][(j+1)&7],cy+do_rpy[i][(j+1)&7],c);
  }
 }
 static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col){
@@ -52549,7 +52493,7 @@ static void do_draw_moon_features(int cx,int cy){
  * own rect), or HUD (redrawn later this frame), so it is safe. */
 /* Deep-space backdrop: fixed stars on black (planets removed), painted
  * only inside the rect being restored, so it costs almost nothing. */
-#define DO_STARS 8 /* lean deep-space starfield; less background bookkeeping */
+#define DO_STARS 6 /* further-thinned deep-space starfield for steadier frame time */
 static uint8_t do_bg_sx[DO_STARS],do_bg_sy[DO_STARS],do_bg_sc[DO_STARS];
 static uint8_t do_bg_ox[DO_STARS],do_bg_oy[DO_STARS]; /* last synced position */
 static int32_t do_bg_fx[DO_STARS],do_bg_fy[DO_STARS]; /* fractional 1/10000-pixel remainder only */
@@ -52859,7 +52803,7 @@ static void do_draw(void){
   draw_line_15(rx-r,ry+r,rx-r+6,ry+r,lc);draw_line_15(rx-r,ry+r,rx-r,ry+r-6,lc);
   draw_line_15(rx+r,ry+r,rx+r-6,ry+r,lc);draw_line_15(rx+r,ry+r,rx+r,ry+r-6,lc);
  }
- for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]&&do_bx[i]>-16&&do_bx[i]<256&&do_by[i]>-16&&do_by[i]<176){do_track(do_bx[i]-12,do_by[i]-12,do_bx[i]+13,do_by[i]+14);do_draw_supply_box(i);}
+ for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]&&do_bx[i]>-11&&do_bx[i]<251&&do_by[i]>-11&&do_by[i]<171){do_track(do_bx[i]-9,do_by[i]-9,do_bx[i]+10,do_by[i]+10);do_draw_supply_box(i);}
  for(i=0;i<DO_LOOT_PODS;i++)if(do_loot_live[i]){do_track(do_lx[i]-8,do_ly[i]-8,do_lx[i]+9,do_ly[i]+9);do_draw_loot_pod(i);}
  for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int ex=(int)(do_ex_fp[i]>>8),ey=(int)(do_ey_fp[i]>>8);if(ex>-12&&ex<252&&ey>-10&&ey<170){do_track(ex-8,ey-8,ex+9,ey+10);g_do_enemy_scale=1;g_do_enemy_cx=ex;g_do_enemy_cy=ey;do_draw_enemy(i);g_do_enemy_scale=0;}}
  for(i=0;i<DO_FIGHTERS;i++)if(do_fhp[i]>0&&do_frespawn[i]==0){int fx=(int)(do_fx_fp[i]>>8),fy=(int)(do_fy_fp[i]>>8);if(fx>-22&&fx<262&&fy>-22&&fy<182){
@@ -53482,7 +53426,7 @@ static void do_warp_to_base(void){
  for(i=0;i<DO_ENEMIES;i++){do_ehp[i]=0;do_erespawn[i]=480+i*420;do_ehit[i]=0;}
  for(i=0;i<DO_NORMAL_FIGHTERS;i++){do_fhp[i]=0;do_frespawn[i]=1200+i*480;do_fhit[i]=0;}
  do_fhp[DO_BOSS_SLOT]=0;do_frespawn[DO_BOSS_SLOT]=0;do_boss_kind=-1;do_boss_spawn_timer=3600;
- for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=180+(int)(do_rand()%180u);}
+ for(i=0;i<DO_SUPPLY_BOXES;i++){do_box_live[i]=0;do_box_respawn[i]=360+(int)(do_rand()%360u);}
  for(i=0;i<DO_LOOT_PODS;i++)do_loot_live[i]=0;
  do_full_frame=1;do_present_full=1;do_prev_count=0;do_prev_station_valid=0;
  sfx_orbit_event(SFX_DO_WARP,0);
@@ -54036,7 +53980,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
      * one spawns ahead a few seconds later. */
     if(bdx*bdx+bdy*bdy>67600){
      do_box_live[i]=0;
-     do_box_respawn[i]=150+(int)(do_rand()%150u);
+     do_box_respawn[i]=300+(int)(do_rand()%300u);
     }
    }else if(do_box_respawn[i]>0){
     if(--do_box_respawn[i]==0)do_spawn_box(i);
