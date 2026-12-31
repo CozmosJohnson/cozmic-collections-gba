@@ -18352,9 +18352,70 @@ static void gcr_tbmp(int x, int y, const char *const *rows, uint16_t a, uint16_t
     }
 }
 static void gcr_tile_plate(int x, int y, uint16_t bg, uint16_t bd) {
+    /* Chunky relic/loot plinth: dark drop shadow, warm bronze bevel,
+     * then the familiar rarity-coloured inset.  The icon still owns
+     * the same 12x12 drawing area, so this is a visual-only upgrade. */
+    fill_rect(x + 1, y + 2, 14, 13, RGB15(1, 1, 3));
+    fill_rect(x + 2, y + 1, 12, 14, RGB15(13, 8, 4));
+    fill_rect(x + 2, y + 1, 12, 1, RGB15(25, 18, 8));
+    fill_rect(x + 1, y + 2, 1, 12, RGB15(20, 13, 6));
+    fill_rect(x + 14, y + 2, 1, 12, RGB15(5, 3, 2));
+    fill_rect(x + 2, y + 14, 12, 1, RGB15(4, 3, 3));
     fill_rect(x + 2, y + 2, 12, 12, bg);
-    fill_rect(x + 2, y + 1, 12, 1, bd);  fill_rect(x + 2, y + 14, 12, 1, bd);
-    fill_rect(x + 1, y + 2, 1, 12, bd);  fill_rect(x + 14, y + 2, 1, 12, bd);
+    fill_rect(x + 2, y + 2, 12, 1, bd);
+    fill_rect(x + 2, y + 2, 1, 12, bd);
+    fill_rect(x + 13, y + 3, 1, 10, RGB15(3, 3, 6));
+    fill_rect(x + 3, y + 13, 10, 1, RGB15(3, 3, 6));
+}
+
+/* A wall torch is derived entirely from the generated map, so it is
+ * stable across redraws and costs no save data. Face: 0 south, 1 north,
+ * 2 east, 3 west. Outer walls get a few deliberate sconces; interior
+ * walls get them much more rarely. */
+static int gcr_wall_torch_face(int tx, int ty) {
+    if (tx < 0 || tx >= GCR_GRID_W || ty < 0 || ty >= GCR_GRID_H) return -1;
+    int t = gcr_map[ty * GCR_GRID_W + tx];
+    if (t != GT_WALL && t != GT_HIDDEN) return -1;
+    int edge = (tx == 0 || tx == GCR_GRID_W - 1 || ty == 0 || ty == GCR_GRID_H - 1);
+    int hash = tx * 7 + ty * 11 + gcr_floor * 3;
+    if (edge ? (hash % 5 != 1) : (hash % 19 != 4)) return -1;
+#define GCR_OPEN_TILE(nx, ny) ((nx) >= 0 && (nx) < GCR_GRID_W && (ny) >= 0 && (ny) < GCR_GRID_H &&     gcr_map[(ny) * GCR_GRID_W + (nx)] != GT_WALL && gcr_map[(ny) * GCR_GRID_W + (nx)] != GT_HIDDEN)
+    if (GCR_OPEN_TILE(tx, ty + 1)) return 0;
+    if (GCR_OPEN_TILE(tx, ty - 1)) return 1;
+    if (GCR_OPEN_TILE(tx + 1, ty)) return 2;
+    if (GCR_OPEN_TILE(tx - 1, ty)) return 3;
+#undef GCR_OPEN_TILE
+    return -1;
+}
+
+static int gcr_floor_torchlight(int tx, int ty) {
+    int best = 99;
+    for (int wy = ty - 3; wy <= ty + 3; wy++) {
+        for (int wx = tx - 3; wx <= tx + 3; wx++) {
+            int dx = wx - tx, dy = wy - ty;
+            int d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+            if (d >= best || d > 3) continue;
+            if (gcr_wall_torch_face(wx, wy) >= 0) best = d;
+        }
+    }
+    return best <= 3 ? 4 - best : 0;
+}
+
+static void gcr_draw_wall_torch(int x, int y, int face) {
+    int bx = x + 8, by = y + 8, fx = bx, fy = by;
+    if (face == 0) { by = y + 14; fy = y + 9; }
+    else if (face == 1) { by = y + 1; fy = y + 6; }
+    else if (face == 2) { bx = x + 14; fx = x + 9; }
+    else { bx = x + 1; fx = x + 6; }
+    /* Sconce, bracket and a compact three-colour flame. */
+    fill_rect(bx - 2, by - 2, 5, 5, RGB15(2, 2, 3));
+    fill_rect(bx - 1, by - 2, 3, 3, RGB15(23, 14, 5));
+    fill_rect(bx - 1, by - 2, 3, 1, RGB15(31, 24, 11));
+    draw_line_15(bx, by, fx, fy + (face == 0 ? 2 : face == 1 ? -2 : 0), RGB15(22, 13, 5));
+    draw_filled_circle(fx, fy, 3, RGB15(24, 6, 1));
+    draw_filled_circle(fx, fy, 2, RGB15(31, 13, 2));
+    fill_rect(fx, fy - 2, 1, 4, RGB15(31, 27, 8));
+    fill_rect(fx, fy - 3, 1, 1, RGB15(31, 31, 20));
 }
 static const char *const gcr_bm_slime[12] = {
     "............", "....kkkk....", "...kvvvvk...", "..kvpvvvvk..", "..kvpvvvvk..",
@@ -18423,30 +18484,62 @@ static void gcr_draw_tile(int tx, int ty) {
     uint16_t accent = gcr_theme_col();
     int h = (tx * 37 + ty * 91) ^ (gcr_floor * 13);
     if (t == GT_WALL || t == GT_HIDDEN) {
-        /* two courses of bricks, tinted by the floor's theme colour */
+        /* Torchlight-inspired masonry: larger readable stone blocks,
+         * bevelled faces, dark mortar and restrained bronze details. */
         int ar = accent & 31, ag = (accent >> 5) & 31, ab = (accent >> 10) & 31;
-        uint16_t wc = RGB15(4 + ar / 7, 4 + ag / 7, 7 + ab / 7);
-        uint16_t hi = RGB15(7 + ar / 6, 7 + ag / 6, 11 + ab / 6);
-        uint16_t lo = RGB15(2 + ar / 10, 2 + ag / 10, 4 + ab / 10);
-        static const uint8_t bx[2][4] = { { 1, 8, 0, 0 }, { 1, 5, 12, 0 } };
-        static const uint8_t bw[2][4] = { { 6, 7, 0, 0 }, { 3, 6, 3, 0 } };
-        fill_rect(x, y, 16, 16, RGB15(1, 1, 3));
-        for (int c = 0; c < 2; c++) {
-            int by = y + (c ? 9 : 1), bh = c ? 6 : 7;
+        uint16_t mortar = RGB15(2, 2, 4);
+        uint16_t wc = RGB15(5 + ar / 8, 5 + ag / 8, 8 + ab / 8);
+        uint16_t hi = RGB15(10 + ar / 6, 9 + ag / 7, 13 + ab / 7);
+        uint16_t lo = RGB15(2 + ar / 12, 2 + ag / 12, 4 + ab / 12);
+        static const uint8_t bx[3][3] = { { 1, 8, 0 }, { 1, 6, 12 }, { 0, 8, 0 } };
+        static const uint8_t bw[3][3] = { { 6, 7, 0 }, { 4, 5, 3 }, { 7, 7, 0 } };
+        fill_rect(x, y, 16, 16, mortar);
+        for (int c = 0; c < 3; c++) {
+            int by = y + 1 + c * 5;
             for (int i = 0; i < 3 && bw[c][i]; i++) {
-                fill_rect(x + bx[c][i], by, bw[c][i], bh, wc);
-                fill_rect(x + bx[c][i], by, bw[c][i], 1, hi);
-                fill_rect(x + bx[c][i], by + bh - 1, bw[c][i], 1, lo);
+                int bx0 = x + bx[c][i], ww = bw[c][i];
+                uint16_t face = ((h + c * 3 + i) & 3) == 0 ? gcr_mix(wc, hi, 3, 1) : wc;
+                fill_rect(bx0, by, ww, 4, face);
+                fill_rect(bx0, by, ww, 1, hi);
+                fill_rect(bx0, by + 1, 1, 2, gcr_shade(face, 4, 5));
+                fill_rect(bx0, by + 3, ww, 1, lo);
             }
         }
-        if (t == GT_HIDDEN && ((tx * 7 + ty * 13) & 3) == 0) VRAM[(y + 8) * SCREEN_W + x + 8] = accent;
+        /* Occasional bronze rivets give the old crypt a crafted, loot-dungeon look. */
+        if (((tx * 3 + ty * 5 + gcr_floor) & 7) == 2) {
+            fill_rect(x + 3, y + 5, 1, 1, RGB15(23, 15, 6));
+            fill_rect(x + 11, y + 10, 1, 1, RGB15(23, 15, 6));
+        }
+        if (t == GT_HIDDEN && ((tx * 7 + ty * 13) & 3) == 0)
+            fill_rect(x + 7, y + 8, 2, 2, accent);
+        int torch_face = gcr_wall_torch_face(tx, ty);
+        if (torch_face >= 0) gcr_draw_wall_torch(x, y, torch_face);
         return;
     }
-    /* plain two-tone floor: the checker shows the grid, nothing else */
-    fill_rect(x, y, 16, 16, ((tx + ty) & 1) ? RGB15(5, 6, 12) : RGB15(6, 7, 13));
-    fill_rect(x, y + 15, 16, 1, RGB15(3, 3, 8));
-    fill_rect(x + 15, y, 1, 16, RGB15(3, 3, 8));
-    (void)h;
+    /* Carved flagstone floor with a stable warm/cool light gradient.
+     * The nearest wall sconce warms nearby stones without animated
+     * flicker or expensive per-pixel lighting. */
+    int light = gcr_floor_torchlight(tx, ty);
+    int grain = h & 1;
+    int fr = gcr_clamp(7 + light * 2 + grain, 0, 31);
+    int fg = gcr_clamp(7 + light + ((h >> 2) & 1), 0, 31);
+    int fb = gcr_clamp(11 - light * 2 + ((h >> 3) & 1), 0, 31);
+    uint16_t floor_col = RGB15(fr, fg, fb);
+    uint16_t floor_hi = RGB15(gcr_clamp(fr + 2, 0, 31), gcr_clamp(fg + 2, 0, 31), gcr_clamp(fb + 2, 0, 31));
+    uint16_t floor_lo = RGB15(gcr_clamp(fr - 3, 0, 31), gcr_clamp(fg - 3, 0, 31), gcr_clamp(fb - 3, 0, 31));
+    fill_rect(x, y, 16, 16, RGB15(2, 2, 4));
+    fill_rect(x + 1, y + 1, 14, 14, floor_col);
+    fill_rect(x + 1, y + 1, 14, 1, floor_hi);
+    fill_rect(x + 1, y + 1, 1, 14, floor_hi);
+    fill_rect(x + 1, y + 14, 14, 1, floor_lo);
+    fill_rect(x + 14, y + 1, 1, 14, floor_lo);
+    /* A few broad scratches and inset seams; no confetti-sized noise. */
+    if ((h & 15) == 3) {
+        fill_rect(x + 5 + ((h >> 5) & 3), y + 6, 3, 1, floor_lo);
+        fill_rect(x + 7 + ((h >> 7) & 1), y + 7, 2, 1, floor_hi);
+    } else if ((h & 15) == 9) {
+        fill_rect(x + 4, y + 10, 2, 1, floor_lo);
+    }
     int cx = x + 8, cy = y + 8, ix = x + 2, iy = y + 2;
     /* plate colours: background, border */
     const uint16_t RED_B = RGB15(31, 8, 10), RED_G = RGB15(8, 1, 3);
@@ -32459,7 +32552,7 @@ static void draw_attack_prompt(int sel, int can_attack, int can_pick_target) {
     /* Solid, static chrome avoids shimmer/overdraw while the cursor moves. */
     fill_rect(bx, by, bw, bh, panel);
     draw_rect_outline(bx, by, bw, bh, rim);
-    draw_text_small((SCREEN_W - 6 * 5) / 2, by + 7, "ATTACK", 1, RGB15(31, 28, 10));
+    draw_text_small((SCREEN_W - str_len_simple("DUEL ACTION") * 5) / 2, by + 7, "DUEL ACTION", 1, RGB15(31, 28, 10));
 
     for (int i = 0; i < 3; i++) {
         int oy = by + 21 + i * 15;
@@ -32486,8 +32579,10 @@ static void draw_attack_prompt(int sel, int can_attack, int can_pick_target) {
  * The board under the prompt is snapshotted and restored exactly, so closing
  * it never flashes or leaves a box behind. The A press that opened the prompt
  * is already in modal_prev, so it cannot also confirm a choice. */
-static int attack_prompt_choose(int can_attack, int can_pick_target) {
-    int sel = can_attack ? 0 : 2;
+static int attack_prompt_choose(int can_attack, int can_pick_target, int default_end_turn) {
+    /* SELECT opens this same action menu with END TURN preselected;
+     * B and an individual ready monster keep the attack-first default. */
+    int sel = default_end_turn ? 2 : (can_attack ? 0 : 2);
     snapshot_vram_fast();
     vsync();
     draw_attack_prompt(sel, can_attack, can_pick_target);
@@ -42362,6 +42457,144 @@ static int ua_draw_custom_prismatic_art(int idx) {
  * (Exodia pieces and friends live only in the custom prismatic
  * table above). */
 
+/* Clean, chunky fallback art for cards without supplied portraits.
+ * The old painter layered a busy backdrop, subject shadow, ability marks,
+ * rarity ornaments, grain and sparkles. This version uses a quiet dark
+ * field and one large readable silhouette/icon in the card's gem palette. */
+static void ua_simple_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t col) {
+    int x, y;
+    int minx = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+    int maxx = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+    int miny = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    int maxy = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    for (y = miny; y <= maxy; y++) for (x = minx; x <= maxx; x++) {
+        int a = ua_tri_sign(x, y, x0, y0, x1, y1);
+        int b = ua_tri_sign(x, y, x1, y1, x2, y2);
+        int c = ua_tri_sign(x, y, x2, y2, x0, y0);
+        if (!((a < 0 || b < 0 || c < 0) && (a > 0 || b > 0 || c > 0)))
+            ua_put_c(x, y, col);
+    }
+}
+
+static void ua_simple_ring(int cx, int cy, int rx, int ry, int thickness, uint16_t col) {
+    int x, y, irx = rx - thickness, iry = ry - thickness;
+    if (irx < 1) irx = 1;
+    if (iry < 1) iry = 1;
+    for (y = cy - ry; y <= cy + ry; y++) {
+        int dy = y - cy;
+        if (ua_abs(dy) > ry) continue;
+        for (x = cx - rx; x <= cx + rx; x++) {
+            int dx = x - cx;
+            if (dx * dx * ry * ry + dy * dy * rx * rx <= rx * rx * ry * ry &&
+                dx * dx * iry * iry + dy * dy * irx * irx > irx * irx * iry * iry)
+                ua_put_c(x, y, col);
+        }
+    }
+}
+
+static void ua_paint_simple_card_art(const struct Card *card, int cat, int sub, int shape) {
+    int cx = ua_aw / 2;
+    int cy = ua_ah / 2 + 3;
+    uint16_t bg = RGB15(1, 2, 7);
+    uint16_t panel = ua_mix(bg, ua_pal[UA_DEEP], 4);
+    uint16_t edge = ua_pal[UA_INK];
+    uint16_t body = ua_pal[UA_BASE];
+    uint16_t light = ua_pal[UA_LIGHT];
+    uint16_t hi = ua_pal[UA_HI];
+    uint16_t accent = ua_pal[UA_ACC];
+    int i;
+    (void)card;
+
+    /* Quiet, consistent background: no star spray, texture, or busy scenery. */
+    ua_rect_c(0, 0, ua_aw, ua_ah, bg);
+    ua_rect_c(5, 7, ua_aw - 10, ua_ah - 14, panel);
+    ua_rect_c(8, 10, ua_aw - 16, ua_ah - 20, bg);
+    ua_ellipse_c(cx, cy, 38, 48, ua_mix(panel, ua_pal[UA_DEEP], 5));
+    ua_ellipse_c(cx, cy, 32, 42, bg);
+    ua_line_c(14, 13, ua_aw - 14, 13, ua_mix(accent, bg, 5), 1);
+    ua_line_c(14, ua_ah - 14, ua_aw - 14, ua_ah - 14, ua_mix(accent, bg, 5), 1);
+
+    if (cat == CATCAT_CREATURE || cat == 5) {
+        /* One bold creature portrait: broad body, clear face, two highlights. */
+        ua_ellipse_c(cx, cy + 17, 27, 31, edge);
+        ua_ellipse_c(cx, cy + 16, 23, 27, body);
+        ua_ellipse_c(cx, cy - 16, 22, 22, edge);
+        ua_ellipse_c(cx, cy - 17, 18, 18, light);
+        if ((sub & 1) == 0) {
+            ua_simple_triangle(cx - 17, cy - 28, cx - 7, cy - 14, cx - 25, cy - 15, accent);
+            ua_simple_triangle(cx + 17, cy - 28, cx + 7, cy - 14, cx + 25, cy - 15, accent);
+        } else {
+            ua_simple_triangle(cx - 19, cy - 20, cx - 27, cy - 9, cx - 15, cy - 10, accent);
+            ua_simple_triangle(cx + 19, cy - 20, cx + 27, cy - 9, cx + 15, cy - 10, accent);
+        }
+        ua_ellipse_c(cx - 7, cy - 18, 3, 4, edge);
+        ua_ellipse_c(cx + 7, cy - 18, 3, 4, edge);
+        ua_ellipse_c(cx - 7, cy - 19, 1, 1, hi);
+        ua_ellipse_c(cx + 7, cy - 19, 1, 1, hi);
+        ua_ellipse_c(cx, cy - 7, 7, 3, edge);
+        ua_ellipse_c(cx, cy + 17, 11, 15, ua_mix(light, body, 6));
+        ua_line_c(cx - 8, cy + 17, cx + 8, cy + 17, accent, 2);
+    } else if (cat == CATCAT_GEAR) {
+        if (shape == 0) {
+            /* Sword: a single strong blade and a compact hilt. */
+            ua_simple_triangle(cx, cy - 43, cx + 10, cy + 7, cx, cy + 18, edge);
+            ua_simple_triangle(cx, cy - 37, cx + 5, cy + 5, cx, cy + 12, light);
+            ua_rect_c(cx - 3, cy + 14, 6, 24, edge);
+            ua_rect_c(cx - 16, cy + 9, 32, 6, accent);
+            ua_rect_c(cx - 5, cy + 35, 10, 6, edge);
+            ua_rect_c(cx - 3, cy + 36, 6, 4, hi);
+        } else if (shape == 1) {
+            /* Shield: simple symmetric face with a bright center. */
+            ua_simple_triangle(cx, cy - 39, cx + 29, cy - 22, cx, cy + 40, edge);
+            ua_simple_triangle(cx, cy - 39, cx - 29, cy - 22, cx, cy + 40, edge);
+            ua_simple_triangle(cx, cy - 31, cx + 21, cy - 18, cx, cy + 30, body);
+            ua_simple_triangle(cx, cy - 31, cx - 21, cy - 18, cx, cy + 30, body);
+            ua_simple_triangle(cx, cy - 19, cx + 9, cy - 11, cx, cy + 21, light);
+            ua_simple_triangle(cx, cy - 19, cx - 9, cy - 11, cx, cy + 21, light);
+        } else {
+            /* Ring/core gear. */
+            ua_simple_ring(cx, cy, 28, 34, 7, accent);
+            ua_ellipse_c(cx, cy, 15, 19, edge);
+            ua_ellipse_c(cx, cy, 10, 14, light);
+            ua_ellipse_c(cx - 4, cy - 7, 4, 5, hi);
+        }
+    } else if (cat == CATCAT_SECRET) {
+        /* Trap: a clear locked core held between two closing jaws. */
+        ua_simple_triangle(cx - 32, cy - 30, cx - 2, cy - 5, cx - 30, cy + 7, edge);
+        ua_simple_triangle(cx + 32, cy - 30, cx + 2, cy - 5, cx + 30, cy + 7, edge);
+        ua_simple_triangle(cx - 27, cy - 24, cx - 5, cy - 5, cx - 25, cy + 1, light);
+        ua_simple_triangle(cx + 27, cy - 24, cx + 5, cy - 5, cx + 25, cy + 1, light);
+        ua_ellipse_c(cx, cy + 9, 19, 21, edge);
+        ua_ellipse_c(cx, cy + 8, 15, 17, body);
+        ua_ellipse_c(cx, cy + 6, 6, 7, hi);
+    } else if (cat == CATCAT_CONT) {
+        /* Continuous effect: one bright core and two clean orbit rings. */
+        ua_simple_ring(cx, cy, 33, 38, 3, accent);
+        ua_simple_ring(cx, cy, 23, 28, 2, light);
+        ua_ellipse_c(cx, cy, 15, 18, edge);
+        ua_ellipse_c(cx, cy, 11, 14, body);
+        ua_ellipse_c(cx - 4, cy - 6, 4, 5, hi);
+        for (i = 0; i < 3; i++) {
+            int nx = cx + ((i == 0) ? -31 : (i == 1) ? 31 : 0);
+            int ny = cy + ((i == 2) ? -36 : 3);
+            ua_ellipse_c(nx, ny, 4, 4, light);
+        }
+    } else {
+        /* Spell: large crystal icon with just two clean facet cuts. */
+        ua_simple_triangle(cx, cy - 43, cx + 27, cy - 4, cx, cy + 40, edge);
+        ua_simple_triangle(cx, cy - 43, cx - 27, cy - 4, cx, cy + 40, edge);
+        ua_simple_triangle(cx, cy - 34, cx + 18, cy - 4, cx, cy + 31, body);
+        ua_simple_triangle(cx, cy - 34, cx - 18, cy - 4, cx, cy + 31, light);
+        ua_line_c(cx, cy - 30, cx, cy + 28, hi, 2);
+        if ((sub % 3) == 1) ua_line_c(cx - 13, cy - 2, cx + 13, cy - 2, accent, 2);
+        else if ((sub % 3) == 2) ua_ellipse_c(cx, cy, 7, 7, accent);
+    }
+
+    /* Rarity is shown with a restrained top jewel, not more particle effects. */
+    if (ua_rarity >= RARITY_RARE)
+        ua_diamond(cx, 20, 5, 7, (ua_rarity >= RARITY_LEGENDARY) ? UA_GOLD : UA_WHITE, 1);
+}
+
 static void draw_universal_card_art(const struct Card *card, int ax, int ay, int aw, int ah) {
     int idx, cat, sub, occ, pair_occ, p, gem, origin, rarity, pris, seed;
     int shape = 0, tier = 0, gear_pris;
@@ -42469,24 +42702,12 @@ static void draw_universal_card_art(const struct Card *card, int ax, int ay, int
     gear_pris = (idx >= PRISMATIC_FIRST_IDX);
     ua_setup(gem, origin, rarity, seed, pris);
 ua_paint:
-    /* Effect glow colour rides on top of the gem palette. */
-    if (cat == CATCAT_SPELL || cat == CATCAT_SECRET) {
-        static const uint16_t eff_col[6] = {
-            RGB15(31,14,8), RGB15(31,18,4), RGB15(10,31,14),
-            RGB15(10,31,14), RGB15(10,26,31), RGB15(26,8,31)
-        };
-        ua_pal[UA_ACC2] = eff_col[sub % 6];
-    } else if (cat == CATCAT_CONT) {
-        static const uint16_t cont_col[5] = {
-            RGB15(31,18,4), RGB15(10,26,31), RGB15(31,28,8),
-            RGB15(10,31,14), RGB15(28,10,26)
-        };
-        ua_pal[UA_ACC2] = cont_col[sub % 5];
-    }
-    ua_backdrop();
-    ua_paint_subject(cat, sub, shape, tier, gear_pris, pris);
-    ua_ability(card);
-    ua_finish();
+    /* Keep the name-derived gem/origin identity, but use a clean focal
+     * illustration instead of the old layered procedural scene. */
+    (void)origin;
+    (void)tier;
+    (void)gear_pris;
+    ua_paint_simple_card_art(card, cat, sub, shape);
     ua_target = 0;
     ua_blit_art_to_screen(ax, ay, aw, ah);
 }
@@ -48700,7 +48921,8 @@ static uint16_t do_last_clock=0;
  * landmark, deliberately much larger than the viewport. Asteroids recycle
  * beyond the camera edges to create continuous travel without loading screens.
  * Controls: D-pad vector steering/thrust, R tap full-vector brake, L booster,
- * B cycles Combat -> Loot -> Speed (25% cruise bonus), A mines/docks. Bonus Boxes carry XP, credits and colored laser ammo;
+ * B tap swaps Combat/Loot; hold B 1 s toggles Speed (25% cruise bonus), A mines/docks.
+ * Bonus Boxes carry XP, credits and colored laser ammo;
  * a small outer-space population spawns beyond a station safety perimeter;
  * collectors roam and become curious nearby, but are unarmed.
  * D-pad input applies direct screen-space thrust to each axis, countering an
@@ -48738,6 +48960,10 @@ static uint16_t do_last_clock=0;
 enum DOFlightMode { DO_MODE_COMBAT=0, DO_MODE_LOOT=1, DO_MODE_SPEED=2 };
 static int do_active=0, do_combat=1, do_flight_mode=DO_MODE_COMBAT, do_boost_cd=0, do_boost_timer=0;
 static int do_auto_boost=0, do_l_hold=0; /* autopilot booster: hold L 1 s */
+/* B is tap-to-swap Combat/Loot and hold-for-one-second to toggle Speed.
+ * A consumed long press never falls through into the tap action on release. */
+static int do_b_hold_frames=0, do_b_hold_consumed=0;
+static int do_speed_return_mode=DO_MODE_COMBAT;
 static int do_thrust_dx=0, do_thrust_dy=0;
 static int do_braking=0, do_brake_latched=0, do_brake_wait_release=0;
 static int do_brake_fx=0, do_brake_fx_speed=0; /* candle-jet burst timer + speed it anchored from (flames stay baby-sized at any speed) */
@@ -50666,7 +50892,7 @@ static void do_save_apply(void){
  do_clamp_loadout_for_frame();do_apply_cargo_capacity();do_refresh_shield_stats(0);
 }
 static void do_init(void){
- int i; do_active=1;do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;do_prev_station_valid=0;do_hud_xp_sig=-1;do_hud_cargo_sig=-1;do_hud_ammo_sig=do_hud_hull_sig=do_hud_compass_sig=do_hud_speed_sig=0xFFFFFFFFu;do_hud_level_sig=(uint64_t)-1;do_hud_ui_font_sig=-1;do_suppress_draw=0;do_clock_valid=0;do_catchup_acc=0;do_combat=1;do_flight_mode=DO_MODE_COMBAT;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;do_auto_boost=0;do_l_hold=0;{int rb;for(rb=0;rb<DO_ROCKS;rb++)do_rainbow[rb]=0;}
+ int i; do_active=1;do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;do_prev_station_valid=0;do_hud_xp_sig=-1;do_hud_cargo_sig=-1;do_hud_ammo_sig=do_hud_hull_sig=do_hud_compass_sig=do_hud_speed_sig=0xFFFFFFFFu;do_hud_level_sig=(uint64_t)-1;do_hud_ui_font_sig=-1;do_suppress_draw=0;do_clock_valid=0;do_catchup_acc=0;do_combat=1;do_flight_mode=DO_MODE_COMBAT;do_speed_return_mode=DO_MODE_COMBAT;do_b_hold_frames=do_b_hold_consumed=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;do_auto_boost=0;do_l_hold=0;{int rb;for(rb=0;rb<DO_ROCKS;rb++)do_rainbow[rb]=0;}
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
  do_current_target=-1;do_manual_target=0;do_a_hold_frames=0;do_a_hold_active=0;do_a_hold_consumed=0;
  do_inv_tab=0;do_inv_cursor=0;do_inv_notice=0;do_inv_notice_kind=0;
@@ -50763,8 +50989,6 @@ static int do_speed_value(void){
 /* Afterburner: each press kicks the ship a little past max speed, held
  * while the burner fires, then eased back down to max speed. */
 static int do_boost_bump(void){int b=(do_frame_boost_speed()-do_frame_cruise_speed())/3;return b<10?10:b;}
-/* Autopilot + flight-mode lamps share one soft four-second breath. */
-static int do_auto_pulse(void){int p=(do_tick>>2)&63;if(p>31)p=63-p;return p>>2;}
 static void do_limit_speed_soft(int limit){
  int sp=do_speed_value();
  if(sp>limit){int ns=sp-3;if(ns<limit)ns=limit;do_vx=(do_vx*ns)/sp;do_vy=(do_vy*ns)/sp;}
@@ -52085,20 +52309,18 @@ static void do_clear_backbuffer_fast(void){
  do_bg_skip_fill=0;
 }
 static void do_draw_mode_lamp(void){
- int pulse=do_auto_pulse(),pct=(pulse*100)/7;
+ uint16_t auto_col=do_auto_boost?RGB15(31,23,4):RGB15(5,7,8);
  uint16_t mode_col=(do_flight_mode==DO_MODE_COMBAT)?RGB15(31,4,4):
                    (do_flight_mode==DO_MODE_SPEED)?RGB15(5,31,9):RGB15(5,16,31);
- /* Autopilot (left) and flight mode (right) share one slow breathing cycle. */
+ /* Two steady status lamps only: autopilot OFF/ON, then the active
+  * flight mode (red Combat, blue Loot, green Speed). No text or pulsing. */
  do_track(2,131,30,147);
- draw_text_small(3,132,"AP",1,RGB15(12,17,20));
- draw_text_small(15,132,"MODE",1,RGB15(12,17,20));
  draw_filled_circle(8,141,4,RGB15(2,4,6));
- draw_filled_circle(8,141,2,do_auto_boost?
-                    scale_rgb15_pct(RGB15(31,23,4),(uint32_t)pct):RGB15(5,7,8));
- if(do_auto_boost&&pct>50)draw_filled_circle(8,141,1,RGB15(31,31,22));
+ draw_filled_circle(8,141,2,auto_col);
+ if(do_auto_boost)draw_filled_circle(8,141,1,RGB15(31,31,22));
  draw_filled_circle(20,141,4,RGB15(2,4,6));
- draw_filled_circle(20,141,2,scale_rgb15_pct(mode_col,(uint32_t)pct));
- if(pct>50)draw_filled_circle(20,141,1,RGB15(31,31,31));
+ draw_filled_circle(20,141,2,mode_col);
+ draw_filled_circle(20,141,1,RGB15(31,31,31));
  if(do_mode_lock_timer>0){
   do_track(132,144,188,160);
   draw_text_small(132,146,"BEAM LOCKED",1,
@@ -52152,7 +52374,6 @@ static void do_draw(void){
  speed_sig=do_hud_hash(speed_sig,do_boost_cd>0);
  speed_sig=do_hud_hash(speed_sig,do_flight_mode);
  speed_sig=do_hud_hash(speed_sig,do_auto_boost);
- speed_sig=do_hud_hash(speed_sig,do_auto_pulse());
  speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer);
  speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer>0?((do_tick&4)?1:0):0);
  full_frame=(do_full_frame||!do_prev_station_valid||
@@ -52826,7 +53047,7 @@ static void do_warp_to_base(void){
  do_station_x=60;do_station_y=30;
  do_vx=do_vy=0;do_camx=do_camy=0;do_thrust_dx=do_thrust_dy=0;
  do_boost_timer=0;do_braking=0;do_brake_latched=0;do_brake_fx=0;
- do_combat=0;do_flight_mode=DO_MODE_LOOT;do_current_target=-1;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;
+ do_combat=0;do_flight_mode=DO_MODE_LOOT;do_speed_return_mode=DO_MODE_LOOT;do_current_target=-1;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;
  do_mining_laser_timer=0;sfx_orbit_mining_set(0);sfx_engine_set(0);do_clear_weapon_effects();do_fshot_live=0;do_fshot_source=-1;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
  do_enemy_spawn_cd=0;
@@ -52860,7 +53081,11 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  /* Mining beam hum follows the beam exactly: on while the cycle
   * runs in flight, off in pause/station and the moment it ends. */
  sfx_orbit_mining_set(do_mining_laser_timer>0&&!do_paused&&!do_station_menu);
- if(do_paused||do_station_menu)sfx_engine_set(0);
+ if(do_paused||do_station_menu){
+  if(!(keys&KEY_B)){do_b_hold_frames=0;do_b_hold_consumed=0;}
+  else if(pressed&KEY_B){do_b_hold_frames=0;do_b_hold_consumed=1;}
+  sfx_engine_set(0);
+ }
  if(do_station_menu){
   /* Station is a separate paused scene. The world simulation is deliberately
    * not stepped here; an idle frame only waits for VBlank and keeps the menu
@@ -53355,14 +53580,24 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_mining_laser_timer>0){do_mining_laser_x-=step_x;do_mining_laser_y-=step_y;}
  }
 
- if(pressed&KEY_B){
+ /* B tap toggles Combat <-> Loot. Hold B for one full second to toggle
+  * Speed mode; the held action consumes the press so releasing B cannot
+  * also switch modes. Speed remembers the last Combat/Loot mode to return to. */
+ if(keys&KEY_B){
+  if(do_b_hold_frames<60)do_b_hold_frames++;
+  if(do_b_hold_frames>=60&&!do_b_hold_consumed){
+   do_b_hold_consumed=1;
    if(do_mining_laser_timer>0){
-    /* A live mining beam finishes before the pilot can change flight mode. */
     do_mode_lock_timer=45;
     sfx_orbit_event(SFX_DO_DENIED,1);
    }else{
     int old_speed=do_speed_value();
-    do_flight_mode=(do_flight_mode+1)%3;
+    if(do_flight_mode==DO_MODE_SPEED){
+     do_flight_mode=do_speed_return_mode;
+    }else{
+     do_speed_return_mode=do_flight_mode;
+     do_flight_mode=DO_MODE_SPEED;
+    }
     do_combat=(do_flight_mode==DO_MODE_COMBAT);
     if(!do_combat){
      do_current_target=-1;do_manual_target=0;
@@ -53372,16 +53607,44 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
      /* Leaving Loot releases the asteroid orbit lock immediately. */
      do_mine_lock=0;do_mine_hold_frames=0;do_mining_target=-1;
     }
-    /* Speed mode gives an immediate 25% kick as well as a 25% higher cruise
-     * and booster ceiling; the vector direction and momentum remain intact. */
+    /* Entering Speed gives an immediate 25% kick; its cruise and booster
+     * limits are also 25% higher. Keep direction and momentum intact. */
     if(do_flight_mode==DO_MODE_SPEED&&old_speed>0){
      int new_speed=(old_speed*125)/100,cap=do_frame_boost_speed();
      if(new_speed>cap)new_speed=cap;
      do_vx=(do_vx*new_speed)/old_speed;do_vy=(do_vy*new_speed)/old_speed;
     }
-    sfx_orbit_event(do_flight_mode==DO_MODE_COMBAT?SFX_DO_MODE_COMBAT:
-                    (do_flight_mode==DO_MODE_SPEED?SFX_DO_BOOST_READY:SFX_DO_MODE_MINING),0);
+    sfx_orbit_event(do_flight_mode==DO_MODE_SPEED?SFX_DO_BOOST_READY:
+                    (do_flight_mode==DO_MODE_COMBAT?SFX_DO_MODE_COMBAT:SFX_DO_MODE_MINING),0);
    }
+  }
+ }else if(do_b_hold_frames>0){
+  if(!do_b_hold_consumed){
+   if(do_mining_laser_timer>0){
+    /* A live mining beam finishes before the pilot can change flight mode. */
+    do_mode_lock_timer=45;
+    sfx_orbit_event(SFX_DO_DENIED,1);
+   }else{
+    /* A short B press swaps only Combat and Loot. If Speed is active,
+     * return to the mode that was active before entering hyperspace. */
+    if(do_flight_mode==DO_MODE_SPEED)do_flight_mode=do_speed_return_mode;
+    else{
+     do_speed_return_mode=do_flight_mode;
+     do_flight_mode=(do_flight_mode==DO_MODE_COMBAT)?DO_MODE_LOOT:DO_MODE_COMBAT;
+    }
+    do_combat=(do_flight_mode==DO_MODE_COMBAT);
+    if(!do_combat){
+     do_current_target=-1;do_manual_target=0;
+     do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
+    }
+    if(do_flight_mode!=DO_MODE_LOOT){
+     do_mine_lock=0;do_mine_hold_frames=0;do_mining_target=-1;
+    }
+    sfx_orbit_event(do_flight_mode==DO_MODE_COMBAT?SFX_DO_MODE_COMBAT:SFX_DO_MODE_MINING,0);
+   }
+  }
+  do_b_hold_frames=0;
+  do_b_hold_consumed=0;
  }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){
   dx=do_rx[i]-120;dy=do_ry[i]-80;
@@ -53645,7 +53908,7 @@ reset_duel:
     uint16_t prev_keys = ~REG_KEYINPUT;
     int repeat_timer = 0, load_frame = 0, active_load_frames = LOAD_MIN_FRAMES, load_prev_fill_w = -1;
     int select_discard_hold_frames = 0;
-    int select_discard_last_hand_sel = -1;
+    int select_discard_last_target = -1;
     int select_discard_latched = 0;
     int select_was_down = 0;
     int menu_sel = 0, prev_menu_sel = -1;
@@ -53744,22 +54007,38 @@ reset_duel:
         int need_full_overlay = 0, need_tab_and_body = 0, need_slot_only = 0, need_body_flip = 0, need_hud_refresh = 0, need_hand_redraw = 0;
         int select_discard_now = 0;
         int select_tap_now = 0;
+        /* A held SELECT can discard the focused card from the hand or the
+         * player's own field. Encode row + slot so changing focus during the
+         * hold restarts the timer instead of discarding a different card. */
+        int select_discard_target = -1;
+        if (duel_phase == PHASE_PLR_TURN && view_mode == VIEW_BOARD &&
+            armed_cre_idx < 0 && !pending_target) {
+            if (focus_row == FOCUS_HAND && hand_count > 0 && hand_sel >= 0 &&
+                hand_sel < hand_count && hand[hand_sel].active) {
+                select_discard_target = FOCUS_HAND * 16 + hand_sel;
+            } else if (focus_row == FOCUS_PLR_TRAP && plr_trap_sel >= 0 &&
+                       plr_trap_sel < TRAP_COUNT && plr_trap[plr_trap_sel].active) {
+                select_discard_target = FOCUS_PLR_TRAP * 16 + plr_trap_sel;
+            } else if (focus_row == FOCUS_PLR_CREATURE && plr_cre_sel >= 0 &&
+                       plr_cre_sel < ZONE_COUNT && plr_cre[plr_cre_sel].active &&
+                       !(plr_cre[plr_cre_sel].flags & FLAG_FUSED)) {
+                select_discard_target = FOCUS_PLR_CREATURE * 16 + plr_cre_sel;
+            }
+        }
         if (!(keys & KEY_SELECT)) {
-            /* A quick SELECT tap keeps its old B/attack-menu behavior;
-             * holding for 1.25 seconds consumes it as a discard instead. */
+            /* A quick SELECT tap opens the duel action menu;
+             * holding for 1.25 seconds discards the focused hand/field card. */
             if (select_was_down && !select_discard_latched) select_tap_now = 1;
             select_was_down = 0;
             select_discard_hold_frames = 0;
-            select_discard_last_hand_sel = -1;
+            select_discard_last_target = -1;
             select_discard_latched = 0;
         } else {
             if (!(prev_keys & KEY_SELECT)) select_was_down = 1;
-            if (duel_phase == PHASE_PLR_TURN && view_mode == VIEW_BOARD &&
-                focus_row == FOCUS_HAND && hand_count > 0 && hand_sel >= 0 &&
-                hand_sel < hand_count && armed_cre_idx < 0 && !pending_target) {
+            if (select_discard_target >= 0) {
                 if (!select_discard_latched) {
-                    if (select_discard_last_hand_sel != hand_sel) {
-                        select_discard_last_hand_sel = hand_sel;
+                    if (select_discard_last_target != select_discard_target) {
+                        select_discard_last_target = select_discard_target;
                         select_discard_hold_frames = 0;
                     }
                     if (select_discard_hold_frames < 75) select_discard_hold_frames++;
@@ -53770,7 +54049,7 @@ reset_duel:
                 }
             } else {
                 select_discard_hold_frames = 0;
-                select_discard_last_hand_sel = -1;
+                select_discard_last_target = -1;
             }
         }
 
@@ -55192,51 +55471,108 @@ reset_duel:
             need_hud_refresh = 1;
         }
         if (select_discard_now && duel_phase == PHASE_PLR_TURN &&
-            view_mode == VIEW_BOARD && focus_row == FOCUS_HAND &&
-            hand_count > 0 && hand_sel >= 0 && hand_sel < hand_count &&
-            armed_cre_idx < 0 && !pending_target) {
-            /* A 75-frame SELECT hold discards the focused hand card. As with
-             * every other card sent from the hand to the graveyard, the GY
-             * is a count; no mana is spent and no card effect is activated. */
-            plr_gy++;
-            for (int di = hand_sel; di < hand_count - 1; di++)
-                copy_card(&hand[di], &hand[di + 1]);
-            hand_count--;
-            if (hand_count <= 0) {
-                hand_count = 0;
-                hand_sel = mem_hand_sel = 0;
-                int first_ready = -1;
-                for (int ri = 0; ri < ZONE_COUNT; ri++) {
-                    if (plr_cre[ri].active && !plr_cre[ri].exhausted) { first_ready = ri; break; }
+            view_mode == VIEW_BOARD && armed_cre_idx < 0 && !pending_target) {
+            int discarded = 0;
+            int old_row = focus_row;
+            int old_slot = (old_row == FOCUS_PLR_CREATURE) ? plr_cre_sel : plr_trap_sel;
+            int old_x = current_focus_center_x(focus_row, hand_count, hand_sel,
+                                               plr_trap_sel, plr_cre_sel,
+                                               opp_cre_sel, opp_trap_sel);
+
+            if (focus_row == FOCUS_HAND && hand_count > 0 &&
+                hand_sel >= 0 && hand_sel < hand_count) {
+                /* Hand discard: normal GY count, no mana or card effect. */
+                plr_gy++;
+                for (int di = hand_sel; di < hand_count - 1; di++)
+                    copy_card(&hand[di], &hand[di + 1]);
+                hand_count--;
+                if (hand_count <= 0) {
+                    hand_count = 0;
+                    hand_sel = mem_hand_sel = 0;
+                    int first_ready = -1;
+                    for (int ri = 0; ri < ZONE_COUNT; ri++) {
+                        if (plr_cre[ri].active && !plr_cre[ri].exhausted) { first_ready = ri; break; }
+                    }
+                    if (first_ready < 0) first_ready = pick_leftmost_creature(plr_cre);
+                    if (first_ready < 0) first_ready = 0;
+                    plr_cre_sel = mem_plr_cre_sel = first_ready;
+                    focus_row = FOCUS_PLR_CREATURE;
+                } else {
+                    if (hand_sel >= hand_count) hand_sel = hand_count - 1;
+                    mem_hand_sel = hand_sel;
+                    focus_row = FOCUS_HAND;
                 }
-                if (first_ready < 0) first_ready = pick_leftmost_creature(plr_cre);
-                if (first_ready < 0) first_ready = 0;
-                plr_cre_sel = mem_plr_cre_sel = first_ready;
-                focus_row = FOCUS_PLR_CREATURE;
-            } else {
-                if (hand_sel >= hand_count) hand_sel = hand_count - 1;
-                mem_hand_sel = hand_sel;
-                focus_row = FOCUS_HAND;
+                discarded = 1;
+            } else if (focus_row == FOCUS_PLR_CREATURE &&
+                       plr_cre_sel >= 0 && plr_cre_sel < ZONE_COUNT &&
+                       plr_cre[plr_cre_sel].active &&
+                       !(plr_cre[plr_cre_sel].flags & FLAG_FUSED)) {
+                /* Field creature discard uses the same removal rules as a
+                 * destroyed creature. Fixed State can return it to hand. */
+                int was_fixed_state = (plr_cre[plr_cre_sel].flags & FLAG_FIXED_STATE) != 0;
+                destroy_creature_and_gear(plr_cre, plr_cre_sel, plr_trap, &plr_gy, 1);
+                if (!was_fixed_state) rec_add(&g_records.monsters_lost, 1);
+                discarded = 1;
+                int next_cre = pick_nearest_creature(plr_cre, old_slot);
+                if (next_cre >= 0) {
+                    plr_cre_sel = mem_plr_cre_sel = next_cre;
+                    focus_row = FOCUS_PLR_CREATURE;
+                } else {
+                    int next_trap = pick_aligned_trap(plr_trap, old_x, mem_plr_trap_sel);
+                    if (next_trap >= 0) {
+                        plr_trap_sel = mem_plr_trap_sel = next_trap;
+                        focus_row = FOCUS_PLR_TRAP;
+                    } else {
+                        focus_row = FOCUS_HAND;
+                        hand_sel = mem_hand_sel = (hand_count > 0)
+                            ? pick_aligned_hand(hand_count, old_x, mem_hand_sel) : 0;
+                    }
+                }
+            } else if (focus_row == FOCUS_PLR_TRAP &&
+                       plr_trap_sel >= 0 && plr_trap_sel < TRAP_COUNT &&
+                       plr_trap[plr_trap_sel].active) {
+                /* Own traps and continuous spells can be voluntarily sent
+                 * to the graveyard without activating their effect. */
+                send_trap_to_graveyard(plr_trap, plr_trap_sel, &plr_gy);
+                discarded = 1;
+                int next_trap = pick_aligned_trap(plr_trap, old_x, mem_plr_trap_sel);
+                if (next_trap >= 0) {
+                    plr_trap_sel = mem_plr_trap_sel = next_trap;
+                    focus_row = FOCUS_PLR_TRAP;
+                } else {
+                    int next_cre = pick_nearest_creature(plr_cre, plr_cre_sel);
+                    if (next_cre >= 0) {
+                        plr_cre_sel = mem_plr_cre_sel = next_cre;
+                        focus_row = FOCUS_PLR_CREATURE;
+                    } else {
+                        focus_row = FOCUS_HAND;
+                        hand_sel = mem_hand_sel = (hand_count > 0)
+                            ? pick_aligned_hand(hand_count, old_x, mem_hand_sel) : 0;
+                    }
+                }
             }
-            for (int di = 0; di < MAX_HAND; di++) {
-                lift[di] = (di < hand_count && focus_row == FOCUS_HAND && di == hand_sel) ? ELEVATE_PX : 0;
-                prev_lift[di] = lift[di];
+
+            if (discarded) {
+                for (int di = 0; di < MAX_HAND; di++) {
+                    lift[di] = (di < hand_count && focus_row == FOCUS_HAND && di == hand_sel) ? ELEVATE_PX : 0;
+                    prev_lift[di] = lift[di];
+                }
+                vsync();
+                draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand,
+                                       plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
+                                       plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy,
+                                       duel_phase, bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill,
+                                       mid_color, card_fill, card_border, glow_outer, glow_inner);
+                prev_view_mode = VIEW_BOARD;
+                prev_focus_row = focus_row;
+                prev_hand_sel = hand_sel;
+                prev_plr_trap_sel = plr_trap_sel;
+                prev_plr_cre_sel = plr_cre_sel;
+                prev_opp_cre_sel = opp_cre_sel;
+                prev_opp_trap_sel = opp_trap_sel;
+                prev_keys = keys;
+                continue;
             }
-            vsync();
-            draw_full_board_screen(focus_row, hand_count, hand_sel, lift, hand,
-                                   plr_trap_sel, plr_cre_sel, opp_cre_sel, opp_trap_sel, armed_cre_idx,
-                                   plr_cre, plr_trap, opp_cre, opp_trap, plr_hp, ai_hp, plr_gy, ai_gy,
-                                   duel_phase, bg_color, creature_color, cre_occ_fill, trap_color, trap_occ_fill,
-                                   mid_color, card_fill, card_border, glow_outer, glow_inner);
-            prev_view_mode = VIEW_BOARD;
-            prev_focus_row = focus_row;
-            prev_hand_sel = hand_sel;
-            prev_plr_trap_sel = plr_trap_sel;
-            prev_plr_cre_sel = plr_cre_sel;
-            prev_opp_cre_sel = opp_cre_sel;
-            prev_opp_trap_sel = opp_trap_sel;
-            prev_keys = keys;
-            continue;
         }
 
         int b_end_turn = 0;
@@ -55251,16 +55587,18 @@ reset_duel:
             if (no_ready_attack && no_legal_hand_action)
                 b_end_turn = 1;
         }
-        if (!b_end_turn && view_mode == VIEW_BOARD && armed_cre_idx < 0 && (pressed & KEY_B)) {
+        if (!b_end_turn && view_mode == VIEW_BOARD && armed_cre_idx < 0 &&
+            ((pressed & KEY_B) || (select_tap_now && !pending_target))) {
+            int opened_by_select = select_tap_now && !(pressed & KEY_B);
             int has_ready_monster = 0;
             for (int ri = 0; ri < ZONE_COUNT; ri++)
                 if (plr_cre[ri].active && !plr_cre[ri].exhausted) { has_ready_monster = 1; break; }
             /* PICK TARGET is available whenever at least one friendly creature
              * can attack and an enemy creature exists. Do not require the cursor
-             * to already be sitting on a ready creature: B opens this attack menu
-             * from any board row. The selected attacker is resolved after choice. */
+             * to already be sitting on a ready creature: B or SELECT opens this
+             * menu from any board row. SELECT starts on END TURN. */
             int can_pick = has_ready_monster && (count_active_creatures(opp_cre) > 0);
-            int choice = attack_prompt_choose(has_ready_monster, can_pick);
+            int choice = attack_prompt_choose(has_ready_monster, can_pick, opened_by_select);
             if (choice == 0) {
                 armed_cre_idx = -1;
                 player_direct_attack_all(plr_cre, opp_cre, plr_trap, opp_trap, plr_hp, &ai_hp, &plr_gy, &ai_gy, duel_phase,
@@ -55379,6 +55717,16 @@ reset_duel:
             prev_view_mode = VIEW_BOARD; prev_focus_row = focus_row; prev_hand_sel = hand_sel;
             prev_plr_trap_sel = plr_trap_sel; prev_plr_cre_sel = plr_cre_sel;
             prev_opp_cre_sel = opp_cre_sel; prev_opp_trap_sel = opp_trap_sel;
+        } else if ((pressed & KEY_B) && view_mode != VIEW_BOARD) {
+            /* B closes card full-art/description inspection and returns to the duel board. */
+            desc_scroll_reset();
+            view_mode = VIEW_BOARD;
+            art_side = ART_FRONT;
+            detail_side = DETAIL_DESC;
+            need_full_overlay = 0;
+            need_tab_and_body = 0;
+            need_body_flip = 0;
+            need_slot_only = 0;
         } else if ((pressed & KEY_R) && !(focus_row == FOCUS_OPP_TRAP && opp_trap[opp_trap_sel].active && opp_trap[opp_trap_sel].kind == CARD_TRAP)) {
             desc_scroll_reset();
             if (view_mode == VIEW_FULL_ART) { art_side = (art_side == ART_FRONT) ? ART_BACK : ART_FRONT; need_body_flip = 1; }
@@ -55857,7 +56205,7 @@ reset_duel:
                      * entirely and direct-attack with every ready monster. */
                     int atk_idx = plr_cre_sel;
                     int choice = (count_active_creatures(opp_cre) == 0)
-                               ? 0 : attack_prompt_choose(1, 1);
+                               ? 0 : attack_prompt_choose(1, 1, 0);
                     if (choice == 0) {
                         armed_cre_idx = -1;
                         player_direct_attack_all(plr_cre, opp_cre, plr_trap, opp_trap, plr_hp, &ai_hp, &plr_gy, &ai_gy, duel_phase,
