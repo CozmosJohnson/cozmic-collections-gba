@@ -2389,7 +2389,7 @@ enum {
     SFX_DO_REPAIR_FULL, SFX_DO_BONUS_BOX, SFX_DO_BLUEPRINT,
     SFX_DO_LOOT_POD, SFX_DO_MINING_START, SFX_DO_MINING_GEM,
     SFX_DO_ASTEROID_BREAK, SFX_DO_LEVEL_UP, SFX_DO_AMMO_EMPTY,
-    SFX_DO_CRIT, SFX_DO_COUNT
+    SFX_DO_CRIT, SFX_DO_EXODIA, SFX_DO_COUNT
 };
 /* chan: 0 = B only, 1 = A only, 2 = prefer B, fall back to A,
  *       3 = prefer A, fall back to B.
@@ -2446,7 +2446,8 @@ sfx_do_meta[SFX_DO_COUNT] = {
     {4096,5,3,3000,11},/* ASTEROID_BREAK*/
     {6144,6,1,0,11},   /* LEVEL_UP     */
     {2048,4,3,0,8},    /* AMMO_EMPTY   */
-    {1536,4,3,4000,8}  /* CRIT         */
+    {1536,4,3,4000,8}, /* CRIT */
+    {10240,7,1,0,14}   /* EXODIA: must-hear, warm low-register summon fanfare */
 };
 static uint32_t sfx_do_last[SFX_DO_COUNT];
 static uint32_t sfx_do_global_last; /* smoothness: last Dark Orbit event start */
@@ -2754,6 +2755,20 @@ static void sfx_synth_begin(SfxSynth *s, int id, int variant,
         NOTE(0,1024,1568,1568,52,1); NOTE(256,1024,2093,2093,52,1);
         NOTE(512,1024,2637,2637,52,1);
         CLINKS(64,1024,100,80,46,3000,1000); break;
+    case SFX_DO_EXODIA: /* ominous low swell, then a warm heroic chord */
+        NOTE(0,6144,65,49,108,7);       /* deep, soft-impact foundation */
+        NOTE(0,4096,110,220,42,4);      /* rising summon resonance */
+        NOISE(0,5120,72,3,22,1);        /* restrained energy rush */
+        NOTE(1536,1536,196,196,52,0);
+        NOTE(2304,1536,247,247,52,0);
+        NOTE(3072,1536,294,294,54,0);
+        NOTE(4096,2816,262,262,64,0);
+        NOTE(4096,2816,330,330,58,0);
+        NOTE(4096,2816,392,392,52,0);
+        NOTE(6400,3072,523,523,45,0);
+        NOISE(4096,3072,44,2,32,1);
+        CLINKS(5632,9216,210,180,26,620,260);
+        break;
     default: break;
     }
 #undef NOTE
@@ -27624,14 +27639,30 @@ static void transition_duel_to_d20_smooth(int plr_final, int ai_final, enum Duel
 }
 
 
-/* Exodia win: five set pieces feed a glowing pentagram, then a forbidden summon flash. */
+/* Exodia's five pieces converge into a charged summoning seal.  The
+ * final hit gets its own warm, low-register SFX and a large OBLITERATE
+ * title; all audio still uses the independent SFX channel. */
 static void animate_exodia_summon(struct Card plr_cre[ZONE_COUNT],
                                   uint16_t bg_color, uint16_t creature_color, uint16_t cre_occ_fill,
                                   uint16_t glow_outer, uint16_t glow_inner) {
     static const int field_slots[EXODIA_PIECE_COUNT] = { 3, 2, 4, 1, 5 };
+    static const int8_t px[5] = { 0, 34, 21, -21, -34 };
+    static const int8_t py[5] = { -32, -10, 26, 26, -10 };
+    static const int edge_a[5] = { 0, 2, 4, 1, 3 };
+    static const int edge_b[5] = { 2, 4, 1, 3, 0 };
+    static const int8_t ring_x[12] =
+        { 16, 14, 8, 0, -8, -14, -16, -14, -8, 0, 8, 14 };
+    static const int8_t ring_y[12] =
+        { 0, 8, 14, 16, 14, 8, 0, -8, -14, -16, -14, -8 };
+    static const int8_t ray_x[8] = { 0, 11, 16, 11, 0, -11, -16, -11 };
+    static const int8_t ray_y[8] = { -16, -11, 0, 11, 16, 11, 0, -11 };
     int cxs[EXODIA_PIECE_COUNT], cys[EXODIA_PIECE_COUNT];
-    int cx = SCREEN_W / 2, cy = 72;
+    const int cx = SCREEN_W / 2, cy = 72;
     int i, f, p;
+
+    /* SFX_DO_EXODIA is priority 7 on Direct Sound A.  It leaves the
+     * music channels alone and is queued rather than silently dropped. */
+    sfx_orbit_event(SFX_DO_EXODIA, 0);
 
     for (p = 0; p < EXODIA_PIECE_COUNT; p++) {
         int z = field_slots[p];
@@ -27639,96 +27670,163 @@ static void animate_exodia_summon(struct Card plr_cre[ZONE_COUNT],
         cys[p] = PLR_CREATURE_Y + C_H / 2;
     }
 
-    for (f = 0; f < 18; f++) {
+    /* Phase 1: the five cards flare one after another and pour energy
+     * toward their points on the seal.  The traveling sparks make the
+     * direction of the summon clear even on the small GBA display. */
+    for (f = 0; f < 30; f++) {
         vsync();
         for (p = 0; p < EXODIA_PIECE_COUNT; p++) {
             int z = field_slots[p];
             int x = C_START_X + z * (C_W + C_GAP);
-            int bright = (f + p * 2) & 7;
-            uint16_t pulse = RGB15(28 + (bright > 4 ? 3 : 0), 22 + bright, 6 + bright / 2);
+            int pulse = (f + p * 3) & 15;
+            int bright = pulse < 8 ? pulse : 15 - pulse;
+            int t = (f * 256) / 29;
+            int tx = cx + px[p], ty = cy + py[p];
+            int sx = cxs[p], sy = cys[p];
+            int ex = sx + ((tx - sx) * t) / 256;
+            int ey = sy + ((ty - sy) * t) / 256;
+            uint16_t glow = RGB15(25 + bright / 2, 18 + bright, 5 + bright / 2);
+            uint16_t beam = (p & 1) ? RGB15(31, 23, 8) : RGB15(31, 15, 5);
             draw_creature_slot_at(x, PLR_CREATURE_Y, 0, 0, &plr_cre[z],
-                                  bg_color, creature_color, cre_occ_fill, pulse, pulse);
+                                  bg_color, creature_color, cre_occ_fill, glow, glow);
+            draw_line_15(sx, sy, ex, ey, beam);
+            draw_filled_circle(ex, ey, (f & 3) == 0 ? 2 : 1,
+                               RGB15(31, 28, 15));
+            if (f > 10) {
+                int next = (f - 10) * 256 / 20;
+                int ax = cx + px[edge_a[p]];
+                int ay = cy + py[edge_a[p]];
+                int bx = cx + px[edge_b[p]];
+                int by = cy + py[edge_b[p]];
+                draw_line_15(ax, ay, ax + ((bx - ax) * next) / 256,
+                             ay + ((by - ay) * next) / 256,
+                             RGB15(31, 22 + (bright / 2), 6));
+            }
         }
-    }
-
-    {
-        static const int8_t px[5] = { 0, 32, 20, -20, -32 };
-        static const int8_t py[5] = { -34, -10, 28, 28, -10 };
-        for (f = 0; f < 40; f++) {
-            vsync();
-            for (p = 0; p < EXODIA_PIECE_COUNT; p++) {
-                int t = f * 256 / 40;
-                int sx = cxs[p], sy = cys[p];
-                int tx = cx + px[p], ty = cy + py[p];
-                int x = sx + ((tx - sx) * t) / 256;
-                int y = sy + ((ty - sy) * t) / 256;
-                uint16_t col = (f & 1) ? RGB15(31, 26, 8) : RGB15(31, 12, 4);
-                if (x >= 1 && x < SCREEN_W - 1 && y >= 1 && y < SCREEN_H - 1) {
-                    VRAM[y * SCREEN_W + x] = col;
-                    VRAM[y * SCREEN_W + (x + 1)] = RGB15(31, 20, 4);
-                    if (y + 1 < SCREEN_H) VRAM[(y + 1) * SCREEN_W + x] = RGB15(24, 10, 2);
-                }
-            }
-            if (f >= 12) {
-                static const int e0[5] = {0, 2, 4, 1, 3};
-                static const int e1[5] = {2, 4, 1, 3, 0};
-                int edges = (f - 12) / 5 + 1;
-                if (edges > 5) edges = 5;
-                for (i = 0; i < edges; i++) {
-                    int a = e0[i], b = e1[i];
-                    draw_line_15(cx + px[a], cy + py[a], cx + px[b], cy + py[b],
-                                 RGB15(31, 22 + (f & 3), 4));
-                }
-            }
-            if (f >= 20) {
-                int r = 2 + (f - 20) / 3;
-                draw_filled_circle(cx, cy, r, RGB15(31, 28, 10));
-                if (r > 2) draw_filled_circle(cx, cy, r - 2, RGB15(31, 12, 4));
+        if (f > 8) {
+            int r = 7 + (f - 8) * 2;
+            for (i = 0; i < 12; i++) {
+                int j = (i + 1) % 12;
+                int x0 = cx + ring_x[i] * r / 16;
+                int y0 = cy + ring_y[i] * r / 16;
+                int x1 = cx + ring_x[j] * r / 16;
+                int y1 = cy + ring_y[j] * r / 16;
+                draw_line_15(x0, y0, x1, y1,
+                             (f & 1) ? RGB15(25, 18, 7) : RGB15(31, 25, 10));
             }
         }
     }
 
-    for (f = 0; f < 22; f++) {
+    /* Phase 2: the seal locks into a bright double ring and a complete
+     * five-point star.  Small orbiting sparks add motion without a
+     * full-screen flash or a heavy screen redraw. */
+    for (f = 0; f < 28; f++) {
+        int outer = 27 + ((f >> 2) & 3);
+        int inner = 20 + ((f >> 3) & 1);
+        uint16_t gold = (f & 4) ? RGB15(31, 25, 9) : RGB15(31, 20, 5);
         vsync();
-        int r = 6 + f * 3;
-        uint16_t ring = (f < 10) ? RGB15(31, 28, 12) : RGB15(31, 8, 2);
-        for (i = 0; i < 48; i++) {
-            int ang = i * 8;
-            int cosv = (ang % 32 < 16) ? (16 - (ang % 16)) : ((ang % 16) - 16);
-            int sinv = ((ang + 8) % 32 < 16) ? (16 - ((ang + 8) % 16)) : (((ang + 8) % 16) - 16);
-            int x = cx + (cosv * r) / 16;
-            int y = cy + (sinv * r) / 16;
-            if (x >= 0 && x < SCREEN_W && y >= 0 && y < SCREEN_H)
-                VRAM[y * SCREEN_W + x] = ring;
+        for (p = 0; p < EXODIA_PIECE_COUNT; p++) {
+            int z = field_slots[p];
+            int x = C_START_X + z * (C_W + C_GAP);
+            uint16_t glow = (p & 1) ? RGB15(31, 24, 9) : RGB15(27, 22, 12);
+            draw_creature_slot_at(x, PLR_CREATURE_Y, (z == 3), 0, &plr_cre[z],
+                                  bg_color, creature_color, cre_occ_fill, glow, glow);
         }
-        if (f == 8 || f == 14) screen_shake(4, 2);
-        if (f >= 14) {
-            draw_filled_circle(cx, cy, 10 - (f - 14), RGB15(31, 31, 20));
+        for (i = 0; i < 12; i++) {
+            int j = (i + 1) % 12;
+            draw_line_15(cx + ring_x[i] * outer / 16,
+                         cy + ring_y[i] * outer / 16,
+                         cx + ring_x[j] * outer / 16,
+                         cy + ring_y[j] * outer / 16, gold);
+            draw_line_15(cx + ring_x[i] * inner / 16,
+                         cy + ring_y[i] * inner / 16,
+                         cx + ring_x[j] * inner / 16,
+                         cy + ring_y[j] * inner / 16,
+                         RGB15(24, 15, 5));
+            if ((i & 1) == 0) {
+                int sx = cx + ring_x[i] * (outer + 5) / 16;
+                int sy = cy + ring_y[i] * (outer + 5) / 16;
+                draw_filled_circle(sx, sy, (i == ((f / 2) % 12)) ? 2 : 1,
+                                   RGB15(31, 29, 15));
+            }
+        }
+        for (i = 0; i < 5; i++)
+            draw_line_15(cx + px[edge_a[i]], cy + py[edge_a[i]],
+                         cx + px[edge_b[i]], cy + py[edge_b[i]], gold);
+        draw_filled_circle(cx, cy, 5 + ((f >> 2) & 3), RGB15(31, 18, 5));
+        draw_filled_circle(cx, cy, 2, RGB15(31, 31, 23));
+        if (f == 13) screen_shake(5, 2);
+    }
+
+    /* Phase 3: Exodia's power detonates outward in expanding rings and
+     * eight broad rays.  The impact is emphatic, but not a hard white
+     * flash, so the cards and the battle screen remain readable. */
+    for (f = 0; f < 18; f++) {
+        int r = 8 + f * 4;
+        uint16_t ring = (f < 7) ? RGB15(31, 29, 16) : RGB15(31, 17, 6);
+        vsync();
+        if (f == 2) screen_shake(8, 3);
+        for (i = 0; i < 12; i++) {
+            int j = (i + 1) % 12;
+            draw_line_15(cx + ring_x[i] * r / 16,
+                         cy + ring_y[i] * r / 16,
+                         cx + ring_x[j] * r / 16,
+                         cy + ring_y[j] * r / 16, ring);
+        }
+        for (i = 0; i < 8; i++) {
+            int len = r + 8;
+            draw_line_15(cx + ray_x[i] * 7 / 16,
+                         cy + ray_y[i] * 7 / 16,
+                         cx + ray_x[i] * len / 16,
+                         cy + ray_y[i] * len / 16,
+                         (i & 1) ? RGB15(31, 21, 8) : RGB15(31, 29, 17));
+        }
+        if ((f & 3) == 0) {
+            draw_filled_circle(cx, cy, 8, RGB15(31, 27, 12));
+            draw_filled_circle(cx, cy, 4, RGB15(31, 31, 23));
         }
     }
 
+    /* Final tableau and victory plaque.  A steady two-line message is
+     * easier to read than tiny moving text during the final hold. */
     vsync();
     for (p = 0; p < EXODIA_PIECE_COUNT; p++) {
         int z = field_slots[p];
         int x = C_START_X + z * (C_W + C_GAP);
         draw_creature_slot_at(x, PLR_CREATURE_Y, (z == 3), 0, &plr_cre[z],
-                              bg_color, creature_color, cre_occ_fill, glow_outer, glow_inner);
+                              bg_color, creature_color, cre_occ_fill,
+                              glow_outer, glow_inner);
     }
-    {
-        static const int8_t px[5] = { 0, 28, 17, -17, -28 };
-        static const int8_t py[5] = { -30, -9, 24, 24, -9 };
-        static const int e0[5] = {0, 2, 4, 1, 3};
-        static const int e1[5] = {2, 4, 1, 3, 0};
-        for (i = 0; i < 5; i++)
-            draw_line_15(cx + px[e0[i]], cy + py[e0[i]], cx + px[e1[i]], cy + py[e1[i]],
-                         RGB15(31, 24, 6));
-        draw_filled_circle(cx, cy, 5, RGB15(31, 10, 4));
-        draw_filled_circle(cx, cy, 2, RGB15(31, 31, 18));
+    for (i = 0; i < 12; i++) {
+        int j = (i + 1) % 12;
+        draw_line_15(cx + ring_x[i] * 29 / 16,
+                     cy + ring_y[i] * 29 / 16,
+                     cx + ring_x[j] * 29 / 16,
+                     cy + ring_y[j] * 29 / 16, RGB15(31, 23, 8));
     }
-    fill_rect(70, 42, 100, 16, RGB15(0, 0, 3));
-    draw_rect_outline(70, 42, 100, 16, RGB15(31, 26, 7));
-    draw_text_5x7(78, 46, "EXODIA SUMMONED", 1, RGB15(31, 29, 13));
-    for (f = 0; f < 36; f++) vsync();
+    for (i = 0; i < 5; i++)
+        draw_line_15(cx + px[edge_a[i]], cy + py[edge_a[i]],
+                     cx + px[edge_b[i]], cy + py[edge_b[i]], RGB15(31, 24, 8));
+    fill_rect(38, 101, 164, 39, RGB15(0, 0, 3));
+    draw_rect_outline(36, 99, 168, 43, RGB15(31, 22, 7));
+    draw_rect_outline(40, 103, 160, 35, RGB15(17, 13, 8));
+    draw_text_5x7(85, 106, "EXODIA", 2, RGB15(31, 29, 15));
+    draw_text_5x7(55, 121, "OBLITERATE!", 2, RGB15(31, 22, 7));
+    for (f = 0; f < 48; f++) {
+        vsync();
+        if ((f & 7) == 0) {
+            uint16_t edge = (f & 8) ? RGB15(31, 24, 8) : RGB15(24, 17, 6);
+            draw_rect_outline(36, 99, 168, 43, edge);
+        }
+        /* A few slow sparks float around the finished seal. */
+        for (p = 0; p < 5; p++) {
+            int q = (f * 3 + p * 29) & 63;
+            int sx = cx + ((q < 32) ? q - 16 : 48 - q) * (p + 1) / 5;
+            int sy = cy - 24 + ((q + p * 7) & 15);
+            draw_filled_circle(sx, sy, (q & 7) == 0 ? 2 : 1,
+                               RGB15(31, 26, 12));
+        }
+    }
 }
 
 static void animate_victory_mana_and_rockets(uint32_t *seed) {
@@ -48506,6 +48604,7 @@ static uint16_t do_last_clock=0;
 #define DO_SILVER_CORE_BOOST_SPEED ((DO_BEST_FRAME_BOOST_SPEED * 15) / 100)
 #define DO_FRAME_SLOTS 28
 static int do_active=0, do_combat=0, do_boost_cd=0, do_boost_timer=0;
+static int do_auto_boost=0, do_l_hold=0; /* autopilot booster: hold L 1 s */
 static int do_thrust_dx=0, do_thrust_dy=0;
 static int do_braking=0, do_brake_latched=0, do_brake_wait_release=0;
 static int do_brake_fx=0, do_brake_fx_speed=0; /* candle-jet burst timer + speed it anchored from (flames stay baby-sized at any speed) */
@@ -48594,6 +48693,7 @@ static int do_station_x=0, do_station_y=0;
 static int do_rx[DO_ROCKS],do_ry[DO_ROCKS],do_rr[DO_ROCKS],do_rhp[DO_ROCKS],do_rshape[DO_ROCKS];
 /* 0 stone, 1 blue, 2 orange, 3 purple, 4 ultra-rare prismatic. */
 static uint8_t do_rarity[DO_ROCKS];
+static uint8_t do_rainbow[DO_ROCKS]; /* 1 = the rare rainbow rock */
 /* Base opalescent laser is unlimited. Red, green, blue, orange and purple
  * ammo are capped independently at 100,000 shots and can be crafted in pause. */
 static int do_ammo[6]={0,0,0,0,0,0}, do_ammo_equipped=0, do_ammo_cursor=0;
@@ -48648,6 +48748,7 @@ static int do_fshot_live=0, do_fshot_ttl=0;
 static int32_t do_fshot_x_fp=0,do_fshot_y_fp=0,do_fshot_vx_fp=0,do_fshot_vy_fp=0;
 static unsigned do_seed=1;
 static void do_mining_frame_eject(void);
+static int do_mining_cycle_frames(void);
 static void do_apply_cargo_capacity(void);
 static int do_cargo_capacity_each(void);
 static int8_t do_rpx[DO_ROCKS][8],do_rpy[DO_ROCKS][8];
@@ -48680,8 +48781,17 @@ static int do_approx_len(int x,int y){int ax=do_abs_int(x),ay=do_abs_int(y);retu
 static int do_world_depth(void){
  int dx=do_abs_int(do_station_x-120),dy=do_abs_int(do_station_y-80);
  int d=do_approx_len(dx,dy);if(d<0)d=0;
- if(d>2000000)d=2000000;return d;
+ if(d>20000000)d=20000000;return d;
 }
+/* ===== VOID TIERS =====
+ * Every 10,000 m from base is one tier (capped at 400). Bonus boxes, units,
+ * bosses and all their rewards scale with it: the farther you fly, the
+ * tougher AND richer it gets. Tune the percent-per-tier where each is used. */
+#define DO_RAINBOW_ODDS 1500u /* 1 in N rock spawns past 10,000 m is the rainbow rock */
+static int do_void_tier(void){int t=do_world_depth()/10000;return t>400?400:t;}
+static int do_tier_pct(int per_tier){return 100+per_tier*do_void_tier();}
+static int do_scale_pct(int base,int per_tier){int v=(base*do_tier_pct(per_tier))/100;return(v<1&&base>0)?1:v;}
+static int do_fighter_hp_cap(void){return do_scale_pct(12000,4);}
 static int do_pick_asteroid_rarity(int x,int y){
  unsigned roll=do_rand()%10000u;
  int dist=do_approx_len(do_abs_int(x-do_station_x),do_abs_int(y-do_station_y));
@@ -48763,6 +48873,20 @@ static void do_spawn_asteroid(int i){
  do_rhp[i]=3+(int)(do_rand()%5u)+(int)do_rarity[i]*2;
  if(do_rhp[i]>16)do_rhp[i]=16;
  do_rshape[i]=(int)(do_rand()%4u);
+ /* RAINBOW ROCK: past 10,000 m, very rare. Spawns just ahead of the ship,
+  * big, and holds about 5 minutes of mining time. */
+ do_rainbow[i]=0;
+ if(do_world_depth()>=10000&&(do_rand()%DO_RAINBOW_ODDS)==0u){
+  int j,other=0,dirx=(do_face_dx>0)-(do_face_dx<0),diry=(do_face_dy>0)-(do_face_dy<0);
+  for(j=0;j<DO_ROCKS;j++)if(j!=i&&do_rainbow[j]&&do_rhp[j]>0)other=1;
+  if(!other){
+   if(!dirx&&!diry)dirx=1;
+   do_rainbow[i]=1;do_rarity[i]=4;do_rr[i]=26;
+   do_rx[i]=120+dirx*115;do_ry[i]=80+diry*85;
+   do_rhp[i]=18000/do_mining_cycle_frames(); /* 5 min of laser cycles */
+   sfx_orbit_event(SFX_DO_BLUEPRINT,0);
+  }
+ }
  do_prepare_asteroid(i);
 }
 static void do_spawn_box(int i){
@@ -48901,6 +49025,7 @@ static void do_spawn_fighter(int i){
   int hp=base_hp[kind]+(depth/100)*22;
   if(depth>=10000)hp+=((depth-10000)/80)*35;
   if(hp>12000)hp=12000;
+  hp=do_scale_pct(hp,4);
   do_fhp[i]=hp;do_fmaxhp[i]=hp;}
  do_frespawn[i]=0;do_ffire_cd[i]=180+(int)(do_rand()%120u)+(3-kind)*20;do_fhit[i]=0;
 }
@@ -48929,7 +49054,7 @@ static int do_boss_max_hp(int kind){
   base += ((depth-10000)/120)*(kind==0?40:(kind==1?70:110));
   if(base>45000)base=45000;
  }
- return base;
+ return do_scale_pct(base,5);
 }
 static int do_target_is_alive(int target){
  if(target<0)return 0;
@@ -49043,16 +49168,16 @@ static void do_defeat_boss(int x,int y){
  do_boss_spawn_timer=5400;
  do_enemies_destroyed++;
  gold=(kind==0?350:kind==1?900:2200)+(int)(do_rand()%(kind==0?180u:(kind==1?400u:900u)));
- gold=do_add_gold(gold);
- do_award_xp((uint32_t)(kind==0?180:kind==1?520:1200));
- do_award_mana((uint32_t)(kind==0?8:kind==1?18:35));
+ gold=do_add_gold(do_scale_pct(gold,10));
+ do_award_xp((uint32_t)do_scale_pct(kind==0?180:kind==1?520:1200,10));
+ do_award_mana((uint32_t)do_scale_pct(kind==0?8:kind==1?18:35,10));
  primary=(kind==0)?6:((kind==1)?7:5);
- do_add_mineral_exact(primary,kind==0?8:(kind==1?14:3));
+ do_add_mineral_exact(primary,do_scale_pct(kind==0?8:(kind==1?14:3),10));
  do_toast_add(2,primary,do_last_mineral_gained);
- if(kind>=1){do_add_mineral_exact(6,kind==1?5:10);do_toast_add(2,6,do_last_mineral_gained);}
- if(kind==2){do_add_mineral_exact(7,12);do_toast_add(2,7,do_last_mineral_gained);}
+ if(kind>=1){do_add_mineral_exact(6,do_scale_pct(kind==1?5:10,10));do_toast_add(2,6,do_last_mineral_gained);}
+ if(kind==2){do_add_mineral_exact(7,do_scale_pct(12,10));do_toast_add(2,7,do_last_mineral_gained);}
  do_spawn_loot_pod(x,y);
- do_toast_add(1,0,(kind==0)?180:((kind==1)?520:1200));
+ do_toast_add(1,0,do_scale_pct((kind==0)?180:((kind==1)?520:1200),10));
  do_show_popup(4,gold,0,0,0);
  sfx_orbit_event(SFX_DO_BOSS_DOWN,kind);
 }
@@ -49077,14 +49202,14 @@ static void do_update_fighters(void){
    if(depth/500>do_fdepth_band[i]){
     int bands=depth/500-do_fdepth_band[i];
     do_fhp[i]+=bands*150;do_fmaxhp[i]+=bands*150;
-    if(do_fhp[i]>12000)do_fhp[i]=12000;if(do_fmaxhp[i]>12000)do_fmaxhp[i]=12000;
+    {int hc=do_fighter_hp_cap();if(do_fhp[i]>hc)do_fhp[i]=hc;if(do_fmaxhp[i]>hc)do_fmaxhp[i]=hc;}
     do_fdepth_band[i]=depth/500;
    }
    if(promote>do_fkind[i]){
     static const int base_hp[6]={400,620,900,1280,950,2100};
     int old_kind=do_fkind[i],extra=base_hp[promote]-base_hp[old_kind];
     do_fkind[i]=promote;do_fhp[i]+=extra;do_fmaxhp[i]+=extra;
-    if(do_fhp[i]>12000)do_fhp[i]=12000;if(do_fmaxhp[i]>12000)do_fmaxhp[i]=12000;
+    {int hc=do_fighter_hp_cap();if(do_fhp[i]>hc)do_fhp[i]=hc;if(do_fmaxhp[i]>hc)do_fmaxhp[i]=hc;}
    }
   }
   kind=(i==DO_BOSS_SLOT)?do_boss_kind:do_fkind[i];
@@ -49124,7 +49249,7 @@ static void do_update_fighters(void){
   if(do_ffire_cd[i]>0)do_ffire_cd[i]--;
   if(!do_cloak_active && do_ffire_cd[i]==0 && !do_fshot_live && d2<170*170 && mag>0 &&
      x>=-4&&x<244&&y>=-4&&y<164){
-   int base_damage=(i==DO_BOSS_SLOT)?(kind==0?12:(kind==1?16:22)):(5+kind*2);
+   int base_damage=do_scale_pct((i==DO_BOSS_SLOT)?(kind==0?12:(kind==1?16:22)):(5+kind*2),3);
    do_fshot_live=1;do_fshot_ttl=100;
    do_fshot_x_fp=do_fx_fp[i];do_fshot_y_fp=do_fy_fp[i];
    do_fshot_vx_fp=(dx*768)/mag;do_fshot_vy_fp=(dy*768)/mag;
@@ -49634,25 +49759,25 @@ static void do_collect_loot_pod(int i){
 static int do_box_got_blueprint;
 static void do_collect_box(int i){
  int dx=do_bx[i]-do_station_x,dy=do_by[i]-do_station_y;
- int d2=dx*dx+dy*dy,tier=1,kind,qty,xp,gold;
- if(d2>64000)tier=4;else if(d2>36000)tier=3;else if(d2>16000)tier=2;
- xp=(3+(int)(do_rand()%5u))*tier;
- gold=(2+(int)(do_rand()%4u))*tier;
+ int d2=do_approx_len(dx,dy),tier=1,kind,qty,xp,gold; /* length, not squared: no overflow far out */
+ if(d2>253)tier=4;else if(d2>190)tier=3;else if(d2>127)tier=2;
+ xp=do_scale_pct((3+(int)(do_rand()%5u))*tier,6);
+ gold=do_scale_pct((2+(int)(do_rand()%4u))*tier,6);
  kind=1+(int)(do_rand()%4u); /* Red through orange; purple is blueprint-crafted. */
- qty=(1+(int)(do_rand()%4u))*tier;
+ qty=do_scale_pct((1+(int)(do_rand()%4u))*tier,6);
  do_award_xp((uint32_t)xp);gold=do_add_gold(gold);
  {int gained=DO_AMMO_MAX-do_ammo[kind];if(gained<0)gained=0;if(gained>qty)gained=qty;do_ammo[kind]+=gained;qty=gained;}
  do_supply_notice=90;do_show_popup(2,xp,gold,kind,qty);
  /* Bonus boxes grant a small bonus of universal Cozmic Mana plus a
   * tier-scaled mineral, on top of the XP, gold and ammo above. The
   * mineral was missing: the box paid no material at all. */
- do_award_mana(2u+(do_rand()%4u));
- {int mat=do_add_random_mineral(tier);do_toast_add(2,mat,do_last_mineral_gained);}
+ do_award_mana((uint32_t)do_scale_pct((int)(2u+(do_rand()%4u)),6));
+ {int mat=do_add_random_mineral(do_scale_pct(tier,6));do_toast_add(2,mat,do_last_mineral_gained);}
  /* Blueprint drops remain rare. A drop always lands on a plan not
   * currently held, so it never toasts a blueprint the player already
   * has and grants nothing. */
  {int got_bp=0;
-  if((do_rand()%180u)==0u){
+  if((do_rand()%(unsigned)(180-(do_void_tier()>100?100:do_void_tier())/2))==0u){
    int unowned=0,b,pick;
    for(b=0;b<13;b++)if(!(do_blueprint_mask&(1u<<b)))unowned++;
    if(unowned>0){
@@ -49700,10 +49825,11 @@ static int do_damage_target(int target,int damage){
   do_fhp[f]=0;do_frespawn[f]=2100+(int)(do_rand()%1200u);
   xp_reward=6+do_fkind[f]*3;bounty=3+xp_reward/2+(int)(do_rand()%4u);
  }
+ xp_reward=do_scale_pct(xp_reward,10);bounty=do_scale_pct(bounty,10);
  do_enemies_destroyed++;
  do_award_xp((uint32_t)xp_reward);do_toast_add(1,0,xp_reward);
  bounty=do_add_gold(bounty);do_show_popup(4,bounty,0,0,0);
- do_award_mana(1u);
+ do_award_mana((uint32_t)do_scale_pct(1,10));
  if((do_rand()%100u)<(xp_reward>2?40u:33u))do_spawn_loot_pod(ex,ey);
  sfx_orbit_event(SFX_DO_ENEMY_DOWN,target<DO_ENEMIES?0:1);
  return 1;
@@ -50356,7 +50482,7 @@ static void do_save_apply(void){
  do_clamp_loadout_for_frame();do_apply_cargo_capacity();do_refresh_shield_stats(0);
 }
 static void do_init(void){
- int i; do_active=1;do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;do_prev_station_valid=0;do_hud_xp_sig=-1;do_hud_cargo_sig=-1;do_hud_ammo_sig=do_hud_hull_sig=do_hud_compass_sig=do_hud_speed_sig=0xFFFFFFFFu;do_hud_level_sig=(uint64_t)-1;do_hud_ui_font_sig=-1;do_suppress_draw=0;do_clock_valid=0;do_catchup_acc=0;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;
+ int i; do_active=1;do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;do_prev_station_valid=0;do_hud_xp_sig=-1;do_hud_cargo_sig=-1;do_hud_ammo_sig=do_hud_hull_sig=do_hud_compass_sig=do_hud_speed_sig=0xFFFFFFFFu;do_hud_level_sig=(uint64_t)-1;do_hud_ui_font_sig=-1;do_suppress_draw=0;do_clock_valid=0;do_catchup_acc=0;do_combat=0;do_boost_cd=0;do_boost_timer=0;do_vx=do_vy=0;do_camx=do_camy=0;do_auto_boost=0;do_l_hold=0;{int rb;for(rb=0;rb<DO_ROCKS;rb++)do_rainbow[rb]=0;}
  do_paused=0;do_pause_page=0;do_pause_sel=0;do_exit_requested=0;do_thrust_dx=do_thrust_dy=0;
  do_current_target=-1;do_manual_target=0;do_a_hold_frames=0;do_a_hold_active=0;do_a_hold_consumed=0;
  do_inv_tab=0;do_inv_cursor=0;do_inv_notice=0;do_inv_notice_kind=0;
@@ -50453,9 +50579,15 @@ static int do_speed_value(void){
 /* Afterburner: each press kicks the ship a little past max speed, held
  * while the burner fires, then eased back down to max speed. */
 static int do_boost_bump(void){int b=(do_frame_boost_speed()-do_frame_cruise_speed())/3;return b<10?10:b;}
+/* Autopilot lamp pulse 0..7: one slow breath about every 2 seconds. */
+static int do_auto_pulse(void){int p=(do_tick>>1)&63;if(p>31)p=63-p;return p>>2;}
 static void do_limit_speed_soft(int limit){
  int sp=do_speed_value();
  if(sp>limit){int ns=sp-3;if(ns<limit)ns=limit;do_vx=(do_vx*ns)/sp;do_vy=(do_vy*ns)/sp;}
+}
+static uint16_t do_rainbow_col(int p){
+ static const uint16_t w[12]={RGB15(31,4,4),RGB15(31,14,2),RGB15(31,26,2),RGB15(20,31,3),RGB15(6,31,6),RGB15(3,31,18),RGB15(3,28,31),RGB15(5,14,31),RGB15(14,5,31),RGB15(25,4,31),RGB15(31,4,22),RGB15(31,4,10)};
+ p%=12;if(p<0)p+=12;return w[p];
 }
 static void do_draw_asteroid(int i){
  static const uint16_t base[5]={RGB15(6,7,9),RGB15(3,10,20),RGB15(18,7,2),RGB15(11,4,18),RGB15(4,10,16)};
@@ -50466,6 +50598,7 @@ static void do_draw_asteroid(int i){
  int cx=do_rx[i],cy=do_ry[i],r=do_rr[i],tier=do_rarity[i],shape=do_rshape[i]&3,j,k;
  uint16_t dark=base[tier],body=mid[tier],rim=edge[tier],hi=facet[tier];
  uint16_t shade[8];
+ if(do_rainbow[i]){int ph=(int)(do_tick>>3);dark=do_rainbow_col(ph);body=do_rainbow_col(ph+4);rim=do_rainbow_col(ph+8);hi=RGB15(31,31,31);}
  shade[0]=body;shade[1]=rim;shade[2]=body;shade[3]=dark;
  shade[4]=dark;shade[5]=dark;shade[6]=body;shade[7]=rim;
  for(j=0;j<8;j++){
@@ -50473,7 +50606,7 @@ static void do_draw_asteroid(int i){
   do_fill_triangle_scan(cx,cy,cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][j2],cy+do_rpy[i][j2],shade[j]);
  }
  for(j=0;j<8;j++){
-  uint16_t c=(tier==4)?prism[j&3]:((j==0||j==1||j==7)?rim:dark);
+  uint16_t c=do_rainbow[i]?do_rainbow_col((int)(do_tick>>2)+j*2):((tier==4)?prism[j&3]:((j==0||j==1||j==7)?rim:dark));
   draw_line_15(cx+do_rpx[i][j],cy+do_rpy[i][j],cx+do_rpx[i][(j+1)&7],cy+do_rpy[i][(j+1)&7],c);
  }
  draw_line_15(cx+do_rpx[i][0],cy+do_rpy[i][0],cx-1,cy-2,hi);
@@ -51375,7 +51508,7 @@ static __attribute__((unused)) void do_draw_minimap(void){
    if(do_abs_int(dx)<160&&do_abs_int(dy)<125){int px=cx+dx/5,py=cy+dy/5;if(px<170)px=170;if(px>236)px=236;if(py<4)py=4;if(py>55)py=55;draw_filled_circle(px,py,2,RGB15(5,28,31));}
   }
  }
- for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int dx=do_rx[i]-120,dy=do_ry[i]-80;uint16_t rc=do_rarity[i]==4?RGB15(31,31,31):(do_rarity[i]==3?RGB15(24,8,31):(do_rarity[i]==2?RGB15(31,15,3):(do_rarity[i]==1?RGB15(6,20,31):RGB15(21,23,20))));if(do_abs_int(dx)<160&&do_abs_int(dy)<125)fill_rect(cx+dx/5,cy+dy/5,2,2,rc);}
+ for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int dx=do_rx[i]-120,dy=do_ry[i]-80;uint16_t rc=do_rainbow[i]?do_rainbow_col((int)(do_tick>>2)):do_rarity[i]==4?RGB15(31,31,31):(do_rarity[i]==3?RGB15(24,8,31):(do_rarity[i]==2?RGB15(31,15,3):(do_rarity[i]==1?RGB15(6,20,31):RGB15(21,23,20))));if(do_abs_int(dx)<160&&do_abs_int(dy)<125)fill_rect(cx+dx/5,cy+dy/5,2,2,rc);}
  for(i=0;i<DO_ENEMIES;i++)if(do_ehp[i]>0&&do_erespawn[i]==0){int dx=(int)(do_ex_fp[i]>>8)-120,dy=(int)(do_ey_fp[i]>>8)-80;if(do_abs_int(dx)<160&&do_abs_int(dy)<125)draw_filled_circle(cx+dx/5,cy+dy/5,2,RGB15(31,10,8));}
  for(i=0;i<DO_FIGHTERS;i++)if(do_fhp[i]>0&&do_frespawn[i]==0){int dx=(int)(do_fx_fp[i]>>8)-120,dy=(int)(do_fy_fp[i]>>8)-80;uint16_t ec=(i==DO_BOSS_SLOT)?RGB15(25,8,31):RGB15(31,8,5);if(do_abs_int(dx)<160&&do_abs_int(dy)<125)draw_filled_circle(cx+dx/5,cy+dy/5,2,ec);}
  for(i=0;i<DO_SUPPLY_BOXES;i++)if(do_box_live[i]){int dx=do_bx[i]-120,dy=do_by[i]-80;if(do_abs_int(dx)<160&&do_abs_int(dy)<125)draw_filled_circle(cx+dx/5,cy+dy/5,2,RGB15(9,28,31));}
@@ -51837,6 +51970,7 @@ static void do_draw(void){
  speed_sig=do_hud_hash(speed_sig,do_mode_flash_timer>0?((do_tick&4)?1:0):0);
  speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer);
  speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer>0?((do_tick&4)?1:0):0);
+ speed_sig=do_hud_hash(speed_sig,do_auto_boost?(1+do_auto_pulse()):0);
  full_frame=(do_full_frame||!do_prev_station_valid||
     do_abs_int(do_station_x-do_prev_station_x)>20||
     do_abs_int(do_station_y-do_prev_station_y)>20);
@@ -51872,7 +52006,7 @@ static void do_draw(void){
  xp_dirty=hud_force||xp_sig!=do_hud_xp_sig||do_level!=do_hud_level_sig
   ||do_prev_overlaps(196,59,240,77)||do_prev_overlaps(231,66,240,121);
  cargo_dirty=hud_force||cargo_sig!=do_hud_cargo_sig||do_prev_overlaps(188,146,240,160);
- speed_dirty=hud_force||speed_sig!=do_hud_speed_sig||do_prev_overlaps(2,146,132,160);
+ speed_dirty=hud_force||speed_sig!=do_hud_speed_sig||do_prev_overlaps(2,136,132,160);
  do_hud_ammo_sig=ammo_sig;do_hud_hull_sig=hull_sig;
  do_hud_compass_sig=compass_sig;do_hud_speed_sig=speed_sig;
  do_hud_xp_sig=xp_sig;do_hud_cargo_sig=cargo_sig;
@@ -51891,12 +52025,13 @@ static void do_draw(void){
  if(cargo_dirty)do_draw_cargo_gauge();
  do_draw_loot_popup();
  if(speed_dirty){
-  do_restore_bg_rect(2,146,132,160,1);
+  do_restore_bg_rect(2,136,132,160,1);
   draw_text_small(5,149,"SPD",1,RGB15(12,17,19));do_draw_number(23,149,do_speed_value(),(do_boost_timer>0||do_speed_value()>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
   /* Compact 35-pixel speed gauge: 27 pixels for cruise, 7 for booster overrun. */
   fill_rect(45,151,36,4,RGB15(2,4,6));draw_rect_outline(45,151,36,4,RGB15(9,13,16));
   {int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();if(speed<=cruise)green=(speed*27)/cruise;else{green=27;red=((speed-cruise)*7)/(boost-cruise);}if(green>27)green=27;if(red>7)red=7;if(green>0)fill_rect(46,152,green,2,RGB15(6,27,10));if(red>0)fill_rect(73,152,red,2,RGB15(31,6,5));}
   {uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);fill_rect(108,149,7,7,bc);draw_rect_outline(108,149,7,7,RGB15(2,5,6));}
+  if(do_auto_boost){int L=do_auto_pulse();draw_filled_circle(8,141,3,RGB15(5,4,0));draw_filled_circle(8,141,2,RGB15(10+L*3,7+L*3,0));if(L>=5)fill_rect(8,140,1,1,RGB15(31,31,18));}
   do_draw_mode_lamp();
  }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
@@ -52797,6 +52932,12 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   keys&=(uint16_t)~(KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT|KEY_L|KEY_R);
   pressed&=(uint16_t)~(KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT|KEY_L|KEY_R);
  }
+ /* HOLD L for 1 second toggles the booster AUTOPILOT: while it is on, the
+  * booster fires by itself whenever it is ready and the ship is moving. */
+ if((keys&KEY_L)&&!(keys&KEY_SELECT)&&do_bonus_equipped(0)){
+  if(do_l_hold<600)do_l_hold++;
+  if(do_l_hold==60){do_auto_boost=!do_auto_boost;if(do_auto_boost)sfx_orbit_event(SFX_DO_BOOST_READY,0);}
+ }else do_l_hold=0;
  /* SELECT toggles the equipped cloak. There is no timer or cooldown; it
   * remains active while the pilot mines and turns off only on the next tap. */
  if(pressed&KEY_SELECT){
@@ -52805,6 +52946,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     sfx_orbit_event(do_splitter_active?SFX_DO_SPLITTER_ON:SFX_DO_SPLITTER_OFF,0);
   }else do_toggle_cloak();
  }
+ int auto_fire=(do_auto_boost&&do_bonus_equipped(0)&&!do_mine_lock&&!(keys&KEY_SELECT)&&do_speed_value()>0&&!do_braking&&!do_brake_latched);
  /* Inertial flight with direct-axis steering. A directional input changes
   * only that axis: pressing RIGHT while drifting LEFT first cancels vx and
   * then builds rightward speed. It cannot swing the velocity through an
@@ -52817,7 +52959,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   int speed=do_speed_value();
   int input_down=(ix||iy);
   int cruise=do_frame_cruise_speed();flight_speed_limit=cruise;
-  if(do_boost_timer>0 || ((pressed&KEY_L)&&!(keys&KEY_SELECT)&&do_bonus_equipped(0)&&do_boost_cd==0))flight_speed_limit=cruise+do_boost_bump();
+  if(do_boost_timer>0 || ((pressed&KEY_L)&&!(keys&KEY_SELECT)&&do_bonus_equipped(0)&&do_boost_cd==0) || (auto_fire&&do_boost_cd==0&&do_boost_timer==0))flight_speed_limit=cruise+do_boost_bump();
   do_thrust_dx=do_thrust_dy=0;
   do_braking=0;
   do_turn_fx=0;
@@ -52895,7 +53037,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  }
  /* L fires the starter core's two-second booster. Cooldown begins only
   * when the boost expires, or immediately when R cancels it. */
- if((pressed&KEY_L)&&!(keys&KEY_SELECT)&&do_bonus_equipped(0)&&do_boost_cd==0&&do_boost_timer==0&&!do_braking&&!do_brake_latched)
+ if((((pressed&KEY_L)&&!(keys&KEY_SELECT)&&do_bonus_equipped(0))||auto_fire)&&do_boost_cd==0&&do_boost_timer==0&&!do_braking&&!do_brake_latched)
   {do_boost_timer=do_boost_duration();
    {int sp=do_speed_value(),cap=do_frame_cruise_speed()+do_boost_bump(),t=sp+do_boost_bump();
     if(t>cap)t=cap;
@@ -52977,7 +53119,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
      * zone; it retires normally once the beam stops. Retired rocks
      * wait 1-2.5 s before coming back instead of respawning at once. */
     if(!(do_mining_laser_timer>0&&i==do_mining_target)
-       &&(do_rx[i]<-24||do_rx[i]>264||do_ry[i]<-20||do_ry[i]>180||
+       &&(do_rx[i]<-24-(do_rainbow[i]?200:0)||do_rx[i]>264+(do_rainbow[i]?200:0)||do_ry[i]<-20-(do_rainbow[i]?200:0)||do_ry[i]>180+(do_rainbow[i]?200:0)||
        do_in_station_safe_zone(do_rx[i],do_ry[i])))do_rhp[i]=-(60+(int)(do_rand()%90u));
    }
   }}
@@ -53075,8 +53217,9 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   do_mining_laser_timer--;
    if(do_mining_laser_timer==0&&do_mining_target>=0&&do_mining_target<DO_ROCKS&&do_rhp[do_mining_target]>0){
     int amount=1+(int)(do_rand()%2u),mat,depleted=0;
+    if(do_rainbow[do_mining_target])amount=do_scale_pct(amount*2,5);
     do_rhp[do_mining_target]--;mat=do_add_asteroid_mineral(do_mining_target,amount,0);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_award_xp((uint32_t)(1u+do_rarity[do_mining_target]));do_toast_add(1,0,1+do_rarity[do_mining_target]);
-    if(do_rhp[do_mining_target]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_asteroid_mineral(do_mining_target,bonus,1);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_asteroids_mined++;do_award_xp((uint32_t)(2u+do_rarity[do_mining_target]*2u));do_toast_add(1,0,2+do_rarity[do_mining_target]);if(do_rarity[do_mining_target]>=3)do_award_mana(do_rarity[do_mining_target]==4?5u:2u);do_rhp[do_mining_target]=-(240+(int)(do_rand()%360u));depleted=1;}
+    if(do_rhp[do_mining_target]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_asteroid_mineral(do_mining_target,bonus,1);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_asteroids_mined++;do_award_xp((uint32_t)(2u+do_rarity[do_mining_target]*2u));do_toast_add(1,0,2+do_rarity[do_mining_target]);if(do_rarity[do_mining_target]>=3)do_award_mana(do_rarity[do_mining_target]==4?5u:2u);if(do_rainbow[do_mining_target]){int rb;for(rb=0;rb<10;rb++)do_add_asteroid_mineral(do_mining_target,6,1);do_award_mana(30u);do_award_xp(500u);do_toast_add(1,0,500);}do_rhp[do_mining_target]=-(240+(int)(do_rand()%360u));depleted=1;}
     if(depleted)sfx_orbit_event(SFX_DO_ASTEROID_BREAK,(int)do_rarity[do_mining_target]);
     else sfx_orbit_event(SFX_DO_MINING_GEM,(int)do_rarity[do_mining_target]+(mat==5?10:0));
     /* Locked on and still holding A: roll straight into the next
