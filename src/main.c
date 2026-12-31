@@ -49934,10 +49934,21 @@ static void do_draw_u64_compact(int x,int y,uint64_t value,int max_width,uint16_
   while(rn>0)out[n++]=rev[--rn];
  }else{
   static const char suffix[6]={'K','M','B','T','Q','E'};
-  uint64_t scale=1000u,q,rem;int unit=0,frac;
-  while(unit<5 && value/scale>=1000u){scale*=1000u;unit++;}
-  q=value/scale;rem=value%scale;frac=(int)((rem*10u)/scale);
-  do{rev[rn++]=(char)('0'+(q%10u));q/=10u;}while(q&&rn<19);
+  int unit=0,frac;
+  if((value>>32)==0u){
+   /* LAG FIX: GBA has no 64-bit divide hardware, so every / and % on a
+    * uint64_t is very slow. Anything under 4.29 billion (all distances)
+    * uses fast 32-bit math here. Same digits come out. */
+   uint32_t v32=(uint32_t)value,scale32=1000u,q32,rem32;
+   while(unit<5 && v32/scale32>=1000u){scale32*=1000u;unit++;}
+   q32=v32/scale32;rem32=v32%scale32;frac=(int)(rem32/(scale32/10u));
+   do{rev[rn++]=(char)('0'+(q32%10u));q32/=10u;}while(q32&&rn<19);
+  }else{
+   uint64_t scale=1000u,q,rem;
+   while(unit<5 && value/scale>=1000u){scale*=1000u;unit++;}
+   q=value/scale;rem=value%scale;frac=(int)((rem*10u)/scale);
+   do{rev[rn++]=(char)('0'+(q%10u));q/=10u;}while(q&&rn<19);
+  }
   while(rn>0)out[n++]=rev[--rn];
   if(frac>0 && n<15){out[n++]='.';out[n++]=(char)('0'+frac);}
   out[n++]=suffix[unit];
@@ -49956,10 +49967,21 @@ static void do_draw_u64_compact_right(int right_x,int y,uint64_t value,
   while(rn>0)out[n++]=rev[--rn];
  }else{
   static const char suffix[6]={'K','M','B','T','Q','E'};
-  uint64_t scale=1000u,q,rem;int unit=0,frac;
-  while(unit<5 && value/scale>=1000u){scale*=1000u;unit++;}
-  q=value/scale;rem=value%scale;frac=(int)((rem*10u)/scale);
-  do{rev[rn++]=(char)('0'+(q%10u));q/=10u;}while(q&&rn<19);
+  int unit=0,frac;
+  if((value>>32)==0u){
+   /* LAG FIX: GBA has no 64-bit divide hardware, so every / and % on a
+    * uint64_t is very slow. Anything under 4.29 billion (all distances)
+    * uses fast 32-bit math here. Same digits come out. */
+   uint32_t v32=(uint32_t)value,scale32=1000u,q32,rem32;
+   while(unit<5 && v32/scale32>=1000u){scale32*=1000u;unit++;}
+   q32=v32/scale32;rem32=v32%scale32;frac=(int)(rem32/(scale32/10u));
+   do{rev[rn++]=(char)('0'+(q32%10u));q32/=10u;}while(q32&&rn<19);
+  }else{
+   uint64_t scale=1000u,q,rem;
+   while(unit<5 && value/scale>=1000u){scale*=1000u;unit++;}
+   q=value/scale;rem=value%scale;frac=(int)((rem*10u)/scale);
+   do{rev[rn++]=(char)('0'+(q%10u));q/=10u;}while(q&&rn<19);
+  }
   while(rn>0)out[n++]=rev[--rn];
   if(frac>0 && n<15){out[n++]='.';out[n++]=(char)('0'+frac);}
   out[n++]=suffix[unit];
@@ -52521,7 +52543,10 @@ static void do_draw(void){
   compass_sig=2166136261u;
   compass_sig=do_hud_hash(compass_sig,mag>0?(dx*10)/mag:0);
   compass_sig=do_hud_hash(compass_sig,mag>0?(dy*10)/mag:0);
-  compass_sig=do_hud_hash(compass_sig,do_world_depth());
+  /* LAG FIX: from 100,000 m the readout only shows 0.1K steps, so only
+   * repaint the compass when that shown number changes (every ~100 m)
+   * instead of nearly every frame. Under 100,000 m it stays exact. */
+  {int dep=do_world_depth();compass_sig=do_hud_hash(compass_sig,dep>=100000?(dep/100)+1000000:dep);}
   for(bi=0;bi<DO_SUPPLY_BOXES;bi++)if(do_box_live[bi]){
    int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
    if(bmag>0){box_any=1;
