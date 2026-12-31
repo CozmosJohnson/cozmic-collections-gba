@@ -51649,9 +51649,7 @@ static void do_draw_loot_popup(void){
   else if(do_toast_kind[i]==4)do_draw_mana_icon(12,y+2,scale_rgb15_pct(RGB15(4,22,28),fade));
   else if(do_toast_kind[i]==5)do_draw_blueprint_icon(12,y+2,RGB15(12,22,31));
   if(do_toast_kind[i]==5){draw_text_small(25,y-2,"BP",1,col);do_draw_number(38,y-2,do_toast_index[i]+1,col);}
-  else{draw_text_small(25,y-2,"+",1,col);do_draw_number(32,y-2,do_toast_amount[i],col);
-   if(do_toast_kind[i]==4){int v=do_toast_amount[i],d=1;while(v>=10){v/=10;d++;}
-    draw_text_small(34+d*5,y-2,"MANA",1,scale_rgb15_pct(RGB15(10,28,31),fade));}}
+  else{draw_text_small(25,y-2,"+",1,col);do_draw_number(32,y-2,do_toast_amount[i],col);}
   row++;
  }
 }
@@ -51915,9 +51913,9 @@ static void do_draw_mode_lamp(void){
   if(pct>100)pct=100;
   pct=(pct*pulse)/100;
   /* Bright blue on mining / red on combat, fading completely after the switch. */
-  draw_filled_circle(124,152,4,scale_rgb15_pct(c,(uint32_t)(pct/2)));
-  draw_filled_circle(124,152,2,scale_rgb15_pct(c,(uint32_t)pct));
-  if(pct>20)draw_filled_circle(124,152,1,RGB15(31,31,31));
+  draw_filled_circle(20,141,4,scale_rgb15_pct(c,(uint32_t)(pct/2)));
+  draw_filled_circle(20,141,2,scale_rgb15_pct(c,(uint32_t)pct));
+  if(pct>20)draw_filled_circle(20,141,1,RGB15(31,31,31));
  }
 }
 static void do_draw(void){
@@ -52030,7 +52028,7 @@ static void do_draw(void){
   /* Compact 35-pixel speed gauge: 27 pixels for cruise, 7 for booster overrun. */
   fill_rect(45,151,36,4,RGB15(2,4,6));draw_rect_outline(45,151,36,4,RGB15(9,13,16));
   {int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();if(speed<=cruise)green=(speed*27)/cruise;else{green=27;red=((speed-cruise)*7)/(boost-cruise);}if(green>27)green=27;if(red>7)red=7;if(green>0)fill_rect(46,152,green,2,RGB15(6,27,10));if(red>0)fill_rect(73,152,red,2,RGB15(31,6,5));}
-  {uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);fill_rect(108,149,7,7,bc);draw_rect_outline(108,149,7,7,RGB15(2,5,6));}
+  {uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);fill_rect(86,149,7,7,bc);draw_rect_outline(86,149,7,7,RGB15(2,5,6));}
   if(do_auto_boost){int L=do_auto_pulse();draw_filled_circle(8,141,3,RGB15(5,4,0));draw_filled_circle(8,141,2,RGB15(10+L*3,7+L*3,0));if(L>=5)fill_rect(8,140,1,1,RGB15(31,31,18));}
   do_draw_mode_lamp();
  }
@@ -52908,27 +52906,37 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  }else{
   do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
  }
- /* Hold A on a running beam to lock on. A tap never engages it,
-  * so tap-mining keeps the ship's momentum exactly as before;
-  * holding for a third of a second hands flight to the orbit
-  * autopilot and chains cycles until the rock is empty. */
- if(!do_combat&&do_mining_laser_timer>0&&(keys&KEY_A)
+ /* HOLD A for 1 second on a running beam TOGGLES the mining lock.
+  * A tap never engages it, so tap-mining keeps the ship's momentum
+  * exactly as before. Once on, the orbit autopilot chains cycles
+  * with A released, until the rock is empty or A is held for
+  * another second to switch it off. */
+ if(!do_combat&&do_mining_laser_timer>0
     &&do_mining_target>=0&&do_mining_target<DO_ROCKS
     &&do_rhp[do_mining_target]>0&&do_mining_laser_count()>0){
-  if(do_mine_hold_frames<60)do_mine_hold_frames++;
-  if(!do_mine_lock&&do_mine_hold_frames>=20){
-   int odx=do_rx[do_mining_target]-120,ody=do_ry[do_mining_target]-80;
-   /* Orbit the way the ship is already travelling, if it is. */
-   do_mine_orbit_dir=((-ody*(int)do_vx+odx*(int)do_vy)<0)?-1:1;
-   do_mine_lock=1;
-   do_braking=0;do_brake_latched=0;do_boost_timer=0;
-  }
+  if(keys&KEY_A){
+   int thr=60;
+   if(thr>do_mining_laser_total-5)thr=do_mining_laser_total-5;
+   if(thr<20)thr=20;
+   if(do_mine_hold_frames<thr+1)do_mine_hold_frames++;
+   if(do_mine_hold_frames==thr){
+    if(do_mine_lock){
+     do_mine_lock=0;
+    }else{
+     int odx=do_rx[do_mining_target]-120,ody=do_ry[do_mining_target]-80;
+     /* Orbit the way the ship is already travelling, if it is. */
+     do_mine_orbit_dir=((-ody*(int)do_vx+odx*(int)do_vy)<0)?-1:1;
+     do_mine_lock=1;
+     do_braking=0;do_brake_latched=0;do_boost_timer=0;
+    }
+   }
+  }else do_mine_hold_frames=0;
  }else{
   do_mine_lock=0;do_mine_hold_frames=0;
  }
  if(do_mine_lock){
   /* Autopilot owns flight while locked: pad, brake and booster
-   * inputs are ignored until A is released. */
+   * inputs are ignored until the lock is toggled off. */
   keys&=(uint16_t)~(KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT|KEY_L|KEY_R);
   pressed&=(uint16_t)~(KEY_UP|KEY_DOWN|KEY_LEFT|KEY_RIGHT|KEY_L|KEY_R);
  }
@@ -53220,12 +53228,22 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     if(do_rainbow[do_mining_target])amount=do_scale_pct(amount*2,5);
     do_rhp[do_mining_target]--;mat=do_add_asteroid_mineral(do_mining_target,amount,0);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_award_xp((uint32_t)(1u+do_rarity[do_mining_target]));do_toast_add(1,0,1+do_rarity[do_mining_target]);
     if(do_rhp[do_mining_target]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_asteroid_mineral(do_mining_target,bonus,1);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_asteroids_mined++;do_award_xp((uint32_t)(2u+do_rarity[do_mining_target]*2u));do_toast_add(1,0,2+do_rarity[do_mining_target]);if(do_rarity[do_mining_target]>=3)do_award_mana(do_rarity[do_mining_target]==4?5u:2u);if(do_rainbow[do_mining_target]){int rb;for(rb=0;rb<10;rb++)do_add_asteroid_mineral(do_mining_target,6,1);do_award_mana(30u);do_award_xp(500u);do_toast_add(1,0,500);}do_rhp[do_mining_target]=-(240+(int)(do_rand()%360u));depleted=1;}
-    if(depleted)sfx_orbit_event(SFX_DO_ASTEROID_BREAK,(int)do_rarity[do_mining_target]);
+    if(depleted){
+     sfx_orbit_event(SFX_DO_ASTEROID_BREAK,(int)do_rarity[do_mining_target]);
+     /* Rock broke: dead stop, then cloak if one is fitted, else go to combat. */
+     do_vx=0;do_vy=0;do_boost_timer=0;do_braking=0;do_brake_latched=0;do_mine_lock=0;
+     if(do_bonus_equipped(1)){
+      if(!do_cloak_active)do_toggle_cloak();
+     }else if(!do_combat){
+      do_combat=1;do_mode_flash_combat=1;do_mode_flash_timer=54;
+      sfx_orbit_event(SFX_DO_MODE_COMBAT,0);
+     }
+    }
     else sfx_orbit_event(SFX_DO_MINING_GEM,(int)do_rarity[do_mining_target]+(mat==5?10:0));
-    /* Locked on and still holding A: roll straight into the next
+    /* Locked on: roll straight into the next
      * cycle on the same rock, hum and orbit unbroken, until the
      * rock is empty. No fresh ignition zap between cycles. */
-    if(!depleted&&do_mine_lock&&(keys&KEY_A)&&!do_combat
+    if(!depleted&&do_mine_lock&&!do_combat
        &&do_mining_laser_count()>0){
      do_mining_laser_total=do_mining_cycle_frames();
      do_mining_laser_timer=do_mining_laser_total;
