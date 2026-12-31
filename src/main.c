@@ -48513,6 +48513,7 @@ static int do_turn_fx=0, do_turn_sign=1;
 static int do_face_dx=1, do_face_dy=0;
 static int do_paused=0, do_pause_page=0, do_pause_sel=0, do_exit_requested=0;
 static int do_station_menu=0, do_station_sell_menu=0, do_station_sell_notice=0;
+static int do_station_sell_amount=0; /* last sale paid; -1 = gold full, cargo kept */
 static int do_station_tab=0; /* 0 frame bay, 1 armory shop */
 static int do_shop_category=0, do_shop_cursor=0, do_shop_notice=0;
 static int do_frame_cursor=0, do_frame_equipped=0, do_frame_notice=0;
@@ -48557,9 +48558,12 @@ static int do_cloak_active=0;
 /* Compact temporary loot toast. It only appears after a reward event. */
 static int do_popup_timer=0, do_popup_type=0, do_popup_a=0, do_popup_b=0;
 static int do_popup_c=0, do_popup_d=0, do_popup_e=0;
-/* Four small icon-only reward notices. Repeated rewards of the same type stack. */
-static int do_toast_kind[4]={0,0,0,0}, do_toast_index[4]={0,0,0,0};
-static int do_toast_amount[4]={0,0,0,0}, do_toast_timer[4]={0,0,0,0};
+/* Small icon-only reward notices. Repeated rewards of the same type stack.
+ * Six slots: a loot pod pays five kinds at once and a boss / bonus box
+ * six, so four slots silently dropped the earliest toast of the event. */
+#define DO_TOASTS 6
+static int do_toast_kind[DO_TOASTS], do_toast_index[DO_TOASTS];
+static int do_toast_amount[DO_TOASTS], do_toast_timer[DO_TOASTS];
 static int32_t do_vx=0, do_vy=0, do_camx=0, do_camy=0;
 /* Fractional world travel lets even a one-tap nudge move the scenery over time. */
 static int32_t do_move_frac_x=0, do_move_frac_y=0;
@@ -48903,6 +48907,7 @@ static void do_spawn_fighter(int i){
 static int do_add_random_mineral(int amount);
 static int do_add_mineral_exact(int type,int amount);
 static void do_award_mana(uint32_t amount);
+static int do_add_gold(int amount);
 static int do_weapon_max_range(void);
 static int do_damage_target(int target,int damage);
 static int do_shield_reflect_percent(void);
@@ -49038,7 +49043,7 @@ static void do_defeat_boss(int x,int y){
  do_boss_spawn_timer=5400;
  do_enemies_destroyed++;
  gold=(kind==0?350:kind==1?900:2200)+(int)(do_rand()%(kind==0?180u:(kind==1?400u:900u)));
- do_gold+=gold;if(do_gold>999999)do_gold=999999;
+ gold=do_add_gold(gold);
  do_award_xp((uint32_t)(kind==0?180:kind==1?520:1200));
  do_award_mana((uint32_t)(kind==0?8:kind==1?18:35));
  primary=(kind==0)?6:((kind==1)?7:5);
@@ -49278,23 +49283,31 @@ static uint64_t do_total_minerals(void){
 static void do_toast_add(int kind,int index,int amount){
  int i,slot=-1;
  if(amount<=0)return;
- for(i=0;i<4;i++){
+ for(i=0;i<DO_TOASTS;i++){
   if(do_toast_timer[i]>0&&do_toast_kind[i]==kind&&do_toast_index[i]==index){slot=i;break;}
   if(slot<0&&do_toast_timer[i]<=0)slot=i;
  }
  if(slot<0){
-  for(i=0;i<3;i++){do_toast_kind[i]=do_toast_kind[i+1];do_toast_index[i]=do_toast_index[i+1];do_toast_amount[i]=do_toast_amount[i+1];do_toast_timer[i]=do_toast_timer[i+1];}
-  slot=3;
+  for(i=0;i<DO_TOASTS-1;i++){do_toast_kind[i]=do_toast_kind[i+1];do_toast_index[i]=do_toast_index[i+1];do_toast_amount[i]=do_toast_amount[i+1];do_toast_timer[i]=do_toast_timer[i+1];}
+  slot=DO_TOASTS-1;
  }
  if(do_toast_timer[slot]>0&&do_toast_kind[slot]==kind&&do_toast_index[slot]==index){
   if(do_toast_amount[slot]>INT_MAX-amount)do_toast_amount[slot]=INT_MAX;else do_toast_amount[slot]+=amount;
  }else{do_toast_kind[slot]=kind;do_toast_index[slot]=index;do_toast_amount[slot]=amount;}
  do_toast_timer[slot]=150;
 }
+static int do_add_gold(int amount){
+ int gained=999999-do_gold;
+ if(gained<0)gained=0;if(gained>amount)gained=amount;
+ do_gold+=gained;return gained;
+}
 static void do_award_mana(uint32_t amount){
- if(prismatic_mana>MANA_MAX_DISPLAY-amount)prismatic_mana=MANA_MAX_DISPLAY;
- else prismatic_mana+=amount;
- do_toast_add(4,0,(int)amount);
+ /* Toast what actually landed, not the nominal amount: at the mana cap
+  * gained is 0 and no toast shows instead of a phantom +N. */
+ uint32_t gained=(prismatic_mana>=MANA_MAX_DISPLAY)?0u:(MANA_MAX_DISPLAY-prismatic_mana);
+ if(gained>amount)gained=amount;
+ prismatic_mana+=gained;
+ do_toast_add(4,0,(int)gained);
 }
 static void do_show_popup(int type,int a,int b,int c,int d){
  do_popup_type=type;do_popup_a=a;do_popup_b=b;do_popup_c=c;do_popup_d=d;do_popup_e=0;do_popup_timer=0;
@@ -49610,7 +49623,7 @@ static int do_add_random_mineral(int amount){
 static void do_collect_loot_pod(int i){
  int kind=1+(int)(do_rand()%5u),ammo=1+(int)(do_rand()%3u),gained;
  int gold=1+(int)(do_rand()%4u),resource=1+(int)(do_rand()%2u);
- do_gold+=gold;if(do_gold>999999)do_gold=999999;
+ gold=do_add_gold(gold);
  gained=DO_AMMO_MAX-do_ammo[kind];if(gained<0)gained=0;if(gained>ammo)gained=ammo;do_ammo[kind]+=gained;
  {int mat=do_add_random_mineral(resource);do_show_popup(3,gold,kind,gained,mat);do_toast_add(2,mat,do_last_mineral_gained);}
  do_award_xp(1);do_toast_add(1,0,1);
@@ -49627,14 +49640,30 @@ static void do_collect_box(int i){
  gold=(2+(int)(do_rand()%4u))*tier;
  kind=1+(int)(do_rand()%4u); /* Red through orange; purple is blueprint-crafted. */
  qty=(1+(int)(do_rand()%4u))*tier;
- do_award_xp((uint32_t)xp);do_gold+=gold;if(do_gold>999999)do_gold=999999;
+ do_award_xp((uint32_t)xp);gold=do_add_gold(gold);
  {int gained=DO_AMMO_MAX-do_ammo[kind];if(gained<0)gained=0;if(gained>qty)gained=qty;do_ammo[kind]+=gained;qty=gained;}
  do_supply_notice=90;do_show_popup(2,xp,gold,kind,qty);
- /* Bonus boxes grant a small bonus of universal Cozmic Mana in addition to
-  * all existing XP, gold, ammo and material drops. */
+ /* Bonus boxes grant a small bonus of universal Cozmic Mana plus a
+  * tier-scaled mineral, on top of the XP, gold and ammo above. The
+  * mineral was missing: the box paid no material at all. */
  do_award_mana(2u+(do_rand()%4u));
- /* Blueprint drops remain rare, but now include the two new end-game plans. */
- {int got_bp=0;if((do_rand()%180u)==0u){unsigned bp=(unsigned)(do_rand()%13u);do_blueprint_mask|=(uint16_t)(1u<<bp);do_toast_add(5,(int)bp,1);got_bp=1;}do_box_got_blueprint=got_bp;}
+ {int mat=do_add_random_mineral(tier);do_toast_add(2,mat,do_last_mineral_gained);}
+ /* Blueprint drops remain rare. A drop always lands on a plan not
+  * currently held, so it never toasts a blueprint the player already
+  * has and grants nothing. */
+ {int got_bp=0;
+  if((do_rand()%180u)==0u){
+   int unowned=0,b,pick;
+   for(b=0;b<13;b++)if(!(do_blueprint_mask&(1u<<b)))unowned++;
+   if(unowned>0){
+    pick=(int)(do_rand()%(unsigned)unowned);
+    for(b=0;b<13;b++)if(!(do_blueprint_mask&(1u<<b))){
+     if(pick==0){do_blueprint_mask|=(uint16_t)(1u<<b);do_toast_add(5,b,1);got_bp=1;break;}
+     pick--;
+    }
+   }
+  }
+  do_box_got_blueprint=got_bp;}
  /* A BONUS BOX is a rare find: never replace it immediately after pickup. */
  do_box_live[i]=0;
  do_box_respawn[i]=DO_BOX_RESPAWN_MIN+(int)(do_rand()%DO_BOX_RESPAWN_JITTER);
@@ -49673,7 +49702,7 @@ static int do_damage_target(int target,int damage){
  }
  do_enemies_destroyed++;
  do_award_xp((uint32_t)xp_reward);do_toast_add(1,0,xp_reward);
- do_gold+=bounty;if(do_gold>999999)do_gold=999999;do_show_popup(4,bounty,0,0,0);
+ bounty=do_add_gold(bounty);do_show_popup(4,bounty,0,0,0);
  do_award_mana(1u);
  if((do_rand()%100u)<(xp_reward>2?40u:33u))do_spawn_loot_pod(ex,ey);
  sfx_orbit_event(SFX_DO_ENEMY_DOWN,target<DO_ENEMIES?0:1);
@@ -50342,7 +50371,7 @@ static void do_init(void){
   do_inventory_owned[3][1]=1; /* Manual cloak; swap with afterburner. */
  }
  do_splitter_active=0;do_mining_laser_timer=do_mining_laser_total=0;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;
- for(i=0;i<4;i++){do_toast_kind[i]=do_toast_index[i]=do_toast_amount[i]=do_toast_timer[i]=0;}
+ for(i=0;i<DO_TOASTS;i++){do_toast_kind[i]=do_toast_index[i]=do_toast_amount[i]=do_toast_timer[i]=0;}
  do_braking=do_brake_latched=do_brake_wait_release=do_turn_fx=0;do_turn_sign=1;do_brake_fx=do_brake_fx_speed=0;
  do_station_menu=do_station_sell_menu=do_station_sell_notice=0;do_station_tab=0;do_shop_category=do_shop_cursor=do_shop_notice=0;do_frame_cursor=do_frame_equipped=do_frame_notice=0;do_wreck_mask=0;do_wreck_frame=-1;do_frame_hull=DO_MINING_FRAME_HULL_MAX;do_frame_blowout_timer=0;do_enemies_destroyed=do_asteroids_mined=do_hits_taken=0;
  do_craft_type=1;do_craft_batch=0;do_craft_notice=0;do_mode_flash_timer=0;do_mode_flash_combat=0;do_mode_lock_timer=0;
@@ -51456,10 +51485,14 @@ static void do_draw_xp_icon(int x,int y,uint16_t col){
  draw_filled_circle(x,y,1,RGB15(31,31,31));
 }
 static void do_draw_mana_icon(int x,int y,uint16_t col){
- do_fill_triangle_scan(x,y-5,x-4,y,x+4,y,col);
- do_fill_triangle_scan(x-4,y,x,y+5,x+4,y,dim_rgb15(col,1));
- draw_line_15(x,y-5,x+4,y,RGB15(31,31,31));
- draw_line_15(x,y-2,x,y+3,RGB15(28,24,31));
+ /* Cyan capsule matching the prismatic mana wallet, deliberately not a
+  * faceted gem: a purple gem toast is amethyst, this is mana. The old
+  * purple diamond read as amethyst that never landed in cargo. */
+ fill_rect(x-5,y-4,10,9,col);
+ fill_rect(x-6,y-3,12,7,col);
+ fill_rect(x-4,y-3,8,7,RGB15(0,2,4));
+ draw_line_15(x-3,y-2,x+3,y-2,RGB15(18,30,31));
+ draw_filled_circle(x,y+1,1,RGB15(28,31,31));
 }
 static void do_draw_blueprint_icon(int x,int y,uint16_t col){
  fill_rect(x-5,y-5,10,10,RGB15(2,5,12));
@@ -51471,19 +51504,21 @@ static void do_draw_blueprint_icon(int x,int y,uint16_t col){
 }
 static void do_draw_loot_popup(void){
  int i,row=0,any=0;
- for(i=0;i<4;i++)if(do_toast_timer[i]>0)any=1;
- if(any)do_restore_bg_rect(2,50,96,110,1);
- for(i=0;i<4;i++)if(do_toast_timer[i]>0){
+ for(i=0;i<DO_TOASTS;i++)if(do_toast_timer[i]>0)any=1;
+ if(any)do_restore_bg_rect(2,50,96,132,1);
+ for(i=0;i<DO_TOASTS;i++)if(do_toast_timer[i]>0){
   int y=58+row*13;uint32_t fade=(do_toast_timer[i]<30)?(uint32_t)(do_toast_timer[i]*100/30):100u;
   uint16_t col=scale_rgb15_pct(RGB15(27,29,27),fade);
   if(do_toast_kind[i]==0)do_draw_gold_icon(12,y+2,scale_rgb15_pct(RGB15(31,24,6),fade));
   else if(do_toast_kind[i]==1)do_draw_xp_icon(12,y+2,scale_rgb15_pct(RGB15(12,28,31),fade));
   else if(do_toast_kind[i]==2)do_draw_mineral_icon(12,y+2,do_toast_index[i]);
   else if(do_toast_kind[i]==3)do_draw_battery_icon(5,y-3,do_toast_index[i],do_tick>>2);
-  else if(do_toast_kind[i]==4)do_draw_mana_icon(12,y+2,scale_rgb15_pct(RGB15(22,8,31),fade));
-  else if(do_toast_kind[i]==5)do_draw_blueprint_icon(12,y+2,RGB15(24,12,31));
+  else if(do_toast_kind[i]==4)do_draw_mana_icon(12,y+2,scale_rgb15_pct(RGB15(4,22,28),fade));
+  else if(do_toast_kind[i]==5)do_draw_blueprint_icon(12,y+2,RGB15(12,22,31));
   if(do_toast_kind[i]==5){draw_text_small(25,y-2,"BP",1,col);do_draw_number(38,y-2,do_toast_index[i]+1,col);}
-  else{draw_text_small(25,y-2,"+",1,col);do_draw_number(32,y-2,do_toast_amount[i],col);}
+  else{draw_text_small(25,y-2,"+",1,col);do_draw_number(32,y-2,do_toast_amount[i],col);
+   if(do_toast_kind[i]==4){int v=do_toast_amount[i],d=1;while(v>=10){v/=10;d++;}
+    draw_text_small(34+d*5,y-2,"MANA",1,scale_rgb15_pct(RGB15(10,28,31),fade));}}
   row++;
  }
 }
@@ -51847,8 +51882,8 @@ static void do_draw(void){
   * the gauges. Objects fly over the readouts instead. The cache
   * keeps that order: a skipped gauge is simply left as painted,
   * and everything below still draws on top of it. */
- if(do_toast_timer[0]>0||do_toast_timer[1]>0||do_toast_timer[2]>0||do_toast_timer[3]>0)
-  do_track(2,50,96,110);
+ {int ti,any=0;for(ti=0;ti<DO_TOASTS;ti++)if(do_toast_timer[ti]>0)any=1;
+  if(any)do_track(2,50,96,132);}
  if(ammo_dirty)do_draw_ammo_hud();
  if(hull_dirty)do_draw_hull_shield_hud();
  if(compass_dirty)do_draw_compass();
@@ -52096,10 +52131,11 @@ static int do_cargo_sell_value(void){
 }
 static void do_sell_all_cargo(void){
  int value=do_cargo_sell_value(),i;
- if(value<=0){do_station_sell_notice=90;sfx_orbit_event(SFX_DO_DENIED,0);return;}
+ if(value<=0){do_station_sell_amount=0;do_station_sell_notice=90;sfx_orbit_event(SFX_DO_DENIED,0);return;}
+ if(do_gold>=999999){do_station_sell_amount=-1;do_station_sell_notice=90;sfx_orbit_event(SFX_DO_DENIED,0);return;}
  /* Ruby through Sapphire, Amber and Amethyst are sold; Diamond slot 5 is deliberately untouched. */
  for(i=0;i<8;i++)if(i!=5)do_minerals[i]=0;
- do_gold+=value;if(do_gold>999999)do_gold=999999;
+ do_station_sell_amount=do_add_gold(value);
  do_station_sell_notice=90;
  sfx_orbit_event(SFX_DO_SELL_DUMP,0);
 }
@@ -52133,10 +52169,15 @@ static void do_draw_station_sell_menu(void){
  do_draw_coin_icon(52,137);
  do_draw_number_big(62,132,value,RGB15(31,26,10));
  fill_rect(150,132,80,15,RGB15(5,16,18));draw_rect_outline(150,132,80,15,RGB15(10,27,30));
- if(do_station_sell_notice>0&&value<=0&&do_minerals[5]>0)
+ if(do_station_sell_notice>0&&do_station_sell_amount>0){
+  draw_text_small(157,136,"SOLD +",1,RGB15(10,28,16));
+  do_draw_u64_compact(188,136,(uint64_t)do_station_sell_amount,38,RGB15(10,28,16));
+ }else if(do_station_sell_notice>0&&do_station_sell_amount<0)
+  draw_text_small(167,136,"GOLD FULL",1,RGB15(31,16,8));
+ else if(do_station_sell_notice>0&&value<=0&&do_minerals[5]>0)
   draw_text_small(157,136,"DIAMONDS KEPT",1,RGB15(16,28,31));
  else if(do_station_sell_notice>0)
-  draw_text_small(172,136,value>0?"SOLD":"EMPTY",1,RGB15(10,28,16));
+  draw_text_small(172,136,"EMPTY",1,RGB15(10,28,16));
  else draw_text_small(162,136,"A: SELL ALL",1,RGB15(21,30,28));
 }
 struct DOShopItem { uint8_t cat,slot,rarity,level,bp,diamond,amethyst; uint16_t gold; const char *stat; };
@@ -52324,6 +52365,10 @@ static void do_draw_station_menu_body(void){
    do_draw_u64_compact(xx+18,yy+5,do_minerals[m],30,RGB15(27,22,15));
   }
   do_draw_diamond_panel(178,97,52,36,0,0);
+  /* Sixth resource cell: mana balance, cyan capsule like the toast. */
+  fill_rect(122,116,52,17,RGB15(3,7,12));draw_rect_outline(122,116,52,17,RGB15(8,14,19));
+  do_draw_mana_icon(131,124,RGB15(4,22,28));
+  do_draw_u64_compact(140,121,(uint64_t)prismatic_mana,30,RGB15(24,27,29));
  }
  /* Bottom row inside the frame */
  do_draw_coin_icon(19,143);do_draw_u64_compact(28,140,(uint64_t)(do_gold<0?0:do_gold),52,RGB15(29,24,13));
@@ -52367,6 +52412,13 @@ static void do_draw_pause_body(void){
     do_draw_u64_compact(xx+24,yy+5,do_minerals[m],52,RGB15(24,27,29));
    }
    do_draw_diamond_panel(182,30,48,73,"KEPT",do_inv_cursor==5);
+   /* Mana is neither cargo nor a gem: its own labeled cell in the empty
+    * second column, same cyan capsule as the loot toast, so the mana
+    * from kills/boxes/pods can be checked next to the gems. */
+   fill_rect(94,49,80,16,RGB15(3,7,12));draw_rect_outline(94,49,80,16,RGB15(8,14,19));
+   do_draw_mana_icon(105,57,RGB15(4,22,28));
+   draw_text_small(118,54,"MANA",1,RGB15(10,28,31));
+   do_draw_u64_compact(140,54,(uint64_t)prismatic_mana,30,RGB15(24,27,29));
    do_draw_coin_icon(20,117);do_draw_u64_compact(30,114,(uint64_t)(do_gold<0?0:do_gold),56,RGB15(27,22,9));
    draw_text_small(94,114,"BLUEPRINTS",1,RGB15(19,15,27));do_draw_number(150,114,do_blueprint_count(),RGB15(24,21,30));draw_text_small(162,114,"/13",1,RGB15(15,18,22));
   }else if(do_inv_tab==1){
@@ -53040,7 +53092,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    }
   if(do_mining_laser_timer==0){do_mining_target=-1;do_mode_lock_timer=0;do_mine_lock=0;do_mine_hold_frames=0;}
  }
- for(i=0;i<4;i++)if(do_toast_timer[i]>0)do_toast_timer[i]--;
+ for(i=0;i<DO_TOASTS;i++)if(do_toast_timer[i]>0)do_toast_timer[i]--;
  if(do_supply_notice>0)do_supply_notice--;
  if(do_loot_notice>0)do_loot_notice--;
  if(do_popup_timer>0)do_popup_timer--;
