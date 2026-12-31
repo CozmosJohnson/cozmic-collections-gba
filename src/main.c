@@ -49947,6 +49947,32 @@ static void do_draw_u64_compact(int x,int y,uint64_t value,int max_width,uint16_
  out[n]=0;
  draw_text_small_fit(x,y,out,max_width,color);
 }
+/* Compact counter aligned to a fixed right edge. Keeping the edge stable
+ * prevents the level and base-distance fields from drifting as digits grow. */
+static void do_draw_u64_compact_right(int right_x,int y,uint64_t value,
+                                      int max_width,uint16_t color){
+ char out[20],rev[20];int n=0,rn=0,w,x;
+ if(value<100000u){
+  uint32_t v=(uint32_t)value;
+  do{rev[rn++]=(char)('0'+(v%10u));v/=10u;}while(v&&rn<19);
+  while(rn>0)out[n++]=rev[--rn];
+ }else{
+  static const char suffix[6]={'K','M','B','T','Q','E'};
+  uint64_t scale=1000u,q,rem;int unit=0,frac;
+  while(unit<5 && value/scale>=1000u){scale*=1000u;unit++;}
+  q=value/scale;rem=value%scale;frac=(int)((rem*10u)/scale);
+  do{rev[rn++]=(char)('0'+(q%10u));q/=10u;}while(q&&rn<19);
+  while(rn>0)out[n++]=rev[--rn];
+  if(frac>0 && n<15){out[n++]='.';out[n++]=(char)('0'+frac);}
+  out[n++]=suffix[unit];
+ }
+ out[n]=0;
+ w=n*5;
+ if(w>max_width)w=max_width;
+ x=right_x-w;
+ if(n*5>max_width)draw_text_small_fit(x,y,out,max_width,color);
+ else draw_text_small(x,y,out,1,color);
+}
 static uint64_t do_cargo_used(void){
  int i;uint64_t total=0;
  for(i=0;i<8;i++)if(i!=5){if(UINT64_MAX-total<do_minerals[i])return UINT64_MAX;total+=do_minerals[i];}
@@ -52246,16 +52272,16 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features);
  * screen. Dirty rects, kept in sync with do_draw():
  *   ammo (2,2,140,24)  hull+shield (2,25,116,50)  compass+base (186,1,240,68)
  *   xp (186,68,240,136)  cargo (186,136,240,160)  speed (2,132,150,160) */
+/* Tiny HUD infinity mark. Both the ammo and Silver Core symbols use this
+ * 7x3 glyph so they stay readable without competing with the gauges. */
 static void do_draw_infinity_big(int x,int y,uint16_t col){
- static const char *const rows[5]={
-  ".##...##.",
-  "#..#.#..#",
-  "#...#...#",
-  "#..#.#..#",
-  ".##...##."};
+ static const char *const rows[3]={
+  ".##.##.",
+  "#..#..#",
+  ".##.##."};
  int px,py;
- for(py=0;py<5;py++)for(px=0;px<9;px++)
-  if(rows[py][px]=='#')fill_rect(x+px*2,y+py*2,2,2,col);
+ for(py=0;py<3;py++)for(px=0;px<7;px++)
+  if(rows[py][px]=='#')fill_rect(x+px,y+py,1,1,col);
 }
 static void do_draw_number_m(int x,int y,int value,uint16_t color){
  char b[10];int n=0;if(value<0)value=0;
@@ -52264,40 +52290,48 @@ static void do_draw_number_m(int x,int y,int value,uint16_t color){
 }
 static void do_draw_compass(void){
  int dx=do_station_x-120,dy=do_station_y-80,mag=do_approx_len(dx,dy);
- int cx=212,cy=24,ax=0,ay=0;
+ /* 16px radius is about 16% smaller than the previous compass. It sits
+  * flush to the upper-right margin; the readout below shares a fixed edge
+  * so longer future depth values cannot collide with the HUD. */
+ int cx=223,cy=17,ax=0,ay=0;
  uint16_t rim=RGB15(12,23,29),needle=RGB15(7,29,31);
  do_restore_bg_rect(186,1,240,68,1);
- draw_filled_circle(cx,cy,22,RGB15(1,4,8));
- draw_filled_circle(cx,cy,20,RGB15(4,11,17));
- draw_line_15(cx,cy-20,cx,cy-14,rim);draw_line_15(cx+20,cy,cx+14,cy,rim);
- draw_line_15(cx,cy+20,cx,cy+14,rim);draw_line_15(cx-20,cy,cx-14,cy,rim);
- if(mag>0){ax=(dx*15)/mag;ay=(dy*15)/mag;}
+ draw_filled_circle(cx,cy,16,RGB15(1,4,8));
+ draw_filled_circle(cx,cy,14,RGB15(4,11,17));
+ draw_line_15(cx,cy-16,cx,cy-12,rim);draw_line_15(cx+16,cy,cx+12,cy,rim);
+ draw_line_15(cx,cy+16,cx,cy+12,rim);draw_line_15(cx-16,cy,cx-12,cy,rim);
+ if(mag>0){ax=(dx*11)/mag;ay=(dy*11)/mag;}
  draw_line_15(cx-ax/2,cy-ay/2,cx+ax,cy+ay,RGB15(4,13,17));
  draw_line_15(cx+ax,cy+ay,cx+ax-ay/2,cy+ay+ax/2,needle);
  draw_line_15(cx+ax,cy+ay,cx+ax+ay/2,cy+ay-ax/2,needle);
- draw_filled_circle(cx,cy,3,RGB15(26,29,31));
+ draw_filled_circle(cx,cy,2,RGB15(26,29,31));
  {int bi;for(bi=0;bi<DO_SUPPLY_BOXES;bi++)if(do_box_live[bi]){
    int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
-   if(bmag>0)draw_filled_circle(cx+(bdx*18)/bmag,cy+(bdy*18)/bmag,((do_tick>>3)&1)?3:2,RGB15(8,28,31));
+   if(bmag>0)draw_filled_circle(cx+(bdx*13)/bmag,cy+(bdy*13)/bmag,((do_tick>>3)&1)?2:1,RGB15(8,28,31));
   }}
- draw_text_small(190,50,"BASE",1,do_ui_lift(RGB15(14,24,28)));
- do_draw_u64_compact(190,58,(uint64_t)do_world_depth(),38,RGB15(20,27,29));
+ draw_text_small(214,36,"BASE",1,do_ui_lift(RGB15(14,24,28)));
+ do_draw_u64_compact_right(238,44,(uint64_t)do_world_depth(),40,RGB15(20,27,29));
 }
 static void do_draw_cargo_gauge(void){
  int pct=do_cargo_percent();
  int digits=(pct>=100)?3:((pct>=10)?2:1);
+ int pct_x=238-(digits*12+6); /* right-align value and percent as one unit */
  uint16_t col=(pct>=90)?RGB15(31,12,7):(pct>=70?RGB15(31,22,6):RGB15(22,29,20));
  do_restore_bg_rect(186,136,240,160,1);
- do_menu_text(190,138,"CARGO",RGB15(15,22,25));
- do_draw_number_big(190,146,pct,col);
- draw_text_5x7(190+digits*12+1,149,"%",1,do_ui_lift(col));
+ /* Right-edge align the label and percentage as one tidy bottom-right
+  * block. The percentage keeps its own row for clean 1-3 digit growth. */
+ do_menu_text(208,138,"CARGO",RGB15(15,22,25));
+ do_draw_number_big(pct_x,146,pct,col);
+ draw_text_5x7(pct_x+digits*12+1,149,"%",1,do_ui_lift(col));
 }
 static void do_draw_xp_side_gauge(void){
  int fill=do_xp_bar_fill(50);
  do_restore_bg_rect(186,68,240,136,1);
- do_menu_text(190,70,"LV",RGB15(13,19,22));
- do_menu_text(219,70,"XP",RGB15(14,22,25));
- do_draw_u64_compact(190,80,do_level,28,RGB15(23,27,29));
+ /* Right-align Level against the XP column, leaving a clear 2px gutter.
+  * Compact formatting preserves room as the level grows into larger values. */
+ do_menu_text(208,70,"LV",RGB15(13,19,22));
+ do_menu_text(223,70,"XP",RGB15(14,22,25));
+ do_draw_u64_compact_right(220,80,do_level,18,RGB15(23,27,29));
  fill_rect(222,80,12,54,RGB15(1,4,8));
  fill_rect(224,82,8,50,RGB15(4,10,13));
  if(fill>0)fill_rect(224,132-fill,8,fill,RGB15(9,25,18));
@@ -52319,25 +52353,27 @@ static void do_draw_hull_shield_hud(void){
  int mx=do_frame_hull_max(),fill;
  do_restore_bg_rect(2,25,116,50,1);
  do_menu_text(4,26,"HULL",RGB15(15,22,25));
- fill_rect(30,27,50,5,RGB15(2,4,6));draw_rect_outline(30,27,50,5,RGB15(9,13,16));
+ /* Hull is 50% shorter (25px); its value begins immediately after it. */
+ fill_rect(30,27,25,5,RGB15(2,4,6));draw_rect_outline(30,27,25,5,RGB15(9,13,16));
  if(do_frame_equipped==0){
-  fill_rect(31,28,48,3,RGB15(8,27,16));
-  do_draw_infinity_big(84,25,RGB15(10,28,18));
+  fill_rect(31,28,23,3,RGB15(8,27,16));
+  do_draw_infinity_big(59,25,RGB15(10,28,18));
  }else{
   int pct=mx>0?(do_frame_hull*100)/mx:0;
   uint16_t col=pct>50?RGB15(8,27,16):(pct>25?RGB15(31,24,6):RGB15(31,10,6));
-  fill=mx>0?(do_frame_hull*48)/mx:0;if(fill<0)fill=0;if(fill>48)fill=48;
+  fill=mx>0?(do_frame_hull*23)/mx:0;if(fill<0)fill=0;if(fill>23)fill=23;
   if(fill>0)fill_rect(31,28,fill,3,col);
-  do_draw_number_m(84,26,do_frame_hull,RGB15(24,27,29));
+  do_draw_number_m(59,26,do_frame_hull,RGB15(24,27,29));
  }
  do_menu_text(4,38,"SHLD",RGB15(15,22,25));
- fill_rect(30,39,50,5,RGB15(2,4,6));draw_rect_outline(30,39,50,5,RGB15(9,13,16));
+ /* Shield is 33% shorter (34px), leaving room for large future values. */
+ fill_rect(30,39,34,5,RGB15(2,4,6));draw_rect_outline(30,39,34,5,RGB15(9,13,16));
  if(do_shield_is_equipped()){
-  fill=do_shield_max>0?(do_shield_charge*48)/do_shield_max:0;
-  if(fill<0)fill=0;if(fill>48)fill=48;
+  fill=do_shield_max>0?(do_shield_charge*32)/do_shield_max:0;
+  if(fill<0)fill=0;if(fill>32)fill=32;
   if(fill>0)fill_rect(31,40,fill,3,RGB15(8,20,31));
-  do_draw_number_m(84,38,do_shield_charge,RGB15(18,25,31));
- }else do_menu_text(84,38,"NONE",RGB15(15,18,21));
+  do_draw_number_m(69,38,do_shield_charge,RGB15(18,25,31));
+ }else do_menu_text(69,38,"NONE",RGB15(15,18,21));
 }
 static void do_draw_gold_icon(int x,int y,uint16_t col){
  draw_filled_circle(x,y,5,RGB15(12,8,1));
@@ -52769,15 +52805,15 @@ static void do_draw(void){
   int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();
   uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);
   do_restore_bg_rect(2,132,130,160,1);
-  do_menu_text(4,147,"SPD",RGB15(12,17,19));
-  do_draw_number_m(26,147,speed,(do_boost_timer>0||speed>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
-  /* 60-pixel speed gauge: 46 pixels for cruise, 12 for booster overrun. */
-  fill_rect(50,147,60,10,RGB15(2,4,6));draw_rect_outline(50,147,60,10,RGB15(9,13,16));
+  do_menu_text(2,147,"SPD",RGB15(12,17,19));
+  do_draw_number_m(21,147,speed,(do_boost_timer>0||speed>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
+  /* Bring the gauge 3px closer to SPD while preserving room for 3 digits. */
+  fill_rect(41,147,60,10,RGB15(2,4,6));draw_rect_outline(41,147,60,10,RGB15(9,13,16));
   if(speed<=cruise)green=cruise>0?(speed*46)/cruise:0;else{green=46;red=boost>cruise?((speed-cruise)*12)/(boost-cruise):0;}
   if(green>46)green=46;if(red>12)red=12;
-  if(green>0)fill_rect(51,148,green,8,RGB15(6,27,10));
-  if(red>0)fill_rect(97,148,red,8,RGB15(31,6,5));
-  fill_rect(116,146,12,12,bc);draw_rect_outline(116,146,12,12,RGB15(2,5,6));
+  if(green>0)fill_rect(42,148,green,8,RGB15(6,27,10));
+  if(red>0)fill_rect(88,148,red,8,RGB15(31,6,5));
+  fill_rect(113,146,12,12,bc);draw_rect_outline(113,146,12,12,RGB15(2,5,6));
   do_draw_mode_lamp();
  }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
@@ -53273,7 +53309,8 @@ static void do_draw_station_menu_body(void){
  }
  /* Bottom row inside the frame */
  do_draw_coin_icon(19,143);do_draw_u64_compact(28,140,(uint64_t)(do_gold<0?0:do_gold),52,RGB15(29,24,13));
- draw_text_small(92,140,"< > SHIP",1,RGB15(13,19,23));draw_text_small(14,140,"SEL SELL",1,RGB15(13,19,23));
+ /* The old SEL SELL hint covered the gold balance; Select still sells. */
+ draw_text_small(92,140,"< > SHIP",1,RGB15(13,19,23));
  draw_text_small(140,140,wrecked?"A CLAIM  B LAUNCH":"A EQUIP  B LAUNCH",1,RGB15(15,20,23));
 }
 static void do_draw_station_menu(void){int old=do_ui_font;do_ui_font=1;do_draw_station_menu_body();do_ui_font=old;}
