@@ -2408,7 +2408,11 @@ enum {
     SFX_DO_REPAIR_FULL, SFX_DO_BONUS_BOX, SFX_DO_BLUEPRINT,
     SFX_DO_LOOT_POD, SFX_DO_MINING_START, SFX_DO_MINING_GEM,
     SFX_DO_ASTEROID_BREAK, SFX_DO_LEVEL_UP, SFX_DO_AMMO_EMPTY,
-    SFX_DO_CRIT, SFX_DO_EXODIA, SFX_DO_COUNT
+    SFX_DO_CRIT, SFX_DO_EXODIA,
+    /* Gem Crypt: cavern atmosphere and action sounds. */
+    SFX_GCR_AMBIENCE, SFX_GCR_STEP, SFX_GCR_GEM, SFX_GCR_GATHER,
+    SFX_GCR_CHEST, SFX_GCR_PORTAL, SFX_GCR_BATTLE, SFX_GCR_HIT,
+    SFX_GCR_MAGIC, SFX_GCR_VICTORY, SFX_GCR_COOK, SFX_DO_COUNT
 };
 /* chan: 0 = B only, 1 = A only, 2 = prefer B, fall back to A,
  *       3 = prefer A, fall back to B.
@@ -2466,7 +2470,18 @@ sfx_do_meta[SFX_DO_COUNT] = {
     {6144,6,1,0,11},   /* LEVEL_UP     */
     {2048,4,3,0,8},    /* AMMO_EMPTY   */
     {1536,4,3,4000,8}, /* CRIT */
-    {10240,7,1,0,14}   /* EXODIA: must-hear, warm low-register summon fanfare */
+    {10240,7,1,0,14},  /* EXODIA: must-hear, warm low-register summon fanfare */
+    {6144,1,0,58000,4},/* GCR_AMBIENCE: low cavern air; paced by Gem Crypt */
+    {768,1,0,2800,5},  /* GCR_STEP: soft stone-and-gravel footfall */
+    {2048,4,0,2200,8},/* GCR_GEM: bright but rounded crystal pickup */
+    {2048,3,0,3000,7},/* GCR_GATHER: plants, eggs, and small finds */
+    {4096,5,3,4800,9},/* GCR_CHEST: latch, lid, and treasure shimmer */
+    {5120,5,3,7000,9},/* GCR_PORTAL: soft low swell and doorway chime */
+    {3072,4,0,5000,8},/* GCR_BATTLE: low encounter thrum */
+    {1536,3,0,1500,8},/* GCR_HIT: melee / critical / player impact variants */
+    {3072,4,0,2400,8},/* GCR_MAGIC: restorative and spell shimmer */
+    {5120,6,3,0,10},  /* GCR_VICTORY: warm, restrained victory phrase */
+    {3072,3,0,2800,7} /* GCR_COOK: gentle bubbling and a warm clink */
 };
 static uint32_t sfx_do_last[SFX_DO_COUNT];
 static uint32_t sfx_do_global_last; /* smoothness: last Dark Orbit event start */
@@ -2787,6 +2802,93 @@ static void sfx_synth_begin(SfxSynth *s, int id, int variant,
         NOTE(6400,3072,523,523,45,0);
         NOISE(4096,3072,44,2,32,1);
         CLINKS(5632,9216,210,180,26,620,260);
+        break;
+    case SFX_GCR_AMBIENCE: { /* hollow air, far-off drips, and crystal echo */
+        int v = variant & 3;
+        NOTE(0,6144,73 + v * 5,65 + v * 4,42,7);
+        NOTE(256,5120,110 + v * 4,98 + v * 3,20,7);
+        NOISE(0,6144,25,3,12,1);
+        NOTE(1024,1280,330 + v * 18,330 + v * 18,18,1);
+        NOTE(3456,1280,247 + v * 14,247 + v * 14,17,1);
+        NOTE(4864,1024,392 + v * 16,392 + v * 16,14,1);
+        break; }
+    case SFX_GCR_STEP: /* muted boot on stone, with a little gravel tail */
+        NOTE(0,700,98,62,48,3);
+        NOISE(0,380,34,2,12,0);
+        NOISE(260,420,17,3,18,0);
+        break;
+    case SFX_GCR_GEM: { /* clear crystal strike; floor changes its tone */
+        static const int16_t gf[5] = {523,587,659,740,880};
+        int v = variant % 5; if (v < 0) v += 5;
+        NOTE(0,1280,gf[v],gf[v],55,1);
+        NOTE(320,1152,gf[v] * 3 / 2,gf[v] * 3 / 2,28,1);
+        CLINKS(48,1280,150,100,40,1500,900);
+        break; }
+    case SFX_GCR_GATHER:
+        NOISE(0,448,28,2,24,0);
+        NOTE(64,1152,392,523,42,1);
+        NOTE(512,1152,587,587,26,1);
+        break;
+    case SFX_GCR_CHEST:
+        NOTE(0,1100,110,73,72,3);
+        NOISE(0,760,46,2,25,0);
+        NOTE(1024,1536,523,523,42,1);
+        NOTE(1664,1536,659,659,43,1);
+        NOTE(2304,1792,784,784,46,1);
+        CLINKS(1408,3584,120,100,42,1750,1100);
+        break;
+    case SFX_GCR_PORTAL:
+        NOTE(0,4096,82,330,46,7);
+        NOTE(256,3584,164,659,22,5);
+        NOISE(0,4096,38,3,18,1);
+        NOTE(2560,1536,523,523,42,1);
+        NOTE(3328,1664,659,659,44,1);
+        NOTE(4096,1536,784,784,42,1);
+        break;
+    case SFX_GCR_BATTLE:
+        NOTE(0,2816,98,73,66,7);
+        NOTE(256,768,196,196,36,2);
+        NOTE(1152,768,185,185,34,2);
+        NOISE(0,2560,35,4,10,1);
+        break;
+    case SFX_GCR_HIT:
+        if (variant == 2) { /* critical: a brighter but soft crystal crack */
+            NOTE(0,1024,659,659,54,1);
+            NOTE(256,1024,880,880,42,1);
+            NOISE(0,260,28,1,68,0);
+        } else if (variant == 1) { /* magical impact */
+            NOTE(0,1280,440,659,48,1);
+            NOTE(256,1024,784,784,27,1);
+            NOISE(0,320,22,2,42,0);
+        } else if (variant == 3) { /* adventurer takes a blow */
+            NOTE(0,1280,82,55,78,3);
+            NOTE(0,900,196,147,28,2);
+            NOISE(0,512,42,2,16,0);
+        } else {
+            NOTE(0,1280,196,147,56,3);
+            NOTE(0,640,392,294,22,2);
+            NOISE(0,380,30,2,20,0);
+        }
+        break;
+    case SFX_GCR_MAGIC:
+        NOTE(0,2560,196,330,38,7);
+        NOTE(256,1792,523,659,35,1);
+        NOTE(1024,1792,784,784,30,1);
+        NOISE(0,2304,22,3,35,1);
+        break;
+    case SFX_GCR_VICTORY:
+        NOTE(0,4096,131,131,28,7);
+        NOTE(0,1408,392,392,46,1);
+        NOTE(512,1408,523,523,48,1);
+        NOTE(1024,1408,659,659,48,1);
+        NOTE(1792,2560,784,784,48,1);
+        CLINKS(768,3840,180,150,30,1300,900);
+        break;
+    case SFX_GCR_COOK:
+        NOISE(0,2304,30,3,12,1);
+        NOTE(256,2048,147,165,30,7);
+        NOTE(1280,1024,392,392,34,1);
+        NOTE(1792,1024,523,523,35,1);
         break;
     default: break;
     }
@@ -5278,42 +5380,78 @@ static void sfx_fish_catch(void) {
     sfx_engine_stop();
     sfx_fish_stop();
     sfx_pending_id = -1; /* no Dark Orbit sound leaks into fishing */
-    /* Synthesise splash + bloops + flops, scaled by SFX slider only.
-     * Shifts only, no division, so this takes well under a frame. */
+    /* A more natural catch: one rounded splash, two low hollow bubbles,
+     * several soft water flops, and tiny resonant droplets. Everything
+     * stays below the sharp/piercing range and is scaled only by SFX. */
     uint32_t rng = 0x12345678u;
-    int lp = 0, ph1 = 0, step1 = 2000, ph2 = 0, step2 = 3200;
-    int amp = (int)sfx_vol_lvl * 21; /* ~lvl/12 in fixed point */
+    int lp = 0, low = 0, flop_lp = 0;
+    int ph1 = 0, ph2 = 0, ph3 = 0;
+    int step1 = 2500, step2 = 3900, step3 = 5600;
+    int amp = (int)sfx_vol_lvl * 17; /* softer headroom than the old splash */
     for (int t = 0; t < 6144; t++) {
         rng = rng * 1664525u + 1013904223u;
         int noise = (int)((rng >> 24) & 0xFFu) - 128;
-        lp += (noise - lp) >> 2;               /* muffled water noise */
+        lp += (noise - lp) >> 2;             /* rounded water noise */
+        low += (lp - low) >> 3;
+        flop_lp += (noise - flop_lp) >> 1;
         int mix = 0;
-        if (t < 2048) {                        /* splash */
-            int env = (t < 64) ? t * 4 : 256 - ((t - 64) >> 3);
-            mix += (lp * env) >> 7;
+
+        /* Broad, soft splash that falls away rather than crackling. */
+        if (t < 1750) {
+            int env = t < 36 ? t * 6 : 216 - ((t - 36) >> 3);
+            if (env < 0) env = 0;
+            mix += ((lp - low) * env) >> 7;
+            mix += (low * env) >> 5;
         }
-        int fenv = 0;                          /* wet flops */
-        if (t >= 1638 && t < 2278) fenv = 220 - ((t - 1638) >> 1);
-        else if (t >= 2785 && t < 3425) fenv = 180 - ((t - 2785) >> 1);
-        else if (t >= 3768 && t < 4408) fenv = 140 - ((t - 3768) >> 1);
-        else if (t >= 4587 && t < 5227) fenv = 110 - ((t - 4587) >> 1);
-        if (fenv > 0) mix += (lp * fenv) >> 7;
-        if (t < 1536) {                        /* first rising bloop */
-            ph1 = (ph1 + step1) & 0xFFFF; step1 += 2;
-            int p = ph1 >> 8;
-            int tri = (p < 128) ? p * 2 - 128 : 383 - p * 2;
-            mix += (tri * (192 - (t >> 3))) >> 8;
+
+        /* First bubble rolls downward in pitch, like a hollow ploop. */
+        if (t < 1120) {
+            ph1 = (ph1 + step1) & 0xFFFF;
+            step1 -= 1;
+            int tri = sfx_tri((uint32_t)ph1);
+            int env = 148 - (t >> 3);
+            if (env < 0) env = 0;
+            mix += (tri * env) >> 8;
         }
-        if (t >= 2048 && t < 3584) {           /* second, higher bloop */
-            ph2 = (ph2 + step2) & 0xFFFF; step2 += 3;
-            int p = ph2 >> 8;
-            int tri = (p < 128) ? p * 2 - 128 : 383 - p * 2;
-            mix += (tri * (192 - ((t - 2048) >> 3))) >> 8;
+        /* Second, slightly higher bubble arrives after the splash. */
+        if (t >= 1180 && t < 2600) {
+            ph2 = (ph2 + step2) & 0xFFFF;
+            step2 -= 1;
+            int tri = sfx_tri((uint32_t)ph2);
+            int env = 116 - ((t - 1180) >> 4);
+            if (env < 0) env = 0;
+            mix += (tri * env) >> 8;
         }
-        int v = (mix * amp) >> 8;
-        if (v > 127) v = 127;
-        if (v < -127) v = -127;
-        sfx_fish_buf[t] = (int8_t)v;
+        /* A quiet water-drop resonance, only on the three little plips. */
+        if ((t >= 1680 && t < 2150) || (t >= 3320 && t < 3740)
+            || (t >= 4720 && t < 5100)) {
+            ph3 = (ph3 + step3) & 0xFFFF;
+            step3 -= (step3 > 4700) ? 2 : 0;
+            int start_at = t < 2150 ? 1680 : t < 3740 ? 3320 : 4720;
+            int env = 68 - ((t - start_at) >> 3);
+            if (env < 0) env = 0;
+            mix += (sfx_tri((uint32_t)ph3) * env) >> 9;
+        }
+
+        /* Four short filtered flops: rounded edges, no sharp clicks. */
+        {
+            int fenv = 0;
+            if (t >= 1500 && t < 1960) fenv = 132 - ((t - 1500) >> 2);
+            else if (t >= 2640 && t < 3080) fenv = 110 - ((t - 2640) >> 2);
+            else if (t >= 3760 && t < 4170) fenv = 88 - ((t - 3760) >> 2);
+            else if (t >= 4650 && t < 5050) fenv = 72 - ((t - 4650) >> 2);
+            if (fenv > 0) mix += (flop_lp * fenv) >> 8;
+        }
+
+        /* Gentle soft clipping keeps simultaneous layers from peaking. */
+        if (mix > 180) mix = 180 + ((mix - 180) >> 1);
+        if (mix < -180) mix = -180 + ((mix + 180) >> 1);
+        {
+            int v = (mix * amp) >> 8;
+            if (v > 127) v = 127;
+            if (v < -127) v = -127;
+            sfx_fish_buf[t] = (int8_t)v;
+        }
     }
     for (int t = 6144; t < 12288; t++) sfx_fish_buf[t] = 0; /* silence tail */
     /* Direct Sound A: DMA1 feeds FIFO A, timer 1 clocks 8192 Hz.
@@ -12930,6 +13068,10 @@ struct GcrGear { uint16_t kind; uint8_t rarity; int16_t power, def, bonus; uint8
 static uint32_t gcr_rng = 0x1234567u;
 static int gcr_state = GS_INTRO;
 static int gcr_frame = 0;
+/* Quiet cavern ambience is refreshed every seven seconds while exploring.
+ * Footsteps are spaced so held D-pad movement never chatters. */
+static uint16_t gcr_ambience_timer = 0;
+static uint8_t gcr_step_sound_count = 0;
 static int gcr_class_sel = 0, gcr_class = 0, gcr_evo = 0;
 static int gcr_level = 1, gcr_prestige = 0, gcr_xp_into = 0;
 static int gcr_floor = 1, gcr_hp = 30, gcr_mp = 10, gcr_od = 0, gcr_pet_od = 0;
@@ -19749,6 +19891,7 @@ static void gcr_start_battle(int forced_kind) {
     gcr_cat(gb_msg, (int)sizeof(gb_msg), " BLOCKS THE WAY");
     gb_msg2[0] = '\0';
     gcr_state = GS_BATTLE;
+    sfx_orbit_event(SFX_GCR_BATTLE, ge_boss ? 2 : ge_elite ? 1 : 0);
 }
 /* Enemy sprites: one readable silhouette per body, natural colours,
  * the gem prefix only as eyes / core / trim. The old version drew
@@ -20353,6 +20496,7 @@ static void gcr_damage_enemy(int base, int magic, int can_crit) {
     if (ge_vuln) dmg = dmg * 5 / 4;
     if (dmg < 1) dmg = 1;
     ge_hp -= dmg;
+    sfx_orbit_event(SFX_GCR_HIT, gb_crit ? 2 : magic ? 1 : 0);
     gb_dmg_num = dmg;
     gcr_od_gain(6);
     gcr_pet_od_gain(5);
@@ -20367,6 +20511,7 @@ static void gcr_damage_player(int base) {
         dmg -= absorbed;
     }
     gcr_hp -= dmg;
+    sfx_orbit_event(SFX_GCR_HIT, 3);
     gb_dmg_num = dmg;
     gcr_od_gain(8);
     gcr_pet_od_gain(6);
@@ -20525,6 +20670,7 @@ static void gcr_enemy_turn(void) {
 }
 static void gcr_leave_summary(int died);
 static void gcr_battle_win(void) {
+    sfx_orbit_event(SFX_GCR_VICTORY, 0);
     gcr_run_kills++;
     int xp = ge_xp;
     int gained = gcr_gain_xp(xp);
@@ -22833,6 +22979,7 @@ static void gcr_cook_make(void) {
     gcr_cat(buf, (int)sizeof(buf), rn);
     if (made > 1) gcr_cat(buf, (int)sizeof(buf), " x2!");
     gcr_toast_set(buf);
+    sfx_orbit_event(SFX_GCR_COOK, made > 1 ? 1 : 0);
 }
 
 /* ---- pause ---- */
@@ -23263,6 +23410,7 @@ static void gcr_step_trigger(void) {
     char buf[64];
     switch (t) {
         case GT_STAIRS:
+            sfx_orbit_event(SFX_GCR_PORTAL, 0);
             gcr_floor++;
             if (gcr_floor > gcr_best_floor())
                 g_records.crypt_meta = (g_records.crypt_meta & ~0xFFFu)
@@ -23284,6 +23432,7 @@ static void gcr_step_trigger(void) {
             gcr_battle_draw();
             return;
         case GT_CHEST: {
+            sfx_orbit_event(SFX_GCR_CHEST, 0);
             gcr_clear_tile();
             int slot = gcr_rand(4);
             gcr_found_return_to_fish = 0;
@@ -23310,16 +23459,19 @@ static void gcr_step_trigger(void) {
             gcr_cook_draw();
             return;
         case GT_FOUNTAIN:
+            sfx_orbit_event(SFX_GCR_MAGIC, 0);
             gcr_clear_tile();
             gcr_hp = gcr_max_hp();
             gcr_toast_set("THE FOUNTAIN MENDS YOU");
             break;
         case GT_WELL:
+            sfx_orbit_event(SFX_GCR_MAGIC, 1);
             gcr_clear_tile();
             gcr_mp = gcr_max_mp();
             gcr_toast_set("MANA WELL REFILLS YOU");
             break;
         case GT_SHRINE:
+            sfx_orbit_event(SFX_GCR_MAGIC, 0);
             gcr_clear_tile();
             gcr_od_gain(50);
             gcr_gain_xp(30 + gcr_floor * 5);
@@ -23335,18 +23487,21 @@ static void gcr_step_trigger(void) {
             } else gcr_toast_set("THE ALTAR WANTS MORE BLOOD");
             break;
         case GT_VEIN:
+            sfx_orbit_event(SFX_GCR_GEM, gcr_floor % 5);
             gcr_clear_tile();
             gcr_crystals += 3 + gcr_rand(5);
             if (gcr_rand(100) < 40) gcr_gems[gcr_rand(GCR_GEMS)]++;
             gcr_toast_set("CRYSTALS MINED");
             break;
         case GT_SHROOM:
+            sfx_orbit_event(SFX_GCR_GATHER, 0);
             gcr_clear_tile();
             gcr_ing[1] += 2;
             gcr_ing[gcr_rand(GCR_INGREDIENTS)]++;
             gcr_toast_set("GLOW SHROOMS GATHERED");
             break;
         case GT_FAIRY:
+            sfx_orbit_event(SFX_GCR_MAGIC, 2);
             gcr_clear_tile();
             gcr_hp = gcr_max_hp(); gcr_mp = gcr_max_mp();
             if (gcr_rand(100) < 25) {
@@ -23355,6 +23510,7 @@ static void gcr_step_trigger(void) {
             } else gcr_toast_set("FAIRY FULLY RESTORES YOU");
             break;
         case GT_PORTAL:
+            sfx_orbit_event(SFX_GCR_PORTAL, 1);
             gcr_clear_tile();
             gcr_floor += 2;
             gcr_gen_floor();
@@ -23365,6 +23521,7 @@ static void gcr_step_trigger(void) {
             gcr_draw_map_full();
             return;
         case GT_EGG: case GT_NEST: case GT_UNICORN: {
+            sfx_orbit_event(SFX_GCR_GATHER, t == GT_UNICORN ? 2 : 1);
             gcr_clear_tile();
             int pet = t == GT_UNICORN ? 4 + gcr_rand(3) * 12 : gcr_rand(GCR_PETS);
             if (!gcr_pet_unlocked(pet)) {
@@ -23444,6 +23601,7 @@ static void gcr_try_move(int dx, int dy) {
     int t = gcr_tile_at(nx, ny);
     if (t == GT_WALL) return;
     if (t == GT_HIDDEN) {
+        sfx_orbit_event(SFX_GCR_CHEST, 1);
         gcr_map[ny * GCR_GRID_W + nx] = GT_CHEST;
         gcr_toast_set("A HIDDEN WALL! TREASURE!");
         gcr_draw_map_full();
@@ -23451,6 +23609,10 @@ static void gcr_try_move(int dx, int dy) {
     }
     gcr_prev_px = gcr_px; gcr_prev_py = gcr_py;
     gcr_px = nx; gcr_py = ny;
+    if (++gcr_step_sound_count >= 3u) {
+        gcr_step_sound_count = 0;
+        sfx_orbit_event(SFX_GCR_STEP, gcr_floor & 1);
+    }
     if (gcr_rand(100) < 4 && gcr_tile_at(nx, ny) == GT_FLOOR) {
         gcr_start_battle(-1);
         gcr_battle_draw();
@@ -26132,6 +26294,8 @@ static void gcr_cabin_enter_room(int sel) {
 
 /* ---- tick ---- */
 static void gcr_enter(void) {
+    gcr_ambience_timer = 0;
+    gcr_step_sound_count = 0;
     gcr_found_return_to_fish = 0;
     gcr_tourney_active = 0;
     gcr_tourney_score = 0;
@@ -26169,6 +26333,14 @@ static int gcr_tick(uint16_t keys, uint16_t pressed) {
         if (!gcr_popup_drawn) { gcr_popup_draw(); gcr_popup_drawn = 1; }
         gcr_popup_handle(pressed);
         return 0; /* gem crypt only path already; block all other input */
+    }
+    if (gcr_state == GS_MAP) {
+        if (++gcr_ambience_timer >= 420u) { /* about seven seconds at 60 fps */
+            gcr_ambience_timer = 0;
+            sfx_orbit_event(SFX_GCR_AMBIENCE, gcr_floor & 3);
+        }
+    } else {
+        gcr_ambience_timer = 0;
     }
     if (gcr_toast_t > 0) {
         gcr_toast_t--;
