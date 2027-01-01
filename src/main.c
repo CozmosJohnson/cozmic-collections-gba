@@ -3235,6 +3235,18 @@ static void sfx_init(void) {
     sfx_mining_bake_active = 0;
     sfx_fish_stop(); sfx_engine_stop(); sfx_orbit_stop();
 }
+/* Warp home: cancel any reserved/streaming B event sound and mark
+ * the shared mining buffer dirty, so no leftover combat/mode sound
+ * starts after the warp and the hum re-bakes clean in present waits
+ * while flying to the first rock. */
+static void sfx_mining_reset_for_warp(void) {
+    sfx_defer_id[0] = -1;
+    sfx_synth_state[0].active = 0;
+    sfx_mining_wanted = 0;
+    sfx_mining_bake_active = 0;
+    sfx_mining_baked_lvl = 255;
+    sfx_orbit_stop();
+}
 static __attribute__((unused)) void sfx_tone(uint16_t rate, uint8_t len_ticks, uint8_t duty) { (void)rate; (void)len_ticks; (void)duty; }
 static __attribute__((unused)) void sfx_stop(void) { sfx_fish_stop(); }
 static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; (void)total; (void)reversing; }
@@ -49666,6 +49678,11 @@ static int do_stargate_in_range(void){
  int gx,gy,dx,dy;
  do_stargate_screen_position(&gx,&gy);
  dx=gx-120;dy=gy-80;
+ /* Bounds-check before squaring, same as docking: far from base
+  * dx*dx overflows int, wraps negative, and a negative passes
+  * the <400 test, so A presses were eaten by the gate notice
+  * tens of thousands of metres from the ring. */
+ if(dx<=-20||dx>=20||dy<=-20||dy>=20)return 0;
  return dx*dx+dy*dy<20*20;
 }
 static int do_spawn_position_clear(int x,int y,int player_clearance){
@@ -52909,6 +52926,7 @@ static void do_draw_stargate_world(int gx,int gy){
  static const int8_t ox[8]={0,8,12,8,0,-8,-12,-8};
  static const int8_t oy[8]={-12,-8,0,8,12,8,0,-8};
  int k;
+ if(gx<-20||gx>260||gy<-20||gy>180)return; /* ring is back at base */
  /* Fixed colors and fixed highlights: no alternating pulse that looks like
   * a flicker on the GBA's partial-redraw display. */
  const uint16_t rim=RGB15(7,24,31);
@@ -53688,7 +53706,7 @@ static void do_warp_to_base(void){
  do_vx=do_vy=0;do_camx=do_camy=0;do_thrust_dx=do_thrust_dy=0;
  do_boost_timer=0;do_braking=0;do_brake_latched=0;do_brake_fx=0;
  do_combat=0;do_flight_mode=DO_MODE_LOOT;do_speed_return_mode=DO_MODE_LOOT;do_current_target=-1;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;
- do_mining_laser_timer=0;sfx_orbit_mining_set(0);sfx_engine_set(0);do_clear_weapon_effects();do_fshot_live=0;do_fshot_source=-1;
+ do_mining_laser_timer=0;do_gate_notice=0;sfx_mining_reset_for_warp();sfx_engine_set(0);do_clear_weapon_effects();do_fshot_live=0;do_fshot_source=-1;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
  do_enemy_spawn_cd=0;
  for(i=0;i<DO_ENEMIES;i++){do_ehp[i]=0;do_erespawn[i]=480+i*420;do_ehit[i]=0;}
