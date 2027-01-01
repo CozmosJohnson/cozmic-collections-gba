@@ -12251,6 +12251,7 @@ struct DarkOrbitSave {
     uint8_t reserved[3]; /* wreck mask lo/hi, wreck frame + 1 */
     uint8_t frame_owned_mask_hi2, wreck_mask_hi2, reserved2[2];
     uint32_t blueprint_mask_full; /* v16: all 26 research plans */
+    uint32_t gate_energy; /* StarGate energy 0-250; fills the old tail padding, so the save size and version stay the same */
 };
 _Static_assert(sizeof(struct DarkOrbitSaveV10) == 232u, "DarkOrbit v10 save layout changed");
 _Static_assert(sizeof(struct DarkOrbitSaveV13) <= 256u, "DarkOrbit v13 save layout changed");
@@ -49506,6 +49507,22 @@ static void do_award_xp(uint32_t amount){
  if(do_level>old_level)sfx_orbit_event(SFX_DO_LEVEL_UP,0);
 }
 static int do_station_x=0, do_station_y=0;
+/* ---- STARGATE: rare Gate Energy drops from rocks fill 0/250. At full,
+ * docking at the moon base offers a jump 250,000 m out in N/S/E/W. ---- */
+#define DO_GATE_MAX 250
+#define DO_GATE_DROP_ODDS 20      /* 1 in N destroyed rocks drops Gate Energy */
+#define DO_GATE_DROP_AMOUNT 10    /* energy per drop */
+#define DO_GATE_JUMP_METERS 250000
+static int do_gate_energy=0, do_gate_menu=0, do_gate_notice=0;
+static int do_warp_sx=60, do_warp_sy=30; /* where the next do_warp_to_base lands */
+static void do_gate_fmt(char *b){
+ static const char p[]="GATE ENERGY ";
+ int n=0,v=do_gate_energy,r=0;char rev[5];
+ while(p[n]){b[n]=p[n];n++;}
+ do{rev[r++]=(char)('0'+v%10);v/=10;}while(v&&r<4);
+ while(r>0)b[n++]=rev[--r];
+ b[n++]='/';b[n++]='2';b[n++]='5';b[n++]='0';b[n]=0;
+}
 static int do_rx[DO_ROCKS],do_ry[DO_ROCKS],do_rr[DO_ROCKS],do_rhp[DO_ROCKS],do_rshape[DO_ROCKS];
 /* 0 stone, 1 blue, 2 orange, 3 purple, 4 ultra-rare prismatic. */
 static uint8_t do_rarity[DO_ROCKS];
@@ -51248,6 +51265,7 @@ static void do_save_capture(void){
  save_dorbit.blueprint_mask=(uint8_t)(do_blueprint_mask&0xFFu);
  save_dorbit.ammo_equipped=(uint8_t)(do_ammo_equipped&7u);
  save_dorbit.blueprint_mask_full=do_blueprint_mask&0x03FFFFFFu;
+ save_dorbit.gate_energy=(uint32_t)do_gate_energy;
 }
 static void do_save_apply(void){
  if(save_dorbit.magic!=DARKORBIT_SAVE_MAGIC){do_frame_owned_mask=1u;do_blueprint_mask=0;do_save_capture();return;}
@@ -51277,6 +51295,7 @@ static void do_save_apply(void){
  if(do_wreck_frame<1||do_wreck_frame>=DO_FRAME_SLOTS)do_wreck_frame=-1;
  do_wreck_mask&=(do_frame_owned_mask&~1u);
  do_blueprint_mask=save_dorbit.blueprint_mask_full&0x03FFFFFFu;
+ do_gate_energy=(save_dorbit.gate_energy>(uint32_t)DO_GATE_MAX)?0:(int)save_dorbit.gate_energy;
  do_frame_equipped=(save_dorbit.frame<DO_FRAME_SLOTS)?save_dorbit.frame:0;
  if(!(do_frame_owned_mask&(1u<<do_frame_equipped)))do_frame_equipped=0;
  do_frame_hull=save_dorbit.frame_hull;
@@ -52384,7 +52403,8 @@ static void do_draw_xp_side_gauge(void){
  do_restore_bg_rect(192,54,240,120,1);
  /* Level on the header line with its label; the bar sits flush to
   * the right edge with XP directly under it, same width as the bar. */
- do_menu_text(196,56,"LV",RGB15(13,19,22));
+ {int lvw=0;uint64_t lvv=do_level;if(lvv>=100000u)lvw=26;else{do{lvw+=6;lvv/=10u;}while(lvv);}
+  {int lvx=236-lvw-14;if(lvx<194)lvx=194;do_menu_text(lvx,56,"LV",RGB15(13,19,22));}}
  do_draw_u64_compact_right(236,57,do_level,26,RGB15(23,27,29));
  fill_rect(224,66,12,44,RGB15(1,4,8));
  fill_rect(226,68,8,40,RGB15(4,10,13));
@@ -53038,6 +53058,9 @@ static void do_draw(void){
    draw_text_small(62,59,"A",1,RGB15(16,31,18));
   }
  }
+ if(do_gate_notice>0){char gb[28];do_gate_notice--;do_track(40,58,200,70);
+  if(do_gate_energy>=DO_GATE_MAX)draw_text_small(46,60,"GATE FULL - DOCK AT BASE",1,RGB15(31,28,10));
+  else{do_gate_fmt(gb);draw_text_small(60,60,gb,1,RGB15(20,27,31));}}
  if(do_warp_active){do_track(116,44,162,54);
   draw_text_small(118,46,"WARP DRIVE",1,RGB15(24,21,31));}
  else if(do_cloak_active){do_track(116,44,162,54);
@@ -53455,6 +53478,7 @@ static void do_draw_pause_body(void){
   do_menu_text(18,120,"ROCKS MINED",RGB15(13,20,24));do_draw_u64_compact(110,120,do_asteroids_mined,52,RGB15(24,27,29));
   do_menu_text(168,120,"HITS",RGB15(13,20,24));do_draw_u64_compact(198,120,do_hits_taken,30,RGB15(24,27,29));
   {char hold_text[32]="HOLD: ";int n=6,v=do_cargo_capacity_each();char rev[12];int r=0;do{rev[r++]=(char)('0'+v%10);v/=10;}while(v&&r<10);while(r>0&&n<24)hold_text[n++]=rev[--r];hold_text[n]=0;draw_text_small_fit(18,140,hold_text,205,RGB15(12,19,22));}
+  {char gb[28];do_gate_fmt(gb);draw_text_small_fit(18,150,gb,205,RGB15(12,19,22));}
  }else if(do_pause_page==5){
   /* Shared pause OPTIONS: MUSIC / SFX / track / AUTO MUTE / BACK */
   for(i=0;i<5;i++){int yy=44+i*20;char lbl[24];pause_opt_label(i,lbl);if(i==pause_opt_sel)do_menu_text(52,yy,">",RGB15(31,25,8));do_menu_text(68,yy,lbl,i==pause_opt_sel?RGB15(29,29,25):RGB15(16,20,24));}
@@ -53466,7 +53490,7 @@ static void do_warp_to_base(void){
  int i;
  /* Arrive in dock range of the moon dome with a fresh, quiet field:
   * nothing that was hunting the ship comes through the warp. */
- do_station_x=60;do_station_y=30;
+ do_station_x=do_warp_sx;do_station_y=do_warp_sy;do_warp_sx=60;do_warp_sy=30;
  do_vx=do_vy=0;do_camx=do_camy=0;do_thrust_dx=do_thrust_dy=0;
  do_boost_timer=0;do_braking=0;do_brake_latched=0;do_brake_fx=0;
  do_combat=0;do_flight_mode=DO_MODE_LOOT;do_speed_return_mode=DO_MODE_LOOT;do_current_target=-1;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;
@@ -53480,6 +53504,43 @@ static void do_warp_to_base(void){
  for(i=0;i<DO_LOOT_PODS;i++)do_loot_live[i]=0;
  do_full_frame=1;do_present_full=1;do_prev_count=0;do_prev_station_valid=0;
  sfx_orbit_event(SFX_DO_WARP,0);
+}
+/* StarGate jump: dir 0=N 1=S 2=E 3=W. The base ends up 250,000 m behind. */
+static void do_stargate_jump(int dir){
+ int sx=120,sy=80;
+ if(dir==0)sy=80+DO_GATE_JUMP_METERS;       /* flew north: base is south */
+ else if(dir==1)sy=80-DO_GATE_JUMP_METERS;
+ else if(dir==2)sx=120-DO_GATE_JUMP_METERS; /* flew east: base is west */
+ else sx=120+DO_GATE_JUMP_METERS;
+ do_gate_energy=0;do_gate_menu=0;do_gate_notice=0;
+ do_warp_sx=sx;do_warp_sy=sy;
+ do_paused=0;do_warp_to_base();
+}
+static void do_draw_gate_menu(void){
+ int old=do_ui_font;
+ do_ui_font=1;
+ do_full_frame=1;do_present_full=1;
+ title_star_prev_valid=0;
+ if(bgs_on)bgs_off();
+ gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
+ fill_rect(4,4,232,152,RGB15(2,5,9));draw_rect_outline(4,4,232,152,RGB15(9,19,25));
+ if(do_gate_menu==1){
+  do_menu_text(72,14,"STARGATE READY",RGB15(18,27,31));
+  do_menu_text(30,50,"GATE ENERGY IS FULL.",RGB15(24,27,29));
+  do_menu_text(30,66,"USE THE STARGATE TO JUMP",RGB15(24,27,29));
+  do_menu_text(30,82,"250000 M FROM BASE?",RGB15(24,27,29));
+  do_menu_text(30,120,"A  YES",RGB15(14,31,16));
+  do_menu_text(130,120,"B  NOT NOW",RGB15(26,20,14));
+ }else{
+  do_menu_text(66,14,"CHOOSE DIRECTION",RGB15(18,27,31));
+  do_menu_text(114,40,"N",RGB15(24,31,31));
+  do_menu_text(114,120,"S",RGB15(24,31,31));
+  do_menu_text(170,80,"E",RGB15(24,31,31));
+  do_menu_text(58,80,"W",RGB15(24,31,31));
+  draw_filled_circle(120,80,6,RGB15(6,22,10));draw_filled_circle(120,80,3,RGB15(14,31,16));
+  do_menu_text(40,142,"D-PAD JUMPS   B BACK",RGB15(15,20,23));
+ }
+ do_ui_font=old;
 }
 /* Autopilot velocity for the mining lock: tangent to the rock at
  * a slow drift, plus a gentle radial pull toward a mid-40s px ring, so
@@ -53502,7 +53563,27 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  int a_tap=0,a_longpress=0;
  /* Mining beam hum follows the beam exactly: on while the cycle
   * runs in flight, off in pause/station and the moment it ends. */
- sfx_orbit_mining_set(do_mining_laser_timer>0&&!do_paused&&!do_station_menu);
+ sfx_orbit_mining_set(do_mining_laser_timer>0&&!do_paused&&!do_station_menu&&!do_gate_menu);
+ if(do_gate_menu){
+  sfx_engine_set(0);
+  if(!(keys&KEY_B)){do_b_hold_frames=0;do_b_hold_consumed=0;}
+  else if(pressed&KEY_B){do_b_hold_frames=0;do_b_hold_consumed=1;}
+  if(!(pressed&KEY_ANY_MASK)){vsync();return;}
+  if(do_gate_menu==1){
+   if(pressed&KEY_A){do_gate_menu=2;sfx_orbit_event(SFX_DO_EQUIP,1);do_draw_gate_menu();do_present();}
+   else if(pressed&KEY_B){
+    do_gate_menu=0;do_station_menu=1;do_station_sell_menu=0;do_frame_cursor=do_frame_equipped;do_frame_notice=0;
+    do_draw_station_menu();do_present();
+   }
+  }else{
+   int gdir=-1;
+   if(pressed&KEY_UP)gdir=0;else if(pressed&KEY_DOWN)gdir=1;
+   else if(pressed&KEY_RIGHT)gdir=2;else if(pressed&KEY_LEFT)gdir=3;
+   if(gdir>=0){do_stargate_jump(gdir);do_draw();do_present();}
+   else if(pressed&KEY_B){do_gate_menu=1;do_draw_gate_menu();do_present();}
+  }
+  return;
+ }
  if(do_paused||do_station_menu){
   if(!(keys&KEY_B)){do_b_hold_frames=0;do_b_hold_consumed=0;}
   else if(pressed&KEY_B){do_b_hold_frames=0;do_b_hold_consumed=1;}
@@ -54134,6 +54215,10 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    if(do_station_in_dock_range()&&do_mining_laser_timer>0){
     do_mode_lock_timer=45;
     sfx_orbit_event(SFX_DO_DENIED,1);
+   }else if(do_station_in_dock_range()&&do_gate_energy>=DO_GATE_MAX){
+    do_gate_menu=1;sfx_orbit_event(SFX_DO_DOCK,0);
+    do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
+    do_draw_gate_menu();do_present();return;
    }else if(do_station_in_dock_range()){
     do_station_menu=1;do_station_sell_menu=0;do_frame_cursor=do_frame_equipped;do_frame_notice=0;
     sfx_orbit_event(SFX_DO_DOCK,0);
@@ -54177,7 +54262,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     int amount=1+(int)(do_rand()%2u),mat,depleted=0;
     if(do_rainbow[do_mining_target])amount=do_scale_pct(amount*2,5);
     do_rhp[do_mining_target]--;mat=do_add_asteroid_mineral(do_mining_target,amount,0);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_award_xp((uint32_t)(1u+do_rarity[do_mining_target]));do_toast_add(1,0,1+do_rarity[do_mining_target]);
-    if(do_rhp[do_mining_target]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_asteroid_mineral(do_mining_target,bonus,1);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_asteroids_mined++;do_award_xp((uint32_t)(2u+do_rarity[do_mining_target]*2u));do_toast_add(1,0,2+do_rarity[do_mining_target]);if(do_rarity[do_mining_target]>=3)do_award_mana(do_rarity[do_mining_target]==4?5u:2u);if(do_rainbow[do_mining_target]){int rb;for(rb=0;rb<10;rb++)do_add_asteroid_mineral(do_mining_target,6,1);do_award_mana(30u);do_award_xp(500u);do_toast_add(1,0,500);}do_rhp[do_mining_target]=-(240+(int)(do_rand()%360u));depleted=1;}
+    if(do_rhp[do_mining_target]<=0){int bonus=2+(int)(do_rand()%2u);mat=do_add_asteroid_mineral(do_mining_target,bonus,1);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_asteroids_mined++;if((do_rand()%DO_GATE_DROP_ODDS)==0u){do_gate_energy+=DO_GATE_DROP_AMOUNT;if(do_gate_energy>DO_GATE_MAX)do_gate_energy=DO_GATE_MAX;do_gate_notice=180;}do_award_xp((uint32_t)(2u+do_rarity[do_mining_target]*2u));do_toast_add(1,0,2+do_rarity[do_mining_target]);if(do_rarity[do_mining_target]>=3)do_award_mana(do_rarity[do_mining_target]==4?5u:2u);if(do_rainbow[do_mining_target]){int rb;for(rb=0;rb<10;rb++)do_add_asteroid_mineral(do_mining_target,6,1);do_award_mana(30u);do_award_xp(500u);do_toast_add(1,0,500);}do_rhp[do_mining_target]=-(240+(int)(do_rand()%360u));depleted=1;}
     if(depleted){
      sfx_orbit_event(SFX_DO_ASTEROID_BREAK,(int)do_rarity[do_mining_target]);
      /* Rock broke: dead stop, then cloak if one is fitted, else go to combat. */
@@ -55685,7 +55770,7 @@ reset_duel:
                  * (mining takes its real two seconds). Only the last
                  * step draws. Pause/station stay single-step. */
                 int do_steps = 1;
-                if (!do_paused && !do_station_menu) {
+                if (!do_paused && !do_station_menu && !do_gate_menu) {
                     uint16_t do_now = REG_TM0CNT_L;
                     if (do_clock_valid) {
                         int do_elapsed = (uint16_t)(do_now - do_last_clock);
@@ -55702,7 +55787,7 @@ reset_duel:
                 for (int do_s = 0; do_s < do_steps; do_s++) {
                     do_suppress_draw = (do_s + 1 < do_steps);
                     do_tick_game(keys, do_s == 0 ? pressed : 0);
-                    if (do_exit_requested || do_paused || do_station_menu) break;
+                    if (do_exit_requested || do_paused || do_station_menu || do_gate_menu) break;
                 }
                 do_suppress_draw = 0;
                 if (do_exit_requested) {
