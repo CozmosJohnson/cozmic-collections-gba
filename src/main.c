@@ -49650,6 +49650,20 @@ static int do_station_in_dock_range(void){
  if(dx<=-75||dx>=75||dy<=-75||dy>=75)return 0;
  return dx*dx+dy*dy<5625;
 }
+/* The Stargate is a separate landmark just outside the moon base's left
+ * perimeter, slightly below the pilot's normal spawn point. Because it is
+ * derived from the station anchor, it follows the world camera without a
+ * second set of saved coordinates. */
+static void do_stargate_screen_position(int *x,int *y){
+ *x=do_station_x-52;
+ *y=do_station_y+4;
+}
+static int do_stargate_in_range(void){
+ int gx,gy,dx,dy;
+ do_stargate_screen_position(&gx,&gy);
+ dx=gx-120;dy=gy-80;
+ return dx*dx+dy*dy<20*20;
+}
 static int do_spawn_position_clear(int x,int y,int player_clearance){
  int dx=x-120,dy=y-80;
  if(do_in_station_safe_zone(x,y))return 0;
@@ -50245,6 +50259,39 @@ static void do_draw_u64_compact_right(int right_x,int y,uint64_t value,
  if(n*5>max_width)draw_text_small_fit(x,y,out,max_width,color);
  else draw_text_small(x,y,out,1,color);
 }
+/* Distance readout: show exact meters below 100K, tenths of a K below
+ * one million, and thousand-meter precision in the M range. The old shared
+ * formatter only showed 1.0M steps, which made a steadily increasing counter
+ * look frozen for a very long time. */
+static void do_draw_distance_compact_right(int right_x,int y,uint32_t meters,
+                                           int max_width,uint16_t color){
+ char out[16];int n=0,w,x;
+ if(meters<100000u){
+  char rev[10];int rn=0;uint32_t v=meters;
+  do{rev[rn++]=(char)('0'+(v%10u));v/=10u;}while(v&&rn<10);
+  while(rn>0)out[n++]=rev[--rn];
+ }else if(meters<1000000u){
+  uint32_t whole=meters/1000u;
+  out[n++]=(char)('0'+(whole/100u)%10u);
+  out[n++]=(char)('0'+(whole/10u)%10u);
+  out[n++]=(char)('0'+whole%10u);
+  out[n++]='.';
+  out[n++]=(char)('0'+(meters%1000u)/100u);
+  out[n++]='K';
+ }else{
+  uint32_t whole=meters/1000000u,frac=(meters%1000000u)/1000u;
+  if(whole>=10u)out[n++]=(char)('0'+(whole/10u)%10u);
+  out[n++]=(char)('0'+whole%10u);
+  out[n++]='.';
+  out[n++]=(char)('0'+(frac/100u)%10u);
+  out[n++]=(char)('0'+(frac/10u)%10u);
+  out[n++]=(char)('0'+frac%10u);
+  out[n++]='M';
+ }
+ out[n]=0;w=n*5;if(w>max_width)w=max_width;x=right_x-w;
+ if(n*5>max_width)draw_text_small_fit(x,y,out,max_width,color);
+ else draw_text_small(x,y,out,1,color);
+}
 static uint64_t do_cargo_used(void){
  int i;uint64_t total=0;
  for(i=0;i<8;i++)if(i!=5){if(UINT64_MAX-total<do_minerals[i])return UINT64_MAX;total+=do_minerals[i];}
@@ -50833,13 +50880,12 @@ static void do_splitter_chain(int primary,int px,int py,int damage){
    chosen[n]=best;
    do_damage_target(best,damage/2);
   }
-  if(n>0)sfx_orbit_event(SFX_DO_CHAIN,n);
+  /* Splitter chain remains visual/gameplay-only; weapon SFX are muted. */
 }
 static void do_projectile_impact(int i){
  int target=do_proj_target[i],damage=do_proj_damage[i];
  if(do_proj_kind[i]==2){
    int ti,splash=do_proj_splash[i];
-   sfx_orbit_event(SFX_DO_MISSILE_BOOM,do_proj_slot[i]);
   if(do_target_is_alive(target)){
    int tx,ty;do_target_position(target,&tx,&ty);
    do_proj_tx[i]=(int16_t)tx;do_proj_ty[i]=(int16_t)ty;
@@ -50856,7 +50902,6 @@ static void do_projectile_impact(int i){
    if(do_target_is_alive(target)){
     do_target_position(target,&tx,&ty);
     do_proj_tx[i]=(int16_t)tx;do_proj_ty[i]=(int16_t)ty;
-    sfx_orbit_event(SFX_DO_HIT,do_proj_crit[i]?1:0);
     do_damage_target(target,damage);
    do_splitter_chain(target,tx,ty,damage);
   }
@@ -50980,10 +51025,8 @@ static int do_fire_mount(int slot,int copy,int mount_index,int total_mounts){
   do_proj_tx[i]=(int16_t)tx;do_proj_ty[i]=(int16_t)ty;
   do_proj_damage[i]=(int16_t)damage;do_proj_splash[i]=do_weapon_splash_spec[slot];
  }
- if(kind==1)sfx_orbit_event(SFX_DO_PLAYER_BEAM,slot+(ammo<<4)+(crit?128:0));
- else if(kind==2)sfx_orbit_event(SFX_DO_PLAYER_MISSILE,slot+(ammo<<4));
- else sfx_orbit_blaster(); /* bolts: the crackle-zap */
- if(do_ammo_just_emptied)sfx_orbit_event(SFX_DO_AMMO_EMPTY,ammo);
+ /* All player gun, beam, missile, impact, and ammo-empty weapon sounds
+  * are intentionally silent. Visual shots and damage remain unchanged. */
  return 1;
 }
 static void do_update_mounts(void){
@@ -51125,24 +51168,19 @@ static void do_draw_fighter(int i){
 }
 static void do_draw_boss(int i){
  int x=(int)(do_fx_fp[i]>>8),y=(int)(do_fy_fp[i]>>8);
- uint16_t gold=RGB15(25,17,5),bright=RGB15(31,24,9),bronze=RGB15(13,8,2);
- uint16_t blue=RGB15(6,21,31);
- /* Simple gold pyramid carrier: broad triangular wings, one central keel,
-  * two blue engine marks. Identical lightweight geometry for every boss. */
- do_fill_triangle_scan(x,y-21,x-31,y+7,x-19,y+15,gold);
- do_fill_triangle_scan(x,y-21,x+31,y+7,x+19,y+15,gold);
- do_fill_triangle_scan(x-19,y+15,x,y+22,x,y-5,bronze);
- do_fill_triangle_scan(x+19,y+15,x,y+22,x,y-5,bronze);
+ uint16_t bright=RGB15(31,24,9),bronze=RGB15(13,8,2),blue=RGB15(6,21,31);
+ /* Lightweight gold outline carrier. The former four filled scanline
+  * triangles were the heaviest single boss-render operation on screen. */
  draw_line_15(x,y-21,x-31,y+7,bright);
  draw_line_15(x,y-21,x+31,y+7,bright);
  draw_line_15(x-31,y+7,x-19,y+15,bright);
  draw_line_15(x+31,y+7,x+19,y+15,bright);
  draw_line_15(x-19,y+15,x,y+22,bright);
  draw_line_15(x+19,y+15,x,y+22,bright);
- draw_line_15(x,y-15,x,y+17,bright);
+ draw_line_15(x,y-17,x,y+18,bright);
  draw_line_15(x-12,y+2,x+12,y+2,bronze);
- fill_rect(x-4,y-3,8,7,bronze);
- fill_rect(x-2,y-2,4,3,bright);
+ fill_rect(x-4,y-4,8,13,bronze);
+ fill_rect(x-2,y-2,4,4,bright);
  fill_rect(x-13,y+13,4,3,blue);fill_rect(x+9,y+13,4,3,blue);
  {int left=x-17,top=y-30;if(left<2)left=2;if(left>204)left=204;if(top<2)top=2;
   fill_rect(left,top,34,4,RGB15(1,2,5));
@@ -52379,7 +52417,7 @@ static void do_draw_compass(void){
    if(bmag>0)draw_filled_circle(cx+(bdx*12)/bmag,cy+(bdy*12)/bmag,((do_tick>>3)&1)?2:1,RGB15(8,28,31));
   }}
  do_menu_text(212,35,"BASE",RGB15(14,24,28));
- do_draw_u64_compact_right(236,44,(uint64_t)do_world_depth(),40,RGB15(20,27,29));
+ do_draw_distance_compact_right(236,44,(uint32_t)do_world_depth(),40,RGB15(20,27,29));
 }
 static void do_draw_cargo_gauge(void){
  int pct=do_cargo_percent();
@@ -52773,6 +52811,33 @@ static void do_draw_mode_lamp(void){
                 (do_tick&4)?RGB15(31,12,8):RGB15(31,24,10));
  }
 }
+static void do_draw_stargate_world(int gx,int gy){
+ static const int8_t ox[8]={0,8,12,8,0,-8,-12,-8};
+ static const int8_t oy[8]={-12,-8,0,8,12,8,0,-8};
+ int k,phase=(do_tick>>2)&3;
+ uint16_t rim=(phase&1)?RGB15(9,27,31):RGB15(5,20,31);
+ uint16_t hot=(phase&1)?RGB15(24,31,31):RGB15(8,25,31);
+ do_track(gx-15,gy-15,gx+16,gy+16);
+ draw_filled_circle(gx,gy,14,RGB15(2,6,13));
+ draw_filled_circle(gx,gy,12,rim);
+ draw_filled_circle(gx,gy,9,RGB15(1,4,10));
+ for(k=0;k<8;k++){
+  int a=(k+phase*2)&7,b=(a+1)&7;
+  draw_line_15(gx+ox[a],gy+oy[a],gx+ox[b],gy+oy[b],rim);
+  draw_filled_circle(gx+ox[a],gy+oy[a],1,hot);
+ }
+ draw_filled_circle(gx,gy,7,RGB15(2,10,22));
+ draw_filled_circle(gx,gy,4,(phase&1)?RGB15(5,22,31):RGB15(3,15,27));
+ draw_line_15(gx-5,gy+2,gx+4,gy-3,hot);
+ draw_line_15(gx-3,gy+5,gx+5,gy+1,rim);
+ if(do_stargate_in_range()){
+  /* Keep the A prompt visible even before the ring is charged. It sits to
+   * the left of the ring, clear of the lower speedometer strip. */
+  do_track(gx-72,gy-4,gx-14,gy+7);
+  draw_text_small(gx-70,gy-2,"A STARGATE",1,
+                  do_gate_energy>=DO_GATE_MAX?RGB15(13,31,31):RGB15(18,24,27));
+ }
+}
 static void do_draw(void){
  int i,x=120,y=80;
  int xp_sig,cargo_sig,full_frame,hud_force,moon_old_x,moon_old_y;
@@ -52806,7 +52871,11 @@ static void do_draw(void){
   /* LAG FIX: from 100,000 m the readout only shows 0.1K steps, so only
    * repaint the compass when that shown number changes (every ~100 m)
    * instead of nearly every frame. Under 100,000 m it stays exact. */
-  {int dep=do_world_depth();compass_sig=do_hud_hash(compass_sig,dep>=100000?(dep/100)+1000000:dep);}
+  {int dep=do_world_depth();
+   int shown=(dep>=1000000)?(dep/1000)+2000000:
+             (dep>=100000)?(dep/100)+1000000:dep;
+   compass_sig=do_hud_hash(compass_sig,shown);
+  }
   for(bi=0;bi<DO_SUPPLY_BOXES;bi++)if(do_box_live[bi]){
    int bdx=do_bx[bi]-120,bdy=do_by[bi]-80,bmag=do_approx_len(bdx,bdy);
    if(bmag>0){box_any=1;
@@ -52823,6 +52892,7 @@ static void do_draw(void){
  speed_sig=do_hud_hash(speed_sig,do_boost_cd>0);
  speed_sig=do_hud_hash(speed_sig,do_flight_mode);
  speed_sig=do_hud_hash(speed_sig,do_auto_boost);
+ speed_sig=do_hud_hash(speed_sig,do_cloak_active);
  speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer);
  speed_sig=do_hud_hash(speed_sig,do_mode_lock_timer>0?((do_tick&4)?1:0):0);
  full_frame=(do_full_frame||!do_prev_station_valid||
@@ -52878,6 +52948,7 @@ static void do_draw(void){
  if(xp_dirty)do_draw_xp_side_gauge();
  if(cargo_dirty)do_draw_cargo_gauge();
  do_draw_loot_popup();
+ {int gx,gy;do_stargate_screen_position(&gx,&gy);do_draw_stargate_world(gx,gy);}
  if(speed_dirty){
   int speed=do_speed_value(),green=0,red=0,cruise=do_frame_cruise_speed(),boost=do_frame_boost_speed();
   uint16_t bc=(do_boost_cd>0)?RGB15(31,26,4):RGB15(8,28,10);
@@ -52893,6 +52964,8 @@ static void do_draw(void){
   if(red>0)fill_rect(85,149,red,4,RGB15(31,6,5));
   fill_rect(102,145,10,10,bc);draw_rect_outline(102,145,10,10,RGB15(2,5,6));
   do_draw_mode_lamp();
+  if(do_cloak_active){do_track(46,135,88,143);
+   draw_text_small(47,136,"CLOAKED",1,RGB15(8,26,31));}
  }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
  if(do_mine_lock&&do_mining_target>=0&&do_mining_target<DO_ROCKS&&do_rhp[do_mining_target]>0){
@@ -53059,17 +53132,24 @@ static void do_draw(void){
   }
  }
  if(do_gate_notice>0){char gb[28];do_gate_notice--;do_track(40,58,200,70);
-  if(do_gate_energy>=DO_GATE_MAX)draw_text_small(46,60,"GATE FULL - DOCK AT BASE",1,RGB15(31,28,10));
+  if(do_gate_energy>=DO_GATE_MAX)draw_text_small(46,60,"GATE FULL - FIND RING",1,RGB15(31,28,10));
   else{do_gate_fmt(gb);draw_text_small(60,60,gb,1,RGB15(20,27,31));}}
  if(do_warp_active){do_track(116,44,162,54);
   draw_text_small(118,46,"WARP DRIVE",1,RGB15(24,21,31));}
- else if(do_cloak_active){do_track(116,44,162,54);
-  draw_text_small(118,46,"CLOAK ON",1,RGB15(8,26,31));}
+ /* Cloaked status now lives above the speedometer, clear of the ship. */
  if(do_boss_kind>=0){
-  do_track(76,16,208,34);
-  do_draw_boss_skull(86,25);
-  draw_text_small_fit(96,23,do_boss_name(do_boss_kind),108,
-                      do_boss_kind==0?RGB15(31,16,10):(do_boss_kind==1?RGB15(25,13,31):RGB15(22,29,31)));
+  uint16_t boss_col=do_boss_kind==0?RGB15(31,16,10):
+                    (do_boss_kind==1?RGB15(25,13,31):RGB15(22,29,31));
+  /* Keep the title in the slim gap between ammo and compass HUDs. The
+   * Dreadnought is split over two short lines instead of spilling over
+   * the player's hull/shield bars. */
+  do_track(140,2,190,18);
+  if(do_boss_kind==2){
+   draw_text_small_fit(141,3,"PRISMATIC",48,boss_col);
+   draw_text_small_fit(141,10,"DREADNOUGHT",48,boss_col);
+  }else{
+   draw_text_small_fit(141,6,do_boss_name(do_boss_kind),48,boss_col);
+  }
  }
  /* Only repainted gauges need presenting; a cached gauge is already
   * on screen, and anything flying over it presents via its own
@@ -53407,6 +53487,12 @@ static void do_draw_pause_body(void){
    do_draw_mana_icon(105,57,RGB15(4,22,28));
    draw_text_small(118,54,"MANA",1,RGB15(10,28,31));
    do_draw_u64_compact(140,54,(uint64_t)prismatic_mana,30,RGB15(24,27,29));
+   fill_rect(94,68,84,16,RGB15(3,7,12));draw_rect_outline(94,68,84,16,RGB15(8,14,19));
+   draw_filled_circle(104,76,5,RGB15(2,8,16));draw_filled_circle(104,76,3,RGB15(5,22,31));
+   draw_filled_circle(104,76,1,RGB15(20,31,31));
+   draw_text_small(114,73,"GATE",1,RGB15(12,25,29));
+   do_draw_number(139,72,do_gate_energy,RGB15(21,29,31));
+   draw_text_small(155,73,"/250",1,RGB15(15,20,23));
    do_draw_coin_icon(20,117);do_draw_u64_compact(30,114,(uint64_t)(do_gold<0?0:do_gold),56,RGB15(27,22,9));
    draw_text_small(94,114,"BLUEPRINTS",1,RGB15(19,15,27));do_draw_number(150,114,do_blueprint_count(),RGB15(24,21,30));draw_text_small(162,114,"/26",1,RGB15(15,18,22));
   }else if(do_inv_tab==1){
@@ -53478,7 +53564,7 @@ static void do_draw_pause_body(void){
   do_menu_text(18,120,"ROCKS MINED",RGB15(13,20,24));do_draw_u64_compact(110,120,do_asteroids_mined,52,RGB15(24,27,29));
   do_menu_text(168,120,"HITS",RGB15(13,20,24));do_draw_u64_compact(198,120,do_hits_taken,30,RGB15(24,27,29));
   {char hold_text[32]="HOLD: ";int n=6,v=do_cargo_capacity_each();char rev[12];int r=0;do{rev[r++]=(char)('0'+v%10);v/=10;}while(v&&r<10);while(r>0&&n<24)hold_text[n++]=rev[--r];hold_text[n]=0;draw_text_small_fit(18,140,hold_text,205,RGB15(12,19,22));}
-  {char gb[28];do_gate_fmt(gb);draw_text_small_fit(18,150,gb,205,RGB15(12,19,22));}
+  {char gb[28];do_gate_fmt(gb);draw_text_small_fit(112,150,gb,116,RGB15(12,19,22));}
  }else if(do_pause_page==5){
   /* Shared pause OPTIONS: MUSIC / SFX / track / AUTO MUTE / BACK */
   for(i=0;i<5;i++){int yy=44+i*20;char lbl[24];pause_opt_label(i,lbl);if(i==pause_opt_sel)do_menu_text(52,yy,">",RGB15(31,25,8));do_menu_text(68,yy,lbl,i==pause_opt_sel?RGB15(29,29,25):RGB15(16,20,24));}
@@ -53505,6 +53591,35 @@ static void do_warp_to_base(void){
  do_full_frame=1;do_present_full=1;do_prev_count=0;do_prev_station_valid=0;
  sfx_orbit_event(SFX_DO_WARP,0);
 }
+/* A compact, low-cost portal animation runs only after the pilot confirms
+ * a direction. It grows a blue aperture, pulses its rim, then transports. */
+static void do_stargate_animation(int dir){
+ static const int8_t px[8]={0,7,11,7,0,-7,-11,-7};
+ static const int8_t py[8]={-11,-7,0,7,11,7,0,-7};
+ const char *dest=(dir==0)?"NORTH":((dir==1)?"SOUTH":((dir==2)?"EAST":"WEST"));
+ int frame,k;
+ for(frame=0;frame<10;frame++){
+  int r=7+frame*2,phase=frame&1;
+  uint16_t blue=phase?RGB15(12,29,31):RGB15(5,20,31);
+  gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
+  fill_rect(4,4,232,152,RGB15(1,4,9));
+  draw_rect_outline(4,4,232,152,RGB15(7,17,25));
+  draw_filled_circle(120,75,r+5,RGB15(2,9,20));
+  draw_filled_circle(120,75,r+2,blue);
+  draw_filled_circle(120,75,r-1,RGB15(1,5,13));
+  draw_filled_circle(120,75,(r*2)/3,phase?RGB15(3,15,27):RGB15(2,10,22));
+  for(k=0;k<8;k++){
+   int q=(k+frame)&7;
+   draw_line_15(120+px[q]*r/11,75+py[q]*r/11,
+                120+px[(q+1)&7]*r/11,75+py[(q+1)&7]*r/11,blue);
+   draw_filled_circle(120+px[q]*(r+3)/11,75+py[q]*(r+3)/11,1,RGB15(23,31,31));
+  }
+  do_menu_text(83,17,"STARGATE",RGB15(18,28,31));
+  do_menu_text(86,124,frame<7?"PORTAL OPENING":"TRANSPORTING",RGB15(12,27,31));
+  do_menu_text(100,137,dest,RGB15(16,22,27));
+  do_present_full=1;do_full_frame=1;do_present();vsync();
+ }
+}
 /* StarGate jump: dir 0=N 1=S 2=E 3=W. The base ends up 250,000 m behind. */
 static void do_stargate_jump(int dir){
  int sx=120,sy=80;
@@ -53512,6 +53627,7 @@ static void do_stargate_jump(int dir){
  else if(dir==1)sy=80-DO_GATE_JUMP_METERS;
  else if(dir==2)sx=120-DO_GATE_JUMP_METERS; /* flew east: base is west */
  else sx=120+DO_GATE_JUMP_METERS;
+ do_stargate_animation(dir);
  do_gate_energy=0;do_gate_menu=0;do_gate_notice=0;
  do_warp_sx=sx;do_warp_sy=sy;
  do_paused=0;do_warp_to_base();
@@ -53572,8 +53688,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   if(do_gate_menu==1){
    if(pressed&KEY_A){do_gate_menu=2;sfx_orbit_event(SFX_DO_EQUIP,1);do_draw_gate_menu();do_present();}
    else if(pressed&KEY_B){
-    do_gate_menu=0;do_station_menu=1;do_station_sell_menu=0;do_frame_cursor=do_frame_equipped;do_frame_notice=0;
-    do_draw_station_menu();do_present();
+    do_gate_menu=0;do_draw();do_present();
    }
   }else{
    int gdir=-1;
@@ -54215,10 +54330,13 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    if(do_station_in_dock_range()&&do_mining_laser_timer>0){
     do_mode_lock_timer=45;
     sfx_orbit_event(SFX_DO_DENIED,1);
-   }else if(do_station_in_dock_range()&&do_gate_energy>=DO_GATE_MAX){
-    do_gate_menu=1;sfx_orbit_event(SFX_DO_DOCK,0);
-    do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
-    do_draw_gate_menu();do_present();return;
+   }else if(do_stargate_in_range()){
+    if(do_gate_energy>=DO_GATE_MAX){
+     do_gate_menu=1;sfx_orbit_event(SFX_DO_DOCK,0);
+     do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
+     do_draw_gate_menu();do_present();return;
+    }
+    do_gate_notice=90;
    }else if(do_station_in_dock_range()){
     do_station_menu=1;do_station_sell_menu=0;do_frame_cursor=do_frame_equipped;do_frame_notice=0;
     sfx_orbit_event(SFX_DO_DOCK,0);
