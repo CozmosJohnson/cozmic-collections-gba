@@ -3251,7 +3251,7 @@ static __attribute__((unused)) void sfx_tone(uint16_t rate, uint8_t len_ticks, u
 static __attribute__((unused)) void sfx_stop(void) { sfx_fish_stop(); }
 static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; (void)total; (void)reversing; }
 
-/* ===== Background music: twenty-seven synth / sci-fi / arcade tracks =====
+/* ===== Background music: twenty-nine synth / sci-fi / arcade tracks =====
  * Uses only the four built-in GBA sound channels, so it adds no ROM data
  * and no interrupts. A hardware clock (timers 2+3) keeps the tempo steady
  * even if a screen is slow; music_update() is called from every vsync.
@@ -3265,8 +3265,10 @@ static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; 
  * Glass Orbit family: sparse pad arp, long sub bass, slow lead.
  * Track 20 AFTERBURNER is the title tune and always starts the
  * game: 148 BPM boss drive, hook in from bar 1. Track 24 FREE
- * AS THE WIND is a 112 BPM haunted music box; tracks 25-27 are
- * HAUNTED ORBIT, PALE COMET and VOID CAROUSEL. */
+ * AS THE WIND is the actual Papillon waltz melody, kept low and
+ * warm; tracks 25-27 are HAUNTED ORBIT, PALE COMET and VOID
+ * CAROUSEL. Tracks 28-29 are GHOST RIDERS and IRON MAN, also
+ * kept low: no thin duty, no hats, no high lead. */
 #ifndef MUS_W16
 #define MUS_W16(a) (*(volatile uint16_t *)(a))
 #endif
@@ -3304,7 +3306,7 @@ static const uint8_t mus_prog[4][8] = {
 /* drum bits: 1 kick, 2 snare, 4 hat, 8 open hat.
  * 8/9 are dubstep half-time (kick on 1, snare on 3), 10 is the
  * build, 11 is the sparse intro version of the half-time beat. */
-static const uint8_t mus_drum_pat[17][16] = {
+static const uint8_t mus_drum_pat[21][16] = {
     { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0 },
     { 1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0 },
     { 1,0,8,0, 1,0,8,0, 1,0,8,0, 1,0,8,0 },
@@ -3321,12 +3323,16 @@ static const uint8_t mus_drum_pat[17][16] = {
     { 1,0,0,4, 2,0,0,4, 1,0,0,4, 2,0,4,0 },  /* 13: train-beat shuffle */
     { 1,0,0,0, 0,0,4,0, 0,0,0,0, 2,0,4,0 },  /* 14: sparse western */
     { 1,0,0,0, 4,0,0,0, 4,0,0,0, 0,0,0,0 },  /* 15: waltz oom-pah-pah */
-    { 0,0,0,0, 4,0,0,0, 0,0,0,4, 0,0,0,0 }   /* 16: music-box tick   */
+    { 0,0,0,0, 4,0,0,0, 0,0,0,4, 0,0,0,0 },  /* 16: music-box tick   */
+    { 1,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0 },  /* 17: soft waltz kick, no hat */
+    { 1,0,0,1, 2,0,0,1, 1,0,0,1, 2,0,0,1 },  /* 18: gallop, hatless (Ghost Riders) */
+    { 1,0,0,0, 2,0,0,0, 1,0,1,0, 2,0,0,0 },  /* 19: heavy rock, hatless (Iron Man) */
+    { 1,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,0,0 }   /* 20: sparse kick + late snare */
 };
 /* Bass: 0 driving 16ths, 1 eighths, 2 long sub, 3 syncopated sub,
  * 4 driving eighths for builds, 5 one sparse sub hit,
  * 6 country boom-chick, 7 gallop. 1 = root, 2 = octave, 3 = fifth. */
-static const uint8_t mus_bass_pat[10][16] = {
+static const uint8_t mus_bass_pat[11][16] = {
     { 1,1,2,1, 1,1,2,1, 1,1,2,1, 1,2,1,2 },
     { 1,0,1,0, 1,0,2,0, 1,0,1,0, 1,0,2,0 },
     { 1,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0 },
@@ -3336,9 +3342,10 @@ static const uint8_t mus_bass_pat[10][16] = {
     { 1,0,3,0, 1,0,3,0, 1,0,3,0, 1,0,3,2 },  /* 6: boom-chick root/fifth */
     { 1,0,0,1, 3,0,0,1, 1,0,0,1, 3,0,2,0 },  /* 7: gallop root/fifth */
     { 1,0,0,0, 3,0,0,0, 3,0,0,0, 0,0,0,0 },  /* 8: waltz root/fifth/fifth */
-    { 1,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,0,0 }   /* 9: sparse waltz bass */
+    { 1,0,0,0, 0,0,0,0, 3,0,0,0, 0,0,0,0 },  /* 9: sparse waltz bass */
+    { 1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0 }   /* 10: quarter root pulse (Iron Man) */
 };
-static const uint8_t mus_bass_len[10] = { 232, 216, 16, 128, 200, 32, 188, 216, 128, 64 };
+static const uint8_t mus_bass_len[11] = { 232, 216, 16, 128, 200, 32, 188, 216, 128, 64, 180 };
 static const uint8_t mus_arp_pat[16] = { 0,1,2,3, 2,1,2,3, 0,1,2,3, 2,1,2,1 };
 
 static const uint8_t mus_lead_verse[4][16] = {
@@ -4728,76 +4735,84 @@ static const struct MusSec mus_sec23[9] = {
     {  8, 3, 5, 3, 0, 3,24, 6, 0, 0 }
 };
 
-/* ===== Track 24: "Free as the Wind" - 112 BPM spooky-whimsical, A minor.
- * Rewritten again: the slow pad version droned, so
- * this one is a haunted music box at a walking pace. The hook is in
- * from bar 1 (no eight-bar pad intro), plucked arp on the eighths,
- * boom-chick bass, sparse western drums, and a lead that keeps
- * sliding through Eb against the E chord for the spook. Am-F-C-E
- * verse/chorus, Dm-G-F-E lift, Bb shadow in the break. In the
- * shuffle with the rest now. ===== */
-static const uint8_t mus_chord_root24[8]  = { 33, 29, 36, 28, 26, 31, 34, 27 };
-static const uint8_t mus_chord_minor24[8] = { 1, 0, 0, 0, 1, 0, 0, 0 };
+/* ===== Track 24: "Free as the Wind" - 96 BPM waltz (3/4, steps=12),
+ * A minor. This is the actual Papillon theme melody now, not a tune
+ * in its spirit: E B C | C B A | E... B A | E G# B | C B E, then
+ * A G# D | D E F | E D F, the butterfly repeat, and the
+ * E D E | F... free-as-the-wind hook resolving to A.
+ * LOW AND WARM ON PURPOSE: written notes are 56-79, so with the
+ * engine octave drop they sound 44-67 (mostly A3-E4, top note G4
+ * once as a pickup), lead duty is 50 percent (2) with a slow decay
+ * instead of the old thin 25 percent, arp sits an octave under the
+ * lead at vol 5-6, bass is waltz root/fifth, and the only drum is
+ * one low kick a bar (pattern 17, no hat, no crash). Nothing in
+ * here should whistle or whine. Am-E-Dm-G-C-F harmony. ===== */
+static const uint8_t mus_chord_root24[8]  = { 33, 28, 26, 31, 36, 29, 33, 28 };
+static const uint8_t mus_chord_minor24[8] = { 1, 0, 1, 0, 0, 0, 1, 0 };
 static const uint8_t mus_prog24[4][8] = {
-    { 0,1,2,3,0,1,3,3 },   /* verse:  Am F C E Am F E E   */
-    { 4,5,1,3,4,5,1,3 },   /* lift:   Dm G F E Dm G F E   */
-    { 0,1,2,3,0,1,3,3 },   /* chorus: Am F C E Am F E E   */
-    { 0,3,1,3,0,3,6,3 }    /* break:  Am E F E Am E Bb E  */
+    { 0,0,1,1,1,1,2,3 },   /* verse:  Am Am E E E E Dm G   */
+    { 4,4,0,0,1,1,1,0 },   /* verse2: C C Am Am E E E Am   */
+    { 2,3,0,5,2,3,4,0 },   /* hook:   Dm G Am F Dm G C Am  */
+    { 0,0,1,1,1,2,1,0 }    /* break:  Am Am E E E Dm E Am  */
 };
 static const uint8_t mus_arp_pat24[16] = { 0,MUS_R,1,MUS_R,2,MUS_R,1,MUS_R,3,MUS_R,2,MUS_R,1,MUS_R,2,MUS_R };
 static const uint8_t mus_lead_verse24[8][16] = {
-    { 76,MUS_H,MUS_H,MUS_H,79,MUS_H,76,MUS_H,72,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H },
-    { 77,MUS_H,MUS_H,MUS_H,76,MUS_H,72,MUS_H,69,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H },
-    { 79,MUS_H,MUS_H,MUS_H,76,MUS_H,72,MUS_H,74,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
-    { 76,MUS_H,MUS_H,MUS_H,75,MUS_H,71,MUS_H,68,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H },
-    { 76,MUS_H,MUS_H,MUS_H,79,MUS_H,81,MUS_H,79,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
-    { 77,MUS_H,MUS_H,MUS_H,81,MUS_H,79,MUS_H,76,MUS_H,MUS_H,MUS_H,74,MUS_H,MUS_H,MUS_H },
-    { 75,MUS_H,MUS_H,MUS_H,71,MUS_H,68,MUS_H,71,MUS_H,MUS_H,MUS_H,75,MUS_H,MUS_H,MUS_H },
-    { 76,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,68,MUS_H,MUS_H,MUS_H,80,MUS_H,MUS_H,MUS_H }
+    {    76,MUS_H,MUS_H,MUS_H,   71,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    72,MUS_H,MUS_H,MUS_H,   71,MUS_H,MUS_H,MUS_H,   69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   71,MUS_H,   69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,   68,MUS_H,MUS_H,MUS_H,   71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    72,MUS_H,MUS_H,MUS_H,   71,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    69,MUS_H,MUS_H,MUS_H,   68,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    74,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,   77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
 };
-static const uint8_t mus_lead_pre24[4][16] = {
-    { 74,MUS_H,MUS_H,MUS_H,77,MUS_H,81,MUS_H,79,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H },
-    { 79,MUS_H,MUS_H,MUS_H,83,MUS_H,79,MUS_H,74,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H },
-    { 81,MUS_H,MUS_H,MUS_H,79,MUS_H,77,MUS_H,76,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H },
-    { 75,MUS_H,MUS_H,MUS_H,76,MUS_H,80,MUS_H,83,MUS_H,MUS_H,MUS_H,80,MUS_H,MUS_H,MUS_H }
+static const uint8_t mus_lead_pre24[8][16] = {
+    {    74,MUS_H,MUS_H,MUS_H,   77,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    74,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,   71,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    72,MUS_H,MUS_H,MUS_H,   71,MUS_H,MUS_H,MUS_H,   69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   71,MUS_H,   69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,   68,MUS_H,MUS_H,MUS_H,   71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    72,MUS_H,MUS_H,MUS_H,   71,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    72,MUS_H,MUS_H,MUS_H,   69,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
 };
 static const uint8_t mus_lead_chorus24[8][16] = {
-    { 84,MUS_H,MUS_H,MUS_H,81,MUS_H,79,MUS_H,76,MUS_H,MUS_H,MUS_H,79,MUS_H,MUS_H,MUS_H },
-    { 81,MUS_H,MUS_H,MUS_H,84,MUS_H,81,MUS_H,77,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H },
-    { 84,MUS_H,MUS_H,MUS_H,79,MUS_H,76,MUS_H,79,MUS_H,MUS_H,MUS_H,84,MUS_H,MUS_H,MUS_H },
-    { 83,MUS_H,MUS_H,MUS_H,80,MUS_H,76,MUS_H,75,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H },
-    { 81,MUS_H,MUS_H,MUS_H,84,MUS_H,88,MUS_H,84,MUS_H,MUS_H,MUS_H,81,MUS_H,MUS_H,MUS_H },
-    { 86,MUS_H,MUS_H,MUS_H,84,MUS_H,81,MUS_H,79,MUS_H,MUS_H,MUS_H,77,MUS_H,MUS_H,MUS_H },
-    { 80,MUS_H,MUS_H,MUS_H,83,MUS_H,80,MUS_H,76,MUS_H,MUS_H,MUS_H,75,MUS_H,MUS_H,MUS_H },
-    { 76,MUS_H,MUS_H,MUS_H,71,MUS_H,68,MUS_H,64,MUS_H,MUS_H,MUS_H,68,MUS_H,71,MUS_H }
+    {    76,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   74,MUS_H,   72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    71,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    69,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    77,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
 };
 static const uint8_t mus_lead_break24[8][16] = {
-    { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,68,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 77,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 75,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 68,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 74,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,70,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
-    { 71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+    {    69,MUS_H,MUS_H,MUS_H,   64,MUS_H,MUS_H,MUS_H,   65,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    65,MUS_H,MUS_H,MUS_H,   64,MUS_H,MUS_H,MUS_H,   60,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   59,MUS_H,   57,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    64,MUS_H,MUS_H,MUS_H,   56,MUS_H,MUS_H,MUS_H,   59,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    60,MUS_H,MUS_H,MUS_H,   59,MUS_H,MUS_H,MUS_H,   64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    62,MUS_H,MUS_H,MUS_H,   64,MUS_H,MUS_H,MUS_H,   65,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    60,MUS_H,MUS_H,MUS_H,   56,MUS_H,MUS_H,MUS_H,   59,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
 };
 static const struct MusLead mus_lead_tab24[5] = {
     { 0,0,0,0 },
-    { mus_lead_verse24,  7, (uint16_t)((10u << 12) | (4u << 8) | (1u << 6)), 0 },
-    { mus_lead_pre24,    3, (uint16_t)((10u << 12) | (3u << 8) | (1u << 6)), 0 },
-    { mus_lead_chorus24, 7, (uint16_t)((11u << 12) | (3u << 8) | (2u << 6)), 1 },
-    { mus_lead_break24,  7, (uint16_t)(( 8u << 12) | (0u << 8) | (1u << 6)), 1 }
+    { mus_lead_verse24,  7, (uint16_t)((10u << 12) | (6u << 8) | (2u << 6)), 0 },
+    { mus_lead_pre24,    7, (uint16_t)((10u << 12) | (6u << 8) | (2u << 6)), 0 },
+    { mus_lead_chorus24, 7, (uint16_t)((10u << 12) | (6u << 8) | (2u << 6)), 1 },
+    { mus_lead_break24,  7, (uint16_t)(( 8u << 12) | (7u << 8) | (2u << 6)), 0 }
 };
 static const struct MusSec mus_sec24[9] = {
-    { 4,0,16, 3,1,9,24,6,0,0 },  /* intro: hook + music-box tick */
-    { 8,0,14,11,1,6,24,7,0,0 },  /* verse: sparse western        */
-    { 8,1,14,11,2,6,24,7,0,0 },  /* lift                         */
-    { 8,2, 3,11,3,1,24,8,0,0 },  /* chorus: full drums           */
-    { 8,3,16, 3,4,9,24,6,0,0 },  /* break: tick + long notes     */
-    { 8,0,14,11,1,6,24,7,0,0 },  /* verse 2                      */
-    { 8,1,14,11,2,6,24,7,0,0 },  /* lift 2                       */
-    { 8,2, 3,11,3,1,24,8,0,0 },  /* chorus 2                     */
-    { 4,3,16, 3,4,9,24,6,0,0 }   /* outro: break, first 4 bars   */
+    { 8,0,17,3,1,8,24,5,0,6 },  /* verse: melody from bar 1, soft kick */
+    { 8,1,17,3,2,8,24,5,0,6 },  /* verse 2 + butterfly + look at me    */
+    { 8,2,17,3,3,8,24,6,0,6 },  /* free as the wind hook               */
+    { 8,0,17,3,1,8,24,5,0,6 },  /* verse again                         */
+    { 8,1,17,3,2,8,24,5,0,6 },
+    { 8,2,17,3,3,8,24,6,0,6 },  /* hook again                          */
+    { 8,3,17,3,4,9,24,5,0,7 },  /* break: same tune an octave lower    */
+    { 8,2,17,3,3,8,24,6,0,6 },  /* final hook                          */
+    { 8,3,17,1,4,9,24,0,0,7 }   /* outro: low tune, bass + kick only   */
 };
 
 /* ===== Track 25: "Haunted Orbit" - 70 BPM slow spooky sci-fi, G minor.
@@ -4986,6 +5001,151 @@ static const struct MusSec mus_sec27[8] = {
     {  8,3,0,2,0,0,24,6,0,7 }
 };
 
+
+/* ===== Track 28: "Ghost Riders in the Sky" - 120 BPM, A minor.
+ * The actual melody: E A A A B C C C | A G G G E G A (an old cowpoke
+ * went riding out one dark and windy day), the same line up to
+ * D E E E C E for his way, D E A A A A E E for the mighty herd,
+ * F F F A C C C C | C A A G A for ploughing through the ragged
+ * skies, then yippee-yi-ay (E E E G), yippee-yi-oh (E G A) and
+ * F F F C C A, ghost riders in the sky. Kept low like a voice:
+ * written 64-81 sounds 52-69 (E3-A4, the A only on the herd and
+ * the yippee), 50 percent duty, gallop bass, hatless gallop drums
+ * (pattern 18), sparse low arp. Am-C-E-F-Dm harmony. ===== */
+static const uint8_t mus_chord_root28[8]  = { 33, 36, 29, 26, 28, 31, 33, 28 };
+static const uint8_t mus_chord_minor28[8] = { 1, 0, 0, 1, 0, 0, 1, 0 };
+static const uint8_t mus_prog28[4][8] = {
+    { 0,1,0,4,0,0,2,3 },   /* verse:  Am C Am E Am Am F Dm */
+    { 1,0,2,0,1,0,2,0 },   /* chorus: C Am F Am C Am F Am  */
+    { 1,0,2,0,1,0,2,0 },   /* final chorus, same changes   */
+    { 0,1,0,4,0,1,0,4 }    /* break:  Am C Am E            */
+};
+static const uint8_t mus_arp_pat28[16] = { 0,MUS_R,MUS_R,1,MUS_R,MUS_R,2,MUS_R,0,MUS_R,MUS_R,1,MUS_R,MUS_R,2,MUS_R };
+static const uint8_t mus_lead_verse28[8][16] = {
+    {    64,MUS_H,   69,MUS_H,   69,MUS_H,   69,MUS_H,   71,MUS_H,   72,MUS_H,   72,MUS_H,   72,MUS_H },
+    {    69,MUS_H,   67,MUS_H,   67,MUS_H,   67,MUS_H,   64,MUS_H,   67,MUS_H,   69,MUS_H,MUS_H,MUS_H },
+    {    64,MUS_H,   69,MUS_H,   69,MUS_H,   69,MUS_H,   71,MUS_H,   72,MUS_H,   72,MUS_H,   72,MUS_H },
+    {    74,MUS_H,   76,MUS_H,   76,MUS_H,   76,MUS_H,   72,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    74,MUS_H,   76,MUS_H,   81,MUS_H,   81,MUS_H,   81,MUS_H,   81,MUS_H,   76,MUS_H,   76,MUS_H },
+    {    76,MUS_H,   76,MUS_H,   76,MUS_H,   76,MUS_H,   74,MUS_H,   72,MUS_H,   69,MUS_H,MUS_H,MUS_H },
+    {    65,MUS_H,   65,MUS_H,   65,MUS_H,   69,MUS_H,   72,MUS_H,   72,MUS_H,   72,MUS_H,   72,MUS_H },
+    {    72,MUS_H,   69,MUS_H,   69,MUS_H,   67,MUS_H,   69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+};
+static const uint8_t mus_lead_pre28[8][16] = {
+    {    76,MUS_H,   76,MUS_H,   76,MUS_H,   79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,   79,MUS_H,   81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H },
+    {    77,MUS_H,   77,MUS_H,   77,MUS_H,MUS_H,MUS_H,   72,MUS_H,   72,MUS_H,   69,MUS_H,MUS_H,MUS_H },
+    {    64,MUS_H,MUS_H,MUS_H,   67,MUS_H,MUS_H,MUS_H,   69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,   76,MUS_H,   76,MUS_H,   79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,   79,MUS_H,   81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H },
+    {    77,MUS_H,   77,MUS_H,   77,MUS_H,MUS_H,MUS_H,   72,MUS_H,   72,MUS_H,   69,MUS_H,MUS_H,MUS_H },
+    {    69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   64,MUS_H }
+};
+static const uint8_t mus_lead_chorus28[8][16] = {
+    {    76,MUS_H,   76,MUS_H,   79,MUS_H,   81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    81,MUS_H,MUS_H,MUS_H,   79,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,   69,MUS_H,MUS_H,MUS_H },
+    {    77,MUS_H,   77,MUS_H,   77,MUS_H,MUS_H,MUS_H,   72,MUS_H,   72,MUS_H,   69,MUS_H,MUS_H,MUS_H },
+    {    64,MUS_H,   67,MUS_H,   69,MUS_H,   71,MUS_H,   72,MUS_H,   76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,   76,MUS_H,   79,MUS_H,   81,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
+    {    81,MUS_H,MUS_H,MUS_H,   79,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,   69,MUS_H,MUS_H,MUS_H },
+    {    77,MUS_H,   77,MUS_H,   77,MUS_H,MUS_H,MUS_H,   72,MUS_H,   72,MUS_H,   69,MUS_H,MUS_H,MUS_H },
+    {    69,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_break28[4][16] = {
+    {    69,MUS_H,MUS_H,MUS_H,   69,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H,   69,MUS_H,MUS_H,MUS_H,   67,MUS_H,MUS_H,MUS_H },
+    {    69,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H,   72,MUS_H,MUS_H,MUS_H },
+    {    71,MUS_H,MUS_H,MUS_H,   68,MUS_H,MUS_H,MUS_H,   64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H }
+};
+static const struct MusLead mus_lead_tab28[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse28,  7, (uint16_t)((10u << 12) | (4u << 8) | (2u << 6)), 0 },
+    { mus_lead_pre28,    7, (uint16_t)((11u << 12) | (5u << 8) | (2u << 6)), 1 },
+    { mus_lead_chorus28, 7, (uint16_t)((11u << 12) | (5u << 8) | (2u << 6)), 1 },
+    { mus_lead_break28,  3, (uint16_t)(( 8u << 12) | (6u << 8) | (2u << 6)), 0 }
+};
+static const struct MusSec mus_sec28[9] = {
+    { 8,0,18,3,1,7,24,5,0,3 },  /* verse: cowpoke, herd, ragged skies */
+    { 8,1,18,3,2,6,24,5,0,3 },  /* yippee chorus                      */
+    { 8,0,18,3,1,7,24,5,0,3 },  /* verse 2, same melody               */
+    { 8,1,18,3,2,6,24,5,0,3 },  /* chorus                             */
+    { 4,3,20,1,4,9,24,0,0,6 },  /* break: sparse, bass + kick/snare   */
+    { 8,0,18,3,1,7,24,5,0,3 },  /* verse 3                            */
+    { 8,1,18,3,2,6,24,5,0,3 },  /* chorus                             */
+    { 8,2,18,3,3,6,24,6,0,3 },  /* final chorus, yippee up to the A   */
+    { 4,3,20,1,4,9,24,0,0,6 }   /* outro break                        */
+};
+
+/* ===== Track 29: "Iron Man" - 78 BPM, E minor. The riff itself,
+ * in a two-bar cycle: B D D E E | G F# G F# G F# D D E E, with the
+ * G/F# pairs as fast sixteenths the way the record spits them.
+ * Bridge is the B D B Bb A E A Bb turnaround. Written 64-79 sounds
+ * 52-67 (E3-G4, riff mostly B3-G4) on 50 percent duty with a slow
+ * decay so notes hang like power chords, quarter-note root bass
+ * under it, hatless heavy drums (pattern 19), and no arp at all
+ * except a low sparse one in the chorus sections. The vocal in
+ * the original sings in unison with this riff, so the riff is the
+ * melody here. Em-G changes, B for the bridge. ===== */
+static const uint8_t mus_chord_root29[8]  = { 28, 31, 35, 26, 33, 34, 28, 30 };
+static const uint8_t mus_chord_minor29[8] = { 1, 0, 0, 0, 0, 0, 0, 0 };
+static const uint8_t mus_prog29[4][8] = {
+    { 0,1,0,1,0,1,0,1 },   /* riff:   Em G Em G Em G Em G */
+    { 2,2,2,6,2,2,2,6 },   /* bridge: B B B E             */
+    { 0,1,0,1,0,1,0,6 },   /* chorus riff, ends on E      */
+    { 0,1,0,6,0,1,0,6 }    /* break:  Em G Em E           */
+};
+static const uint8_t mus_arp_pat29[16] = { 0,MUS_R,MUS_R,MUS_R,2,MUS_R,MUS_R,MUS_R,0,MUS_R,MUS_R,MUS_R,2,MUS_R,MUS_R,MUS_R };
+static const uint8_t mus_lead_verse29[8][16] = {
+    {    71,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    79,   78,   79,   78,   79,   78,   74,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    71,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    79,   78,   79,   78,   79,   78,   74,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    71,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    79,   78,   79,   78,   79,   78,   74,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    71,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    79,   78,   79,   78,   79,   78,   74,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H }
+};
+static const uint8_t mus_lead_pre29[4][16] = {
+    {    71,MUS_H,   74,MUS_H,   71,MUS_H,   70,MUS_H,   69,MUS_H,   76,MUS_H,   69,MUS_H,   70,MUS_H },
+    {    71,MUS_H,   74,MUS_H,   71,MUS_H,   70,MUS_H,   69,MUS_H,   76,MUS_H,   69,MUS_H,   71,MUS_H },
+    {    71,MUS_H,   74,MUS_H,   71,MUS_H,   70,MUS_H,   69,MUS_H,   76,MUS_H,   69,MUS_H,   70,MUS_H },
+    {    70,MUS_H,   69,MUS_H,   64,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const uint8_t mus_lead_chorus29[8][16] = {
+    {    71,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    79,   78,   79,   78,   79,   78,   74,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    71,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    79,   78,   79,   78,   79,   78,   74,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    71,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    79,   78,   79,   78,   79,   78,   74,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    71,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H,   74,MUS_H,   76,MUS_H,   76,MUS_H,MUS_H,MUS_H },
+    {    79,   78,   79,   78,   79,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   76,MUS_H,MUS_H,MUS_H }
+};
+static const uint8_t mus_lead_break29[4][16] = {
+    {    76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   74,MUS_H,MUS_H,MUS_H },
+    {    71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   69,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,   79,MUS_H,MUS_H,MUS_H,   78,MUS_H,MUS_H,MUS_H },
+    {    76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_R,MUS_H }
+};
+static const struct MusLead mus_lead_tab29[5] = {
+    { 0,0,0,0 },
+    { mus_lead_verse29,  7, (uint16_t)((11u << 12) | (7u << 8) | (2u << 6)), 0 },
+    { mus_lead_pre29,    3, (uint16_t)((11u << 12) | (6u << 8) | (2u << 6)), 0 },
+    { mus_lead_chorus29, 7, (uint16_t)((11u << 12) | (7u << 8) | (2u << 6)), 0 },
+    { mus_lead_break29,  3, (uint16_t)(( 9u << 12) | (6u << 8) | (2u << 6)), 1 }
+};
+static const struct MusSec mus_sec29[9] = {
+    { 8,0,19,1,1,10,24,0,0,0 }, /* riff x4, no arp            */
+    { 8,0,19,1,1,10,24,0,0,0 }, /* verse riff (vocal unison)  */
+    { 4,1,19,1,2,1,24,0,0,0 },  /* bridge turnaround          */
+    { 8,2,19,3,3,10,24,5,0,4 }, /* chorus riff + low arp      */
+    { 4,3,20,3,4,2,24,5,0,7 },  /* break: held notes, sub bass */
+    { 8,0,19,1,1,10,24,0,0,0 }, /* verse riff again           */
+    { 4,1,19,1,2,1,24,0,0,0 },  /* bridge                     */
+    { 8,2,19,3,3,10,24,5,0,4 }, /* chorus riff                */
+    { 4,3,20,3,4,2,24,5,0,7 }   /* outro break, ends on E     */
+};
+
 /* One entry per track: everything that differs between the songs.
  * Adding a song is just one more entry here (plus its data above):
  * the shuffle bag sizes itself from MUS_TRACK_COUNT. */
@@ -4995,7 +5155,7 @@ struct MusSong {
     const struct MusLead *lead; const uint8_t *arp;
     uint8_t steps; /* steps per bar: 0 = the usual 16 (4/4), 12 = waltz (3/4) */
 };
-#define MUS_TRACK_COUNT 27
+#define MUS_TRACK_COUNT 29
 #define MUS_TITLE_TRACK 19 /* AFTERBURNER: starts every game, no matter what */
 static const char *const mus_track_names[MUS_TRACK_COUNT] = {
     "STARFALL DRIVE", "NIGHT DRIVE", "NEON RUNNER", "VOID SIGNAL", "ARCADE ASCENT",
@@ -5005,7 +5165,8 @@ static const char *const mus_track_names[MUS_TRACK_COUNT] = {
     "MIMIC BLOOM", "CABIN LANTERN", "EGG PARADE",
     "SQUID LANTERN", "PRISMATIC RAIN", "AFTERBURNER",
     "MOONLIT POND", "CRYSTAL RUN", "SOLAR PICNIC",
-    "FREE AS THE WIND", "HAUNTED ORBIT", "PALE COMET", "VOID CAROUSEL"
+    "FREE AS THE WIND", "HAUNTED ORBIT", "PALE COMET", "VOID CAROUSEL",
+    "GHOST RIDERS", "IRON MAN"
 };
 static const struct MusSong mus_songs[MUS_TRACK_COUNT] = {
     { mus_sec,  10, MUS_BARS, MUS_STEP_TICKS, mus_prog,  mus_chord_root,  mus_chord_minor,  mus_lead_tab,  mus_arp_pat  },
@@ -5031,10 +5192,12 @@ static const struct MusSong mus_songs[MUS_TRACK_COUNT] = {
     { mus_sec21, 9, 104,      2731,           mus_prog21,mus_chord_root21,mus_chord_minor21,mus_lead_tab21,mus_arp_pat21 },
     { mus_sec22,10, 112,      1683,           mus_prog22,mus_chord_root22,mus_chord_minor22,mus_lead_tab22,mus_arp_pat22 },
     { mus_sec23, 9,  96,      1950,           mus_prog23,mus_chord_root23,mus_chord_minor23,mus_lead_tab23,mus_arp_pat23 },
-    { mus_sec24, 9,  64,      2194,           mus_prog24,mus_chord_root24,mus_chord_minor24,mus_lead_tab24,mus_arp_pat24 },
+    { mus_sec24, 9,  72,      2560,           mus_prog24,mus_chord_root24,mus_chord_minor24,mus_lead_tab24,mus_arp_pat24, 12 }, /* waltz */
     { mus_sec25, 8,  64,      3511,           mus_prog25,mus_chord_root25,mus_chord_minor25,mus_lead_tab25,mus_arp_pat25 },
     { mus_sec26, 8,  64,      2926,           mus_prog26,mus_chord_root26,mus_chord_minor26,mus_lead_tab26,mus_arp_pat26 },
-    { mus_sec27, 8,  64,      3840,           mus_prog27,mus_chord_root27,mus_chord_minor27,mus_lead_tab27,mus_arp_pat27 }
+    { mus_sec27, 8,  64,      3840,           mus_prog27,mus_chord_root27,mus_chord_minor27,mus_lead_tab27,mus_arp_pat27 },
+    { mus_sec28, 9,  64,      2048,           mus_prog28,mus_chord_root28,mus_chord_minor28,mus_lead_tab28,mus_arp_pat28 },
+    { mus_sec29, 9,  56,      3151,           mus_prog29,mus_chord_root29,mus_chord_minor29,mus_lead_tab29,mus_arp_pat29 }
 };
 static const struct MusSong *mus_cur;   /* set in music_init() */
 static uint8_t  mus_vol_lvl;            /* 0..10 (0 = off), set in music_init() */
