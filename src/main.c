@@ -42885,107 +42885,168 @@ static void ua_simple_ring(int cx, int cy, int rx, int ry, int thickness, uint16
     }
 }
 
+/* ICON ART: generated cards show one big, bold, flat icon on a round
+ * medallion instead of a drawn scene. Damage = red bolt, heal = green,
+ * AoE = hollow ring (same language as the small cards). */
+static void ua_icon_bolt(int cx, int cy, uint16_t col, uint16_t lt, uint16_t edge) {
+    ua_simple_triangle(cx + 13, cy - 37, cx - 17, cy + 5, cx + 9, cy + 5, edge);
+    ua_simple_triangle(cx - 13, cy + 37, cx + 17, cy - 5, cx - 9, cy - 5, edge);
+    ua_simple_triangle(cx + 10, cy - 34, cx - 14, cy + 4, cx + 6, cy + 4, col);
+    ua_simple_triangle(cx - 10, cy + 34, cx + 14, cy - 4, cx - 6, cy - 4, col);
+    ua_line_c(cx + 6, cy - 28, cx - 7, cy + 1, lt, 2);
+}
+
+static void ua_icon_plus(int cx, int cy, int half, int arm, uint16_t col, uint16_t lt, uint16_t edge) {
+    ua_rect_c(cx - arm - 3, cy - half - 3, arm * 2 + 6, half * 2 + 6, edge);
+    ua_rect_c(cx - half - 3, cy - arm - 3, half * 2 + 6, arm * 2 + 6, edge);
+    ua_rect_c(cx - arm, cy - half, arm * 2, half * 2, col);
+    ua_rect_c(cx - half, cy - arm, half * 2, arm * 2, col);
+    ua_rect_c(cx - arm + 2, cy - half + 2, 3, half * 2 - 4, lt);
+}
+
 static void ua_paint_simple_card_art(const struct Card *card, int cat, int sub, int shape) {
     int cx = ua_aw / 2;
-    int cy = ua_ah / 2 + 3;
+    int cy = ua_ah / 2;
     uint16_t bg = RGB15(1, 2, 7);
-    uint16_t panel = ua_mix(bg, ua_pal[UA_DEEP], 4);
+    uint16_t panel = ua_mix(bg, ua_pal[UA_DEEP], 6);
     uint16_t edge = ua_pal[UA_INK];
     uint16_t body = ua_pal[UA_BASE];
     uint16_t light = ua_pal[UA_LIGHT];
     uint16_t hi = ua_pal[UA_HI];
     uint16_t accent = ua_pal[UA_ACC];
-    int i;
-    (void)card;
+    uint16_t RED = RGB15(31, 6, 6), RED_L = RGB15(31, 20, 14);
+    uint16_t GRN = RGB15(6, 31, 12), GRN_L = RGB15(20, 31, 22);
 
-    /* Quiet, consistent background: no star spray, texture, or busy scenery. */
+    /* Flat dark field with one round medallion: nothing busy. */
     ua_rect_c(0, 0, ua_aw, ua_ah, bg);
-    ua_rect_c(5, 7, ua_aw - 10, ua_ah - 14, panel);
-    ua_rect_c(8, 10, ua_aw - 16, ua_ah - 20, bg);
-    ua_ellipse_c(cx, cy, 38, 48, ua_mix(panel, ua_pal[UA_DEEP], 5));
-    ua_ellipse_c(cx, cy, 32, 42, bg);
-    ua_line_c(14, 13, ua_aw - 14, 13, ua_mix(accent, bg, 5), 1);
-    ua_line_c(14, ua_ah - 14, ua_aw - 14, ua_ah - 14, ua_mix(accent, bg, 5), 1);
+    ua_ellipse_c(cx, cy, 43, 43, ua_mix(accent, bg, 8));
+    ua_ellipse_c(cx, cy, 40, 40, panel);
 
     if (cat == CATCAT_CREATURE || cat == 5) {
-        /* One bold creature portrait: broad body, clear face, two highlights. */
-        ua_ellipse_c(cx, cy + 17, 27, 31, edge);
-        ua_ellipse_c(cx, cy + 16, 23, 27, body);
-        ua_ellipse_c(cx, cy - 16, 22, 22, edge);
-        ua_ellipse_c(cx, cy - 17, 18, 18, light);
-        if ((sub & 1) == 0) {
-            ua_simple_triangle(cx - 17, cy - 28, cx - 7, cy - 14, cx - 25, cy - 15, accent);
-            ua_simple_triangle(cx + 17, cy - 28, cx + 7, cy - 14, cx + 25, cy - 15, accent);
+        int v = ((sub % 3) + 3) % 3;
+        /* Monster face icon: head, horns or ears, eyes, fanged mouth. */
+        if (v == 1) {
+            ua_ellipse_c(cx - 24, cy - 18, 11, 11, edge);
+            ua_ellipse_c(cx + 24, cy - 18, 11, 11, edge);
+            ua_ellipse_c(cx - 24, cy - 18, 7, 7, accent);
+            ua_ellipse_c(cx + 24, cy - 18, 7, 7, accent);
         } else {
-            ua_simple_triangle(cx - 19, cy - 20, cx - 27, cy - 9, cx - 15, cy - 10, accent);
-            ua_simple_triangle(cx + 19, cy - 20, cx + 27, cy - 9, cx + 15, cy - 10, accent);
+            ua_simple_triangle(cx - 30, cy - 42, cx - 8, cy - 16, cx - 32, cy - 8, edge);
+            ua_simple_triangle(cx + 30, cy - 42, cx + 8, cy - 16, cx + 32, cy - 8, edge);
+            ua_simple_triangle(cx - 26, cy - 35, cx - 11, cy - 16, cx - 28, cy - 11, accent);
+            ua_simple_triangle(cx + 26, cy - 35, cx + 11, cy - 16, cx + 28, cy - 11, accent);
         }
-        ua_ellipse_c(cx - 7, cy - 18, 3, 4, edge);
-        ua_ellipse_c(cx + 7, cy - 18, 3, 4, edge);
-        ua_ellipse_c(cx - 7, cy - 19, 1, 1, hi);
-        ua_ellipse_c(cx + 7, cy - 19, 1, 1, hi);
-        ua_ellipse_c(cx, cy - 7, 7, 3, edge);
-        ua_ellipse_c(cx, cy + 17, 11, 15, ua_mix(light, body, 6));
-        ua_line_c(cx - 8, cy + 17, cx + 8, cy + 17, accent, 2);
+        ua_ellipse_c(cx, cy + 4, 31, 29, edge);
+        ua_ellipse_c(cx, cy + 4, 27, 25, body);
+        ua_ellipse_c(cx - 7, cy - 6, 14, 10, light);
+        if (v == 2) {
+            ua_ellipse_c(cx, cy - 4, 13, 13, edge);
+            ua_ellipse_c(cx, cy - 4, 10, 10, hi);
+            ua_ellipse_c(cx, cy - 4, 5, 5, edge);
+        } else {
+            ua_ellipse_c(cx - 11, cy - 3, 7, 8, edge);
+            ua_ellipse_c(cx + 11, cy - 3, 7, 8, edge);
+            ua_ellipse_c(cx - 11, cy - 3, 5, 6, hi);
+            ua_ellipse_c(cx + 11, cy - 3, 5, 6, hi);
+            ua_ellipse_c(cx - 10, cy - 2, 2, 3, edge);
+            ua_ellipse_c(cx + 10, cy - 2, 2, 3, edge);
+        }
+        ua_rect_c(cx - 15, cy + 13, 30, 9, edge);
+        ua_simple_triangle(cx - 12, cy + 13, cx - 6, cy + 13, cx - 9, cy + 19, RGB15(30, 29, 24));
+        ua_simple_triangle(cx + 12, cy + 13, cx + 6, cy + 13, cx + 9, cy + 19, RGB15(30, 29, 24));
     } else if (cat == CATCAT_GEAR) {
         if (shape == 0) {
-            /* Sword: a single strong blade and a compact hilt. */
-            ua_simple_triangle(cx, cy - 43, cx + 10, cy + 7, cx, cy + 18, edge);
-            ua_simple_triangle(cx, cy - 37, cx + 5, cy + 5, cx, cy + 12, light);
-            ua_rect_c(cx - 3, cy + 14, 6, 24, edge);
-            ua_rect_c(cx - 16, cy + 9, 32, 6, accent);
-            ua_rect_c(cx - 5, cy + 35, 10, 6, edge);
-            ua_rect_c(cx - 3, cy + 36, 6, 4, hi);
+            /* Sword */
+            ua_simple_triangle(cx, cy - 41, cx - 11, cy + 9, cx + 11, cy + 9, edge);
+            ua_simple_triangle(cx, cy - 35, cx - 6, cy + 7, cx, cy + 7, light);
+            ua_simple_triangle(cx, cy - 35, cx + 6, cy + 7, cx, cy + 7, body);
+            ua_rect_c(cx - 21, cy + 7, 42, 10, edge);
+            ua_rect_c(cx - 19, cy + 9, 38, 6, accent);
+            ua_rect_c(cx - 6, cy + 15, 12, 20, edge);
+            ua_rect_c(cx - 4, cy + 15, 8, 20, body);
+            ua_ellipse_c(cx, cy + 37, 8, 7, edge);
+            ua_ellipse_c(cx, cy + 37, 5, 4, accent);
         } else if (shape == 1) {
-            /* Shield: simple symmetric face with a bright center. */
-            ua_simple_triangle(cx, cy - 39, cx + 29, cy - 22, cx, cy + 40, edge);
-            ua_simple_triangle(cx, cy - 39, cx - 29, cy - 22, cx, cy + 40, edge);
-            ua_simple_triangle(cx, cy - 31, cx + 21, cy - 18, cx, cy + 30, body);
-            ua_simple_triangle(cx, cy - 31, cx - 21, cy - 18, cx, cy + 30, body);
-            ua_simple_triangle(cx, cy - 19, cx + 9, cy - 11, cx, cy + 21, light);
-            ua_simple_triangle(cx, cy - 19, cx - 9, cy - 11, cx, cy + 21, light);
+            /* Shield */
+            ua_simple_triangle(cx, cy - 40, cx + 31, cy - 24, cx, cy + 42, edge);
+            ua_simple_triangle(cx, cy - 40, cx - 31, cy - 24, cx, cy + 42, edge);
+            ua_simple_triangle(cx, cy - 32, cx + 23, cy - 20, cx, cy + 33, body);
+            ua_simple_triangle(cx, cy - 32, cx - 23, cy - 20, cx, cy + 33, light);
+            ua_ellipse_c(cx, cy - 6, 9, 9, edge);
+            ua_ellipse_c(cx, cy - 6, 6, 6, hi);
         } else {
-            /* Ring/core gear. */
-            ua_simple_ring(cx, cy, 28, 34, 7, accent);
-            ua_ellipse_c(cx, cy, 15, 19, edge);
-            ua_ellipse_c(cx, cy, 10, 14, light);
-            ua_ellipse_c(cx - 4, cy - 7, 4, 5, hi);
+            /* Cog */
+            ua_rect_c(cx - 7, cy - 38, 14, 16, edge);
+            ua_rect_c(cx - 7, cy + 22, 14, 16, edge);
+            ua_rect_c(cx - 38, cy - 7, 16, 14, edge);
+            ua_rect_c(cx + 22, cy - 7, 16, 14, edge);
+            ua_simple_ring(cx, cy, 29, 29, 12, edge);
+            ua_simple_ring(cx, cy, 26, 26, 9, accent);
+            ua_rect_c(cx - 5, cy - 36, 10, 13, accent);
+            ua_rect_c(cx - 5, cy + 23, 10, 13, accent);
+            ua_rect_c(cx - 36, cy - 5, 13, 10, accent);
+            ua_rect_c(cx + 23, cy - 5, 13, 10, accent);
+            ua_ellipse_c(cx, cy, 11, 11, edge);
+            ua_ellipse_c(cx, cy, 8, 8, light);
         }
     } else if (cat == CATCAT_SECRET) {
-        /* Trap: a clear locked core held between two closing jaws. */
-        ua_simple_triangle(cx - 32, cy - 30, cx - 2, cy - 5, cx - 30, cy + 7, edge);
-        ua_simple_triangle(cx + 32, cy - 30, cx + 2, cy - 5, cx + 30, cy + 7, edge);
-        ua_simple_triangle(cx - 27, cy - 24, cx - 5, cy - 5, cx - 25, cy + 1, light);
-        ua_simple_triangle(cx + 27, cy - 24, cx + 5, cy - 5, cx + 25, cy + 1, light);
-        ua_ellipse_c(cx, cy + 9, 19, 21, edge);
-        ua_ellipse_c(cx, cy + 8, 15, 17, body);
-        ua_ellipse_c(cx, cy + 6, 6, 7, hi);
-    } else if (cat == CATCAT_CONT) {
-        /* Continuous effect: one bright core and two clean orbit rings. */
-        ua_simple_ring(cx, cy, 33, 38, 3, accent);
-        ua_simple_ring(cx, cy, 23, 28, 2, light);
-        ua_ellipse_c(cx, cy, 15, 18, edge);
-        ua_ellipse_c(cx, cy, 11, 14, body);
-        ua_ellipse_c(cx - 4, cy - 6, 4, 5, hi);
-        for (i = 0; i < 3; i++) {
-            int nx = cx + ((i == 0) ? -31 : (i == 1) ? 31 : 0);
-            int ny = cy + ((i == 2) ? -36 : 3);
-            ua_ellipse_c(nx, ny, 4, 4, light);
+        if (card && card->spell_effect == SPELL_FIREBOLT) {
+            /* Area damage trap: red bolt inside a hollow red ring. */
+            ua_simple_ring(cx, cy, 39, 39, 6, RED);
+            ua_icon_bolt(cx, cy, RED, RED_L, edge);
+        } else if (card && card->spell_effect == SPELL_HEAL) {
+            ua_simple_ring(cx, cy, 39, 39, 6, GRN);
+            ua_icon_plus(cx, cy, 24, 8, GRN, GRN_L, edge);
+        } else {
+            /* Padlock */
+            ua_simple_ring(cx, cy - 10, 18, 22, 11, edge);
+            ua_simple_ring(cx, cy - 10, 16, 20, 7, light);
+            ua_rect_c(cx - 27, cy - 2, 54, 42, edge);
+            ua_rect_c(cx - 24, cy + 1, 48, 36, body);
+            ua_rect_c(cx - 24, cy + 1, 48, 8, light);
+            ua_ellipse_c(cx, cy + 16, 7, 7, edge);
+            ua_rect_c(cx - 3, cy + 18, 6, 12, edge);
         }
+    } else if (cat == CATCAT_CONT) {
+        /* Continuous effect: infinity loop. */
+        ua_simple_ring(cx - 18, cy, 22, 22, 12, edge);
+        ua_simple_ring(cx + 18, cy, 22, 22, 12, edge);
+        ua_simple_ring(cx - 18, cy, 20, 20, 8, accent);
+        ua_simple_ring(cx + 18, cy, 20, 20, 8, light);
     } else {
-        /* Spell: large crystal icon with just two clean facet cuts. */
-        ua_simple_triangle(cx, cy - 43, cx + 27, cy - 4, cx, cy + 40, edge);
-        ua_simple_triangle(cx, cy - 43, cx - 27, cy - 4, cx, cy + 40, edge);
-        ua_simple_triangle(cx, cy - 34, cx + 18, cy - 4, cx, cy + 31, body);
-        ua_simple_triangle(cx, cy - 34, cx - 18, cy - 4, cx, cy + 31, light);
-        ua_line_c(cx, cy - 30, cx, cy + 28, hi, 2);
-        if ((sub % 3) == 1) ua_line_c(cx - 13, cy - 2, cx + 13, cy - 2, accent, 2);
-        else if ((sub % 3) == 2) ua_ellipse_c(cx, cy, 7, 7, accent);
+        /* Spell: icon follows the effect. */
+        int fx = card ? (int)card->spell_effect : 0;
+        if (fx == SPELL_DIRECT || fx == SPELL_FIREBOLT) {
+            ua_icon_bolt(cx, cy, RED, RED_L, edge);
+        } else if (fx == SPELL_HEAL) {
+            if (card->atk > 0) {
+                ua_icon_bolt(cx, cy, GRN, GRN_L, edge);
+            } else {
+                ua_simple_ring(cx, cy, 39, 39, 6, GRN);
+                ua_icon_plus(cx, cy, 24, 8, GRN, GRN_L, edge);
+            }
+        } else if (fx == SPELL_DRAW) {
+            int k;
+            for (k = 0; k < 3; k++) {
+                int x = cx - 30 + k * 14, y = cy - 30 + k * 8;
+                ua_rect_c(x - 2, y - 2, 34, 48, edge);
+                ua_rect_c(x, y, 30, 44, (k == 2) ? light : (k == 1) ? body : ua_pal[UA_DEEP]);
+                if (k == 2) ua_diamond(x + 15, y + 22, 7, 9, UA_ACC, 1);
+            }
+        } else {
+            /* Black hole / other: spiral rings with a dark core. */
+            ua_simple_ring(cx, cy, 36, 36, 6, edge);
+            ua_simple_ring(cx, cy, 34, 34, 4, accent);
+            ua_simple_ring(cx, cy, 24, 24, 5, light);
+            ua_simple_ring(cx, cy, 14, 14, 4, body);
+            ua_ellipse_c(cx, cy, 8, 8, edge);
+        }
     }
 
-    /* Rarity is shown with a restrained top jewel, not more particle effects. */
+    /* Rarity: one small jewel above the medallion. */
     if (ua_rarity >= RARITY_RARE)
-        ua_diamond(cx, 20, 5, 7, (ua_rarity >= RARITY_LEGENDARY) ? UA_GOLD : UA_WHITE, 1);
+        ua_diamond(cx, 6, 4, 5, (ua_rarity >= RARITY_LEGENDARY) ? UA_GOLD : UA_WHITE, 1);
+    (void)sub;
 }
 
 static void draw_universal_card_art(const struct Card *card, int ax, int ay, int aw, int ah) {
@@ -48886,7 +48947,7 @@ static void draw_scoundrel_rules(void) {
     for (int i = 0; i < 11; i++)
         draw_text_small(8, 30 + i * 11, lines[i], 1, cols[i]);
     if (sc_rules_started)
-        draw_text_small((SCREEN_W - 22 * 5) / 2, 150, "A BACK TO GAME  B BACK", 1, RGB15(18,24,31));
+        draw_text_small((SCREEN_W - 22 * 5) / 2, 150, "A BACK TO GAME  B EXIT", 1, RGB15(18,24,31));
     else
         draw_text_small((SCREEN_W - 19 * 5) / 2, 150, "A START RUN  B BACK", 1, RGB15(18,24,31));
     draw_casino_finish();
@@ -49625,8 +49686,10 @@ static void do_spawn_asteroid(int i){
  if(tries>=24){x=-72;y=-62;}
  do_rx[i]=x;do_ry[i]=y;do_rarity[i]=(uint8_t)do_pick_asteroid_rarity(x,y);
  do_rr[i]=7+(int)(do_rand()%8u)+(int)do_rarity[i];
- do_rhp[i]=3+(int)(do_rand()%5u)+(int)do_rarity[i]*2;
- if(do_rhp[i]>16)do_rhp[i]=16;
+ /* Standard asteroids now take five times as many mining cycles.
+  * Keep the original rarity scaling, but raise the full range together. */
+ do_rhp[i]=(3+(int)(do_rand()%5u)+(int)do_rarity[i]*2)*5;
+ if(do_rhp[i]>80)do_rhp[i]=80;
  do_rshape[i]=(int)(do_rand()%4u);
  /* RAINBOW ROCK: past 10,000 m, very rare. Spawns just ahead of the ship,
   * big, and holds about 5 minutes of mining time. */
@@ -50907,7 +50970,7 @@ static int do_fire_mount(int slot,int copy,int mount_index,int total_mounts){
  return 1;
 }
 static void do_update_mounts(void){
- int slot,copy,total,scan;
+ int slot,copy,total,scan,i;
  /* Only equipped copies can ever fire, so only their cooldown cells need
   * ticking. The old 24 x 10 scan visited 240 cells every frame, including
   * empty weapon mounts; this keeps the same cooldown timing while avoiding
@@ -50919,6 +50982,12 @@ static void do_update_mounts(void){
    if(do_mount_cd[slot][copy]>0)do_mount_cd[slot][copy]--;
  }
  if(!do_combat||do_mining_laser_timer>0)return;
+ /* Global single-shot gate: one weapon effect may exist at a time, regardless
+  * of how many mounts are equipped. Wait for the current beam/bolt/missile
+  * (including its tiny impact flash) to finish before firing the next mount.
+  * This prevents a bank of beam weapons drawing several full-screen rays. */
+ for(i=0;i<DO_BEAMS;i++)if(do_beam_live[i])return;
+ for(i=0;i<DO_PROJECTILES;i++)if(do_proj_live[i])return;
  total=do_weapon_count();if(total<=0)return;
  if(do_mount_cursor<0||do_mount_cursor>=total)do_mount_cursor=0;
  for(scan=0;scan<total;scan++){
@@ -52366,9 +52435,8 @@ static void do_draw_gold_icon(int x,int y,uint16_t col){
  draw_filled_circle(x,y,1,RGB15(18,12,2));
 }
 static void do_draw_xp_icon(int x,int y,uint16_t col){
- draw_line_15(x,y-5,x,y+5,col);draw_line_15(x-5,y,x+5,y,col);
- draw_line_15(x-3,y-3,x+3,y+3,col);draw_line_15(x+3,y-3,x-3,y+3,col);
- draw_filled_circle(x,y,1,RGB15(31,31,31));
+ /* XP drops use a clear two-letter label instead of the old starburst. */
+ draw_text_small(x-5,y-3,"XP",1,col);
 }
 static void do_draw_mana_icon(int x,int y,uint16_t col){
  /* Cyan capsule matching the prismatic mana wallet, deliberately not a
@@ -55553,20 +55621,20 @@ reset_duel:
                     casino_game_force_redraw = 1;
                     vsync(); draw_scoundrel_screen();
                 } else if (pressed & KEY_B) {
+                    /* B exits Scoundrel even when its rules page is open. */
                     sc_show_rules = 0;
-                    if (sc_rules_started) {
-                        casino_game_force_redraw = 1;
-                        vsync(); draw_scoundrel_screen();
-                    } else {
-                        duel_phase = PHASE_CASINO;
-                        casino_menu_shell_drawn = 0;
-                        vsync(); draw_casino_menu(cas_sel);
-                    }
+                    duel_phase = PHASE_CASINO;
+                    casino_menu_shell_drawn = 0;
+                    vsync(); draw_casino_menu(cas_sel);
                 } else vsync();
             } else if (pressed & KEY_B) {
-                sc_show_rules = 1;
-                casino_game_force_redraw = 1;
-                vsync(); draw_scoundrel_screen();
+                /* B always leaves Scoundrel for the casino menu. The old
+                 * branch opened the rules page here, making the real B-exit
+                 * branch at the bottom of this chain unreachable. */
+                sc_show_rules = 0;
+                duel_phase = PHASE_CASINO;
+                casino_menu_shell_drawn = 0;
+                vsync(); draw_casino_menu(cas_sel);
             } else if (sc_game_over) {
                 if (pressed & (KEY_A | KEY_START)) {
                     sc_start_run(&rng_seed);
@@ -55578,6 +55646,11 @@ reset_duel:
                     casino_menu_shell_drawn = 0;
                     vsync(); draw_casino_menu(cas_sel);
                 } else vsync();
+            } else if (pressed & KEY_SELECT) {
+                /* SELECT is the live-run rules shortcut; B is reserved for exit. */
+                sc_show_rules = 1;
+                casino_game_force_redraw = 1;
+                vsync(); draw_scoundrel_screen();
             } else if (pressed & KEY_LEFT) {
                 int sc_prev_sel = sc_selected;
                 if (sc_room_count > 0) sc_selected = (sc_selected - 1 < 0) ? sc_room_count - 1 : sc_selected - 1;
@@ -55598,10 +55671,6 @@ reset_duel:
             } else if (pressed & (KEY_A | KEY_START)) {
                 sc_resolve_selected();
                 vsync(); draw_scoundrel_screen();
-            } else if (pressed & KEY_B) {
-                duel_phase = PHASE_CASINO;
-                casino_menu_shell_drawn = 0;
-                vsync(); draw_casino_menu(cas_sel);
             } else vsync();
             prev_keys = keys; continue;
         }
