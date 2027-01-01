@@ -51877,178 +51877,250 @@ static void do_draw_orb_ship(int cx,int cy,int ghost){
  draw_line_15(cx+6,cy-16,cx+12,cy-10,edge);
 }
 
+/* ---- Iconic ship helpers: rotation-safe rings built from line segments ---- */
+static const int16_t do_ic_cos[16]={1000,924,707,383,0,-383,-707,-924,-1000,-924,-707,-383,0,383,707,924};
+static const int16_t do_ic_sin[16]={0,383,707,924,1000,924,707,383,0,-383,-707,-924,-1000,-924,-707,-383};
+static void do_icon_ring(int cx,int cy,int r,uint16_t c){
+ int i,j;
+ for(i=0;i<16;i++){j=(i+1)&15;
+  draw_line_15(cx+(r*do_ic_cos[i])/1000,cy+(r*do_ic_sin[i])/1000,cx+(r*do_ic_cos[j])/1000,cy+(r*do_ic_sin[j])/1000,c);}
+}
+static void do_icon_spoke(int cx,int cy,int a,int r0,int r1,uint16_t c){
+ a&=15;
+ draw_line_15(cx+(r0*do_ic_cos[a])/1000,cy+(r0*do_ic_sin[a])/1000,cx+(r1*do_ic_cos[a])/1000,cy+(r1*do_ic_sin[a])/1000,c);
+}
+static void do_icon_dot(int cx,int cy,int a,int r,uint16_t c){
+ a&=15;
+ fill_rect(cx+(r*do_ic_cos[a])/1000,cy+(r*do_ic_sin[a])/1000,1,1,c);
+}
+
 /* ---- Millennium Falcon (frame 23) --------------------------------------
- * Iconic ship #1. Authored nose-up like every other hull: a round disc, two
- * forward mandibles with a dark bay between them, a cockpit tube offset to
- * the right, a radar dish on the left and a dorsal quad-gun turret. There
- * is deliberately no engine glow: the rear exhaust is its own effect. */
+ * Iconic ship #1, nose-up: round hull with layered shading and panel rings,
+ * two forward mandibles around a dark docking bay, an offset cockpit tube
+ * with a glass pod, a radar dish, a dorsal gun turret and a dark rear
+ * engine grille. There is deliberately no engine glow: the exhaust is its
+ * own effect. */
 static void do_draw_millennium_falcon(int cx,int cy,int ghost){
- uint16_t bay=SK(4,4,7),seam=SK(9,9,12),mid=SK(17,17,18),lit=SK(23,23,23),hi=SK(28,28,28);
- uint16_t shade=SK(12,12,14),edge=SK(31,31,30),orange=SK(27,13,4),glass=SK(7,24,30);
- /* Mandibles first, so the disc overlaps their bases. */
- do_quad(cx-14,cy-6,cx-9,cy-25,cx-4,cy-25,cx-4,cy-3,lit);
- do_quad(cx+14,cy-6,cx+9,cy-25,cx+4,cy-25,cx+4,cy-3,mid);
- fill_rect(cx-3,cy-24,7,16,bay);                       /* dark bay between them */
- draw_line_15(cx-3,cy-15,cx+3,cy-15,shade);
- draw_line_15(cx-14,cy-6,cx-9,cy-25,edge);draw_line_15(cx-9,cy-25,cx-4,cy-25,edge);
- draw_line_15(cx-4,cy-25,cx-4,cy-3,seam);
- draw_line_15(cx+14,cy-6,cx+9,cy-25,shade);draw_line_15(cx+9,cy-25,cx+4,cy-25,hi);
- draw_line_15(cx+4,cy-25,cx+4,cy-3,seam);
- draw_line_15(cx-7,cy-9,cx-6,cy-20,shade);draw_line_15(cx+7,cy-9,cx+6,cy-20,seam);  /* plating */
- fill_rect(cx-8,cy-25,1,1,SK(31,26,16));fill_rect(cx+8,cy-25,1,1,SK(31,26,16));    /* docking lights */
- /* Cockpit tube, offset to the right of the hull. */
- do_quad(cx+15,cy+6,cx+16,cy-14,cx+20,cy-14,cx+20,cy+6,mid);
- draw_line_15(cx+16,cy+5,cx+16,cy-13,lit);draw_line_15(cx+20,cy+5,cx+20,cy-13,seam);
- /* Main disc: dark rim, then three lit layers for a rounded look. */
- draw_filled_circle(cx,cy+5,17,seam);
- draw_filled_circle(cx,cy+5,16,mid);
- draw_filled_circle(cx-1,cy+4,14,lit);
- draw_filled_circle(cx-3,cy+1,9,hi);
- draw_filled_circle(cx-3,cy+1,6,lit);
- draw_line_15(cx-13,cy-3,cx-5,cy-9,edge);              /* rim highlight */
- /* Radar dish, front left. */
- draw_filled_circle(cx-9,cy+2,5,seam);draw_filled_circle(cx-9,cy+2,4,shade);
- draw_filled_circle(cx-9,cy+2,3,SK(25,25,26));draw_filled_circle(cx-9,cy+2,1,edge);
- draw_line_15(cx-9,cy+2,cx-13,cy-4,SK(10,10,12));
- /* Dorsal quad-gun turret and hull panels. */
- draw_filled_circle(cx+4,cy+10,5,seam);draw_filled_circle(cx+4,cy+10,4,shade);
- draw_filled_circle(cx+4,cy+10,2,SK(22,22,23));
- draw_line_15(cx+3,cy+9,cx+3,cy+3,edge);draw_line_15(cx+5,cy+9,cx+5,cy+3,edge);
- draw_line_15(cx-4,cy+10,cx-13,cy+13,seam);draw_line_15(cx+1,cy+16,cx,cy+21,seam);
- fill_rect(cx-9,cy+14,5,2,orange);fill_rect(cx+9,cy+14,4,2,orange);fill_rect(cx-2,cy-3,4,1,orange);
- /* Rear engine bar: dark vents, no flame. */
- do_quad(cx-13,cy+16,cx+13,cy+16,cx+11,cy+23,cx-11,cy+23,SK(8,8,10));
- draw_line_15(cx-13,cy+16,cx+13,cy+16,shade);
- draw_line_15(cx-10,cy+20,cx+10,cy+20,SK(2,2,4));draw_line_15(cx-9,cy+22,cx+9,cy+22,SK(3,3,5));
- fill_rect(cx-1,cy+17,3,2,SK(14,14,16));
- /* Cockpit pod, last so it sits on top of the tube. */
- draw_filled_circle(cx+18,cy-16,5,seam);draw_filled_circle(cx+18,cy-16,4,lit);
- draw_filled_circle(cx+18,cy-17,2,glass);
- fill_rect(cx+17,cy-18,1,1,SK(26,31,31));
+ uint16_t bay=SK(3,3,6),seam=SK(8,8,11),shade=SK(12,12,15),mid=SK(18,18,19),lit=SK(24,24,24),hi=SK(29,29,29);
+ uint16_t edge=SK(31,31,30),orange=SK(28,13,4),glass=SK(6,24,31),gun=SK(5,5,8);
+ int dy=cy+6,i;
+ /* Mandibles, then the dark bay between them */
+ do_quad(cx-16,cy-2,cx-10,cy-26,cx-4,cy-26,cx-4,cy,lit);
+ do_quad(cx+16,cy-2,cx+10,cy-26,cx+4,cy-26,cx+4,cy,mid);
+ fill_rect(cx-3,cy-26,7,22,bay);
+ draw_line_15(cx-3,cy-20,cx+3,cy-20,seam);draw_line_15(cx-3,cy-14,cx+3,cy-14,seam);draw_line_15(cx-3,cy-8,cx+3,cy-8,seam);
+ draw_line_15(cx-16,cy-2,cx-10,cy-26,edge);draw_line_15(cx-10,cy-26,cx-4,cy-26,edge);
+ draw_line_15(cx-4,cy-26,cx-4,cy,seam);
+ draw_line_15(cx+16,cy-2,cx+10,cy-26,shade);draw_line_15(cx+10,cy-26,cx+4,cy-26,hi);
+ draw_line_15(cx+4,cy-26,cx+4,cy,seam);
+ draw_line_15(cx-10,cy-4,cx-8,cy-22,shade);draw_line_15(cx+10,cy-4,cx+8,cy-22,seam);
+ fill_rect(cx-9,cy-18,4,2,seam);fill_rect(cx+6,cy-18,4,2,shade);
+ fill_rect(cx-8,cy-26,1,2,SK(31,27,16));fill_rect(cx+8,cy-26,1,2,SK(31,27,16));
+ /* Cockpit tube, joined to the hull and the right mandible */
+ do_quad(cx+14,cy+6,cx+15,cy-12,cx+21,cy-12,cx+21,cy+6,mid);
+ draw_line_15(cx+15,cy+5,cx+15,cy-11,lit);draw_line_15(cx+21,cy+5,cx+21,cy-11,seam);
+ draw_line_15(cx+15,cy-2,cx+21,cy-2,seam);draw_line_15(cx+15,cy-7,cx+21,cy-7,seam);
+ /* Main disc: dark rim, three lit layers */
+ draw_filled_circle(cx,dy,19,seam);
+ draw_filled_circle(cx,dy,18,shade);
+ draw_filled_circle(cx-1,dy-1,17,mid);
+ draw_filled_circle(cx-2,dy-2,14,lit);
+ draw_filled_circle(cx-4,dy-4,8,hi);
+ draw_filled_circle(cx-4,dy-4,5,lit);
+ /* Panel rings and spokes */
+ do_icon_ring(cx,dy,14,shade);do_icon_ring(cx,dy,9,shade);
+ for(i=1;i<16;i+=2)do_icon_spoke(cx,dy,i,9,14,shade);
+ draw_line_15(cx-15,dy-8,cx-8,dy-14,edge);draw_line_15(cx-8,dy-14,cx-2,dy-16,hi);  /* rim highlight */
+ /* Radar dish, front left, on a short arm */
+ draw_line_15(cx-9,dy-6,cx-13,dy-12,seam);
+ draw_filled_circle(cx-9,dy-5,5,seam);draw_filled_circle(cx-9,dy-5,4,shade);
+ draw_filled_circle(cx-9,dy-5,3,SK(26,26,27));draw_filled_circle(cx-9,dy-5,1,edge);
+ /* Dorsal quad-gun turret */
+ draw_filled_circle(cx+6,dy+5,5,seam);draw_filled_circle(cx+6,dy+5,4,shade);
+ draw_filled_circle(cx+6,dy+5,2,SK(22,22,23));
+ draw_line_15(cx+5,dy+4,cx+5,dy-3,gun);draw_line_15(cx+7,dy+4,cx+7,dy-3,gun);
+ fill_rect(cx+5,dy-4,1,1,edge);fill_rect(cx+7,dy-4,1,1,edge);
+ /* Hull details: orange panels and rear quarter seams */
+ fill_rect(cx-11,dy+9,5,2,orange);fill_rect(cx+9,dy+10,4,2,orange);fill_rect(cx-3,dy-1,4,1,orange);
+ draw_line_15(cx-5,dy+8,cx-14,dy+11,seam);draw_line_15(cx+1,dy+12,cx,dy+18,seam);
+ /* Rear engine grille: dark slab with vent slats, no flame */
+ do_quad(cx-13,cy+21,cx+13,cy+21,cx+11,cy+28,cx-11,cy+28,SK(8,8,11));
+ draw_line_15(cx-13,cy+21,cx+13,cy+21,shade);
+ for(i=0;i<4;i++)draw_line_15(cx-9+i*0,cy+23+i*1,cx+9,cy+23+i*1,SK(3,3,6));
+ fill_rect(cx-1,cy+22,3,1,SK(16,16,19));
+ /* Cockpit pod, last so it caps the tube */
+ draw_filled_circle(cx+18,cy-14,5,seam);draw_filled_circle(cx+18,cy-14,4,lit);
+ draw_filled_circle(cx+18,cy-15,3,glass);
+ fill_rect(cx+16,cy-17,2,1,SK(27,31,31));fill_rect(cx+17,cy-16,1,1,SK(27,31,31));
 }
+
 /* ---- USS Enterprise (frame 24) ------------------------------------------
- * Iconic ship #2, nose-up: saucer section, secondary hull and two warp
- * nacelles on pylons. Red bussard domes sit at the nacelle fronts; the
- * rear stays dark because the exhaust is its own effect. */
+ * Iconic ship #2, nose-up: saucer with panel rings and window lights, a
+ * neck and tapered secondary hull with a shuttlebay, and two warp nacelles
+ * on swept pylons. Bussard domes are red, warp grilles blue. The rear stays
+ * dark because the exhaust is its own effect. */
 static void do_draw_uss_enterprise(int cx,int cy,int ghost){
- uint16_t seam=SK(7,8,11),dark=SK(4,5,8),shade=SK(14,16,19),mid=SK(20,22,25),lit=SK(26,27,29),hi=SK(31,31,31);
- uint16_t blue=SK(5,18,31),bluel=SK(16,27,31),red=SK(31,8,5);
- /* Pylons and nacelles */
- do_quad(cx-4,cy+8,cx-13,cy+6,cx-13,cy+11,cx-4,cy+14,shade);
- do_quad(cx+4,cy+8,cx+13,cy+6,cx+13,cy+11,cx+4,cy+14,mid);
- fill_rect(cx-17,cy+3,5,23,seam);fill_rect(cx-16,cy+4,3,21,lit);fill_rect(cx-14,cy+7,1,16,blue);
- fill_rect(cx+13,cy+3,5,23,seam);fill_rect(cx+14,cy+4,3,21,mid);fill_rect(cx+14,cy+7,1,16,blue);
- fill_rect(cx-16,cy+25,3,1,dark);fill_rect(cx+14,cy+25,3,1,dark);
- draw_filled_circle(cx-15,cy+4,2,red);draw_filled_circle(cx+15,cy+4,2,red);
- fill_rect(cx-16,cy+3,1,1,SK(31,24,20));fill_rect(cx+14,cy+3,1,1,SK(31,24,20));
- /* Secondary hull behind the saucer */
- do_quad(cx-4,cy,cx+4,cy,cx+3,cy+23,cx-3,cy+23,mid);
- do_quad(cx-4,cy,cx,cy,cx,cy+23,cx-3,cy+23,shade);
- draw_line_15(cx-4,cy,cx-3,cy+23,seam);draw_line_15(cx+4,cy,cx+3,cy+23,seam);
- fill_rect(cx-2,cy+21,5,2,dark);
- /* Saucer: rim, lit dome, panel ring, bridge */
- draw_filled_circle(cx,cy-9,13,seam);
- draw_filled_circle(cx,cy-9,12,shade);
- draw_filled_circle(cx-1,cy-10,11,lit);
- draw_filled_circle(cx,cy-9,8,mid);
- draw_filled_circle(cx-1,cy-10,7,lit);
- draw_filled_circle(cx-2,cy-11,4,hi);
- draw_filled_circle(cx,cy-13,3,shade);draw_filled_circle(cx,cy-13,2,hi);
- draw_line_15(cx-10,cy-16,cx-4,cy-21,hi);
- fill_rect(cx,cy-3,1,1,bluel);fill_rect(cx-6,cy-6,1,1,bluel);fill_rect(cx+6,cy-6,1,1,bluel);
+ uint16_t seam=SK(6,7,11),dark=SK(3,4,8),shade=SK(13,15,19),mid=SK(20,22,25),lit=SK(26,27,29),hi=SK(31,31,31);
+ uint16_t blue=SK(4,17,31),bluel=SK(18,28,31),red=SK(31,7,4),redl=SK(31,20,14);
+ int sy=cy-10,i;
+ /* Pylons, swept back from the engineering hull */
+ do_quad_m(cx,cy,3,8,13,11,13,17,3,17,shade,mid);
+ draw_line_15(cx-3,cy+8,cx-13,cy+11,seam);draw_line_15(cx+3,cy+8,cx+13,cy+11,lit);
+ /* Warp nacelles: capsules with blue grilles and red bussard domes */
+ do_rect_m(cx,cy,13,5,6,21,shade,mid);
+ do_rect_m(cx,cy,13,5,1,21,seam,lit);
+ do_rect_m(cx,cy,15,8,2,15,blue,blue);
+ do_rect_m(cx,cy,16,8,1,15,bluel,bluel);
+ do_dot_m(cx,cy,15,5,3,red,red);do_dot_m(cx,cy,15,4,1,redl,redl);
+ do_dot_m(cx,cy,15,25,3,dark,dark);
+ draw_line_15(cx-18,cy+6,cx-18,cy+25,seam);draw_line_15(cx+13,cy+6,cx+13,cy+25,seam);
+ /* Engineering hull: tapered, with a shuttlebay door at the rear */
+ do_quad_m(cx,cy,0,-2,5,2,4,22,0,26,shade,mid);
+ draw_line_15(cx-5,cy+2,cx-4,cy+22,seam);draw_line_15(cx+5,cy+2,cx+4,cy+22,shade);
+ draw_line_15(cx,cy+4,cx,cy+24,seam);
+ fill_rect(cx-3,cy+22,7,3,dark);draw_line_15(cx-2,cy+23,cx+2,cy+23,shade);
+ fill_rect(cx-2,cy+8,1,1,bluel);fill_rect(cx+2,cy+8,1,1,bluel);fill_rect(cx-2,cy+13,1,1,bluel);fill_rect(cx+2,cy+13,1,1,bluel);
+ /* Neck */
+ do_quad(cx-4,cy-4,cx+4,cy-4,cx+3,cy+5,cx-3,cy+5,shade);
+ /* Saucer: rim, lit dome, panel rings, window lights, bridge */
+ draw_filled_circle(cx,sy,15,seam);
+ draw_filled_circle(cx,sy,14,shade);
+ draw_filled_circle(cx-1,sy-1,13,lit);
+ draw_filled_circle(cx-1,sy-1,10,mid);
+ draw_filled_circle(cx-2,sy-2,9,lit);
+ draw_filled_circle(cx-3,sy-3,5,hi);
+ do_icon_ring(cx,sy,11,shade);do_icon_ring(cx,sy,6,shade);
+ for(i=0;i<16;i++)do_icon_dot(cx,sy,i,12,i&1?bluel:SK(27,29,23));
+ draw_line_15(cx-12,sy-8,cx-6,sy-13,hi);                          /* rim highlight */
+ draw_filled_circle(cx,sy,3,seam);draw_filled_circle(cx,sy,2,mid);draw_filled_circle(cx-1,sy-1,1,hi);  /* bridge */
+ /* Impulse engines at the saucer's rear edge */
+ fill_rect(cx-4,sy+11,3,2,SK(22,6,4));fill_rect(cx+2,sy+11,3,2,SK(22,6,4));
+ /* Registry stripe */
+ draw_line_15(cx-9,sy-6,cx-6,sy-9,SK(8,9,14));draw_line_15(cx-8,sy-5,cx-5,sy-8,SK(8,9,14));
 }
+
 /* ---- The Magic School Bus (frame 25) ------------------------------------
- * Iconic ship #3, nose-up: a yellow bus with swept wings, a windshield,
- * roof hatches, a swung-out stop sign and red tail lights. */
+ * Iconic ship #3, nose-up: a yellow bus with a rounded hood, black side
+ * stripes, wheels peeking out, swept wings with rocket pods, roof hatches
+ * and flashers, and a swung-out stop sign. */
 static void do_draw_magic_school_bus(int cx,int cy,int ghost){
- uint16_t yel=SK(30,24,2),light=SK(31,29,8),shade=SK(24,17,1),wing=SK(26,19,2),wingl=SK(30,23,3);
- uint16_t blk=SK(3,3,4),glass=SK(7,20,30),red=SK(31,6,4),white=SK(31,31,27);
- /* Swept wings behind the body */
- do_quad_m(cx,cy,6,-2,16,8,16,13,6,12,wing,wingl);
- do_line_m(cx,cy,6,-2,16,8,wingl,light);do_line_m(cx,cy,16,8,16,13,blk,blk);
- do_dot_m(cx,cy,16,10,1,red,SK(10,28,12));            /* port red, starboard green */
- /* Hood, then body */
+ uint16_t yel=SK(30,24,2),light=SK(31,29,8),shade=SK(23,16,1),wing=SK(27,20,2),wingl=SK(31,26,5);
+ uint16_t blk=SK(3,3,4),glass=SK(7,21,31),red=SK(31,6,4),white=SK(31,31,28),grey=SK(14,14,16),amber=SK(31,20,2);
+ /* Swept wings behind the body, with a black trim and a rocket pod each */
+ do_quad_m(cx,cy,6,-4,22,8,22,14,6,13,wing,wingl);
+ do_line_m(cx,cy,6,-4,22,8,shade,light);
+ do_line_m(cx,cy,22,8,22,14,blk,blk);
+ do_line_m(cx,cy,9,3,20,10,shade,yel);
+ do_rect_m(cx,cy,19,4,3,12,grey,SK(21,21,23));
+ do_rect_m(cx,cy,19,4,3,2,blk,blk);
+ do_dot_m(cx,cy,20,16,1,red,SK(10,28,12));                /* nav lights: port red, starboard green */
+ /* Wheels peeking out from under the body */
+ do_rect_m(cx,cy,8,-17,2,6,blk,blk);do_rect_m(cx,cy,8,10,2,7,blk,blk);
+ /* Hood, grille and bumper */
  do_quad(cx-5,cy-12,cx+5,cy-12,cx+4,cy-21,cx-4,cy-21,yel);
- fill_rect(cx-4,cy-22,9,2,blk);
- fill_rect(cx-4,cy-21,2,1,white);fill_rect(cx+3,cy-21,2,1,white);   /* headlights */
+ fill_rect(cx-4,cy-21,2,9,light);fill_rect(cx+3,cy-21,1,9,shade);
+ draw_line_15(cx-1,cy-20,cx-1,cy-13,shade);draw_line_15(cx+1,cy-20,cx+1,cy-13,shade);
+ fill_rect(cx-5,cy-23,11,2,blk);fill_rect(cx-4,cy-24,9,1,grey);
+ fill_rect(cx-4,cy-22,2,1,white);fill_rect(cx+3,cy-22,2,1,white);   /* headlights */
+ /* Body */
  fill_rect(cx-7,cy-12,15,33,yel);
  fill_rect(cx-6,cy-12,2,32,light);fill_rect(cx+5,cy-12,2,32,shade);
- /* Windshield */
- do_quad(cx-6,cy-7,cx+6,cy-7,cx+5,cy-12,cx-5,cy-12,glass);
- draw_line_15(cx-4,cy-11,cx-1,cy-8,SK(24,31,31));
- /* Roof hatches and centre seam */
- draw_line_15(cx,cy-6,cx,cy+19,shade);
- fill_rect(cx-3,cy-3,7,3,light);fill_rect(cx-3,cy+3,7,3,light);
- fill_rect(cx-3,cy+9,7,3,light);fill_rect(cx-3,cy+15,7,3,light);
- /* Black side stripes, rear bumper and tail lights */
+ /* Windshield with a glint */
+ do_quad(cx-6,cy-6,cx+6,cy-6,cx+5,cy-12,cx-5,cy-12,glass);
+ draw_line_15(cx-4,cy-11,cx-1,cy-7,SK(26,31,31));draw_line_15(cx,cy-11,cx+2,cy-9,SK(20,28,31));
+ /* Roof: flashers, centre ridge and hatches */
+ fill_rect(cx-6,cy-4,3,2,red);fill_rect(cx+4,cy-4,3,2,red);fill_rect(cx-2,cy-4,5,2,amber);
+ draw_line_15(cx,cy-1,cx,cy+19,shade);
+ fill_rect(cx-4,cy+1,9,3,light);fill_rect(cx-4,cy+7,9,3,light);fill_rect(cx-4,cy+13,9,3,light);
+ draw_line_15(cx-4,cy+3,cx+4,cy+3,yel);draw_line_15(cx-4,cy+9,cx+4,cy+9,yel);draw_line_15(cx-4,cy+15,cx+4,cy+15,yel);
+ /* Side stripes, rear bumper, tail lights */
  fill_rect(cx-7,cy-12,1,33,blk);fill_rect(cx+7,cy-12,1,33,blk);
  fill_rect(cx-7,cy+20,15,2,blk);
  fill_rect(cx-6,cy+19,2,1,red);fill_rect(cx+5,cy+19,2,1,red);
- /* Stop sign swung out on the left */
- draw_line_15(cx-7,cy-10,cx-9,cy-10,blk);
- draw_filled_circle(cx-11,cy-10,3,white);draw_filled_circle(cx-11,cy-10,2,red);
+ /* Stop sign swung out on the left, on a little arm */
+ draw_line_15(cx-7,cy-9,cx-10,cy-9,blk);
+ fill_rect(cx-17,cy-12,9,7,white);fill_rect(cx-16,cy-13,7,9,white);
+ fill_rect(cx-16,cy-11,7,5,red);fill_rect(cx-15,cy-12,5,7,red);
+ fill_rect(cx-15,cy-9,5,1,white);
 }
+
 /* ---- SSV Normandy SR-1 (frame 26) ----------------------------------------
- * Iconic ship #4, nose-up: a slim dagger hull, swept-back wings with
- * engine pods at the tips, a dark cockpit viewport and a blue drive-core
- * strip along the spine. The rear is dark vents only, no flame. */
+ * Iconic ship #4, nose-up: a slim dagger fuselage, swept-back wings with
+ * engine pods at the tips, a glass cockpit, red Alliance trim and a blue
+ * drive-core strip along the spine. The rear is dark vents only. */
 static void do_draw_normandy(int cx,int cy,int ghost){
- uint16_t seam=SK(9,10,13),dark=SK(5,6,9),edge=SK(31,31,31);
- uint16_t hl=SK(26,27,28),hr=SK(19,20,23),wl=SK(21,22,25),wr=SK(14,15,19);
- uint16_t blue=SK(5,14,28),core=SK(8,25,31),glass=SK(5,15,26);
- /* Wings and tip pods first */
- do_quad_m(cx,cy,5,-2,19,14,19,22,6,14,wl,wr);
- do_quad_m(cx,cy,17,9,21,9,21,25,17,25,SK(12,13,16),SK(8,9,12));
- do_line_m(cx,cy,5,-2,19,14,edge,SK(24,25,28));
- do_line_m(cx,cy,7,8,17,16,blue,blue);
- do_line_m(cx,cy,19,22,6,14,seam,seam);
- /* Main hull */
- do_quad_m(cx,cy,0,-26,5,-10,6,16,0,16,hl,hr);
- do_line_m(cx,cy,0,-26,5,-10,edge,SK(23,24,27));
- do_line_m(cx,cy,5,-10,6,16,seam,seam);
- draw_line_15(cx,cy-9,cx,cy+15,seam);
- do_line_m(cx,cy,3,-4,3,6,seam,seam);                /* panel breaks */
- /* Cockpit viewport and drive-core strip */
- do_tri_m(cx,cy,0,-20,2,-14,0,-11,glass,glass);
- fill_rect(cx-1,cy-12,1,1,SK(24,31,31));
- fill_rect(cx-1,cy+2,3,9,blue);fill_rect(cx,cy+3,1,7,core);
- /* Rear vents */
- fill_rect(cx-5,cy+16,11,3,dark);
- draw_line_15(cx-4,cy+17,cx+4,cy+17,SK(2,2,4));
+ uint16_t seam=SK(8,9,13),dark=SK(4,5,8),edge=SK(31,31,31);
+ uint16_t hl=SK(27,28,29),hr=SK(19,20,23),wl=SK(22,23,26),wr=SK(14,15,19);
+ uint16_t blue=SK(4,13,28),core=SK(10,27,31),glass=SK(4,14,26),red=SK(28,6,5);
+ /* Wings and tip engine pods first */
+ do_quad_m(cx,cy,5,-3,20,13,20,23,6,15,wl,wr);
+ do_line_m(cx,cy,5,-3,20,13,edge,SK(25,26,29));
+ do_line_m(cx,cy,20,23,6,15,seam,seam);
+ do_line_m(cx,cy,8,4,17,13,seam,seam);                 /* wing panel seam */
+ do_line_m(cx,cy,9,9,18,18,red,red);                   /* Alliance trim */
+ do_quad_m(cx,cy,17,7,22,9,22,27,17,25,SK(13,14,17),SK(8,9,12));
+ do_line_m(cx,cy,22,9,22,27,SK(24,25,28),SK(16,17,21));
+ do_rect_m(cx,cy,18,11,3,2,blue,blue);do_rect_m(cx,cy,18,17,3,2,blue,blue);  /* pod drive rings */
+ do_rect_m(cx,cy,18,25,3,2,dark,dark);
+ /* Main hull: tapered nose, shoulder, engine block */
+ do_quad_m(cx,cy,0,-28,3,-18,5,-9,0,-9,hl,hr);
+ do_quad_m(cx,cy,0,-9,5,-9,7,14,0,17,hl,hr);
+ do_line_m(cx,cy,0,-28,3,-18,edge,SK(24,25,28));
+ do_line_m(cx,cy,3,-18,5,-9,edge,SK(22,23,26));
+ do_line_m(cx,cy,5,-9,7,14,seam,seam);
+ draw_line_15(cx,cy-9,cx,cy+16,seam);
+ do_line_m(cx,cy,3,-3,3,8,seam,seam);                 /* panel breaks */
+ do_line_m(cx,cy,2,-14,4,-14,seam,seam);
+ /* Cockpit viewport with highlight, and the drive-core strip */
+ do_tri_m(cx,cy,0,-22,2,-15,0,-12,glass,glass);
+ fill_rect(cx-1,cy-19,1,3,SK(22,30,31));
+ fill_rect(cx-1,cy-1,3,12,blue);fill_rect(cx,cy,1,10,core);
+ /* Rear engine block with vents */
+ do_quad_m(cx,cy,0,15,7,14,6,20,0,21,SK(7,8,12),SK(7,8,12));
+ fill_rect(cx-5,cy+17,11,3,dark);
+ draw_line_15(cx-4,cy+18,cx+4,cy+18,SK(2,2,4));draw_line_15(cx-4,cy+20,cx+4,cy+20,SK(11,14,22));
 }
+
 /* ---- High Charity (frame 27) ---------------------------------------------
  * Iconic ship #5, nose-up: the Covenant holy city as a huge banded purple
- * disc ringed with spires, a domed temple and a glowing plasma core.
- * Slow and enormous. Frames 24-27 are the last the save mask can hold. */
+ * disc ringed with a crown of spires, rings of buildings, crossing avenues,
+ * a domed temple and a glowing plasma core. Slow and enormous. */
 static void do_draw_high_charity(int cx,int cy,int ghost){
- uint16_t seam=SK(6,3,11),dark=SK(10,6,16),mid=SK(16,12,22),lit=SK(22,18,28),hi=SK(28,25,31);
- uint16_t spl=SK(13,8,20),spr=SK(20,14,28),glow=SK(26,8,31),pale=SK(31,22,31);
- /* Spire ring behind the hull */
- do_tri_m(cx,cy,3,-19,8,-17,6,-28,spl,spr);
- do_tri_m(cx,cy,12,-15,17,-11,19,-21,spl,spr);
- do_tri_m(cx,cy,19,-7,22,-2,28,-9,spl,spr);
- do_tri_m(cx,cy,20,6,22,12,28,15,spl,spr);
- do_tri_m(cx,cy,9,17,15,15,14,26,spl,spr);
- do_line_m(cx,cy,6,-28,3,-19,hi,hi);do_line_m(cx,cy,19,-21,12,-15,pale,pale);
+ uint16_t seam=SK(5,2,10),dark=SK(9,5,15),mid=SK(15,11,21),lit=SK(21,17,27),hi=SK(28,25,31);
+ uint16_t spl=SK(12,7,19),spr=SK(20,14,28),glow=SK(27,9,31),pale=SK(31,23,31),teal=SK(10,26,28);
+ int i,a;
+ /* Crown of spires: sixteen around the rim, alternating long and short */
+ for(i=0;i<16;i++){
+  int ln=(i&1)?5:9;
+  int bx0=cx+(do_ic_cos[i]*18)/1000,by0=cy+(do_ic_sin[i]*18)/1000;
+  int tx=cx+(do_ic_cos[i]*(21+ln))/1000,ty=cy+(do_ic_sin[i]*(21+ln))/1000;
+  int sx=-do_ic_sin[i]/330,sy=do_ic_cos[i]/330;                    /* half-width ~3 */
+  do_fill_triangle_scan(bx0-sx,by0-sy,bx0+sx,by0+sy,tx,ty,(do_ic_cos[i]+do_ic_sin[i]<0)?spr:spl);
+  draw_line_15(bx0-sx,by0-sy,tx,ty,(i&1)?spl:hi);
+ }
  /* Banded city disc */
- draw_filled_circle(cx,cy+2,22,seam);
- draw_filled_circle(cx,cy+2,21,dark);
- draw_filled_circle(cx-1,cy+1,19,mid);
- draw_filled_circle(cx-1,cy+1,17,dark);
- draw_filled_circle(cx-1,cy+1,16,lit);
- draw_filled_circle(cx-1,cy+1,13,mid);
- draw_filled_circle(cx-2,cy,12,lit);
+ draw_filled_circle(cx,cy,22,seam);
+ draw_filled_circle(cx,cy,21,dark);
+ draw_filled_circle(cx-1,cy-1,19,mid);
+ draw_filled_circle(cx-1,cy-1,17,dark);
+ draw_filled_circle(cx-1,cy-1,16,lit);
+ draw_filled_circle(cx-2,cy-2,13,mid);
+ draw_filled_circle(cx-2,cy-2,12,lit);
+ do_icon_ring(cx,cy,19,seam);do_icon_ring(cx,cy,14,dark);
+ /* Crossing avenues */
+ for(a=0;a<16;a+=4)do_icon_spoke(cx,cy,a,9,20,dark);
+ /* Building lights on the outer and inner bands */
+ for(i=0;i<16;i++){do_icon_dot(cx,cy,i,18,(i&1)?pale:hi);do_icon_dot(cx,cy,i+1,13,(i&2)?teal:pale);}
  /* Temple dome and plasma core */
- draw_filled_circle(cx,cy,8,seam);
- draw_filled_circle(cx,cy,7,mid);
- draw_filled_circle(cx-1,cy-1,6,hi);
- draw_filled_circle(cx,cy,4,SK(14,4,22));
- draw_filled_circle(cx,cy,3,glow);
+ draw_filled_circle(cx,cy,9,seam);
+ draw_filled_circle(cx,cy,8,mid);
+ draw_filled_circle(cx-1,cy-1,7,hi);
+ draw_filled_circle(cx,cy,5,SK(14,4,22));
+ draw_filled_circle(cx,cy,4,glow);
+ draw_filled_circle(cx,cy,2,pale);
  draw_filled_circle(cx,cy,1,SK(31,31,31));
- /* City lights and a dark docking slot */
- do_rect_m(cx,cy,9,-14,1,1,pale,pale);do_rect_m(cx,cy,16,-6,1,1,pale,pale);
- do_rect_m(cx,cy,18,4,1,1,pale,pale);do_rect_m(cx,cy,13,13,1,1,pale,pale);
- fill_rect(cx-4,cy+19,9,2,seam);draw_line_15(cx-3,cy+20,cx+3,cy+20,SK(2,1,5));
+ /* Dark docking slot at the rear */
+ fill_rect(cx-4,cy+19,9,3,seam);draw_line_15(cx-3,cy+20,cx+3,cy+20,SK(2,1,5));
 }
 static void do_draw_roster_ship(int frame,int cx,int cy,int ghost){
  uint16_t hl,hr,edge,acc,glass=SK(6,23,31),dark=SK(2,3,6);
