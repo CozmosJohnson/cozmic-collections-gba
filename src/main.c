@@ -5206,9 +5206,11 @@ static uint32_t mus_song_steps(void) { /* total steps in the current song */
     return (uint32_t)mus_cur->bars * (mus_cur->steps ? mus_cur->steps : 16u);
 }
 /* AUTO MUTE (default ON, saved): music plays in menus/lobbies and
- * freezes silent inside actual gameplay (duel, Gem Crypt, Dark Orbit,
- * casino games). Frozen means the song clock stops too, so leaving a
- * game resumes the exact step it left on. SFX are never affected. */
+ * goes silent inside actual gameplay (duel, Gem Crypt, Dark Orbit,
+ * casino games). The song clock keeps running while muted, so a song
+ * that ends in gameplay still shuffles to the next track instead of
+ * the same song holding frozen and looping in every menu. Leaving a
+ * game lands on whatever the shuffle reached. SFX are never affected. */
 static uint8_t  mus_auto_mute;          /* set in music_init() */
 static uint8_t  mus_in_play;            /* inside gameplay right now */
 static uint8_t  mus_frozen;             /* auto_mute && in_play */
@@ -5449,9 +5451,9 @@ static void music_set_track(int t) {
     mus_next = mus_clock();
 }
 /* AUTO MUTE state machine. Entering gameplay with it on silences the
- * channels at once; the frozen clock in music_update() holds the
- * song position. Leaving (or toggling it off mid-game) resumes from
- * that exact step on the next tick, bass wave rescaled. */
+ * channels at once; music_update() keeps the song clock running
+ * silently so tracks still end and shuffle. Leaving (or toggling it
+ * off mid-game) unmutes at the current step, bass wave rescaled. */
 static void mus_apply_freeze(void) {
     int want = (mus_auto_mute && mus_in_play) ? 1 : 0;
     if (want == (int)mus_frozen) return;
@@ -5461,7 +5463,6 @@ static void mus_apply_freeze(void) {
         mus_lead_on = 0; mus_lead_vib = 0;
     } else if (mus_on == 0xA5) {
         music_set_volume((int)mus_vol_lvl); /* wave back at MUSIC level */
-        mus_next = mus_clock();             /* resume on the held step */
     }
 }
 static void music_set_play_context(int in_play) {
@@ -5649,11 +5650,8 @@ static void music_update(void) {
     sfx_engine_tick(now);
     sfx_orbit_tick(now);
     sfx_a_tick(now);
-    if (mus_frozen) { /* AUTO MUTE: hold the song exactly here */
-        mus_next = now + mus_cur->step_ticks;
-        mus_lead_on = 0; mus_lead_vib = 0;
-        return;
-    }
+    /* AUTO MUTE: channels stay silent (mus_play_step is skipped below)
+     * but the clock, song end and shuffle advance keep running. */
     int32_t d = (int32_t)(now - mus_next);
     if (d >= 0) {
         const uint32_t step = mus_cur->step_ticks;
@@ -5678,11 +5676,11 @@ static void music_update(void) {
             mus_pos = (uint16_t)(mus_pos + adv);
             if (mus_pos >= mus_song_steps()) mus_pos = 0;
         }
-        mus_play_step(mus_pos, now);
+        if (!mus_frozen) mus_play_step(mus_pos, now);
         mus_pos++;
         if (mus_pos >= mus_song_steps()) { mus_pos = 0; mus_song_done = 1; }
     }
-    if (mus_lead_on && mus_lead_vib && (now - mus_lead_t0) > 1500u) {
+    if (!mus_frozen && mus_lead_on && mus_lead_vib && (now - mus_lead_t0) > 1500u) {
         static const int8_t vib[8] = { 0, 1, 1, 0, 0, -1, -1, 0 };
         uint16_t n = (uint16_t)((int)mus_lead_n + vib[(now >> 9) & 7u]);
         if (n != mus_lead_last) { MUS_W16(0x0400006C) = (uint16_t)(n & 0x07FFu); mus_lead_last = n; }
@@ -49586,7 +49584,7 @@ static uint16_t do_last_clock=0;
 #define DO_BEST_FRAME_BOOST_SPEED 270
 #define DO_SILVER_CORE_SPEED ((DO_BEST_FRAME_SPEED * 15) / 100)
 #define DO_SILVER_CORE_BOOST_SPEED ((DO_BEST_FRAME_BOOST_SPEED * 15) / 100)
-#define DO_FRAME_SLOTS 28
+#define DO_FRAME_SLOTS 31
 enum DOFlightMode { DO_MODE_COMBAT=0, DO_MODE_LOOT=1, DO_MODE_SPEED=2 };
 static int do_active=0, do_combat=1, do_flight_mode=DO_MODE_COMBAT, do_boost_cd=0, do_boost_timer=0;
 static int do_auto_boost=0, do_l_hold=0; /* autopilot booster: hold L 1 s */
@@ -50687,15 +50685,15 @@ static int do_equipped_count(int cat){
  for(i=0;i<slots;i++)n+=do_inventory_equipped[cat][i]>10?10:do_inventory_equipped[cat][i];
  return n;
 }
-static const uint16_t do_frame_hulls[DO_FRAME_SLOTS]={0,600,DO_FIGHTER_FRAME_HULL_MAX,DO_HAULER_FRAME_HULL_MAX,DO_ORB_FRAME_HULL_MAX,DO_PHANTOM_FRAME_HULL_MAX,DO_TITAN_FRAME_HULL_MAX,DO_VIPER_FRAME_HULL_MAX,DO_BASTION_FRAME_HULL_MAX,DO_WRAITH_FRAME_HULL_MAX,DO_TEMPEST_FRAME_HULL_MAX,DO_ATLAS_FRAME_HULL_MAX,DO_SERAPH_FRAME_HULL_MAX,DO_SCYTHE_FRAME_HULL_MAX,DO_SINGULARITY_FRAME_HULL_MAX,650,2600,1700,5200,12000,20000,32000,48000,30000,36000,30000,26000,60000};
-static const uint16_t do_frame_cargo[DO_FRAME_SLOTS]={100,1000,800,5000,10000,3000,20000,1800,30000,2500,4500,50000,9000,6000,40000,1500,25000,3500,60000,60000,30000,65000,60000,45000,30000,50000,20000,65000};
-static const uint16_t do_frame_cruise[DO_FRAME_SLOTS]={DO_SILVER_CORE_SPEED,DO_SILVER_CORE_SPEED,54,24,DO_BEST_FRAME_SPEED,145,86,165,42,180,155,32,105,175,130,190,38,140,70,150,210,70,170,225,190,175,205,90};
-static const uint16_t do_frame_boost[DO_FRAME_SLOTS]={DO_SILVER_CORE_BOOST_SPEED,DO_SILVER_CORE_BOOST_SPEED,81,36,DO_BEST_FRAME_BOOST_SPEED,218,129,248,63,270,232,48,158,262,195,285,57,210,105,225,315,105,255,338,285,262,308,135};
-static const uint8_t do_frame_weapons[DO_FRAME_SLOTS]={1,1,3,2,6,4,8,4,3,3,6,3,5,7,9,3,3,7,5,10,10,8,10,8,10,6,8,10};
-static const uint8_t do_frame_miners[DO_FRAME_SLOTS]={1,4,1,8,8,5,8,2,6,3,4,9,5,3,8,2,9,2,9,10,6,10,10,4,2,8,4,10};
-static const uint8_t do_frame_shields[DO_FRAME_SLOTS]={1,2,2,3,6,4,7,3,8,3,4,7,8,4,9,2,6,4,8,10,8,10,10,9,10,8,9,10};
-static const uint8_t do_frame_equipment[DO_FRAME_SLOTS]={1,2,1,2,4,3,4,2,3,3,3,4,4,3,4,2,3,3,4,4,4,4,4,4,4,4,4,4};
-static const uint8_t do_frame_specials[DO_FRAME_SLOTS]={1,1,2,1,4,3,5,2,4,3,3,4,5,4,5,2,2,4,5,5,5,5,5,5,5,5,5,5};
+static const uint16_t do_frame_hulls[DO_FRAME_SLOTS]={0,600,DO_FIGHTER_FRAME_HULL_MAX,DO_HAULER_FRAME_HULL_MAX,DO_ORB_FRAME_HULL_MAX,DO_PHANTOM_FRAME_HULL_MAX,DO_TITAN_FRAME_HULL_MAX,DO_VIPER_FRAME_HULL_MAX,DO_BASTION_FRAME_HULL_MAX,DO_WRAITH_FRAME_HULL_MAX,DO_TEMPEST_FRAME_HULL_MAX,DO_ATLAS_FRAME_HULL_MAX,DO_SERAPH_FRAME_HULL_MAX,DO_SCYTHE_FRAME_HULL_MAX,DO_SINGULARITY_FRAME_HULL_MAX,650,2600,1700,5200,12000,20000,32000,48000,60000,60000,60000,60000,60000,60000,60000,60000};
+static const uint16_t do_frame_cargo[DO_FRAME_SLOTS]={100,1000,800,5000,10000,3000,20000,1800,30000,2500,4500,50000,9000,6000,40000,1500,25000,3500,60000,60000,30000,65000,60000,65000,65000,65000,65000,65000,65000,65000,65000};
+static const uint16_t do_frame_cruise[DO_FRAME_SLOTS]={DO_SILVER_CORE_SPEED,DO_SILVER_CORE_SPEED,54,24,DO_BEST_FRAME_SPEED,145,86,165,42,180,155,32,105,175,130,190,38,140,70,150,210,70,170,225,225,225,225,225,225,225,225};
+static const uint16_t do_frame_boost[DO_FRAME_SLOTS]={DO_SILVER_CORE_BOOST_SPEED,DO_SILVER_CORE_BOOST_SPEED,81,36,DO_BEST_FRAME_BOOST_SPEED,218,129,248,63,270,232,48,158,262,195,285,57,210,105,225,315,105,255,338,338,338,338,338,338,338,338};
+static const uint8_t do_frame_weapons[DO_FRAME_SLOTS]={1,1,3,2,6,4,8,4,3,3,6,3,5,7,9,3,3,7,5,10,10,8,10,10,10,10,10,10,10,10,10};
+static const uint8_t do_frame_miners[DO_FRAME_SLOTS]={1,4,1,8,8,5,8,2,6,3,4,9,5,3,8,2,9,2,9,10,6,10,10,10,10,10,10,10,10,10,10};
+static const uint8_t do_frame_shields[DO_FRAME_SLOTS]={1,2,2,3,6,4,7,3,8,3,4,7,8,4,9,2,6,4,8,10,8,10,10,10,10,10,10,10,10,10,10};
+static const uint8_t do_frame_equipment[DO_FRAME_SLOTS]={1,2,1,2,4,3,4,2,3,3,3,4,4,3,4,2,3,3,4,4,4,4,4,10,10,10,10,10,10,10,10};
+static const uint8_t do_frame_specials[DO_FRAME_SLOTS]={1,1,2,1,4,3,5,2,4,3,3,4,5,4,5,2,2,4,5,5,5,5,5,10,10,10,10,10,10,10,10};
 static int do_frame_weapon_slots(void){int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;return do_frame_weapons[f];}
 static int do_frame_mining_slots(void){int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;return do_frame_miners[f];}
 static int do_frame_shield_slots(void){int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;return do_frame_shields[f];}
@@ -50725,19 +50723,19 @@ static int do_frame_boost_speed(void){
  return speed;
 }
 static const char *do_frame_name(int frame){
- static const char *const names[DO_FRAME_SLOTS]={"SILVER CORE","OBSIDIAN MINER","NIGHTWING","CUBE","AURELION","PHANTOM","TITAN","VIPER","BASTION ARK","WRAITH","TEMPEST","ATLAS FREIGHTER","SERAPH","NOVA SCYTHE","SINGULARITY CROWN","COMET DART","QUARRY MULE","LANCER","VOID GARDEN","ECLIPSE THRONE","PRISM PHOENIX","SPECTRAL LEVIATHAN","CHROMA SOVEREIGN","MILLENNIUM FALCON","USS ENTERPRISE","MAGIC SCHOOL BUS","SSV NORMANDY SR-1","HIGH CHARITY"};
+ static const char *const names[DO_FRAME_SLOTS]={"SILVER CORE","OBSIDIAN MINER","NIGHTWING","CUBE","AURELION","PHANTOM","TITAN","VIPER","BASTION ARK","WRAITH","TEMPEST","ATLAS FREIGHTER","SERAPH","NOVA SCYTHE","SINGULARITY CROWN","COMET DART","QUARRY MULE","LANCER","VOID GARDEN","ECLIPSE THRONE","PRISM PHOENIX","SPECTRAL LEVIATHAN","CHROMA SOVEREIGN","MILLENNIUM FALCON","USS ENTERPRISE","MAGIC SCHOOL BUS","SSV NORMANDY SR-1","HIGH CHARITY","ATLANTIS","HALO RING","THE GEODE"};
  return names[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];
 }
 static const char *do_frame_role(int frame){
- static const char *const roles[DO_FRAME_SLOTS]={"SAFE STARTER / INDESTRUCTIBLE","DEFENSIVE MINING SPECIALIST","LIGHTNING-FAST INTERCEPTOR","HEAVY CARGO HAULER","BALANCED ENDGAME FLAGSHIP","STEALTHY ALL-ROUND SCOUT","MAX-MOUNT HEAVY ASSAULT","HIGH-SPEED PURSUIT FIGHTER","FORTRESS-CLASS ORE CARRIER","LOW-SIGNATURE EXPLORER","RAPID-FIRE STRIKE CRAFT","MASSIVE LONG-RANGE FREIGHTER","SHIELD AND SUPPORT PLATFORM","AGILE WEAPON PLATFORM","ULTIMATE MULTI-ROLE CAPITAL SHIP","ZIPPY SCOUT / CHEAP SPEED","ORE HAULER WITH TEETH","LONG-RANGE STRIKE FRAME","LIVING ORE ORCHARD","BEYOND THE SINGULARITY","PRISMATIC FIREBIRD / FAST STRIKER","PRISMATIC DREADNOUGHT / HULL KING","PRISMATIC ULTIMATE FLAGSHIP","FASTEST HUNK OF JUNK","FEDERATION FLAGSHIP","FIELD TRIP TO ANYWHERE","STEALTH FRIGATE","COVENANT HOLY CITY"};
+ static const char *const roles[DO_FRAME_SLOTS]={"SAFE STARTER / INDESTRUCTIBLE","DEFENSIVE MINING SPECIALIST","LIGHTNING-FAST INTERCEPTOR","HEAVY CARGO HAULER","BALANCED ENDGAME FLAGSHIP","STEALTHY ALL-ROUND SCOUT","MAX-MOUNT HEAVY ASSAULT","HIGH-SPEED PURSUIT FIGHTER","FORTRESS-CLASS ORE CARRIER","LOW-SIGNATURE EXPLORER","RAPID-FIRE STRIKE CRAFT","MASSIVE LONG-RANGE FREIGHTER","SHIELD AND SUPPORT PLATFORM","AGILE WEAPON PLATFORM","ULTIMATE MULTI-ROLE CAPITAL SHIP","ZIPPY SCOUT / CHEAP SPEED","ORE HAULER WITH TEETH","LONG-RANGE STRIKE FRAME","LIVING ORE ORCHARD","BEYOND THE SINGULARITY","PRISMATIC FIREBIRD / FAST STRIKER","PRISMATIC DREADNOUGHT / HULL KING","PRISMATIC ULTIMATE FLAGSHIP","FASTEST HUNK OF JUNK","FEDERATION FLAGSHIP","FIELD TRIP TO ANYWHERE","STEALTH FRIGATE","COVENANT HOLY CITY","ANCIENT CITY-SHIP","FORERUNNER RINGWORLD","ROCK-CANDY CRYSTAL / SLOW RAINBOW"};
  return roles[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];
 }
-static int do_frame_req_level(int frame){static const uint8_t req[DO_FRAME_SLOTS]={1,3,8,15,30,38,50,18,65,25,75,85,100,120,150,12,45,55,110,175,200,225,250,255,255,255,255,255};return req[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];}
-static int do_frame_req_gold(int frame){static const uint32_t req[DO_FRAME_SLOTS]={0,400,1500,2500,10000,15000,30000,7000,50000,12000,65000,80000,100000,150000,250000,9000,45000,70000,180000,400000,550000,750000,950000,950000,950000,950000,950000,950000};return (int)req[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];}
+static int do_frame_req_level(int frame){static const uint8_t req[DO_FRAME_SLOTS]={1,3,8,15,30,38,50,18,65,25,75,85,100,120,150,12,45,55,110,175,200,225,250,255,255,255,255,255,255,255,255};return req[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];}
+static int do_frame_req_gold(int frame){static const uint32_t req[DO_FRAME_SLOTS]={0,400,1500,2500,10000,15000,30000,7000,50000,12000,65000,80000,100000,150000,250000,9000,45000,70000,180000,400000,550000,750000,950000,950000,950000,950000,950000,950000,950000,950000,950000};return (int)req[(frame<0||frame>=DO_FRAME_SLOTS)?0:frame];}
 static int do_frame_insurance_fee(int frame){return do_frame_req_gold(frame)/4;}
 /* Frame bay display order: unlock level, then price. Ship ids, stats and
  * the save mask keep their original numbering; only browsing is sorted. */
-static const uint8_t do_frame_order[DO_FRAME_SLOTS]={0,1,2,15,3,7,9,4,5,16,6,17,8,10,11,12,18,13,14,19,20,21,22,23,24,25,26,27};
+static const uint8_t do_frame_order[DO_FRAME_SLOTS]={0,1,2,15,3,7,9,4,5,16,6,17,8,10,11,12,18,13,14,19,20,21,22,23,24,25,26,27,28,29,30};
 static int do_frame_at(int pos){pos%=DO_FRAME_SLOTS;if(pos<0)pos+=DO_FRAME_SLOTS;return do_frame_order[pos];}
 static int do_frame_order_pos(int frame){int i;for(i=0;i<DO_FRAME_SLOTS;i++)if(do_frame_order[i]==frame)return i;return 0;}
 static int do_frame_equipment_count(void){int i,n=0;for(i=0;i<4;i++)n+=do_gear_count(i);return n;}
@@ -51540,7 +51538,7 @@ static void do_save_capture(void){
  save_dorbit.reserved2[0]=1;save_dorbit.reserved2[1]=(uint8_t)(((do_frame_owned_mask>>24)&0xFu)|(((do_wreck_mask>>24)&0xFu)<<4)); /* nibble-packed equipped/wreck counts */
  save_dorbit.blueprint_mask=(uint8_t)(do_blueprint_mask&0xFFu);
  save_dorbit.ammo_equipped=(uint8_t)(do_ammo_equipped&7u);
- save_dorbit.blueprint_mask_full=do_blueprint_mask&0xFFFFFFFFFULL;
+ save_dorbit.blueprint_mask_full=(do_blueprint_mask&0xFFFFFFFFFULL)|((uint64_t)((do_frame_owned_mask>>28)&7u)<<36)|((uint64_t)((do_wreck_mask>>28)&7u)<<39); /* bits 36-41: frames 28-30 owned/wreck */
  save_dorbit.gate_energy=(uint32_t)do_gate_energy;
 }
 static void do_save_apply(void){
@@ -51567,7 +51565,8 @@ static void do_save_apply(void){
   }
  do_frame_owned_mask=(uint32_t)save_dorbit.frame_owned_mask|((uint32_t)save_dorbit.frame_owned_mask_hi<<8)|((uint32_t)save_dorbit.frame_owned_mask_hi2<<16)|((uint32_t)(save_dorbit.reserved2[1]&0xFu)<<24);do_frame_owned_mask|=1u;
  do_wreck_mask=(uint32_t)save_dorbit.reserved[0]|((uint32_t)save_dorbit.reserved[1]<<8)|((uint32_t)save_dorbit.wreck_mask_hi2<<16)|((uint32_t)((save_dorbit.reserved2[1]>>4)&0xFu)<<24);
- do_wreck_frame=(int)save_dorbit.reserved[2]-1;
+ do_frame_owned_mask|=(uint32_t)((save_dorbit.blueprint_mask_full>>36)&7u)<<28;do_wreck_mask|=(uint32_t)((save_dorbit.blueprint_mask_full>>39)&7u)<<28;
+  do_wreck_frame=(int)save_dorbit.reserved[2]-1;
  if(do_wreck_frame<1||do_wreck_frame>=DO_FRAME_SLOTS)do_wreck_frame=-1;
  do_wreck_mask&=(do_frame_owned_mask&~1u);
  do_blueprint_mask=save_dorbit.blueprint_mask_full&0xFFFFFFFFFULL;
@@ -52285,6 +52284,218 @@ static void do_draw_high_charity(int cx,int cy,int ghost){
  /* Dark docking slot at the rear */
  fill_rect(cx-4,cy+19,9,3,seam);draw_line_15(cx-3,cy+20,cx+3,cy+20,SK(2,1,5));
 }
+
+/* ---- Atlantis (frame 28) -------------------------------------------------
+ * Iconic ship #6: a mini city, not a snowflake. Six bronze-edged piers
+ * carry dense rows of tiny isometric towers with lit windows, ringed
+ * around a central platform and one tall spire, inside a faint shield. */
+static void do_atlantis_tower(int cx,int cy,int x,int y,int a,int h,
+                              uint16_t roof,uint16_t left,uint16_t right,uint16_t win){
+ int b=a/2;if(b<1)b=1;
+ do_quad(cx+x-a,cy+y-h,cx+x,cy+y-h+b,cx+x,cy+y+b,cx+x-a,cy+y,left);
+ do_quad(cx+x,cy+y-h+b,cx+x+a,cy+y-h,cx+x+a,cy+y,cx+x,cy+y+b,right);
+ do_fill_triangle_scan(cx+x,cy+y-h-b,cx+x+a,cy+y-h,cx+x-a,cy+y-h,roof);
+ do_fill_triangle_scan(cx+x-a,cy+y-h,cx+x+a,cy+y-h,cx+x,cy+y-h+b,roof);
+ fill_rect(cx+x-1,cy+y-h+b+2,1,1,win);
+ if(h>=5)fill_rect(cx+x+1,cy+y-h+b+3,1,1,win);
+}
+static void do_draw_atlantis(int cx,int cy,int ghost){
+ uint16_t seam=SK(3,4,7),deck=SK(10,12,16),deckl=SK(16,18,22);
+ uint16_t bronze=SK(17,12,7),copper=SK(27,18,9);
+ uint16_t roofs[3]={SK(26,29,31),SK(28,20,10),SK(18,24,30)};
+ uint16_t left=SK(7,9,13),right=SK(13,15,19);
+ uint16_t win=SK(10,27,31),win2=SK(31,25,14),shield=SK(2,8,12);
+ static const int16_t dc[6]={0,866,866,0,-866,-866};
+ static const int16_t ds[6]={-1000,-500,500,1000,500,-500};
+ int i,k,side;
+ for(i=0;i<16;i+=2){                                        /* faint shield */
+  int j=(i+1)&15;
+  draw_line_15(cx+(29*do_ic_cos[i])/1000,cy+(29*do_ic_sin[i])/1000,
+               cx+(29*do_ic_cos[j])/1000,cy+(29*do_ic_sin[j])/1000,shield);
+ }
+ for(i=0;i<6;i++){                                          /* six piers */
+  int px=-ds[i],py=dc[i];
+  int bx=cx+(dc[i]*4)/1000,by=cy+(ds[i]*4)/1000;
+  int tx=cx+(dc[i]*27)/1000,ty=cy+(ds[i]*27)/1000;
+  int bx2=cx+(dc[i]*7)/1000,by2=cy+(ds[i]*7)/1000;
+  int tx2=cx+(dc[i]*24)/1000,ty2=cy+(ds[i]*24)/1000;
+  do_quad(bx+(px*5)/1000,by+(py*5)/1000,tx+(px*3)/1000,ty+(py*3)/1000,
+          tx-(px*3)/1000,ty-(py*3)/1000,bx-(px*5)/1000,by-(py*5)/1000,deck);
+  do_quad(bx2+(px*3)/1000,by2+(py*3)/1000,tx2+(px*2)/1000,ty2+(py*2)/1000,
+          tx2-(px*2)/1000,ty2-(py*2)/1000,bx2-(px*3)/1000,by2-(py*3)/1000,deckl);
+  draw_line_15(bx+(px*5)/1000,by+(py*5)/1000,tx+(px*3)/1000,ty+(py*3)/1000,copper);
+  draw_line_15(bx-(px*5)/1000,by-(py*5)/1000,tx-(px*3)/1000,ty-(py*3)/1000,bronze);
+  draw_line_15(bx,by,tx,ty,bronze);
+  fill_rect(tx,ty,1,1,win);
+ }
+ draw_filled_circle(cx,cy,12,seam);                         /* central platform */
+ draw_filled_circle(cx,cy,11,bronze);
+ draw_filled_circle(cx,cy,10,deck);
+ draw_filled_circle(cx-1,cy-1,8,deckl);
+ for(i=0;i<6;i++){                                          /* pier city rows */
+  int px=-ds[i],py=dc[i];
+  for(k=0;k<3;k++){
+   int r=13+k*5;
+   for(side=-1;side<=1;side+=2){
+    int off=side*3;
+    int x=(dc[i]*r)/1000+(px*off)/1000;
+    int y=(ds[i]*r)/1000+(py*off)/1000;
+    int h=3+((i*3+k*2+(side>0)*2)%6);
+    int a=(k==0&&(((i+(side>0))&1)==0))?3:2;
+    do_atlantis_tower(cx,cy,x,y,a,h,roofs[(i+k+(side>0))%3],left,right,
+                      ((i+k)&1)?win:win2);
+   }
+  }
+ }
+ for(i=0;i<8;i++){                                          /* ring of towers */
+  int a=(i*2+1)&15;
+  do_atlantis_tower(cx,cy,(8*do_ic_cos[a])/1000,(8*do_ic_sin[a])/1000,
+                    3,5+(i%4),roofs[i%3],left,right,win);
+ }
+ do_atlantis_tower(cx,cy,0,5,6,16,roofs[1],left,right,win); /* central spire */
+ draw_line_15(cx,cy-14,cx,cy-26,copper);
+ fill_rect(cx,cy-27,1,1,win);
+ draw_line_15(cx-3,cy-20,cx+3,cy-20,bronze);
+ for(k=0;k<3;k++){
+  int yy=-8+k*4;
+  fill_rect(cx-3,cy+yy,1,1,win);
+  fill_rect(cx+3,cy+yy+1,1,1,win2);
+  fill_rect(cx,cy+yy+2,1,1,win);
+ }
+}
+
+/* ---- Halo Ring (frame 29) ------------------------------------------------
+ * Iconic ship #7: an isometric metal ring, no landmass. An extruded
+ * elliptical annulus with a lit top surface, panel insets and seams, a
+ * front outer wall, a glowing inner back wall, and raised structures
+ * studded around the band. Open space shows through the hole. */
+static void do_draw_halo_ring(int cx,int cy,int ghost){
+ uint16_t seam=SK(3,5,9),dark=SK(9,12,18),mid=SK(17,21,27);
+ uint16_t lit=SK(25,28,31),hi=SK(31,31,31);
+ uint16_t wall=SK(12,16,23),walld=SK(6,9,15);
+ uint16_t glow=SK(8,26,31),amber=SK(31,22,7);
+ static const int16_t ec[24]={1000,966,866,707,500,259,0,-259,-500,-707,-866,-966,
+                              -1000,-966,-866,-707,-500,-259,0,259,500,707,866,966};
+ static const int16_t es[24]={0,259,500,707,866,966,1000,966,866,707,500,259,
+                              0,-259,-500,-707,-866,-966,-1000,-966,-866,-707,-500,-259};
+ static const uint8_t hut[6]={2,6,10,14,18,22};
+ int ox[25],oy[25],mx[25],my[25],ix[25],iy[25],ax[25],ay[25],bx[25],by[25];
+ int i;
+ for(i=0;i<25;i++){
+  int k=i%24;
+  ox[i]=cx+(30*ec[k])/1000;oy[i]=cy+(18*es[k])/1000;
+  mx[i]=cx+(25*ec[k])/1000;my[i]=cy+(14*es[k])/1000;
+  ix[i]=cx+(19*ec[k])/1000;iy[i]=cy+(10*es[k])/1000;
+  ax[i]=cx+(28*ec[k])/1000;ay[i]=cy+(17*es[k])/1000;
+  bx[i]=cx+(26*ec[k])/1000;by[i]=cy+(15*es[k])/1000;
+ }
+ for(i=0;i<24;i++)                                          /* extrusion base */
+  do_quad(ox[i],oy[i]+7,ox[i+1],oy[i+1]+7,ix[i+1],iy[i+1]+7,ix[i],iy[i]+7,walld);
+ for(i=0;i<24;i++){                                         /* outer front wall */
+  if(es[i]<-250)continue;
+  do_quad(ox[i],oy[i],ox[i+1],oy[i+1],ox[i+1],oy[i+1]+7,ox[i],oy[i]+7,
+          (ec[i]<400)?wall:dark);
+  draw_line_15(ox[i],oy[i],ox[i],oy[i]+7,seam);
+  if(!(i&1))fill_rect(ox[i],oy[i]+3,1,1,glow);
+ }
+ for(i=0;i<24;i++){                                         /* inner back wall */
+  if(es[i]>250)continue;
+  do_quad(ix[i],iy[i],ix[i+1],iy[i+1],ix[i+1],iy[i+1]+7,ix[i],iy[i]+7,dark);
+  draw_line_15(ix[i],iy[i]+7,ix[i+1],iy[i+1]+7,(i&1)?seam:glow);
+ }
+ for(i=0;i<24;i++){                                         /* lit top surface */
+  int light=-ec[i]-es[i];
+  uint16_t base=(light>900)?hi:((light>-200)?lit:((light>-1100)?mid:dark));
+  uint16_t inner=(light>300)?lit:((light>-800)?mid:dark);
+  if(i&1){
+   base=(base==hi)?lit:((base==lit)?mid:base);
+   inner=(inner==lit)?mid:inner;
+  }
+  do_quad(ox[i],oy[i],ox[i+1],oy[i+1],mx[i+1],my[i+1],mx[i],my[i],base);
+  do_quad(mx[i],my[i],mx[i+1],my[i+1],ix[i+1],iy[i+1],ix[i],iy[i],inner);
+  if(!(i&1))
+   do_quad(ax[i],ay[i],ax[i+1],ay[i+1],bx[i+1],by[i+1],bx[i],by[i],
+           (base==hi||base==lit)?mid:seam);
+ }
+ for(i=0;i<24;i++){                                         /* seams and rims */
+  if(!(i&1)){
+   draw_line_15(ox[i],oy[i],ix[i],iy[i],seam);
+   draw_line_15(mx[i],my[i],mx[i+1],my[i+1],glow);
+  }
+  draw_line_15(ox[i],oy[i],ox[i+1],oy[i+1],(-ec[i]-es[i]>400)?hi:seam);
+  draw_line_15(ix[i],iy[i],ix[i+1],iy[i+1],(es[i]>0)?hi:seam);
+  if(es[i]>-250)draw_line_15(ox[i],oy[i]+7,ox[i+1],oy[i+1]+7,seam);
+ }
+ for(i=0;i<6;i++){                                          /* raised structures */
+  int k=hut[i],x=cx+(22*ec[k])/1000,y=cy+(12*es[k])/1000;
+  fill_rect(x-2,y-3,5,4,dark);
+  fill_rect(x-2,y-4,5,2,lit);
+  fill_rect(x,y-6,1,2,mid);
+  fill_rect(x,y-7,1,1,glow);
+  fill_rect(x-1,y-1,1,1,amber);
+  fill_rect(x+1,y-1,1,1,glow);
+ }
+ fill_rect(cx-4,cy+22,9,3,seam);                            /* docking slot */
+ draw_line_15(cx-3,cy+23,cx+3,cy+23,glow);
+}
+
+/* ---- The Geode (frame 30) ------------------------------------------------
+ * Iconic ship #8: rock candy. A wooden stick carrying a dense cluster of
+ * chunky sugar-crystal lumps, each faceted in pastel rainbow shades that
+ * drift very slowly (one hue step every 32 frames), with white sugar
+ * facets, crystal shards poking out and sparkles. */
+static void do_candy_chunk(int cx,int cy,int ghost,int ph,int x,int y,int r,int hue){
+ static const int8_t vx[7]={0,3,4,2,-2,-4,-3};
+ static const int8_t vy[7]={-4,-3,1,4,4,0,-3};
+ static const uint8_t lvl[7]={2,3,1,2,1,2,3};
+ int px[7],py[7],i,j,flip=((hue%32)>=16)?-1:1;
+ for(i=0;i<7;i++){px[i]=cx+x+flip*(vx[i]*r)/4;py[i]=cy+y+(vy[i]*r)/4;}
+ for(i=0;i<7;i++){
+  j=(i+1)%7;
+  do_fill_triangle_scan(cx+x,cy+y,px[i],py[i],px[j],py[j],
+                        do_pc(ghost,ph+hue+i*2,lvl[i]));
+ }
+ do_quad(cx+x-2,cy+y-4,cx+x,cy+y-2,cx+x-2,cy+y,cx+x-4,cy+y-2,
+         do_gc(ghost,31,31,31));                            /* sugar facet */
+ for(i=0;i<7;i++){
+  j=(i+1)%7;
+  draw_line_15(px[i],py[i],px[j],py[j],
+               do_pc(ghost,ph+hue,(i>=3)?0:3));
+ }
+ fill_rect(cx+x-2,cy+y-3,1,1,do_gc(ghost,31,31,31));
+}
+static void do_draw_geode(int cx,int cy,int ghost){
+ int ph=(int)(g_coin_anim_frame>>5);
+ uint16_t wood=SK(24,18,11),woodl=SK(30,24,16),woodd=SK(15,10,6);
+ uint16_t white=SK(31,31,31),spark=SK(28,28,31);
+ static const int8_t shard[5][5]={{-16,-12,-8,-6,70},{16,-13,8,-6,10},
+                                  {-20,2,-7,2,44},{20,1,7,2,84},{0,-24,0,-6,30}};
+ static const int8_t chunk[15][4]={{-13,-16,7,64},{13,-17,7,16},{0,-21,8,40},
+  {-18,-6,7,80},{18,-7,7,28},{-8,-12,8,52},{9,-13,8,4},{-15,3,7,36},
+  {15,2,7,70},{-6,-3,9,88},{7,-4,9,20},{0,-9,9,46},{-10,7,6,12},
+  {10,7,6,58},{0,3,8,32}};
+ static const int8_t star[6][2]={{-20,-14},{20,-16},{-4,-26},{16,10},{-17,9},{5,-18}};
+ int i;
+ for(i=0;i<5;i++){                                          /* crystal shards */
+  int x=shard[i][0],y=shard[i][1],dx=shard[i][2],dy=shard[i][3],hue=shard[i][4];
+  do_fill_triangle_scan(cx+x-3,cy+y+3,cx+x+3,cy+y+3,cx+x+dx,cy+y+dy,
+                        do_pc(ghost,ph+hue,2));
+  draw_line_15(cx+x+dx,cy+y+dy,cx+x,cy+y+3,do_pc(ghost,ph+hue,3));
+ }
+ do_quad(cx-2,cy+4,cx+2,cy+4,cx+1,cy+27,cx-1,cy+27,wood);   /* the stick */
+ draw_line_15(cx-1,cy+6,cx-1,cy+26,woodl);
+ draw_line_15(cx+1,cy+6,cx+1,cy+26,woodd);
+ draw_filled_circle(cx,cy+27,2,wood);
+ for(i=0;i<15;i++)
+  do_candy_chunk(cx,cy,ghost,ph,chunk[i][0],chunk[i][1],chunk[i][2],chunk[i][3]);
+ for(i=0;i<6;i++){                                          /* sparkles */
+  int x=cx+star[i][0],y=cy+star[i][1];
+  fill_rect(x,y,1,1,white);
+  draw_line_15(x-1,y,x+1,y,spark);
+  draw_line_15(x,y-1,x,y+1,spark);
+ }
+}
+
 static void do_draw_roster_ship(int frame,int cx,int cy,int ghost){
  uint16_t hl,hr,edge,acc,glass=SK(6,23,31),dark=SK(2,3,6);
  if(frame==20){do_draw_prism_phoenix(cx,cy,ghost);return;}
@@ -52295,6 +52506,9 @@ static void do_draw_roster_ship(int frame,int cx,int cy,int ghost){
  if(frame==25){do_draw_magic_school_bus(cx,cy,ghost);return;}
  if(frame==26){do_draw_normandy(cx,cy,ghost);return;}
  if(frame==27){do_draw_high_charity(cx,cy,ghost);return;}
+ if(frame==28){do_draw_atlantis(cx,cy,ghost);return;}
+ if(frame==29){do_draw_halo_ring(cx,cy,ghost);return;}
+ if(frame==30){do_draw_geode(cx,cy,ghost);return;}
  switch(frame){
   case 7:  hl=SK(2,8,4);hr=SK(6,17,8);edge=SK(17,31,12);acc=SK(22,31,4);break;
   case 8:  hl=SK(8,8,11);hr=SK(16,16,20);edge=SK(25,25,28);acc=SK(31,24,6);break;
@@ -53349,7 +53563,7 @@ static void do_draw(void){
  /* Compact blue thrusters on every hull. The rear flame is a clean
   * three-tone taper; boost adds length, never a red/orange flare. */
  {
-  static const int8_t exhaust_base[DO_FRAME_SLOTS]={8,14,11,13,16,12,17,12,16,11,12,18,13,12,17,12,16,15,17,18,16,20,18,22,24,24,20,26};
+  static const int8_t exhaust_base[DO_FRAME_SLOTS]={8,14,11,13,16,12,17,12,16,11,12,18,13,12,17,12,16,15,17,18,16,20,18,22,24,24,20,26,28,27,28};
   int f=do_frame_equipped;if(f<0||f>=DO_FRAME_SLOTS)f=0;
   if((do_boost_timer>0||do_thrust_dx||do_thrust_dy)&&!do_braking){
    int fx=do_face_dx,fy=do_face_dy,px=-fy,py=fx;
@@ -53763,7 +53977,7 @@ static void do_draw_station_menu_body(void){
   do_draw_coin_icon(145,66);do_draw_u64_compact(154,63,(uint64_t)do_frame_req_gold(frame),40,RGB15(31,24,10));
  }else draw_text_small(88,63,do_frame_equipped==frame?"CURRENT FRAME":"READY TO LAUNCH",1,RGB15(15,20,23));
  draw_text_small(198,63,"SHIP",1,RGB15(12,20,23));
- do_draw_number(198,54,do_frame_order_pos(frame)+1,RGB15(24,27,29));draw_text_small(210,54,"/28",1,RGB15(12,20,23));
+ do_draw_number(198,54,do_frame_order_pos(frame)+1,RGB15(24,27,29));draw_text_small(210,54,"/31",1,RGB15(12,20,23));
  /* Stat cells: label on top line, value under it */
  {
   static const char *const labels[6]={"HULL","CARGO","SPD","GUN","MINE","SHLD"};
