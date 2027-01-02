@@ -50218,28 +50218,43 @@ static __attribute__((unused)) const char *const do_trait_hint[DO_TRAIT_COUNT]={
  "DERELICTS EVERYWHERE","BETTER ORE","IT SENDS TEETH","FEW HOSTILES",
  "BLUEPRINTS SURFACE","THEY SPEAK OFTEN","DOUBLE REWARDS, DOUBLE EYES",
  "ALMOST NOTHING. ALMOST."};
-/* Whispers by attention stage: 5 stages x 4 lines. */
-static const char *const do_whisper_line[20]={
- "something out here is keeping count.",
- "a hull drifted past. it was warm.",
- "the quiet has a shape tonight.",
- "you are not the first to open one.",
+/* Whispers. 0-19: by attention stage (5 stages x 4). None of these
+ * claims anything the pilot could fail to see: they are thoughts, counts
+ * and feelings, never "a hull flew past". 20-23 only play when a real
+ * derelict has just come on screen. 24-27 only play right after one is
+ * cut open. */
+#define DO_WHISPER_COUNT 28
+#define DO_WHISPER_SIGHT 20
+#define DO_WHISPER_AFTER 24
+static const char *const do_whisper_line[DO_WHISPER_COUNT]={
+ "something out here keeps count.",
+ "the quiet here is not empty.",
+ "you are far from anyone's light.",
+ "you are not the first out here.",
  "it noticed the cutting.",
- "it knows the sound of your beam now.",
- "the wrecks face you as you pass.",
+ "it knows your beam by now.",
+ "something shifted far behind you.",
  "somewhere, a log gained a line.",
- "it is watching the way you choose.",
- "the stars blink in order. yours first.",
- "it has started leaving them for you.",
+ "it is watching how you choose.",
+ "it has learned your route.",
+ "it keeps leaving them for you.",
  "your name fits in its mouth now.",
  "do not answer twice in one day.",
  "it waits where you like to mine.",
  "the registry is a menu, pilot.",
- "it is patient. it is so patient.",
- "come deeper. the good ones are deeper.",
- "it dreams about your frame.",
+ "it is patient. so very patient.",
+ "come deeper. the good ones wait.",
+ "it dreams about your ship.",
  "you opened the door from your side.",
- "it does not want the ship. it wants the pilot."};
+ "it does not want the ship. it wants the pilot.",
+ "a dead ship. it looks awake.",
+ "that wreck was not here before.",
+ "one light inside is still blinking.",
+ "something in that hull is waiting.",
+ "the hull lets go of you. slowly.",
+ "you took something. it took note.",
+ "the cut closes behind you.",
+ "that one will not be the last."};
 static int do_attention_stage(void){
  if(do_attention>=90)return 4;
  if(do_attention>=70)return 3;
@@ -50428,7 +50443,8 @@ static void do_derelict_opened(int i){
    do_contact_open(2,i);return;
   }
  }
- do_whisper_set(do_attention_stage()*4+(int)(do_rand()%4u),360);
+ if(do_rand()%3u)do_whisper_set(DO_WHISPER_AFTER+(int)(do_rand()%4u),420);
+ else do_whisper_set(do_attention_stage()*4+(int)(do_rand()%4u),420);
 }
 static void do_derelict_mine_cycle(int i){
  int mat;
@@ -50550,8 +50566,7 @@ static void do_horror_tick(void){
   if(do_derelict[i]&&do_rhp[i]>0&&!do_derelict_seen[i]&&
      do_rx[i]>0&&do_rx[i]<240&&do_ry[i]>0&&do_ry[i]<160){
    do_derelict_seen[i]=1;
-   if(do_reg_opened==0)do_whisper_set(0,420);
-   else do_whisper_set(do_attention_stage()*4+(int)(do_rand()%4u),360);
+   do_whisper_set(DO_WHISPER_SIGHT+(int)(do_rand()%4u),420);
    do_whisper_timer=2400;
    break;
   }
@@ -54891,22 +54906,45 @@ static void do_draw_derelict(int i){
 }
 static void do_draw_horror_overlay(void){
  if(do_whisper_show>0&&!do_contact_menu){
-  do_track(20,88,220,100);
-  do_center_small(120,90,do_whisper_line[do_whisper_idx&19],
-                  RGB15(17,12,24));
+  /* Big 5x7 letters with a black shadow, in the free band between the
+   * hull gauge and the ship, clear of the right-hand gauges. Fades in
+   * and out so it arrives slowly instead of popping. */
+  const char *t=do_whisper_line[do_whisper_idx<DO_WHISPER_COUNT?do_whisper_idx:0];
+  char la[34],lb[34];
+  int n=do_text_len(t),cut=n,k,j=0,lines=1,y0=46;
+  uint16_t c;
+  la[0]=0;lb[0]=0;
+  if(n>30){cut=30;while(cut>8&&t[cut]!=' ')cut--;lines=2;}
+  for(k=0;k<cut&&k<33;k++)la[k]=t[k];
+  la[k]=0;
+  if(lines==2){
+   k=cut;if(t[k]==' ')k++;
+   while(t[k]&&j<33)lb[j++]=t[k++];
+   lb[j]=0;
+  }
+  if(do_whisper_show>390||do_whisper_show<40)c=RGB15(13,10,20);
+  else if(do_whisper_show>350||do_whisper_show<90)c=RGB15(21,17,27);
+  else c=RGB15(29,25,31);
+  do_track(2,y0-2,191,y0+lines*10+2);
+  draw_text_5x7(96-do_text_len(la)*3+1,y0+1,la,1,RGB15(0,0,1));
+  draw_text_5x7(96-do_text_len(la)*3,y0,la,1,c);
+  if(lines==2){
+   draw_text_5x7(96-do_text_len(lb)*3+1,y0+11,lb,1,RGB15(0,0,1));
+   draw_text_5x7(96-do_text_len(lb)*3,y0+10,lb,1,c);
+  }
  }
  if(do_notice_timer>0&&!do_contact_menu){
   char name[28];
   do_track(24,102,216,130);
   fill_rect(28,104,184,24,RGB15(3,2,8));
-  draw_rect_outline(28,104,184,24,RGB15(13,9,20));
+  draw_rect_outline(28,104,184,24,RGB15(16,12,24));
   do_derelict_name(do_notice_seed,name);
-  do_center_small(120,107,name,RGB15(23,19,30));
+  do_center_small(120,107,name,RGB15(28,24,31));
   do_center_small(120,115,do_fate_name[do_notice_fate],
-                  RGB15(16,12,24));
+                  RGB15(24,19,30));
   if(do_notice_log>=0)
    draw_text_small_fit(36,121,do_log_line[do_notice_log],168,
-                       RGB15(13,15,20));
+                       RGB15(21,25,30));
  }
 }
 static void do_draw_contact_menu(void){
