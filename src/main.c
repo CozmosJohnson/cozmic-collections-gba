@@ -10861,89 +10861,158 @@ static const struct GbaGuidePage gba_guide_pages[GBA_GUIDE_PAGE_COUNT] = {
 };
 static int gba_guide_page = 0;
 
+static int gba_guide_wrap(const char *const *src, int nsrc, char out[][44], int max_lines, int width) {
+    char text[300];
+    int n = 0, i, k, lines = 0;
+    for (i = 0; i < nsrc; i++) {
+        const char *s = src[i];
+        if (!s || !s[0]) continue;
+        if (n > 0 && n < 298) text[n++] = ' ';
+        for (k = 0; s[k] && n < 298; k++) text[n++] = s[k];
+    }
+    text[n] = '\0';
+    i = 0;
+    while (text[i] && lines < max_lines) {
+        int len = 0, last_sp = -1;
+        while (text[i + len] && len < width) { if (text[i + len] == ' ') last_sp = len; len++; }
+        if (text[i + len] && text[i + len] != ' ' && last_sp > 0) len = last_sp;
+        for (k = 0; k < len; k++) out[lines][k] = text[i + k];
+        out[lines][len] = '\0';
+        lines++;
+        i += len;
+        while (text[i] == ' ') i++;
+    }
+    return lines;
+}
+
+/* One centred horizontal run of a portrait: half-width hw around column cx. */
+static void gba_guide_span(int x, int y, int cx, int hw, uint16_t c) {
+    fill_rect(x + cx - hw, y, hw * 2 + 1, 1, c);
+}
+
 static void gba_guide_draw_portrait(int x, int y, int mood) {
     uint16_t bg = RGB15(2, 3, 12), hair = RGB15(25, 7, 3), hair_hi = RGB15(31, 17, 5);
-    uint16_t skin = RGB15(31, 23, 18), skin_sh = RGB15(25, 13, 10);
+    uint16_t hair_mid = RGB15(29, 11, 3);
+    uint16_t skin = RGB15(31, 24, 19), skin_sh = RGB15(26, 15, 12), skin_hi = RGB15(31, 27, 23);
     uint16_t jacket = RGB15(10, 5, 24), jacket_hi = RGB15(20, 10, 30);
-    uint16_t ink = RGB15(2, 2, 6), eye = RGB15(8, 28, 12), lip = RGB15(24, 8, 12);
+    uint16_t gold = RGB15(31, 25, 8), white = RGB15(31, 31, 31);
+    uint16_t ink = RGB15(3, 2, 6), eye = RGB15(6, 27, 12), lip = RGB15(27, 8, 12);
+    uint16_t lip_hi = RGB15(31, 15, 16), blush = RGB15(31, 17, 16);
+    const int cx = 21;
+    int r;
+    /* Face half-widths, forehead to chin: an egg that narrows to a soft point. */
+    static const uint8_t face_hw[28] = {
+        5, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 5, 5, 5, 4, 4, 3, 3, 3, 2, 2, 1, 1, 0
+    };
+    /* Hair behind the head: full on top, flowing long past the shoulders. */
+    static const uint8_t hair_hw[48] = {
+        7, 10, 12, 13, 14, 15, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+        16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 15, 15,
+        15, 15, 15, 14, 14, 14, 14, 13, 13, 13, 12, 12, 11, 11, 10, 9
+    };
     fill_rect(x, y, 42, 62, bg);
     draw_rect_outline(x, y, 42, 62, RGB15(17, 22, 31));
-    /* Hair silhouette and long side locks. */
-    fill_rect(x + 5, y + 4, 32, 42, hair);
-    fill_rect(x + 3, y + 15, 8, 33, hair);
-    fill_rect(x + 31, y + 14, 8, 34, hair);
-    fill_rect(x + 8, y + 3, 25, 9, hair_hi);
-    fill_rect(x + 11, y + 7, 23, 5, RGB15(31, 12, 3));
-    /* Face, ears, and fringe. */
-    fill_rect(x + 11, y + 12, 21, 26, skin);
-    fill_rect(x + 9, y + 21, 3, 9, skin_sh);
-    fill_rect(x + 31, y + 21, 3, 9, skin_sh);
-    fill_rect(x + 12, y + 10, 9, 7, hair);
-    fill_rect(x + 20, y + 10, 8, 5, hair_hi);
-    fill_rect(x + 27, y + 11, 6, 8, hair);
-    fill_rect(x + 14, y + 19, 5, 2, ink);
-    fill_rect(x + 25, y + 19, 5, 2, ink);
-    fill_rect(x + 15, y + 21, 3, 3, eye);
-    fill_rect(x + 26, y + 21, 3, 3, eye);
-    fill_rect(x + 16, y + 21, 1, 1, RGB15(31, 31, 31));
-    fill_rect(x + 27, y + 21, 1, 1, RGB15(31, 31, 31));
-    fill_rect(x + 21, y + 26, 2, 2, skin_sh);
-    fill_rect(x + 19, y + 31, 7, 2, lip);
-    fill_rect(x + 20, y + 31, 5, 1, RGB15(31, 18, 18));
-    /* Freckles and bright copper locks. */
-    fill_rect(x + 14, y + 27, 1, 1, skin_sh);
-    fill_rect(x + 17, y + 29, 1, 1, skin_sh);
-    fill_rect(x + 28, y + 27, 1, 1, skin_sh);
-    fill_rect(x + 30, y + 29, 1, 1, skin_sh);
-    fill_rect(x + 7, y + 17, 4, 25, hair_hi);
-    fill_rect(x + 33, y + 17, 4, 25, RGB15(31, 10, 2));
-    fill_rect(x + 9, y + 39, 5, 8, hair);
-    fill_rect(x + 29, y + 39, 6, 9, hair);
-    /* Uniform shoulders and gold collar. */
-    fill_rect(x + 7, y + 46, 28, 12, jacket);
-    fill_rect(x + 7, y + 46, 6, 12, jacket_hi);
-    fill_rect(x + 30, y + 46, 5, 12, jacket_hi);
-    draw_line_15(x + 14, y + 46, x + 20, y + 52, RGB15(31, 25, 8));
-    draw_line_15(x + 28, y + 46, x + 22, y + 52, RGB15(31, 25, 8));
-    fill_rect(x + 20, y + 52, 4, 2, RGB15(31, 25, 8));
-    /* A tiny star pin changes colour with the page, like her mood. */
-    fill_rect(x + 31, y + 5, 2, 2, mood ? RGB15(7, 29, 31) : RGB15(31, 25, 8));
-    fill_rect(x + 30, y + 6, 4, 1, RGB15(31, 31, 31));
+    /* Back hair. */
+    for (r = 0; r < 48; r++) gba_guide_span(x, y + 3 + r, cx, hair_hw[r], (r & 7) < 2 ? hair_mid : hair);
+    /* Slim neck, then narrow sloped shoulders. */
+    fill_rect(x + cx - 2, y + 37, 5, 9, skin_sh);
+    fill_rect(x + cx - 1, y + 37, 3, 7, skin);
+    for (r = 0; r < 14; r++) {
+        int hw = 5 + r;
+        if (hw > 14) hw = 14;
+        gba_guide_span(x, y + 46 + r, cx, hw, jacket);
+    }
+    fill_rect(x + cx - 14, y + 50, 4, 10, jacket_hi);
+    fill_rect(x + cx + 11, y + 50, 4, 10, jacket_hi);
+    /* Deep V neckline with gold collar. */
+    for (r = 0; r < 6; r++) gba_guide_span(x, y + 46 + r, cx, 3 - r / 2, skin);
+    draw_line_15(x + cx - 5, y + 46, x + cx, y + 53, gold);
+    draw_line_15(x + cx + 5, y + 46, x + cx, y + 53, gold);
+    fill_rect(x + cx - 1, y + 53, 3, 1, gold);
+    /* Face. */
+    for (r = 0; r < 28; r++) gba_guide_span(x, y + 11 + r, cx, face_hw[r], skin);
+    fill_rect(x + cx - 2, y + 15, 5, 1, skin_hi);
+    /* Swept fringe with a side part, framing the forehead. */
+    for (r = 0; r < 8; r++) gba_guide_span(x, y + 8 + r, cx, 8 - r / 3, hair_hi);
+    fill_rect(x + cx - 8, y + 9, 8, 7, hair);
+    fill_rect(x + cx + 1, y + 9, 8, 4, hair);
+    fill_rect(x + cx + 4, y + 13, 4, 4, hair);
+    fill_rect(x + cx - 6, y + 9, 5, 2, hair_mid);
+    /* Long front locks that hug the cheeks and hide the wide hair edge. */
+    fill_rect(x + cx - 11, y + 14, 4, 30, hair_hi);
+    fill_rect(x + cx + 8, y + 14, 4, 30, RGB15(31, 10, 2));
+    fill_rect(x + cx - 12, y + 30, 4, 16, hair);
+    fill_rect(x + cx + 9, y + 30, 4, 16, hair);
+    /* Big bright eyes with lashes. */
+    fill_rect(x + cx - 7, y + 19, 5, 1, ink);
+    fill_rect(x + cx + 3, y + 19, 5, 1, ink);
+    fill_rect(x + cx - 8, y + 18, 1, 1, ink);
+    fill_rect(x + cx + 8, y + 18, 1, 1, ink);
+    fill_rect(x + cx - 6, y + 20, 4, 3, white);
+    fill_rect(x + cx + 3, y + 20, 4, 3, white);
+    fill_rect(x + cx - 5, y + 20, 2, 3, eye);
+    fill_rect(x + cx + 4, y + 20, 2, 3, eye);
+    fill_rect(x + cx - 5, y + 21, 1, 1, ink);
+    fill_rect(x + cx + 4, y + 21, 1, 1, ink);
+    fill_rect(x + cx - 4, y + 20, 1, 1, white);
+    fill_rect(x + cx + 5, y + 20, 1, 1, white);
+    fill_rect(x + cx - 6, y + 23, 4, 1, skin_sh);
+    fill_rect(x + cx + 3, y + 23, 4, 1, skin_sh);
+    /* Tiny nose, rosy cheeks, full lips with a shine. */
+    fill_rect(x + cx, y + 27, 1, 1, skin_sh);
+    fill_rect(x + cx - 6, y + 27, 2, 1, blush);
+    fill_rect(x + cx + 5, y + 27, 2, 1, blush);
+    fill_rect(x + cx - 2, y + 31, 5, 1, lip);
+    fill_rect(x + cx - 1, y + 32, 3, 1, lip_hi);
+    fill_rect(x + cx - 3, y + 31, 1, 1, skin_sh);
+    fill_rect(x + cx + 3, y + 31, 1, 1, skin_sh);
+    /* Freckles. */
+    fill_rect(x + cx - 5, y + 25, 1, 1, skin_sh);
+    fill_rect(x + cx - 3, y + 26, 1, 1, skin_sh);
+    fill_rect(x + cx + 4, y + 25, 1, 1, skin_sh);
+    fill_rect(x + cx + 6, y + 26, 1, 1, skin_sh);
+    /* Star hair pin that changes colour with the page. */
+    fill_rect(x + cx + 9, y + 12, 2, 2, mood ? RGB15(7, 29, 31) : gold);
+    fill_rect(x + cx + 8, y + 13, 4, 1, white);
 }
 
 static void draw_gba_guide(void) {
     const struct GbaGuidePage *pg;
-    uint16_t white = RGB15(27, 29, 31), dim = RGB15(16, 20, 25);
+    uint16_t white = RGB15(29, 30, 31), dim = RGB15(20, 24, 29);
     uint16_t cyan = RGB15(12, 28, 31), gold = RGB15(31, 25, 8);
-    int i, phase = (int)(g_coin_anim_frame & 0x7FFFu);
+    char body[9][44], tipl[2][44];
+    int i, nb, nt, phase = (int)(g_coin_anim_frame & 0x7FFFu);
+    int saved_ui = do_ui_font;
     if (gba_guide_page < 0) gba_guide_page = 0;
     if (gba_guide_page >= GBA_GUIDE_PAGE_COUNT) gba_guide_page = GBA_GUIDE_PAGE_COUNT - 1;
     pg = &gba_guide_pages[gba_guide_page];
     menu_shell_begin();
+    do_ui_font = 1; /* clearer 7-row letters, dim text lifted brighter */
     draw_text_small_crystal(16, 13, "GBA GUIDE", 1, phase, 0);
+    draw_text_small(66, 13, "A NEXT  < > PAGE  B MENU", 1, cyan);
     {
-        char pagebuf[16] = "PAGE 00/00";
-        pagebuf[5] = (char)('0' + (gba_guide_page + 1) / 10);
-        pagebuf[6] = (char)('0' + (gba_guide_page + 1) % 10);
-        pagebuf[8] = (char)('0' + GBA_GUIDE_PAGE_COUNT / 10);
-        pagebuf[9] = (char)('0' + GBA_GUIDE_PAGE_COUNT % 10);
-        draw_text_small(177, 14, pagebuf, 1, dim);
+        char pagebuf[16] = "00/00";
+        pagebuf[0] = (char)('0' + (gba_guide_page + 1) / 10);
+        pagebuf[1] = (char)('0' + (gba_guide_page + 1) % 10);
+        pagebuf[3] = (char)('0' + GBA_GUIDE_PAGE_COUNT / 10);
+        pagebuf[4] = (char)('0' + GBA_GUIDE_PAGE_COUNT % 10);
+        draw_text_small(200, 13, pagebuf, 1, dim);
     }
     fill_rect(16, 24, 208, 3, RGB15(5, 8, 15));
     fill_rect(16, 24, (208 * (gba_guide_page + 1)) / GBA_GUIDE_PAGE_COUNT, 3, cyan);
     draw_rect_outline(15, 23, 210, 5, RGB15(9, 16, 25));
-    draw_text_small(72, 34, pg->section, 1, gold);
-    draw_text_small_fit(72, 44, pg->title, 153, white);
-    gba_guide_draw_portrait(19, 50, gba_guide_page & 1);
-    draw_text_small(22, 115, "I'M GBA", 1, RGB15(31, 16, 20));
-    draw_text_small(15, 124, "YOUR GUIDE", 1, dim);
-    for (i = 0; i < 7; i++) {
-        if (pg->line[i] && pg->line[i][0])
-            draw_text_small_fit(72, 57 + i * 8, pg->line[i], 153, white);
-    }
-    fill_rect(13, 132, 214, 1, RGB15(8, 13, 22));
-    draw_text_small_fit(17, 136, pg->tip, 205, RGB15(24, 21, 29));
-    draw_text_small(16, 146, "A NEXT  < > PAGE  B MENU", 1, cyan);
+    draw_text_small(16, 31, pg->section, 1, gold);
+    draw_text_small_fit(16, 40, pg->title, 208, white);
+    gba_guide_draw_portrait(16, 50, gba_guide_page & 1);
+    draw_text_small(19, 116, "I'M GBA", 1, RGB15(31, 16, 20));
+    nb = gba_guide_wrap(pg->line, 7, body, 9, 31);
+    for (i = 0; i < nb; i++)
+        draw_text_small(66, 50 + i * 9, body[i], 1, white);
+    fill_rect(13, 131, 214, 1, RGB15(8, 13, 22));
+    nt = gba_guide_wrap(&pg->tip, 1, tipl, 2, 41);
+    for (i = 0; i < nt; i++)
+        draw_text_small(16, 135 + i * 9, tipl[i], 1, RGB15(28, 25, 31));
+    do_ui_font = saved_ui;
 }
 
 __attribute__((unused)) static void update_main_menu_row_fill(int i, int selected_idx, int old_w, int new_w, int fill_val) {
