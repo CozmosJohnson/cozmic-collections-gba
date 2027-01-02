@@ -809,6 +809,9 @@ static int g_screen_shake_frames = 0;
 static int g_screen_shake_strength = 0;
 static int g_screen_shake_phase = 0;
 static int g_screen_shake_active = 0;
+/* Dark Orbit's rare cosmic seizure re-triggers the existing affine shake
+ * once per presented flight frame; all other scenes leave this disabled. */
+static int g_do_erasure_shake = 0;
 static void screen_shake(int frames, int strength) {
     if (frames <= 0 || strength <= 0) return;
     if (strength > 3) strength = 3;
@@ -22386,6 +22389,9 @@ static void gcr_weather_tick(void) {
 static void gcr_wait_fresh_vblank(void) {
     music_update();
     for (int i = 0; i < 400000 && REG_VCOUNT >= 160; i++) { }
+    /* Advance the rare cosmic seizure shake inside VBlank without adding
+     * an extra wait to Dark Orbit's frame loop. */
+    if (g_do_erasure_shake) screen_shake_tick();
     sfx_defer_service(); /* synth chunks in the present wait, not the tick */
     for (int i = 0; i < 400000 && REG_VCOUNT < 160; i++) { }
 }
@@ -50182,6 +50188,7 @@ static void do_draw_contact_menu(void);
 static void do_draw_registry(void);
 static void do_derelict_mine_cycle(int i);
 static void do_horror_tick(void);
+static void do_clear_weapon_effects(void);
 /* Per-rock derelict identity; do_derelict[i]=0 means a plain asteroid. */
 static uint8_t do_derelict[DO_ROCKS];
 static uint8_t do_derelict_fate[DO_ROCKS];
@@ -50206,6 +50213,16 @@ static int do_contact_seed=0,do_contact_frame=0,do_contact_log=0;
 static int do_contact_was_lock=0;
 static const char *do_result_a="",*do_result_b="";
 static int do_whisper_timer=0,do_whisper_show=0,do_whisper_idx=0;
+static int do_whisper_x=8,do_whisper_y=48;
+static int do_horror_mood=0;                 /* 0 playful, 1 hateful, 2 self-contradicting */
+static int do_horror_mood_timer=0,do_horror_mood_first=1;
+static int do_ramble_timer=0,do_ramble_show=0; /* drifting thought fragments */
+/* A blink-and-you-miss-it apparition: six eyes on one enormous face. */
+static int do_eyes_timer=0,do_eyes_cooldown=0,do_eyes_seed=0;
+/* A very rare mining interruption: the presence briefly takes the ship's
+ * authority away. Session-only; no save-format or balance data changes. */
+static int do_erasure_timer=0,do_erasure_cooldown=0,do_erasure_phrase=0;
+static int do_erasure_prev_warp=0;
 static int do_trait_active=-1;              /* gate trait in force, or -1 */
 static int do_gate_traits[4]={0,1,2,3};
 static int do_gate_traits_rolled=0;
@@ -50269,6 +50286,31 @@ static const char *const do_fate_line2[DO_FATE_COUNT]={
  "One name is not carved yet. Yours fits.",
  "Knocking comes from your side now.",
  "Something inside turns toward you."};
+static const char *const do_fate_line3[DO_FATE_COUNT]={
+ "The manifest has one passenger listed as WEATHER.",
+ "The helmets are facing the place you are now.",
+ "Something is still breathing through the coolant.",
+ "A shell inside the smallest egg is already cracked.",
+ "The candles burn toward the flame, not away.",
+ "One weapon is warm. Its safety is still on.",
+ "The final page describes this exact conversation.",
+ "The roots have grown through the flight recorder.",
+ "The empty pod fogs when you get close.",
+ "The engine is running on a voice, not fuel.",
+ "Your reflection moves a moment before you do.",
+ "The walls flex when the mining beam goes quiet.",
+ "The empty room has a shadow with a pulse.",
+ "The spare chair is bolted to the ceiling.",
+ "One clock is counting down from a number you know.",
+ "The blanket is tucked around a warm absence.",
+ "The points are arranged like a smile from above.",
+ "The signal ends with your ship's engine tone.",
+ "The lock has fresh scratches on your side.",
+ "The fruit has tiny windows instead of seeds.",
+ "The choir stops whenever you inhale.",
+ "One name is still wet. It is not yours yet.",
+ "The door is opening into the space behind you.",
+ "Something inside the egg is listening for mining."};
 static const char *const do_log_line[DO_LOG_COUNT]={
  "LOG: WE STOPPED ANSWERING ON DAY 9.",
  "LOG: THE STARS BLINK IN ORDER NOW.",
@@ -50333,11 +50375,13 @@ static const char *const do_log_line[DO_LOG_COUNT]={
 static const char *const do_name_a[24]={
  "SSV","HMS","ISV","CSV","MSV","RSV","HSV","OSV","TSV","GSV","LSV","NSV",
  "PSV","QSV","USV","VSV","WSV","XSV","YSV","ZSV","ASV","BSV","DSV","ESV"};
-static const char *const do_name_b[32]={
+static const char *const do_name_b[48]={
  "MOTH","CANDLE","ORCHARD","THROAT","EGG","CHOIR","HOLLOW","SIGNAL",
  "CRADLE","FEAST","MIRROR","GARDEN","VAULT","DOOR","GRAVE","CLOCK",
  "NURSERY","CHAPEL","LIBRARY","TEETH","WIDOW","PILGRIM","STATIC","HUNGER",
- "LANTERN","SISTER","MOTHER","BELL","WITNESS","HARVEST","CINDER","MARROW"};
+ "LANTERN","SISTER","MOTHER","BELL","WITNESS","HARVEST","CINDER","MARROW",
+ "LULLABY","THIMBLE","MERCY","PARADE","SHIVER","PALACE","BABY","WOUND",
+ "SUNDAY","ASHES","KISSMARK","ORPHAN","CATHEDRAL","TENDER","COLDSTAR","GOODBYE"};
 static const char *const do_trait_name[DO_TRAIT_COUNT]={
  "WRECKS","RICH ROCKS","BOSSES","CALM","PLANS","VOICES","HUNGRY","EMPTY"};
 static __attribute__((unused)) const char *const do_trait_hint[DO_TRAIT_COUNT]={
@@ -50349,9 +50393,12 @@ static __attribute__((unused)) const char *const do_trait_hint[DO_TRAIT_COUNT]={
  * and feelings, never "a hull flew past". 30-35 only play when a real
  * derelict has just come on screen. 36-41 only play right after one is
  * cut open. */
-#define DO_WHISPER_COUNT 42
 #define DO_WHISPER_SIGHT 30
 #define DO_WHISPER_AFTER 36
+#define DO_WHISPER_PLAY 42
+#define DO_WHISPER_HATE 66
+#define DO_WHISPER_SPLIT 90
+#define DO_WHISPER_COUNT 114
 static const char *const do_whisper_line[DO_WHISPER_COUNT]={
  "something out here keeps count.",
  "the quiet here is not empty.",
@@ -50394,7 +50441,83 @@ static const char *const do_whisper_line[DO_WHISPER_COUNT]={
  "the cut closes behind you.",
  "that one will not be the last.",
  "the registry gained a line by itself.",
- "somewhere behind you, something closed."};
+ "somewhere behind you, something closed.",
+ /* The next three voices are not separate creatures. It changes its
+  * mind mid-thought, then insists that it never changed at all. */
+ "oh good. my tiny little visitor.",
+ "i saved you the pretty wreck. all yours.",
+ "your engine makes the sweetest noise.",
+ "can i keep the little shadow you make?",
+ "look what i made while you were gone.",
+ "you are my favorite small accident.",
+ "come play. i promise to be gentle.",
+ "i put a present inside the dead ship.",
+ "you can have the stars with the soft edges.",
+ "i like you best when you come back.",
+ "shall i make the dark smaller for you?",
+ "i made a pocket. it has your shape.",
+ "get the fuck out of my universe.",
+ "your existence is a rancid little noise.",
+ "i will fold you smaller than a thought.",
+ "i will hide you where time cannot look.",
+ "i hate the shape of your being here.",
+ "stop breathing against the walls of my sky.",
+ "i will erase the place you were standing.",
+ "you are not permitted to be real.",
+ "i will put you in a pocket that never opens.",
+ "i could unmake you without noticing.",
+ "go away. go away. go away. go away.",
+ "not even nothing will remember you.",
+ "i love you. no. i hate your little face.",
+ "i made you. i have never made anything.",
+ "you are my child and my infection.",
+ "i know your ending. i cannot find my beginning.",
+ "i know everything. why am i here?",
+ "i am innocent. i am the thing with teeth.",
+ "please forgive me for enjoying your fear.",
+ "i have never met you. i remember your bones.",
+ "i am lonely. please disappear forever.",
+ "you are safe. you are absolutely not safe.",
+ "i am the first thing. i am the mistake.",
+ "i do not know what you are. i know all of you.",
+ /* The voice has more room now. Affection and contempt can occupy the
+  * same breath; the third register knows it is contradicting itself. */
+ "oh, my little spark. i could eat your sun.",
+ "i saved you a seat inside the silence.",
+ "you are precious. you are in the way.",
+ "come closer. no closer. no, get out.",
+ "i made a whole heaven small enough for you.",
+ "your little engine is such an ugly sound.",
+ "i missed you before you were ever born.",
+ "i could keep you in the fold of my thumb.",
+ "you are my favorite. stop being here.",
+ "i put the stars back when you look away.",
+ "such a lovely little thing to erase.",
+ "stay until i remember why i hate you.",
+ "leave my sky. it is the only sky.",
+ "i will make a pocket where your name cannot echo.",
+ "you are too loud for something so temporary.",
+ "i am being gentle. this is my gentle.",
+ "i know your first thought and your last one.",
+ "i cannot stand the shape of your existence.",
+ "i made you a toy. why did it learn to leave?",
+ "i have no heart. i keep yours warm.",
+ "i will fold your distance until it fits in dust.",
+ "you may stay. you may never have existed.",
+ "i do not want you gone. i want gone invented.",
+ "i am the cradle. i am what eats the cradle.",
+ "i am certain. i am certain i am wrong.",
+ "you smell like outside. there is no outside.",
+ "i love the noise you make when you are afraid.",
+ "i can put you somewhere even nothing forgets.",
+ "be my little wonder. be nothing at all.",
+ "i was kind a moment ago. i hated it.",
+ "i am the universe. who gave me permission?",
+ "you are home. you are trespassing. leave.",
+ "i will cradle you until you forget your shape.",
+ "do not make me choose which of us gets to exist.",
+ "you are a tiny miracle and a terrible smell.",
+ "i know the answer. i do not know the question."};
 static int do_attention_stage(void){
  if(do_attention>=90)return 4;
  if(do_attention>=70)return 3;
@@ -50417,7 +50540,7 @@ static void do_derelict_name(int seed,char *buf){
  /* seed bits: a 5, b 5, number 3. At high attention some hulls are
   * named for the pilot's own frame instead. */
  int n=0;const char *a=do_name_a[seed%24];
- const char *b=do_name_b[(seed/24)%32];
+ const char *b=do_name_b[(seed/24)%48];
  int num=(seed/768)%8+1;
  if(do_attention>=70&&(seed%4)==0){
   const char *f=do_frame_name(do_frame_equipped);
@@ -50454,8 +50577,18 @@ static int do_unlock_new_log(void){
  }
  return -1;
 }
+static int do_text_len(const char *t);
 static void do_whisper_set(int idx,int frames){
+ int n=do_text_len(do_whisper_line[idx<DO_WHISPER_COUNT?idx:0]);
+ int widest=n>24?24:(n>0?n:1),second=n>24?n-25:0;
+ int line_w=widest>second?widest:second;
+ int maxx=188-line_w*6;
+ if(maxx<8)maxx=8;
  do_whisper_idx=idx;do_whisper_show=frames;
+ /* Keep the sentence in the open left/centre band, but never in the
+  * same exact place twice. The word fragments do the larger wandering. */
+ do_whisper_x=8+(int)(do_rand()%(unsigned)(maxx-7));
+ do_whisper_y=42+(int)(do_rand()%59u);
 }
 static void do_gate_roll_traits(void){
  int pool[DO_TRAIT_COUNT],i,j;
@@ -50486,10 +50619,10 @@ static int do_mine_lock=0, do_mine_hold_frames=0, do_mine_orbit_dir=1;
 #define DO_MINE_CHARGE_FRAMES 120
 
 /* ---- The Quiet Between: interaction logic ----
- * Nothing in here can hurt the pilot. The worst it does is watch,
- * remember, and leave better salvage where the pilot will find it.
- * It is not at the edge of anything; it is wherever the pilot
- * keeps opening hulls, which is the point. */
+ * It does not deal hull damage or steal cargo. It watches, remembers,
+ * leaves strange salvage, and sometimes demonstrates that it can take
+ * command for a few seconds. It is not at the edge of anything; it is
+ * wherever the pilot keeps opening hulls, which is the point. */
 static int do_text_len(const char *t){int n=0;while(t[n])n++;return n;}
 static void do_center_menu(int cx,int y,const char *t,uint16_t c){
  do_menu_text(cx-do_text_len(t)*3,y,t,c);
@@ -50728,6 +50861,7 @@ static void do_contact_close(void){
 static void do_horror_tick(void){
  int i,depth;
  if(do_notice_timer>0)do_notice_timer--;
+ if(do_erasure_cooldown>0)do_erasure_cooldown--;
  if(do_whisper_show>0)do_whisper_show--;
  if(do_derelict_cooldown>0)
   do_derelict_cooldown-=(do_trait_active==0)?3:1; /* WRECKS: it hurries */
@@ -50742,6 +50876,19 @@ static void do_horror_tick(void){
   }
  }
  depth=do_world_depth();
+ /* The six-eyed face is deliberately much rarer than ordinary whispers.
+  * It can only manifest far from the station. A roll every 90 frames at
+  * 1-in-180 odds, followed by a 3-5 minute lockout, makes it a true sighting
+  * rather than a recurring screen effect. It lasts 150 frames (2.5 seconds). */
+ if(do_eyes_timer>0)do_eyes_timer--;
+ if(do_eyes_cooldown>0)do_eyes_cooldown--;
+ if(do_eyes_timer<=0&&do_eyes_cooldown<=0&&depth>=12000&&
+    !do_contact_menu&&!do_warp_active&&(do_tick%90u)==0u&&
+    (do_rand()%180u)==0u){
+  do_eyes_timer=150;
+  do_eyes_cooldown=10800+(int)(do_rand()%7201u);
+  do_eyes_seed=(int)do_rand();
+ }
  if(do_whisper_timer>0)do_whisper_timer--;
  if(do_whisper_timer<=0&&!do_contact_menu){
   int stage=do_attention_stage();
@@ -50751,7 +50898,75 @@ static void do_horror_tick(void){
   do_whisper_timer=3600-stage*600+(int)(do_rand()%1800u);
   if(do_whisper_timer<1200)do_whisper_timer=1200;
  }
+ /* Once the pilot has gone deep enough, the presence starts changing
+  * temperament on its own schedule. It swings from delighted play to
+  * absolute rejection, with a third state that cannot reconcile either. */
+ if(depth>=2500||(do_attention>=20&&depth>=1500)){
+  if(do_ramble_show>0)do_ramble_show--;
+  if(do_ramble_timer>0)do_ramble_timer--;
+  if(do_ramble_timer<=0){
+   do_ramble_show=240+(int)(do_rand()%210u);
+   do_ramble_timer=540+(int)(do_rand()%600u);
+  }
+  if(do_horror_mood_timer>0)do_horror_mood_timer--;
+  if(do_horror_mood_timer<=0){
+   if(do_horror_mood_first){do_horror_mood=0;do_horror_mood_first=0;}
+   else if(do_horror_mood==0)do_horror_mood=(do_rand()%4u==0)?2:1;
+   else if(do_horror_mood==1)do_horror_mood=(do_rand()%4u==0)?2:0;
+   else do_horror_mood=(int)(do_rand()&1u);
+   do_whisper_set((do_horror_mood==0?DO_WHISPER_PLAY:
+                  (do_horror_mood==1?DO_WHISPER_HATE:DO_WHISPER_SPLIT))+
+                  (int)(do_rand()%24u),420);
+   if(do_ramble_show<210)do_ramble_show=210+(int)(do_rand()%180u);
+   do_horror_mood_timer=300+(int)(do_rand()%720u);
+   /* At high attention it occasionally changes its mind again almost
+    * immediately, like two incompatible thoughts interrupting each other. */
+   if(do_attention>=65&&(do_rand()%7u)==0u)
+    do_horror_mood_timer=72+(int)(do_rand()%120u);
+  }
+ }else{
+  do_ramble_show=0;
+  do_ramble_timer=0;
+  do_horror_mood_timer=900;
+  do_horror_mood=0;do_horror_mood_first=1;
+ }
 }
+/* The presence occasionally removes one ordinary asteroid as though it
+ * were a thought it has changed its mind about. It does not damage the ship;
+ * it simply takes control for five seconds and gives the controls back. */
+/* Target state is defined with the weapon system below; tentative declarations
+ * let the pre-weapon horror logic revoke the old lock on seizure. */
+static int do_current_target,do_manual_target;
+static int do_horror_grab_try(int rock){
+ int depth,odds;
+ if(rock<0||rock>=DO_ROCKS||do_erasure_timer>0||do_erasure_cooldown>0)
+  return 0;
+ if(do_derelict[rock]||do_rainbow[rock]||do_rhp[rock]<=0)return 0;
+ depth=do_world_depth();
+ if(depth<12000)return 0;
+ odds=do_attention>=70?420:(do_attention>=35?500:600);
+ if((int)(do_rand()%(unsigned)odds)!=0)return 0;
+ do_erasure_phrase=(int)(do_rand()%12u);
+ do_erasure_timer=300; /* five seconds at the game's 60 Hz simulation rate */
+ do_erasure_cooldown=28800+(int)(do_rand()%14401u); /* eight to twelve minutes */
+ do_erasure_prev_warp=do_warp_active;
+ do_warp_active=0;
+ /* The rock is gone, not mined: no cargo, XP, or mining-count reward. */
+ do_rhp[rock]=-(600+(int)(do_rand()%301u));
+ do_mining_target=-1;do_mining_laser_timer=0;do_mining_laser_total=0;
+ do_mine_lock=0;do_mine_hold_frames=0;
+ do_vx=do_vy=0;do_move_frac_x=do_move_frac_y=0;
+ do_boost_timer=0;do_braking=0;do_brake_latched=0;do_brake_wait_release=0;
+ do_brake_fx=0;do_thrust_dx=do_thrust_dy=0;
+ do_current_target=-1;do_manual_target=0;
+ do_clear_weapon_effects();
+ do_whisper_show=0;do_ramble_show=0;do_eyes_timer=0;
+ g_do_erasure_shake=1;screen_shake(2,3);
+ do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;
+ sfx_engine_set(0);sfx_orbit_mining_set(0);
+ return 1;
+}
+
 /* Fixed weapon-effect pools: mounts fire one at a time in rotation, so a
  * ten-gun frame makes a staggered stream instead of a ten-projectile spike. */
 #define DO_PROJECTILES 24
@@ -52743,6 +52958,11 @@ static void do_init(void){
  do_trait_active=-1;do_gate_traits_rolled=0;do_warp_keep_trait=0;
  do_contact_menu=0;do_contact_rock=-1;do_derelict_pity=0;
  do_whisper_timer=3600;do_whisper_show=0;do_notice_timer=0;
+ do_whisper_x=8;do_whisper_y=48;do_horror_mood=0;do_horror_mood_timer=900;do_horror_mood_first=1;
+ do_ramble_timer=0;do_ramble_show=0;
+ do_eyes_timer=0;do_eyes_cooldown=9000;do_eyes_seed=(int)do_rand();
+ do_erasure_timer=0;do_erasure_cooldown=0;do_erasure_phrase=0;
+ do_erasure_prev_warp=0;g_do_erasure_shake=0;
  do_registry_cursor=0;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
  do_enemy_spawn_cd=0;
@@ -54551,6 +54771,80 @@ static void do_draw_stargate_world(int gx,int gy){
                   do_gate_energy>=DO_GATE_MAX?RGB15(13,31,31):RGB15(18,24,27));
  }
 }
+/* One almond-shaped eye, drawn with a handful of GBA primitives. The
+ * eyelid closes as a single dark stroke so the blink reads even at 240x160. */
+static void do_draw_cosmic_eye(int cx,int cy,int blink,int strength){
+ uint16_t rim=RGB15(5+strength,3+strength/2,9+strength);
+ uint16_t white=RGB15(8+strength,7+strength,13+strength);
+ if(blink){
+  draw_line_15(cx-10,cy,cx,cy+1,rim);
+  draw_line_15(cx,cy+1,cx+10,cy,rim);
+  draw_line_15(cx-6,cy,cx+6,cy,rim);
+ }else{
+  draw_line_15(cx-10,cy,cx-5,cy-4,rim);
+  draw_line_15(cx-5,cy-4,cx+5,cy-4,rim);
+  draw_line_15(cx+5,cy-4,cx+10,cy,rim);
+  draw_line_15(cx-10,cy,cx-5,cy+4,rim);
+  draw_line_15(cx-5,cy+4,cx+5,cy+4,rim);
+  draw_line_15(cx+5,cy+4,cx+10,cy,rim);
+  draw_filled_circle(cx,cy,3,white);
+  draw_filled_circle(cx,cy,2,RGB15(1,1,5));
+  draw_filled_circle(cx+1,cy-1,1,RGB15(23,21,29));
+ }
+}
+/* Called immediately before the player hull is drawn. The ship therefore
+ * occludes the middle of the apparition, making the face feel enormous and
+ * genuinely behind the cockpit instead of a HUD sticker. */
+static void do_draw_cosmic_eyes(void){
+ int age,fade,cx,cy,blink0,blink1,blink2;
+ uint16_t shadow,edge,vein;
+ if(do_eyes_timer<=0||do_contact_menu||do_warp_active)return;
+ age=150-do_eyes_timer;
+ fade=age<18?(age/3):(age>130?((150-age)/3):6);
+ if(fade<1)fade=1;if(fade>6)fade=6;
+ cx=120+(do_eyes_seed%9)-4;
+ cy=80+((do_eyes_seed>>4)%7)-3;
+ shadow=RGB15(1,1,4);
+ edge=RGB15(2+fade/2,1+fade/3,5+fade);
+ vein=RGB15(3+fade/2,2+fade/2,7+fade);
+ do_track(cx-72,cy-51,cx+73,cy+52);
+ /* A single broad, crooked skull-mask behind the ship. */
+ draw_filled_circle(cx,cy,48,shadow);
+ draw_filled_circle(cx,cy-3,39,RGB15(1,1,5));
+ draw_line_15(cx-42,cy-23,cx-29,cy-42,edge);
+ draw_line_15(cx-29,cy-42,cx-8,cy-48,edge);
+ draw_line_15(cx+8,cy-48,cx+29,cy-42,edge);
+ draw_line_15(cx+29,cy-42,cx+42,cy-23,edge);
+ draw_line_15(cx-45,cy+5,cx-35,cy+31,edge);
+ draw_line_15(cx-35,cy+31,cx-15,cy+45,edge);
+ draw_line_15(cx+45,cy+5,cx+35,cy+31,edge);
+ draw_line_15(cx+35,cy+31,cx+15,cy+45,edge);
+ /* Three paired eye-ridges, all belonging to the same impossible face. */
+ draw_line_15(cx-29,cy-22,cx-19,cy-29,vein);
+ draw_line_15(cx+19,cy-29,cx+29,cy-22,vein);
+ draw_line_15(cx-39,cy,cx-28,cy-7,vein);
+ draw_line_15(cx+28,cy-7,cx+39,cy,vein);
+ draw_line_15(cx-29,cy+22,cx-19,cy+15,vein);
+ draw_line_15(cx+19,cy+15,cx+29,cy+22,vein);
+ blink0=((age>=22&&age<=27)||(age>=84&&age<=89));
+ blink1=((age>=25&&age<=30)||(age>=87&&age<=92));
+ blink2=((age>=28&&age<=33)||(age>=90&&age<=95));
+ do_draw_cosmic_eye(cx-26,cy-22,blink0,fade);
+ do_draw_cosmic_eye(cx+26,cy-22,blink0,fade);
+ do_draw_cosmic_eye(cx-38,cy,blink1,fade);
+ do_draw_cosmic_eye(cx+38,cy,blink1,fade);
+ do_draw_cosmic_eye(cx-26,cy+22,blink2,fade);
+ do_draw_cosmic_eye(cx+26,cy+22,blink2,fade);
+ /* A mouth-like fracture that is mostly hidden by the player's ship. */
+ draw_line_15(cx-15,cy+34,cx-5,cy+37,vein);
+ draw_line_15(cx-5,cy+37,cx+5,cy+35,vein);
+ draw_line_15(cx+5,cy+35,cx+15,cy+38,vein);
+ /* Fine shadow tendrils break up the silhouette without adding animation. */
+ draw_line_15(cx-41,cy-10,cx-62,cy-25,edge);
+ draw_line_15(cx+41,cy-10,cx+62,cy-25,edge);
+ draw_line_15(cx-38,cy+15,cx-57,cy+34,edge);
+ draw_line_15(cx+38,cy+15,cx+57,cy+34,edge);
+}
 static void do_draw(void){
  int i,x=120,y=80;
  int xp_sig,cargo_sig,full_frame,hud_force,moon_old_x,moon_old_y;
@@ -54630,6 +54924,7 @@ static void do_draw(void){
                       do_prev_rects[i][2],do_prev_rects[i][3],1);
  }
  do_bg_sync(); /* moved stars: erase old pixel, draw new one */
+ do_draw_cosmic_eyes(); /* far-background apparition; every ship/object draws over it */
  /* A gauge also repaints when last frame's object rects overlap it:
   * erasing those objects restored background over the gauge, so it
   * has to be painted again before this frame's objects go over it.
@@ -55073,6 +55368,64 @@ static void do_draw_derelict(int i){
  draw_line_15(x+12,y+17,x+20,y+9,rim);
  if(phase==0)fill_rect(x-1,y-1,3,3,RGB15(24,10,28));
  else if(phase==4)fill_rect(x,y,1,1,RGB15(16,8,20));
+ /* Every wreck has one tiny signature of what happened aboard. The
+  * marks are deliberately simple: they read at GBA scale and cost little. */
+ switch(do_derelict_fate[i]){
+  case 0: /* CARGO HOLD: crates packed in a row */
+   draw_rect_outline(x-8,y-4,5,5,RGB15(10,8,14));
+   draw_rect_outline(x-1,y-4,5,5,RGB15(13,9,16));
+   draw_rect_outline(x+6,y-4,5,5,RGB15(10,8,14));break;
+  case 3: case 15: case 23: /* NURSERY / CRADLE / FIRST EGG */
+   draw_filled_circle(x,y,5,RGB15(7,5,13));
+   draw_filled_circle(x,y,3,RGB15(16,9,23));
+   fill_rect(x-1,y-1,2,2,RGB15(26,17,28));break;
+  case 4: /* CHAPEL: three impossible candles */
+   draw_line_15(x-7,y+6,x-7,y-4,RGB15(12,10,19));
+   draw_line_15(x,y+6,x,y-6,RGB15(17,12,22));
+   draw_line_15(x+7,y+6,x+7,y-3,RGB15(12,10,19));break;
+  case 10: /* MIRROR: a second outline that does not quite match */
+   draw_line_15(x-12,y-8,x+11,y-8,RGB15(7,8,17));
+   draw_line_15(x+11,y-8,x+8,y+9,RGB15(7,8,17));
+   draw_line_15(x+8,y+9,x-12,y+7,RGB15(7,8,17));break;
+  case 11: case 16: /* THROAT / TEETH */
+   draw_line_15(x-9,y-6,x-2,y+1,RGB15(11,5,15));
+   draw_line_15(x-2,y+1,x-8,y+8,RGB15(11,5,15));
+   draw_line_15(x+9,y-6,x+2,y+1,RGB15(11,5,15));
+   draw_line_15(x+2,y+1,x+8,y+8,RGB15(11,5,15));break;
+  case 14: /* CLOCKWORK: a stopped dial */
+   draw_filled_circle(x,y,7,RGB15(8,7,13));
+   draw_line_15(x,y,x+4,y-4,RGB15(20,14,24));
+   draw_line_15(x,y,x-4,y+2,RGB15(15,12,20));break;
+  case 17: /* SIGNAL: a carrier wave */
+   draw_line_15(x-10,y,x-5,y-4,RGB15(7,13,20));
+   draw_line_15(x-5,y-4,x,y+4,RGB15(7,13,20));
+   draw_line_15(x,y+4,x+5,y-4,RGB15(7,13,20));
+   draw_line_15(x+5,y-4,x+10,y,RGB15(7,13,20));break;
+  case 19: /* ORCHARD: fruit hanging inside the hull */
+   draw_line_15(x-8,y-7,x+8,y+7,RGB15(7,10,13));
+   draw_filled_circle(x-5,y-4,2,RGB15(18,11,20));
+   draw_filled_circle(x+5,y+4,2,RGB15(18,11,20));break;
+  case 20: /* CHOIR: parallel harmonic bars */
+   draw_line_15(x-9,y-5,x+9,y-5,RGB15(8,12,20));
+   draw_line_15(x-9,y,x+9,y,RGB15(13,10,22));
+   draw_line_15(x-9,y+5,x+9,y+5,RGB15(8,12,20));break;
+  case 22: /* DOOR: a lit rectangle in the wrong place */
+   draw_rect_outline(x-5,y-9,10,18,RGB15(15,10,24));
+   draw_line_15(x-3,y-6,x-3,y+6,RGB15(21,15,28));break;
+  default:break;
+ }
+ /* At higher attention the wrecks start growing the same impossible
+  * silhouette: hair-thin shadows that do not quite attach to the hull. */
+ if(do_attention>=45){
+  int bend=(int)((do_tick>>4)+(unsigned)do_derelict_seed[i])&7;
+  uint16_t filament=RGB15(5,3,10);
+  draw_line_15(x-13,y-7,x-23-bend,y-18,filament);
+  draw_line_15(x+12,y+5,x+22+bend,y+15,filament);
+  if(do_attention>=75){
+   draw_line_15(x+4,y-16,x+1+bend,y-27,RGB15(7,4,13));
+   if(phase==3)draw_line_15(x-19,y+2,x-29,y+5+bend,RGB15(8,4,14));
+  }
+ }
  if(dist<125){
   do_derelict_name(do_derelict_seed[i],name);
   do_center_small(x,y-31,name,RGB15(19,15,26));
@@ -55089,33 +55442,85 @@ static void do_draw_derelict(int i){
    do_center_small(x,y+25,"B  LOOT MODE TO OPEN",RGB15(15,13,22));
  }
 }
+static void do_draw_horror_ramble(void){
+ static const char *const fragment[]={
+  "HELLO LITTLE THING","MY PRETTY TOY","COME PLAY","STAY HERE",
+  "I MADE THIS","SUGAR STAR","TINY PILOT","GOOD LITTLE","LOOK UP",
+  "BUTTERFLY","COMPASS","MOTHER","POCKET","MARROW","TEETH",
+  "I LOVE YOU","I HATE YOU","GO AWAY","COME BACK","BE STILL",
+  "UNMAKE","UNMADE","NOTHING","NOWHERE","FOREVER","TOO LOUD",
+  "TOO SMALL","MY SKY","MY WOUND","YOUR END","NO EXIT",
+  "I KNOW","I FORGOT","I AM","I AM NOT","PLEASE","DISAPPEAR",
+  "FOLD SMALLER","STAY INSIDE","GET OUT","AGAIN AGAIN",
+  "LITTLE TRESPASS","SWEET INTRUDER","MY BAD IDEA","NO SUCH PLACE",
+  "SOFT LITTLE STAR","UNPERSON","BE MINE","NOT MINE",
+  "THE DOOR EATS","THE SKY LISTENS","I MADE YOU","I DIDN'T",
+  "HUSH NOW","TOO REAL","NOT REAL ENOUGH","MY FAVORITE ERROR",
+  "GO SMALLER","COME HOME","NO HOME","I AM THE ROOM",
+  "YOU ARE THE DUST","I KEEP THE DUST","BITE THE LIGHT","KISS THE VOID"};
+ static const int8_t lane_x[12]={18,43,70,98,126,153,174,31,82,116,145,58};
+ const int count=(int)(sizeof(fragment)/sizeof(fragment[0]));
+ int i;
+ if(do_ramble_show<=0||do_contact_menu)return;
+ /* Each fragment falls on its own clock. At the end of a short run it
+  * reappears in a different lane with a different thought, like words
+  * leaking through a damaged loading screen inside the pilot's head. */
+ for(i=0;i<6;i++){
+  unsigned seg=(do_tick/96u)+(unsigned)i*9u;
+  unsigned phase=(do_tick/4u+(unsigned)i*19u)%84u;
+  int y=44+(int)phase;
+  int fade=(phase<12u)?(int)(phase*2u):((phase>70u)?(int)((83u-phase)*2u):24);
+  int x,idx,n;
+  const char *w;
+  uint16_t c;
+  if(fade<5)continue;
+  idx=(int)((seg*7u+(unsigned)i*11u)%(unsigned)count);
+  w=fragment[idx];n=do_text_len(w);
+  x=lane_x[(seg*5u+(unsigned)i*3u)%12u]+(int)((phase/18u)%3u)-1;
+  if(x>188-n*6)x=188-n*6;
+  if(x<8)x=8;
+  if(do_horror_mood==1)
+   c=RGB15(5+fade/2,2+fade/6,7+fade/2);
+  else if(do_horror_mood==2)
+   c=RGB15(4+fade/4,6+fade/2,9+fade/2);
+  else
+   c=RGB15(6+fade/2,4+fade/3,10+fade/2);
+  do_track(x-2,y-2,x+n*6+3,y+9);
+  draw_text_5x7(x+1,y+1,w,1,RGB15(0,0,1));
+  draw_text_5x7(x,y,w,1,c);
+ }
+}
 static void do_draw_horror_overlay(void){
+ if(do_erasure_timer>0)return;
+ do_draw_horror_ramble();
  if(do_whisper_show>0&&!do_contact_menu){
-  /* Big 5x7 letters with a black shadow, in the free band between the
-   * hull gauge and the ship, clear of the right-hand gauges. Fades in
-   * and out so it arrives slowly instead of popping. */
   const char *t=do_whisper_line[do_whisper_idx<DO_WHISPER_COUNT?do_whisper_idx:0];
-  char la[34],lb[34];
-  int n=do_text_len(t),cut=n,k,j=0,lines=1,y0=46;
+  char la[40],lb[40];
+  int n=do_text_len(t),cut=n,k,j=0,lines=1;
+  int maxline=0,fade,x=do_whisper_x,y0=do_whisper_y;
   uint16_t c;
   la[0]=0;lb[0]=0;
-  if(n>30){cut=30;while(cut>8&&t[cut]!=' ')cut--;lines=2;}
-  for(k=0;k<cut&&k<33;k++)la[k]=t[k];
+  if(n>24){cut=24;while(cut>8&&t[cut]!=' ')cut--;lines=2;}
+  for(k=0;k<cut&&k<39;k++)la[k]=t[k];
   la[k]=0;
   if(lines==2){
    k=cut;if(t[k]==' ')k++;
-   while(t[k]&&j<33)lb[j++]=t[k++];
+   while(t[k]&&j<39)lb[j++]=t[k++];
    lb[j]=0;
   }
-  if(do_whisper_show>390||do_whisper_show<40)c=RGB15(13,10,20);
-  else if(do_whisper_show>350||do_whisper_show<90)c=RGB15(21,17,27);
-  else c=RGB15(29,25,31);
-  do_track(2,y0-2,191,y0+lines*10+2);
-  draw_text_5x7(96-do_text_len(la)*3+1,y0+1,la,1,RGB15(0,0,1));
-  draw_text_5x7(96-do_text_len(la)*3,y0,la,1,c);
+  maxline=do_text_len(la);if(lines==2&&do_text_len(lb)>maxline)maxline=do_text_len(lb);
+  fade=do_whisper_show>384?(420-do_whisper_show)*2:
+       (do_whisper_show<64?do_whisper_show/2:24);
+  if(fade>31)fade=31;if(fade<3)fade=3;
+  if(do_horror_mood==1)c=RGB15(7+fade/2,2+fade/5,8+fade/2);
+  else if(do_horror_mood==2)c=RGB15(5+fade/4,8+fade/2,11+fade/2);
+  else c=RGB15(8+fade/2,6+fade/3,12+fade/2);
+  do_track(x-2,y0-2,x+maxline*6+3,y0+lines*10+2);
+  draw_text_5x7(x+1,y0+1,la,1,RGB15(0,0,1));
+  draw_text_5x7(x,y0,la,1,c);
   if(lines==2){
-   draw_text_5x7(96-do_text_len(lb)*3+1,y0+11,lb,1,RGB15(0,0,1));
-   draw_text_5x7(96-do_text_len(lb)*3,y0+10,lb,1,c);
+   draw_text_5x7(x+1,y0+11,lb,1,RGB15(0,0,1));
+   draw_text_5x7(x,y0+10,lb,1,c);
   }
  }
  if(do_notice_timer>0&&!do_contact_menu){
@@ -55133,7 +55538,7 @@ static void do_draw_horror_overlay(void){
  }
 }
 static void do_draw_contact_menu(void){
- static const char *const voice_line[12]={
+ static const char *const voice_line[49]={
   "\"please. the door is the wound.\"",
   "\"you cut like the last one did.\"",
   "\"we kept a seat warm for you.\"",
@@ -55145,7 +55550,44 @@ static void do_draw_contact_menu(void){
   "\"we are not trapped. we are kept.\"",
   "\"cut slower. we want to feel the light.\"",
   "\"it says your name when you sleep.\"",
-  "\"please knock next time. we will answer.\""};
+  "\"please knock next time. we will answer.\"",
+  "\"oh! you came back. i saved you a ship.\"",
+  "\"you are so small. may i keep you?\"",
+  "\"i love you. i hate the sound you make.\"",
+  "\"go away. no, stay. no, GET OUT.\"",
+  "\"i could cradle you or crush your century.\"",
+  "\"you smell like a door i cannot close.\"",
+  "\"i made the stars. did i? did you?\"",
+  "\"i know every thought you have not had.\"",
+  "\"you are my favorite mistake. stop existing.\"",
+  "\"do not be afraid. i already ate fear.\"",
+  "\"i want you here. i want you never made.\"",
+  "\"you can hide in me. i will find you.\"",
+  "\"the captain is in the wall. the wall is asleep.\"",
+  "\"we watched you arrive before you left.\"",
+  "\"there is a small sun under the floor.\"",
+  "\"the ship misses a person it never carried.\"",
+  "\"do you hear the hull trying to purr?\"",
+  "\"i asked it to stop growing. it asked who.\"",
+  "\"i have your old voice in the radio.\"",
+  "\"the stars are closer when we close our eyes.\"",
+  "\"you are lovely. your existence is a stain.\"",
+  "\"the dark says thank you when you cut.\"",
+  "\"we put the exit where the entrance used to be.\"",
+  "\"something kind is waiting in the engine.\"",
+  "\"i am the crew. i am the meal. i am the table.\"",
+  "\"don't wake the little thing in the cargo lights.\"",
+  "\"you have been here for three different endings.\"",
+  "\"the black box is recording your thoughts now.\"",
+  "\"we are waving from a window that isn't there.\"",
+  "\"if it says your name, please do not correct it.\"",
+  "\"we left the lights on for the person you were.\"",
+  "\"the ship is not dead. it is pretending for you.\"",
+  "\"we found a second heartbeat in the reactor.\"",
+  "\"there is a nursery behind every locked door.\"",
+  "\"we tried to leave. the hallway came with us.\"",
+  "\"the thing outside is using our faces as windows.\"",
+  "\"don't worry, little spark. it only eats the real ones.\""};
  static const char *const voice_opt[4]={
   "LISTEN","ANSWER","CUT THE WIRE","LEAVE HER"};
  static const char *const voice_hint[4]={
@@ -55189,12 +55631,17 @@ static void do_draw_contact_menu(void){
   do_center_menu(120,126,"A  CONTINUE",RGB15(20,22,28));
  }else{
   if(do_contact_menu==1)
-   do_center_small(120,82,voice_line[do_contact_seed%12],
+   do_center_small(120,82,voice_line[do_contact_seed%49],
                    RGB15(21,16,28));
-  else
-   do_center_small(120,82,((do_contact_seed>>3)&1)?
-    do_fate_line2[do_contact_fate]:do_fate_line[do_contact_fate],
-                   RGB15(19,16,25));
+  else{
+   int variant=(do_contact_seed/7)%3;
+   const char *fa=variant==0?do_fate_line[do_contact_fate]:
+                  (variant==1?do_fate_line2[do_contact_fate]:do_fate_line3[do_contact_fate]);
+   const char *fb=variant==0?do_fate_line2[do_contact_fate]:
+                  (variant==1?do_fate_line3[do_contact_fate]:do_fate_line[do_contact_fate]);
+   draw_text_small_fit(14,78,fa,212,RGB15(19,16,25));
+   draw_text_small_fit(14,86,fb,212,RGB15(13,11,20));
+  }
   for(k=0;k<4;k++){
    int yy=92+k*11;
    if(k==do_contact_sel){
@@ -55524,6 +55971,8 @@ static void do_warp_to_base(void){
  if(!do_warp_keep_trait){do_trait_active=-1;do_gate_traits_rolled=0;
   do_attention_add(-3);} /* home lets it lose the scent a little */
  do_warp_keep_trait=0;do_contact_menu=0;do_whisper_show=0;do_notice_timer=0;
+ do_ramble_show=0;do_ramble_timer=0;do_horror_mood=0;do_horror_mood_timer=900;do_horror_mood_first=1;
+ do_eyes_timer=0;if(do_eyes_cooldown<7200)do_eyes_cooldown=7200;
  do_vx=do_vy=0;do_camx=do_camy=0;do_thrust_dx=do_thrust_dy=0;
  do_boost_timer=0;do_braking=0;do_brake_latched=0;do_brake_fx=0;
  do_combat=0;do_flight_mode=DO_MODE_LOOT;do_speed_return_mode=DO_MODE_LOOT;do_current_target=-1;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;
@@ -55630,9 +56079,103 @@ static void do_mine_orbit_velocity(void){
  do_vx=(tx*9+dx*radial)/dist;
  do_vy=(ty*9+dy*radial)/dist;
 }
+static void do_draw_erasure_event(void){
+ static const char *const phrase_a[12]={
+  "THAT WAS NOT AN ASTEROID.","I AM HOLDING YOUR ENGINES.",
+  "BE STILL, LITTLE SPARK.","NO. I SAID NO.",
+  "OH, YOU FOUND MY EYELID.","YOU HAVE BEEN VERY LOUD.",
+  "YOU CAN HAVE YOUR HANDS BACK.","WHAT A TINY ENGINE.",
+  "SHH. I AM COUNTING YOU.","THAT ROCK WAS A THOUGHT.",
+  "NO MORE THRUST.","YOU ARE SAFE, LITTLE PILOT."};
+ static const char *const phrase_b[12]={
+  "THAT WAS THE PLACE I WAS LOOKING THROUGH.",
+  "YOU MAY HAVE THEM BACK WHEN I AM BORED.",
+  "I CAN REMOVE THE IDEA OF MOVING.",
+  "YOU DO NOT GET TO MINE WHAT I AM USING.",
+  "PLEASE DO NOT DO THAT AGAIN.",
+  "I AM TURNING THE WHOLE SHIP DOWN.",
+  "I AM KEEPING THE REST OF YOU.",
+  "WHAT A LOVELY THING TO TAKE AWAY.",
+  "DO NOT HELP.",
+  "YOU HAVE INTERRUPTED IT.",
+  "I WANT TO FEEL YOU WAIT.",
+  "I HAVE DECIDED WHAT SAFE MEANS."};
+ int i;
+ title_star_prev_valid=0;
+ if(bgs_on)bgs_off();
+ do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;
+ gcr_backbuffer_begin();
+ clear_vram_fast(RGB15(0,0,1));
+ /* Sparse, nearly extinguished stars give the blackout a sense of depth. */
+ for(i=0;i<42;i++){
+  unsigned v=(unsigned)i*7919u+(unsigned)do_erasure_phrase*1877u+0x51u;
+  int sx=(int)((v+(unsigned)(do_tick/3u)*3u)%240u);
+  int sy=(int)(((v>>3)+(unsigned)i*17u)%160u);
+  uint16_t c=(i%7==0)?RGB15(4,3,9):RGB15(2,2,5);
+  fill_rect(sx,sy,1,1,c);
+ }
+ /* One immense face, three pairs of eyes. The ship in front is only a
+  * powerless silhouette; no lamps, shields, weapons, or exhaust. */
+ draw_filled_circle(120,77,57,RGB15(1,1,3));
+ draw_line_15(74,52,89,27,RGB15(2,2,7));
+ draw_line_15(89,27,112,19,RGB15(2,2,7));
+ draw_line_15(128,19,151,27,RGB15(2,2,7));
+ draw_line_15(151,27,166,52,RGB15(2,2,7));
+ do_draw_cosmic_eye(91,53,((do_tick>>2)&15u)<2u,1);
+ do_draw_cosmic_eye(149,53,((do_tick>>2)&15u)<2u,1);
+ do_draw_cosmic_eye(80,78,((do_tick>>2)&15u)==5u,1);
+ do_draw_cosmic_eye(160,78,((do_tick>>2)&15u)==5u,1);
+ do_draw_cosmic_eye(96,103,((do_tick>>2)&15u)==9u,1);
+ do_draw_cosmic_eye(144,103,((do_tick>>2)&15u)==9u,1);
+ /* Disabled craft silhouette at screen centre. */
+ draw_filled_circle(120,80,9,RGB15(1,2,4));
+ draw_line_15(120,67,111,87,RGB15(3,3,7));
+ draw_line_15(120,67,129,87,RGB15(3,3,7));
+ draw_line_15(111,87,120,83,RGB15(3,3,7));
+ draw_line_15(129,87,120,83,RGB15(3,3,7));
+ draw_line_15(115,87,120,95,RGB15(2,2,5));
+ draw_line_15(125,87,120,95,RGB15(2,2,5));
+ do_center_small(120,8,"ENGINE AUTHORITY REVOKED",RGB15(11,8,16));
+ draw_text_small_fit(12,119,phrase_a[do_erasure_phrase],216,RGB15(27,20,31));
+ draw_text_small_fit(12,130,phrase_b[do_erasure_phrase],216,RGB15(21,16,27));
+ do_center_small(120,148,"WAIT. WAIT. WAIT.",RGB15(9,7,13));
+}
+static void do_erasure_advance(void){
+ if(do_erasure_timer>0)do_erasure_timer--;
+ do_vx=do_vy=0;do_thrust_dx=do_thrust_dy=0;
+ do_boost_timer=0;do_braking=0;do_brake_latched=0;do_brake_fx=0;
+ sfx_engine_set(0);sfx_orbit_mining_set(0);
+ if(do_erasure_timer>0){
+  g_do_erasure_shake=1;screen_shake(2,3);
+ }else{
+  /* Give the affine background a clean origin before control returns. */
+  g_do_erasure_shake=0;
+  g_screen_shake_frames=0;g_screen_shake_strength=0;g_screen_shake_active=0;
+  REG_BG2X=0;REG_BG2Y=0;
+  do_warp_active=do_erasure_prev_warp;
+  do_full_frame=1;do_present_full=1;do_prev_count=0;do_new_count=0;do_dirty_count=0;
+ }
+ if(!do_suppress_draw){
+  if(do_erasure_timer>30){
+   do_draw_erasure_event();do_present();
+  }else{
+   int fade=30-do_erasure_timer;
+   do_full_frame=1;do_present_full=1;do_prev_count=0;
+   do_draw();
+   if(do_erasure_timer>0){
+    REG_BLDCNT=0x00FFu;
+    REG_BLDY=(uint16_t)(16-(fade*16)/30);
+   }else apply_brightness();
+   do_present();
+  }
+ }
+ do_tick++;
+}
 static void do_tick_game(uint16_t keys,uint16_t pressed){
  int i,near=-1,best=99999,near_rarity=-1,dx,dy,flight_speed_limit;
  int a_tap=0,a_longpress=0;
+ /* During the seizure, buttons do nothing and the world is held still. */
+ if(do_erasure_timer>0){do_erasure_advance();return;}
  /* Mining beam hum follows the beam exactly: on while the cycle
   * runs in flight, off in pause/station and the moment it ends. */
  sfx_orbit_mining_set(do_mining_laser_timer>0&&!do_paused&&!do_station_menu&&!do_gate_menu&&!do_contact_menu);
@@ -56323,6 +56866,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
    do_a_hold_active=0;do_a_hold_frames=0;do_a_hold_consumed=0;
    do_draw_station_menu();do_present();return;
   }else if(do_flight_mode==DO_MODE_LOOT&&near>=0&&do_mining_laser_count()>0&&do_mining_laser_timer==0){
+   if(do_horror_grab_try(near)){do_erasure_advance();return;}
    do_combat=0;do_current_target=-1;do_mining_target=near;do_mine_lock=0;do_mine_hold_frames=0;do_mining_laser_total=do_mining_cycle_frames();
     do_mining_laser_timer=do_mining_laser_total;do_mining_laser_x=do_rx[near];do_mining_laser_y=do_ry[near];
     sfx_orbit_event(SFX_DO_MINING_START,(int)do_rarity[near]);
