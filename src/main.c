@@ -1884,7 +1884,7 @@ static int roll_unload_frames(uint32_t *seed) {
  * used here (it is the starfield / Dark Orbit catch-up clock).
  * The MUSIC slider scales only music envelopes / the bass wave
  * (mus_lvl()); the SFX slider scales only sample amplitudes. So
- * MUSIC 3 + SFX 7 = light music with clear effects. */
+ * MUSIC 7 + SFX 7 = music up front with clear effects. */
 static __attribute__((unused)) int sfx_enabled = 1;
 static uint8_t sfx_vol_lvl = 7; /* independent 0..10 setting, 0 = off */
 /* Dark Orbit event sounds: A-channel event state, one queued
@@ -3266,9 +3266,8 @@ static void sfx_dialup_tick(int frame, int total, int reversing) { (void)frame; 
  * Tracks 9-11 are dubstep: half-time drums, sub bass, wobble riff.
  * Tracks 25-27 are slow spooky sci-fi space tones in the Deep Relay /
  * Glass Orbit family: sparse pad arp, long sub bass, slow lead.
- * Track 20 AFTERBURNER is the title tune and always starts the
- * game: 148 BPM boss drive, hook in from bar 1. Track 24 FREE
- * AS THE WIND is the actual Papillon waltz melody, kept low and
+ * Track 24 FREE AS THE WIND is the title tune and always starts
+ * the game: the actual Papillon waltz melody, kept low and
  * warm; tracks 25-27 are HAUNTED ORBIT, PALE COMET and VOID
  * CAROUSEL. Tracks 28-29 are GHOST RIDERS and IRON MAN, also
  * kept low: no thin duty, no hats, no high lead. */
@@ -4499,7 +4498,7 @@ static const struct MusSec mus_sec19[9] = {
 };
 
 /* ===== Track 20: "Afterburner" - 148 BPM boss drive, C minor.
- * The title tune: starts on the main title every single game.
+ * Former title tune; now part of the shuffle pool like the rest.
  * Driving 16th bass, stab build, octave-jump chorus lead over
  * Cm-Ab-Eb-Bb with an Fm-G turnaround. ===== */
 static const uint8_t mus_chord_root20[8]  = { 36, 32, 39, 34, 29, 31, 37, 35 };
@@ -4739,7 +4738,8 @@ static const struct MusSec mus_sec23[9] = {
 };
 
 /* ===== Track 24: "Free as the Wind" - 96 BPM waltz (3/4, steps=12),
- * A minor. This is the actual Papillon theme melody now, not a tune
+ * A minor. The title tune: starts on the main title every game.
+ * This is the actual Papillon theme melody now, not a tune
  * in its spirit: E B C | C B A | E... B A | E G# B | C B E, then
  * A G# D | D E F | E D F, the butterfly repeat, and the
  * E D E | F... free-as-the-wind hook resolving to A.
@@ -5159,7 +5159,7 @@ struct MusSong {
     uint8_t steps; /* steps per bar: 0 = the usual 16 (4/4), 12 = waltz (3/4) */
 };
 #define MUS_TRACK_COUNT 29
-#define MUS_TITLE_TRACK 19 /* AFTERBURNER: starts every game, no matter what */
+#define MUS_TITLE_TRACK 23 /* FREE AS THE WIND: starts every game, no matter what */
 static const char *const mus_track_names[MUS_TRACK_COUNT] = {
     "STARFALL DRIVE", "NIGHT DRIVE", "NEON RUNNER", "VOID SIGNAL", "ARCADE ASCENT",
     "DEEP RELAY", "GLASS ORBIT", "COLD STAR",
@@ -5226,8 +5226,9 @@ static uint8_t  mus_bag[MUS_TRACK_COUNT];
 static uint8_t  mus_bag_n;
 static uint8_t  mus_song_done;          /* last step played, advance next */
 static uint32_t mus_rng = 0x9E3779B9u;
-/* The title tune is fixed: AFTERBURNER starts on the main title
- * every single game, brand new save or not, whatever track was saved,
+/* The title tune is fixed: FREE AS THE WIND starts on the main
+ * title every single game, brand new save or not, whatever track
+ * was saved,
  * and again whenever the player backs out to the PRESS START title.
  * No random first-press pick and no saved-track override. The shuffle
  * bag still takes over once a song ends, and the options/pause track
@@ -5521,8 +5522,8 @@ static void mus_stir_entropy(void) {
 }
 /* Start the title tune from bar 1. Used at boot (via save_load, fresh
  * or loaded), after RESET SAVE, and on landing back on the PRESS START
- * title, so the game always opens on AFTERBURNER. Stirring the
- * entropy here keeps the shuffle order after it different each session
+ * title, so the game always opens on FREE AS THE WIND. Stirring
+ * the entropy here keeps the shuffle order after it different each session
  * even though the opening song never changes. */
 static void mus_start_title_track(void) {
     mus_stir_entropy();
@@ -5531,12 +5532,12 @@ static void mus_start_title_track(void) {
 
 static void music_init(void) {
     MUS_W16(0x04000084) = 0x0080;          /* sound master on          */
-    mus_cur = &mus_songs[MUS_TITLE_TRACK]; mus_track = MUS_TITLE_TRACK; mus_vol_lvl = 3;
+    mus_cur = &mus_songs[MUS_TITLE_TRACK]; mus_track = MUS_TITLE_TRACK; mus_vol_lvl = 7;
     mus_auto_mute = 1; mus_in_play = 0; mus_frozen = 0; /* default ON */
     sfx_set_volume(7);     /* SFX always starts at 7 */
-    music_set_volume(3);                   /* fixed master, all 4 ch L+R */
+    music_set_volume(7);                   /* default MUSIC 7, fixed master */
     MUS_W16(0x04000060) = 0;               /* no pitch sweep            */
-    mus_wave_write();                      /* bass saw, scaled to MUSIC 3 */
+    mus_wave_write();                      /* bass saw, scaled to MUSIC 7 */
     /* free-running clock: timer 2 (16384 Hz) cascaded into timer 3 */
     MUS_W16(0x0400010A) = 0; MUS_W16(0x0400010E) = 0;
     MUS_W16(0x04000108) = 0; MUS_W16(0x0400010C) = 0;
@@ -12910,7 +12911,7 @@ static uint32_t save_whash = 0;
 /* What is currently in SRAM, to notice changes */
 static uint32_t save_seen_mana = 0;
 static int save_seen_active = 0;
-static uint8_t save_seen_mus_vol = 3, save_seen_sfx_vol = 7, save_seen_track = 0, save_seen_auto_mute = 1;
+static uint8_t save_seen_mus_vol = 7, save_seen_sfx_vol = 7, save_seen_track = 0, save_seen_auto_mute = 1;
 static uint8_t save_seen_counts[DECK_SLOT_COUNT];
 static struct SessionRecords save_seen_records;
 static void gcr_clock_save(void); /* weather clock, defined below */
@@ -13188,10 +13189,10 @@ static void save_load(void) {
     int ok0 = save_bank_valid(0, &seq0, &ver0);
     int ok1 = save_bank_valid(1, &seq1, &ver1);
     if (!ok0 && !ok1) {
-        /* Brand new game: MUSIC 3, SFX 7, AUTO MUTE on, and the
+        /* Brand new game: MUSIC 7, SFX 7, AUTO MUTE on, and the
          * title tune from bar 1, same as every other game. */
         mus_start_title_track();
-        music_set_volume(3);
+        music_set_volume(7);
         sfx_set_volume(7);
         music_set_auto_mute(1);
         save_bank = 1; /* first write goes to copy 0 */
@@ -13207,7 +13208,7 @@ static void save_load(void) {
     if (prismatic_mana > MANA_MAX_DISPLAY) prismatic_mana = MANA_MAX_DISPLAY;
     active_deck_slot = (p[4] < DECK_SLOT_COUNT) ? p[4] : 0;
     /* p[5..7] were reserved zero bytes in older saves; old data safely defaults. */
-    mus_vol_lvl = (p[5] == 0x80u) ? 0 : (p[5] >= 1 && p[5] <= 10) ? p[5] : 3;
+    mus_vol_lvl = (p[5] == 0x80u) ? 0 : (p[5] >= 1 && p[5] <= 10) ? p[5] : 7;
     (void)p[6]; /* saved SFX level is ignored on purpose: */
     sfx_set_volume(7); /* SFX starts at 7 on every boot */
     /* Track byte bit7 = AUTO MUTE. Old saves stored the plain track
@@ -13405,7 +13406,7 @@ static void save_reset_all(void) {
     active_deck_slot = 0;
     /* A reset is a brand new game: defaults back on and the title
      * tune from bar 1 right away, like every other start. */
-    music_set_volume(3);
+    music_set_volume(7);
     sfx_set_volume(7);
     music_set_auto_mute(1);
     mus_start_title_track();
@@ -50074,11 +50075,18 @@ static uint8_t do_rainbow[DO_ROCKS]; /* 1 = the rare rainbow rock */
  * Warping home lets it lose the scent a little. Gate jumps roll a
  * TRAIT per direction (wrecks, rich rocks, bosses, calm, plans,
  * voices, hungry, empty) so the choice of direction is a real choice.
- * The registry persists in the two dead legacy mineral slots of the
- * Dark Orbit save (minerals[0]/[1] were always zero), so the save
- * format and size do not change and old saves read as a clean record. */
+ * Derelicts are deep-field only: none spawn inside 4,000 m, the
+ * first hull ever is guaranteed once the pilot is that far out,
+ * and after one spawns a long cooldown (three minutes, one under
+ * WRECKS, five under EMPTY) keeps the next from chaining in
+ * seconds later. Opening one re-arms most of that cooldown.
+ * The registry persists in the two dead legacy mineral slots of
+ * the Dark Orbit save (minerals[0]/[1] were always zero), with
+ * log bits 40-59 riding in the spare high bits of
+ * blueprint_mask_full, so the save format and size do not change
+ * and old saves read as a clean record. */
 #define DO_FATE_COUNT 24
-#define DO_LOG_COUNT 40
+#define DO_LOG_COUNT 60
 #define DO_TRAIT_COUNT 8
 static unsigned do_rand(void);
 static int do_world_depth(void);
@@ -50119,9 +50127,10 @@ static int do_attention=0;                  /* 0..99 */
 static int do_reg_deepest_k=0;              /* deepest derelict, in km */
 static int do_reg_last_seed=0;
 static uint64_t do_reg_fate_mask=0;         /* 24 bits */
-static uint64_t do_reg_log_mask=0;          /* 40 bits */
+static uint64_t do_reg_log_mask=0;          /* 60 bits: 40 + 20 spare blueprint bits */
 /* Session state. */
 static int do_derelict_pity=0;              /* rock spawns since a derelict */
+static int do_derelict_cooldown=0;          /* frames before another may spawn */
 static int do_contact_menu=0;               /* 1 voice, 2 contact, 3 result */
 static int do_contact_sel=0,do_contact_rock=-1,do_contact_fate=0;
 static int do_contact_seed=0,do_contact_frame=0,do_contact_log=0;
@@ -50164,6 +50173,33 @@ static const char *const do_fate_line[DO_FATE_COUNT]={
  "Names carved where the crew slept.",
  "A door where no door fits. Ajar.",
  "It is bigger inside than the ship."};
+/* Second fate lines: the contact menu alternates by seed, so the
+ * same fate does not always greet the pilot the same way. */
+static const char *const do_fate_line2[DO_FATE_COUNT]={
+ "Every crate is addressed to you.",
+ "One suit is your size. Still warm.",
+ "The warmth follows you deck to deck.",
+ "They rock when your beam touches.",
+ "One candle is lit for the pilot.",
+ "Every cell is charged. Every one.",
+ "Your route is charted. In advance.",
+ "The fruit ripens as you watch.",
+ "The empty pod has your name on it.",
+ "It is idling in your engine's key.",
+ "The scratches match. Yours are newer.",
+ "It swallows when you speak.",
+ "Your voice echoes back a day older.",
+ "The extra plate is still steaming.",
+ "One clock ticks in time with you.",
+ "It rocks. Nothing is in it. It rocks.",
+ "The points all lean toward the door.",
+ "It is broadcasting your heartbeat.",
+ "The lock is shaped like a mouth.",
+ "The sweet smell follows you home.",
+ "One voice in the chord is yours.",
+ "One name is not carved yet. Yours fits.",
+ "Knocking comes from your side now.",
+ "Something inside turns toward you."};
 static const char *const do_log_line[DO_LOG_COUNT]={
  "LOG: WE STOPPED ANSWERING ON DAY 9.",
  "LOG: THE STARS BLINK IN ORDER NOW.",
@@ -50204,57 +50240,92 @@ static const char *const do_log_line[DO_LOG_COUNT]={
  "LOG: THE DOOR WAS NEVER LOCKED. WE WERE.",
  "LOG: TELL THE STATION WE ARE STILL EN ROUTE.",
  "LOG: YOUR NAME WAS IN THE MANIFEST. TWICE.",
- "LOG: IT IS NOT HAUNTED. IT IS OCCUPIED."};
+ "LOG: IT IS NOT HAUNTED. IT IS OCCUPIED.",
+ "LOG: WE NAMED THE DARK. IT ANSWERED TO IT.",
+ "LOG: THE MANIFEST LISTS ONE EXTRA MOUTH.",
+ "LOG: DO NOT TRUST A WRECK THAT FACES YOU.",
+ "LOG: IT PRACTICES OUR VOICES WHEN WE SLEEP.",
+ "LOG: THE EGG IS NOT CARGO. WE ARE THE CARGO.",
+ "LOG: EVERY DOOR WE CUT GREW A HANDLE INSIDE.",
+ "LOG: THE STATION LIGHTS LOOK LIKE TEETH NOW.",
+ "LOG: WE BURIED THE CAPTAIN. HE KEEPS LOGGING.",
+ "LOG: IT ONLY EATS WHAT OPENS FOR IT.",
+ "LOG: OUR DISTRESS CALL CAME BEFORE WE SENT IT.",
+ "LOG: THE HULL IS WARM WHERE NO ONE STANDS.",
+ "LOG: COUNT YOUR CREW. COUNT AGAIN, SLOWER.",
+ "LOG: IT LEAVES THE GOOD SALVAGE AS BAIT.",
+ "LOG: WE HEAR MINING. NO ONE IS MINING.",
+ "LOG: THE GATE REMEMBERS EVERY DIRECTION.",
+ "LOG: DO NOT FOLLOW THE WRECKS HOME.",
+ "LOG: IT WEARS THE SHIP LIKE A COAT NOW.",
+ "LOG: THE LAST ENTRY IS IN YOUR HANDWRITING.",
+ "LOG: HUNGER IS JUST A DOOR THAT CHEWS.",
+ "LOG: WHEN IT HATCHES, DO NOT WATCH."};
 static const char *const do_name_a[24]={
  "SSV","HMS","ISV","CSV","MSV","RSV","HSV","OSV","TSV","GSV","LSV","NSV",
  "PSV","QSV","USV","VSV","WSV","XSV","YSV","ZSV","ASV","BSV","DSV","ESV"};
-static const char *const do_name_b[24]={
+static const char *const do_name_b[32]={
  "MOTH","CANDLE","ORCHARD","THROAT","EGG","CHOIR","HOLLOW","SIGNAL",
  "CRADLE","FEAST","MIRROR","GARDEN","VAULT","DOOR","GRAVE","CLOCK",
- "NURSERY","CHAPEL","LIBRARY","TEETH","WIDOW","PILGRIM","STATIC","HUNGER"};
+ "NURSERY","CHAPEL","LIBRARY","TEETH","WIDOW","PILGRIM","STATIC","HUNGER",
+ "LANTERN","SISTER","MOTHER","BELL","WITNESS","HARVEST","CINDER","MARROW"};
 static const char *const do_trait_name[DO_TRAIT_COUNT]={
  "WRECKS","RICH ROCKS","BOSSES","CALM","PLANS","VOICES","HUNGRY","EMPTY"};
 static __attribute__((unused)) const char *const do_trait_hint[DO_TRAIT_COUNT]={
  "DERELICTS EVERYWHERE","BETTER ORE","IT SENDS TEETH","FEW HOSTILES",
  "BLUEPRINTS SURFACE","THEY SPEAK OFTEN","DOUBLE REWARDS, DOUBLE EYES",
  "ALMOST NOTHING. ALMOST."};
-/* Whispers. 0-19: by attention stage (5 stages x 4). None of these
+/* Whispers. 0-29: by attention stage (5 stages x 6). None of these
  * claims anything the pilot could fail to see: they are thoughts, counts
- * and feelings, never "a hull flew past". 20-23 only play when a real
- * derelict has just come on screen. 24-27 only play right after one is
+ * and feelings, never "a hull flew past". 30-35 only play when a real
+ * derelict has just come on screen. 36-41 only play right after one is
  * cut open. */
-#define DO_WHISPER_COUNT 28
-#define DO_WHISPER_SIGHT 20
-#define DO_WHISPER_AFTER 24
+#define DO_WHISPER_COUNT 42
+#define DO_WHISPER_SIGHT 30
+#define DO_WHISPER_AFTER 36
 static const char *const do_whisper_line[DO_WHISPER_COUNT]={
  "something out here keeps count.",
  "the quiet here is not empty.",
  "you are far from anyone's light.",
  "you are not the first out here.",
+ "the dark out here has a grain to it.",
+ "your engine sounds smaller out here.",
  "it noticed the cutting.",
  "it knows your beam by now.",
  "something shifted far behind you.",
  "somewhere, a log gained a line.",
+ "it is counting your cuts now.",
+ "something out here knows your beam's sound.",
  "it is watching how you choose.",
  "it has learned your route.",
  "it keeps leaving them for you.",
  "your name fits in its mouth now.",
+ "it leaves the wrecks facing your route.",
+ "you are easier to find than you think.",
  "do not answer twice in one day.",
  "it waits where you like to mine.",
  "the registry is a menu, pilot.",
  "it is patient. so very patient.",
+ "it has set a place for you out here.",
+ "the next hull already knows your name.",
  "come deeper. the good ones wait.",
  "it dreams about your ship.",
  "you opened the door from your side.",
  "it does not want the ship. it wants the pilot.",
+ "it is not hunting you. it is herding you.",
+ "when you dock, part of you stays out here.",
  "a dead ship. it looks awake.",
  "that wreck was not here before.",
  "one light inside is still blinking.",
  "something in that hull is waiting.",
+ "that hull turned toward you. slowly.",
+ "no lights. but it is not dark inside.",
  "the hull lets go of you. slowly.",
  "you took something. it took note.",
  "the cut closes behind you.",
- "that one will not be the last."};
+ "that one will not be the last.",
+ "the registry gained a line by itself.",
+ "somewhere behind you, something closed."};
 static int do_attention_stage(void){
  if(do_attention>=90)return 4;
  if(do_attention>=70)return 3;
@@ -50277,8 +50348,8 @@ static void do_derelict_name(int seed,char *buf){
  /* seed bits: a 5, b 5, number 3. At high attention some hulls are
   * named for the pilot's own frame instead. */
  int n=0;const char *a=do_name_a[seed%24];
- const char *b=do_name_b[(seed/24)%24];
- int num=(seed/576)%8+1;
+ const char *b=do_name_b[(seed/24)%32];
+ int num=(seed/768)%8+1;
  if(do_attention>=70&&(seed%4)==0){
   const char *f=do_frame_name(do_frame_equipped);
   const char *pre="SSV YOUR ";
@@ -50391,6 +50462,9 @@ static void do_derelict_opened(int i){
  do_notice_timer=420;do_notice_seed=seed;
  do_notice_fate=fate;do_notice_log=log;
  do_attention_add(3);
+ /* No chaining: the next hull is minutes away, not seconds. */
+ {int cd=(do_trait_active==0)?1800:7200;
+  if(do_derelict_cooldown<cd)do_derelict_cooldown=cd;}
  switch(fate){
   case 0:gold=180;mineral=8;break;                       /* CARGO HOLD */
   case 1:xp=90;break;                                    /* CREW GONE */
@@ -50443,8 +50517,8 @@ static void do_derelict_opened(int i){
    do_contact_open(2,i);return;
   }
  }
- if(do_rand()%3u)do_whisper_set(DO_WHISPER_AFTER+(int)(do_rand()%4u),420);
- else do_whisper_set(do_attention_stage()*4+(int)(do_rand()%4u),420);
+ if(do_rand()%3u)do_whisper_set(DO_WHISPER_AFTER+(int)(do_rand()%6u),420);
+ else do_whisper_set(do_attention_stage()*6+(int)(do_rand()%6u),420);
 }
 static void do_derelict_mine_cycle(int i){
  int mat;
@@ -50483,6 +50557,39 @@ static void do_contact_result(const char *a,const char *b,int resume){
  do_contact_menu=3;do_contact_sel=0;
  do_draw_contact_menu();do_present();
 }
+/* Three ways each choice can land, picked by hull seed:
+ * 0 LISTEN, 1 ANSWER, 2 CUT THE WIRE, 3 LEAVE HER,
+ * 4 ASK ITS NAME, 5 ACCEPT, 6 REFUSE, 7 RUN. */
+static const char *const do_result_line[8][3][2]={
+ {{"It tells you how the crew sounded.","You will remember the tune."},
+  {"It hums the crew's last shift song.","You know the words now. All of them."},
+  {"Names, dates, a laugh cut short.","The hull goes quiet, satisfied."}},
+ {{"Something out there answers back,","pleased. The gate drinks deep."},
+  {"Your voice comes back a second late,","wearing a smile you did not send."},
+  {"Far away, something turns toward you,","the way a flower turns. Slowly."}},
+ {{"The voice stops mid-word.","The quiet feels heavier now."},
+  {"Static. Then, faintly, humming.","It does not need the wire."},
+  {"You cut. The hull sighs through the seam.","Somewhere, a log gains a line."}},
+ {{"You back away from the hull.","It does not follow. It waits."},
+  {"You leave her drifting, facing you.","She will still be facing you later."},
+  {"The light inside dims, disappointed.","Or saving itself for your return."}},
+ {{"It gives you a name. It is yours,","spelled the way your mother said it."},
+  {"It says a name with too many vowels.","One of them is yours."},
+  {"The name it gives you is a place.","You have never been there. Yet."}},
+ {{"The salvage is already sorted,","labeled, and warm."},
+  {"Crates slide out before you ask.","Each one labeled with tomorrow's date."},
+  {"It packed what you needed most.","That is the worst part."}},
+ {{"You close the manifest unsigned.","Somewhere, it shrugs. Slowly."},
+  {"You refuse. The offer stays open.","It can wait longer than you can."},
+  {"Nothing taken. Nothing owed.","It respects that. It remembers that."}},
+ {{"You burn hard for open dark.","It lets you. That is worse."},
+  {"You run. The dark runs beside you,","keeping pace without trying."},
+  {"Your wake fills with watching.","None of it follows. All of it knows."}}};
+static void do_contact_result_pick(int idx,int resume){
+ int v=(int)((do_contact_seed>>4)%3);
+ do_contact_result(do_result_line[idx][v][0],
+                   do_result_line[idx][v][1],resume);
+}
 static void do_contact_choose(void){
  int sel=do_contact_sel;
  if(do_contact_menu==1){                                 /* a voice */
@@ -50492,13 +50599,11 @@ static void do_contact_choose(void){
     do_notice_seed=do_contact_seed;do_notice_fate=do_contact_fate;}
    do_award_xp(50u);do_toast_add(1,0,50);
    do_attention_add(3);
-   do_contact_result("It tells you how the crew sounded.",
-                     "You will remember the tune.",1);
+   do_contact_result_pick(0,1);
   }else if(sel==1){                                      /* ANSWER */
    do_quiet_gate(30);do_award_mana(10u);
    do_attention_add(6);
-   do_contact_result("Something out there answers back,",
-                     "pleased. The gate drinks deep.",1);
+   do_contact_result_pick(1,1);
   }else if(sel==2){                                      /* CUT THE WIRE */
    int mat;
    do_award_xp(40u);do_toast_add(1,0,40);
@@ -50507,39 +50612,33 @@ static void do_contact_choose(void){
     mat=do_add_asteroid_mineral(do_contact_rock,2,1);
     do_toast_add(2,mat,do_last_mineral_gained);
    }
-   do_contact_result("The voice stops mid-word.",
-                     "The quiet feels heavier now.",1);
+   do_contact_result_pick(2,1);
   }else{                                                 /* LEAVE HER */
    do_attention_add(-2);
-   do_contact_result("You back away from the hull.",
-                     "It does not follow. It waits.",0);
+   do_contact_result_pick(3,0);
   }
  }else if(do_contact_menu==2){                           /* contact */
   if(sel==0){                                            /* ASK ITS NAME */
    int nl=do_unlock_new_log();
    if(nl>=0){do_notice_log=nl;do_notice_timer=420;}
    do_quiet_gate(25);do_attention_add(4);
-   do_contact_result("It gives you a name. It is yours,",
-                     "spelled the way your mother said it.",0);
+   do_contact_result_pick(4,0);
   }else if(sel==1){                                      /* ACCEPT */
    int gold=do_add_gold(do_quiet_reward(120));
    do_toast_add(0,0,gold);do_award_mana(15u);
    do_award_random_blueprint(3u);
    do_attention_add(8);
-   do_contact_result("The salvage is already sorted,",
-                     "labeled, and warm.",0);
+   do_contact_result_pick(5,0);
   }else if(sel==2){                                      /* REFUSE */
    do_award_xp(30u);do_toast_add(1,0,30);
    do_attention_add(-8);
-   do_contact_result("You close the manifest unsigned.",
-                     "Somewhere, it shrugs. Slowly.",0);
+   do_contact_result_pick(6,0);
   }else{                                                 /* RUN */
    do_attention_add(2);
    do_vx=do_face_dx*170;do_vy=do_face_dy*170;
    if(!do_vx&&!do_vy)do_vx=170;
    do_boost_timer=45;
-   do_contact_result("You burn hard for open dark.",
-                     "It lets you. That is worse.",0);
+   do_contact_result_pick(7,0);
   }
  }
 }
@@ -50561,12 +50660,14 @@ static void do_horror_tick(void){
  int i,depth;
  if(do_notice_timer>0)do_notice_timer--;
  if(do_whisper_show>0)do_whisper_show--;
+ if(do_derelict_cooldown>0)
+  do_derelict_cooldown-=(do_trait_active==0)?3:1; /* WRECKS: it hurries */
  /* First sight of a hull: it was already facing the pilot. */
  for(i=0;i<DO_ROCKS;i++){
   if(do_derelict[i]&&do_rhp[i]>0&&!do_derelict_seen[i]&&
      do_rx[i]>0&&do_rx[i]<240&&do_ry[i]>0&&do_ry[i]<160){
    do_derelict_seen[i]=1;
-   do_whisper_set(DO_WHISPER_SIGHT+(int)(do_rand()%4u),420);
+   do_whisper_set(DO_WHISPER_SIGHT+(int)(do_rand()%6u),420);
    do_whisper_timer=2400;
    break;
   }
@@ -50575,8 +50676,8 @@ static void do_horror_tick(void){
  if(do_whisper_timer>0)do_whisper_timer--;
  if(do_whisper_timer<=0&&!do_contact_menu){
   int stage=do_attention_stage();
-  if(depth>=500||(do_attention>=20&&depth>=250)){
-   do_whisper_set(stage*4+(int)(do_rand()%4u),420);
+  if(depth>=2500||(do_attention>=20&&depth>=1500)){
+   do_whisper_set(stage*6+(int)(do_rand()%6u),420);
   }
   do_whisper_timer=3600-stage*600+(int)(do_rand()%1800u);
   if(do_whisper_timer<1200)do_whisper_timer=1200;
@@ -50796,17 +50897,26 @@ static void do_spawn_asteroid(int i){
  }
  do_derelict[i]=0;do_derelict_seen[i]=0;
  {int depth=do_world_depth();
-  if(!do_rainbow[i]&&depth>=600){
-   int chance=9+do_attention/5,pity=8,j,alive=0;
-   if(do_trait_active==0){chance=40;pity=3;}              /* WRECKS */
-   if(do_trait_active==7){chance=3;pity=16;}              /* EMPTY */
-   if(do_reg_opened==0&&depth>=1500)chance=100;           /* first contact finds you */
+  /* Deep field only, and never back to back: nothing inside
+   * 4,000 m, a long cooldown after each spawn, low odds and a
+   * long pity after that. The first hull ever is guaranteed
+   * once the pilot is far enough out to meet it. */
+  if(!do_rainbow[i]&&depth>=4000&&do_derelict_cooldown<=0){
+   int chance=2+do_attention/16,pity=40,j,alive=0;
+   if(depth>=20000)chance++;
+   if(depth>=60000)chance++;
+   if(depth>=150000)chance+=2;
+   if(do_trait_active==0){chance=12;pity=12;}             /* WRECKS */
+   if(do_trait_active==7){chance=1;pity=70;}              /* EMPTY */
+   if(do_reg_opened==0)chance=100;                        /* first contact finds you */
    for(j=0;j<DO_ROCKS;j++)if(j!=i&&do_derelict[j]&&do_rhp[j]>0)alive++;
    do_derelict_pity++;
    if(alive<(do_trait_active==0?3:2)&&
       ((int)(do_rand()%100u)<chance||do_derelict_pity>=pity)){
     int fate,frame;
     do_derelict_pity=0;
+    do_derelict_cooldown=(do_trait_active==0)?3600:
+      (do_trait_active==7)?18000:10800; /* 1 / 5 / 3 minutes */
     do_derelict[i]=1;
     do_derelict_seed[i]=(uint16_t)(do_rand()%8192u);
     fate=(int)(do_rand()%23u);
@@ -52447,7 +52557,8 @@ static void do_save_capture(void){
  for(int i=0;i<8;i++)save_dorbit.minerals[i]=(i<2)?0u:do_minerals[i];
  /* The registry lives in the two dead legacy mineral slots:
   * [0] opened/voices/contacts/attention/deepest/last seed,
-  * [1] fate mask (24) + log mask (40). Size unchanged. */
+  * [1] fate mask (24) + log mask low 40; log bits 40-59 ride
+  * in blueprint_mask_full bits 42-61 below. Size unchanged. */
  save_dorbit.minerals[0]=(uint64_t)(do_reg_opened&0x7FFu)
   |((uint64_t)(do_reg_voices&0x3FFu)<<11)
   |((uint64_t)(do_reg_contacts&0x3FFu)<<21)
@@ -52455,7 +52566,7 @@ static void do_save_capture(void){
   |((uint64_t)(do_reg_deepest_k&0x1FFFu)<<38)
   |((uint64_t)(do_reg_last_seed&0x1FFFu)<<51);
  save_dorbit.minerals[1]=(do_reg_fate_mask&0xFFFFFFULL)
-  |(do_reg_log_mask<<24);
+  |((do_reg_log_mask&0xFFFFFFFFFFULL)<<24);
  save_dorbit.xp=do_xp;save_dorbit.xp_next=do_xp_next;save_dorbit.xp_level_start=do_xp_level_start;save_dorbit.level=do_level;
  save_dorbit.gold=(uint32_t)(do_gold<0?0:do_gold);
  save_dorbit.enemies_destroyed=do_enemies_destroyed;save_dorbit.asteroids_mined=do_asteroids_mined;save_dorbit.hits_taken=do_hits_taken;
@@ -52474,7 +52585,11 @@ static void do_save_capture(void){
  save_dorbit.reserved2[0]=1;save_dorbit.reserved2[1]=(uint8_t)(((do_frame_owned_mask>>24)&0xFu)|(((do_wreck_mask>>24)&0xFu)<<4)); /* nibble-packed equipped/wreck counts */
  save_dorbit.blueprint_mask=(uint8_t)(do_blueprint_mask&0xFFu);
  save_dorbit.ammo_equipped=(uint8_t)(do_ammo_equipped&7u);
- save_dorbit.blueprint_mask_full=(do_blueprint_mask&0xFFFFFFFFFULL)|((uint64_t)((do_frame_owned_mask>>28)&7u)<<36)|((uint64_t)((do_wreck_mask>>28)&7u)<<39); /* bits 36-41: frames 28-30 owned/wreck */
+ save_dorbit.blueprint_mask_full=(do_blueprint_mask&0xFFFFFFFFFULL)
+  |((uint64_t)((do_frame_owned_mask>>28)&7u)<<36)
+  |((uint64_t)((do_wreck_mask>>28)&7u)<<39)
+  |(((do_reg_log_mask>>40)&0xFFFFFULL)<<42);
+ /* bits 36-41: frames 28-30 owned/wreck; 42-61: log mask 40-59 */
  save_dorbit.gate_energy=(uint32_t)do_gate_energy;
 }
 static void do_save_apply(void){
@@ -52494,7 +52609,8 @@ static void do_save_apply(void){
   do_reg_deepest_k=(int)((pk>>38)&0x1FFFu);
   do_reg_last_seed=(int)((pk>>51)&0x1FFFu);
   do_reg_fate_mask=save_dorbit.minerals[1]&0xFFFFFFULL;
-  do_reg_log_mask=save_dorbit.minerals[1]>>24;}
+  do_reg_log_mask=(save_dorbit.minerals[1]>>24)
+   |(((save_dorbit.blueprint_mask_full>>42)&0xFFFFFULL)<<40);}
  do_minerals[0]=0;do_minerals[1]=0; /* Registry slots grant no currency. */
  do_enemies_destroyed=save_dorbit.enemies_destroyed;do_asteroids_mined=save_dorbit.asteroids_mined;do_hits_taken=save_dorbit.hits_taken;
  for(int i=1;i<6;i++)do_ammo[i]=(save_dorbit.ammo[i]>DO_AMMO_MAX)?DO_AMMO_MAX:(int)save_dorbit.ammo[i];
@@ -52557,7 +52673,7 @@ static void do_init(void){
  do_station_x=174;do_station_y=106;
  do_trait_active=-1;do_gate_traits_rolled=0;do_warp_keep_trait=0;
  do_contact_menu=0;do_contact_rock=-1;do_derelict_pity=0;
- do_whisper_timer=1500;do_whisper_show=0;do_notice_timer=0;
+ do_whisper_timer=3600;do_whisper_show=0;do_notice_timer=0;
  do_registry_cursor=0;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
  do_enemy_spawn_cd=0;
@@ -54948,11 +55064,19 @@ static void do_draw_horror_overlay(void){
  }
 }
 static void do_draw_contact_menu(void){
- static const char *const voice_line[4]={
+ static const char *const voice_line[12]={
   "\"please. the door is the wound.\"",
   "\"you cut like the last one did.\"",
   "\"we kept a seat warm for you.\"",
-  "\"do not stop. stopping is louder.\""};
+  "\"do not stop. stopping is louder.\"",
+  "\"we heard you mining from inside.\"",
+  "\"the last pilot left the door open.\"",
+  "\"stay. the dark is less dark with you.\"",
+  "\"you smell like the moon. come closer.\"",
+  "\"we are not trapped. we are kept.\"",
+  "\"cut slower. we want to feel the light.\"",
+  "\"it says your name when you sleep.\"",
+  "\"please knock next time. we will answer.\""};
  static const char *const voice_opt[4]={
   "LISTEN","ANSWER","CUT THE WIRE","LEAVE HER"};
  static const char *const voice_hint[4]={
@@ -54973,10 +55097,17 @@ static void do_draw_contact_menu(void){
  gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
  fill_rect(4,4,232,152,RGB15(3,2,8));
  draw_rect_outline(4,4,232,152,RGB15(15,10,24));
- if(do_contact_menu==1)
-  do_center_menu(120,10,"SOMETHING SPEAKS",RGB15(24,17,30));
- else if(do_contact_menu==2)
-  do_center_menu(120,10,"IT NOTICED YOU",RGB15(24,17,30));
+ if(do_contact_menu==1){
+  static const char *const voice_head[4]={"SOMETHING SPEAKS",
+   "A VOICE IN THE HULL","IT KNOWS YOUR BEAM","SHE IS STILL ABOARD"};
+  do_center_menu(120,10,voice_head[(do_contact_seed/12)&3],
+                 RGB15(24,17,30));
+ }else if(do_contact_menu==2){
+  static const char *const contact_head[4]={"IT NOTICED YOU",
+   "IT WAS WAITING","THE QUIET ANSWERS","IT KNOWS YOUR NAME"};
+  do_center_menu(120,10,contact_head[(do_contact_seed/12)&3],
+                 RGB15(24,17,30));
+ }
  else
   do_center_menu(120,10,"THE QUIET BETWEEN",RGB15(20,15,27));
  do_derelict_name(do_contact_seed,name);
@@ -54989,22 +55120,23 @@ static void do_draw_contact_menu(void){
   do_center_menu(120,126,"A  CONTINUE",RGB15(20,22,28));
  }else{
   if(do_contact_menu==1)
-   do_center_small(120,82,voice_line[do_contact_seed&3],
+   do_center_small(120,82,voice_line[do_contact_seed%12],
                    RGB15(21,16,28));
   else
-   do_center_small(120,82,do_fate_line[do_contact_fate],
+   do_center_small(120,82,((do_contact_seed>>3)&1)?
+    do_fate_line2[do_contact_fate]:do_fate_line[do_contact_fate],
                    RGB15(19,16,25));
   for(k=0;k<4;k++){
-   int yy=94+k*12;
+   int yy=92+k*11;
    if(k==do_contact_sel){
     fill_rect(42,yy-2,156,11,RGB15(9,6,16));
     do_menu_text(48,yy,">",RGB15(28,20,31));
    }
    do_menu_text(60,yy,opts[k],
     k==do_contact_sel?RGB15(27,24,31):RGB15(15,13,21));
-   if(k==do_contact_sel)
-    draw_text_small(150,yy+1,hints[k],1,RGB15(13,11,19));
   }
+  /* Hint on its own line: beside the option it ran off the panel. */
+  do_center_small(120,137,hints[do_contact_sel],RGB15(15,13,21));
   do_center_small(120,146,"UP/DN  A CHOOSE",RGB15(13,11,18));
  }
  do_ui_font=old;
@@ -55039,7 +55171,7 @@ static void do_draw_registry(void){
  draw_text_small(68,88,"/24",1,RGB15(13,11,18));
  draw_text_small(12,98,"LOGS",1,RGB15(15,13,21));
  do_draw_number(58,98,do_reg_log_count(),RGB15(24,21,29));
- draw_text_small(68,98,"/40",1,RGB15(13,11,18));
+ draw_text_small(68,98,"/60",1,RGB15(13,11,18));
  if(do_reg_opened>0){
   draw_text_small(12,110,"LAST HULL",1,RGB15(13,11,18));
   do_derelict_name(do_reg_last_seed,name);
@@ -57744,7 +57876,7 @@ reset_duel:
                 } else {
                     title_screensaver_mode = 0;
                     duel_phase = PHASE_TITLE; skip_title = 0;
-                    mus_start_title_track(); /* title always opens on AFTERBURNER */
+                    mus_start_title_track(); /* title always opens on FREE AS THE WIND */
                     title_mask_ready = 0; title_star_prev_valid = 0; bgs_off();
                     vsync(); draw_title_frame(&rng_seed);
                 }
