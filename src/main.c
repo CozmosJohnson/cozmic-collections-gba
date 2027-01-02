@@ -1008,7 +1008,7 @@ static uint16_t prismatic_frame_color(int t, int span) {
  * The facet layout is stable; only its hue/glow breathe, avoiding redraw
  * sparkle or random pixel changes that could look like flicker. */
 static void draw_prismatic_candy_frame(int x, int y, int w, int h, int thick, uint32_t phase);
-static void draw_prismatic_frame(int x, int y, int w, int h, int thick) {
+static __attribute__((unused)) void draw_prismatic_frame(int x, int y, int w, int h, int thick) {
     draw_prismatic_candy_frame(x, y, w, h, thick, g_coin_anim_frame);
 }
 static void draw_line_15(int x0, int y0, int x1, int y1, uint16_t col) {
@@ -1729,7 +1729,7 @@ static void draw_heal_effect_icon(int x, int y, uint16_t color, int is_aoe) {
 /* Card type icon only, no letters, shrunk into an 11x11 box for the
  * very top-left corner of the card art. Field wipes keep their single
  * center-bottom swirl, so they get no corner icon. */
-static void draw_card_type_icon_corner(const struct Card *card, int x, int y, uint16_t outline_col) {
+static __attribute__((unused)) void draw_card_type_icon_corner(const struct Card *card, int x, int y, uint16_t outline_col) {
     if (!card || !card->active) return;
     if (card->spell_effect == SPELL_BLACKHOLE &&
         (card->kind == CARD_SPELL || card->kind == CARD_TRAP)) return;
@@ -2237,7 +2237,7 @@ static void sfx_bake_engine(void) {
     sfx_engine_baked_lvl = (uint8_t)lvl;
     sfx_orbit_baked_lvl = (uint8_t)lvl;
 }
-static void sfx_orbit_bake(void) {
+static __attribute__((unused)) void sfx_orbit_bake(void) {
     sfx_bake_blaster(); sfx_bake_mining(); sfx_bake_engine();
 }
 static void sfx_orbit_start(const int8_t *buf, int mode) {
@@ -2258,7 +2258,7 @@ static void sfx_orbit_start(const int8_t *buf, int mode) {
 /* One blaster shot. Mounts can fire every frame with a full
  * loadout, so shots closer than about 67 ms share one sound:
  * the stream still reads as fire, never as a buzz. */
-static void sfx_orbit_blaster(void) {
+static __attribute__((unused)) void sfx_orbit_blaster(void) {
     uint32_t now;
     if (sfx_vol_lvl == 0) return; /* SFX off */
     if (sfx_orbit_mode == 2 || sfx_orbit_mode == 3) return; /* hum / event owns B */
@@ -7488,7 +7488,7 @@ static void draw_prismatic_mana_wallet(int x, int y) {
     draw_text_small(tx, ty, buf, 1, RGB15(28, 31, 31));
 }
 /* Title-screen crystal rainbow helpers shared by the main and play menus. */
-static uint16_t ui_crystal_col(int phase, int offset) {
+static __attribute__((unused)) uint16_t ui_crystal_col(int phase, int offset) {
     return title_crystal_pal[((phase >> 3) + offset) & 31];
 }
 
@@ -39253,7 +39253,7 @@ static void ua_subject_once(int cat, int sub, int shape, int tier,
 /* Paint the subject over a dark silhouette of itself, shifted by the
  * seed and mirrored half the time, so identical nouns stop reading
  * as the same stamp recoloured. */
-static void ua_paint_subject(int cat, int sub, int shape, int tier,
+static __attribute__((unused)) void ua_paint_subject(int cat, int sub, int shape, int tier,
                              int gear_pris, int pris) {
     ua_flip = (int)((ua_hash(ua_seed, 41, cat * 7 + sub) >> 3) & 1u);
     ua_off_x = (int)(ua_hash(ua_seed, 43, sub) % 5u) - 2;
@@ -39290,7 +39290,7 @@ static void ua_finish(void) {
 }
 
 /* Ability dressing: keywords visible in the art itself. */
-static void ua_ability(const struct Card *card) {
+static __attribute__((unused)) void ua_ability(const struct Card *card) {
     int i, rush, regen, shield;
     if (!card || card->kind != CARD_CREATURE) return;
     rush = card_rush_level(card);
@@ -49997,7 +49997,7 @@ static int do_inv_tab=0, do_inv_cursor=0, do_inv_notice=0, do_inv_notice_kind=0;
 static uint8_t do_inventory_owned[4][DO_ITEM_SLOTS];
 static uint8_t do_inventory_equipped[4][DO_ITEM_SLOTS];
 static int do_splitter_active=0;
-static int do_mine_overcharge_flash=0;
+static __attribute__((unused)) int do_mine_overcharge_flash=0;
 static int do_shield_charge=100, do_shield_max=100;
 static int do_shield_flash_timer=0, do_shield_flash_x=120, do_shield_flash_y=80;
 static int do_shield_recharge_timer=0;
@@ -50086,7 +50086,7 @@ static int do_scale_pct(int base,int per_tier);
 static int do_add_gold(int amount);
 static void do_award_mana(uint32_t amount);
 static int do_add_mineral_exact(int type,int amount);
-static void do_award_random_blueprint(unsigned denom);
+static int do_award_random_blueprint(unsigned denom);
 static void do_toast_add(int kind,int index,int amount);
 static const char *do_frame_name(int frame);
 static int do_salvage_reward_pct(void);
@@ -50214,7 +50214,7 @@ static const char *const do_name_b[24]={
  "NURSERY","CHAPEL","LIBRARY","TEETH","WIDOW","PILGRIM","STATIC","HUNGER"};
 static const char *const do_trait_name[DO_TRAIT_COUNT]={
  "WRECKS","RICH ROCKS","BOSSES","CALM","PLANS","VOICES","HUNGRY","EMPTY"};
-static const char *const do_trait_hint[DO_TRAIT_COUNT]={
+static __attribute__((unused)) const char *const do_trait_hint[DO_TRAIT_COUNT]={
  "DERELICTS EVERYWHERE","BETTER ORE","IT SENDS TEETH","FEW HOSTILES",
  "BLUEPRINTS SURFACE","THEY SPEAK OFTEN","DOUBLE REWARDS, DOUBLE EYES",
  "ALMOST NOTHING. ALMOST."};
@@ -50627,7 +50627,7 @@ static const int8_t do_rock_y[4][8]={
  {-42,-100,-76,-18,58,94,74,0}
 };
 static unsigned do_rand(void){ do_seed=do_seed*1664525u+1013904223u; return do_seed; }
-static int do_wrap(int v,int lo,int hi){ int span=hi-lo; while(v<lo)v+=span; while(v>=hi)v-=span; return v; }
+static __attribute__((unused)) int do_wrap(int v,int lo,int hi){ int span=hi-lo; while(v<lo)v+=span; while(v>=hi)v-=span; return v; }
 /* Irregular asteroid outline vertices are prepared only on spawn. */
 static void do_prepare_asteroid(int i){
  int r=do_rr[i],shape=do_rshape[i]&3;
@@ -51392,7 +51392,7 @@ static int do_cargo_percent(void){
  if(used>=cap)return 100;
  return (int)(((uint32_t)used*100u)/(uint32_t)cap);
 }
-static int do_cargo_bar_fill(int width){
+static __attribute__((unused)) int do_cargo_bar_fill(int width){
  uint64_t used=do_cargo_used(),cap=(uint64_t)do_cargo_capacity_each()*5u;
  if(width<1||!cap||!used)return 0;
  if(used>=cap)return width;
@@ -51421,7 +51421,7 @@ static int do_xp_bar_fill(int width){
  }
  return 0;
 }
-static uint64_t do_total_minerals(void){
+static __attribute__((unused)) uint64_t do_total_minerals(void){
  int i;uint64_t total=0;
  for(i=0;i<8;i++){if(UINT64_MAX-total<do_minerals[i])return UINT64_MAX;total+=do_minerals[i];}
  return total;
@@ -51469,7 +51469,7 @@ static int do_inventory_slot_count(int tab){
  /* Weapons add Particle Cannon + Minigun; equipment adds Warp + ten special devices. */
  switch(tab){case 2:return DO_WEAPON_SLOTS;case 3:return DO_MINING_SLOTS;case 4:return DO_SHIELD_SLOTS;case 5:return 33;default:return 22;}
 }
-static const char *do_mineral_name(int i){
+static __attribute__((unused)) const char *do_mineral_name(int i){
  static const char *const names[8]={"NONE","NONE","RUBY","EMERALD","SAPPHIRE","DIAMOND","AMBER","AMETHYST"};
  return names[(i<0||i>7)?0:i];
 }
@@ -52337,7 +52337,7 @@ static void do_draw_target_marker(void){
  draw_line_15(x-r,y+r,x-r+6,y+r,col);draw_line_15(x-r,y+r,x-r,y+r-6,col);
  draw_line_15(x+r,y+r,x+r-6,y+r,col);draw_line_15(x+r,y+r,x+r,y+r-6,col);
 }
-static void do_draw_boss_skull(int x,int y){
+static __attribute__((unused)) void do_draw_boss_skull(int x,int y){
  uint16_t red=RGB15(31,3,4),dark=RGB15(2,3,6),bone=RGB15(24,8,8);
  draw_line_15(x-6,y+4,x+6,y-4,bone);draw_line_15(x+6,y+4,x-6,y-4,bone);
  draw_filled_circle(x,y-1,4,red);
@@ -52375,7 +52375,7 @@ static void do_draw_laser_shot(int tx,int ty,int type,int timer,int duration){
  fill_rect(px,py,2,1,RGB15(25,30,31));
 }
 static void do_draw_mining_beam(void){
- int i,elapsed,tx=do_mining_laser_x,ty=do_mining_laser_y,total=do_mining_laser_total;
+ int elapsed,tx=do_mining_laser_x,ty=do_mining_laser_y,total=do_mining_laser_total;
  if(do_mining_laser_timer<=0||total<=0)return;
  do_draw_laser_shot(tx,ty,0,do_mining_laser_timer,total);
  elapsed=total-do_mining_laser_timer;
@@ -53887,7 +53887,7 @@ static void do_restore_bg_rect(int x0,int y0,int x1,int y1,int features);
  *   xp (192,54,240,120)  cargo (192,120,240,160)  speed+mining (2,130,190,160) */
 /* Tiny HUD infinity mark. Both the ammo and Silver Core symbols use this
  * 7x3 glyph so they stay readable without competing with the gauges. */
-static void do_draw_infinity_big(int x,int y,uint16_t col){
+static __attribute__((unused)) void do_draw_infinity_big(int x,int y,uint16_t col){
  static const char *const rows[3]={
   ".##.##.",
   "#..#..#",
@@ -54925,8 +54925,8 @@ static void do_draw_contact_menu(void){
  static const char *const contact_hint[4]={
   "A LOG AND GATE ENERGY","RICH. AND NOTICED",
   "IT LOSES THE SCENT","BURN. IT LETS YOU"};
- const char **opts=do_contact_menu==1?voice_opt:contact_opt;
- const char **hints=do_contact_menu==1?voice_hint:contact_hint;
+ const char *const *opts=do_contact_menu==1?voice_opt:contact_opt;
+ const char *const *hints=do_contact_menu==1?voice_hint:contact_hint;
  char name[28];int k,old=do_ui_font;
  do_ui_font=1;
  do_full_frame=1;do_present_full=1;
@@ -56284,7 +56284,6 @@ int main(void) {
     static uint32_t duel_sequence = 0;
     int skip_title = 0;
     int unload_to_menu = 0; /* 1 = casino unload lands on main menu instead of title */
-    int unload_to_press_start = 0; /* 1 = unload lands on PRESS START title screen */
     int do_autosave_frames = 0;
 
     save_load();
@@ -56537,7 +56536,6 @@ reset_duel:
                     prev_keys = ~REG_KEYINPUT; continue;
                 }
                 unload_to_menu = 0;
-                unload_to_press_start = 1;
                 duel_phase = PHASE_UNLOADING;
                 load_pal = roll_load_palette(&rng_seed);
                 active_load_frames = roll_unload_frames(&rng_seed);
@@ -57706,7 +57704,6 @@ reset_duel:
                     }
                     prev_menu_sel = menu_sel; bgs_draw_current();
                 } else {
-                    unload_to_press_start = 0;
                     title_screensaver_mode = 0;
                     duel_phase = PHASE_TITLE; skip_title = 0;
                     mus_start_title_track(); /* title always opens on AFTERBURNER */
