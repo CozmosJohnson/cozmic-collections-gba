@@ -185,7 +185,7 @@ enum DuelPhase {
     PHASE_D20_ROLL = 4, PHASE_PLR_TURN = 5, PHASE_AI_TURN = 6,
     PHASE_GAME_OVER = 7, PHASE_UNLOADING = 8,
     PHASE_OPTIONS = 9, PHASE_CASINO_LOAD = 10, PHASE_CASINO = 11, PHASE_CASINO_50 = 12, PHASE_CASINO_BJ = 13, PHASE_CASINO_SLOTS = 14, PHASE_CASINO_HOLDEM = 15, PHASE_CASINO_WAR = 31, PHASE_CASINO_SCOUNDREL = 33, PHASE_SHOP = 16, PHASE_SHOP_PACK = 17,
-    PHASE_PLAY_MENU = 34, PHASE_GEM_CRYPT = 35, PHASE_DIFFICULTY_MENU = 36, PHASE_DARKORBIT = 37, PHASE_GUIDE = 38
+    PHASE_PLAY_MENU = 34, PHASE_GEM_CRYPT = 35, PHASE_DIFFICULTY_MENU = 36, PHASE_DARKORBIT = 37, PHASE_GUIDE = 38, PHASE_STORYBOOK = 39
 };
 enum SubMenuKind {
     SUB_DECK = 1, SUB_CARDS = 2, SUB_RULES = 3, SUB_OPT = 4
@@ -10729,13 +10729,13 @@ static void draw_main_menu_row_box(int i, int selected_idx, int fill_val, int dr
     big_arrows(sc, MENU_BTN_COUNT);
 }
 
-/* PLAY menu: Gem Crypt, Duel, Casino, Shop, and DarkOrbit. */
-#define PLAY_MENU_COUNT 5
+/* PLAY menu: Cozmic Drift, Gem Crypt, Duel, Casino, Shop, Storybook. */
+#define PLAY_MENU_COUNT 6
 static int play_menu_sel = 0;
 static int play_menu_drawn_sel = -1;
 static void draw_play_menu(int full) {
     static const char *const labels[PLAY_MENU_COUNT] = {
-        "DARK ORBIT", "GEM CRYPT", "DUEL", "CASINO", "SHOP"
+        "COZMIC DRIFT", "GEM CRYPT", "DUEL", "CASINO", "SHOP", "STORYBOOK"
     };
     if (full) {
         menu_shell_begin();
@@ -10773,10 +10773,10 @@ static const struct GbaGuidePage gba_guide_pages[GBA_GUIDE_PAGE_COUNT] = {
         "GBA GUIDE REPLAYS THIS TOUR."
       }, "TIP: I'D START WITH PLAY, CAPTAIN." },
     { "THE PLAY MENU", "PICK YOUR KIND OF ADVENTURE", {
-        "DARK ORBIT: FLY, FIGHT, MINE, AND", "UPGRADE YOUR SHIP AND EQUIPMENT.",
-        "GEM CRYPT: EXPLORE, GATHER, FISH,", "COOK, COLLECT, AND BATTLE.",
-        "DUEL: CHALLENGE THE CARD AI.", "CASINO: SIX ARCADE-STYLE GAMES.",
-        "SHOP: OPEN BOOSTER PACKS."
+        "COZMIC DRIFT: FLY, FIGHT, MINE,", "AND UPGRADE YOUR SHIP.",
+        "GEM CRYPT: EXPLORE, FISH, COOK,", "COLLECT, AND BATTLE.",
+        "DUEL, CASINO, AND SHOP ARE HERE.", "STORYBOOK: A TEXT RPG. LIVE ON,",
+        "OR DIE AND START OVER."
       }, "TIP: THERE'S MORE THAN ONE WAY TO SHINE." },
     { "DECK BUILDER", "MAKE A DECK THAT FEELS LIKE YOU", {
         "TWO DECK SLOTS: STARTER AND CUSTOM.", "EACH DECK HOLDS 40 TO 100 CARDS.",
@@ -10812,13 +10812,13 @@ static const struct GbaGuidePage gba_guide_pages[GBA_GUIDE_PAGE_COUNT] = {
         "A CONFIRMS YOUR CHOICE.", "SPELLS AND ITEMS USE THE D-PAD TO", "MOVE THROUGH THEIR SELECTIONS.",
         "R FIRES OVERDRIVE WHEN IT'S READY.", "B RETURNS FROM SPELLS OR ITEMS."
       }, "TIP: SAVE A BIG OVERDRIVE FOR A BIG MOMENT." },
-    { "DARK ORBIT: FLIGHT", "LEARN TO FLY, THEN LET GO", {
+    { "COZMIC DRIFT: FLIGHT", "LEARN TO FLY, THEN LET GO", {
         "D-PAD STEERS. YOUR SHIP KEEPS", "MOMENTUM WHEN YOU RELEASE THE PAD.",
         "A FIRES, MINES, OR DOCKS BY CONTEXT.", "L BOOSTS. R BRAKES. START PAUSES.",
         "TAP B TO SWITCH COMBAT / LOOT MODE.", "HOLD B FOR SPEED MODE; HOLD A IN", 
         "COMBAT TO CYCLE TARGETS."
       }, "TIP: A QUICK R TAP CAN SAVE A LONG DETOUR." },
-    { "DARK ORBIT: GEAR", "BUILD YOUR OWN STARSHIP", {
+    { "COZMIC DRIFT: GEAR", "BUILD YOUR OWN STARSHIP", {
         "PAUSE OPENS INVENTORY, AMMO, CRAFTING,", "STATS, OPTIONS, AND OTHER SHIP TOOLS.",
         "IN INVENTORY, L/R CHANGE TABS.", "LEFT UNEQUIPS; RIGHT OR A EQUIPS.",
         "SELECT TOGGLES AN EQUIPPED CLOAK.", "VISIT THE MOON BASE TO BUY WEAPONS,", 
@@ -12434,6 +12434,342 @@ static struct DarkOrbitSave save_seen_dorbit;
 static void do_save_capture(void);
 static void do_save_apply(void);
 _Static_assert(sizeof(struct DarkOrbitSaveV14) <= 256u, "DarkOrbit v14 save layout changed");
+
+/* === STORYBOOK: text RPG (groundwork) ====================================
+ * Open-world text adventure. Pick a class, answer the opening questions,
+ * then live until you die; death wipes the story (lives lost + longest
+ * life are kept). Autosaves through the normal save: save_sb rides at the
+ * end of the save body (save v17), and autosave_tick() already runs every
+ * frame outside duels, so every choice is saved the moment it is made.
+ *
+ * TO GROW IT LATER:
+ *  - New opening questions: add a row to sb_questions[] (max 32).
+ *  - New saved fields: use the reserved[] words in struct SbSave first;
+ *    that needs no save-version bump.
+ *  - Bigger text: set SB_SCALE to 2 (fewer words per line, much easier
+ *    to read).
+ */
+#define SB_SAVE_MAGIC 0x31594253u /* "SBY1" */
+#define SB_ANS_MAX    32
+struct SbSave {
+    uint32_t magic;            /* SB_SAVE_MAGIC once Storybook has been used */
+    uint8_t  stage;            /* 0 no story, 1 answering questions, 2 on the road */
+    uint8_t  cls;              /* class index */
+    uint8_t  qdone;            /* opening questions answered so far */
+    uint8_t  pad0;
+    uint8_t  stat[4];          /* MIGHT, AGILITY, WITS, SPIRIT */
+    uint16_t hp, hp_max;
+    uint16_t day, place;       /* place: world location id (for the map later) */
+    uint8_t  ans[SB_ANS_MAX];  /* answer picked for each opening question */
+    uint32_t deaths;           /* lives lost, kept across deaths */
+    uint32_t best_days;        /* longest life in days, kept across deaths */
+    uint32_t reserved[8];      /* spare room: inventory, quests, flags... */
+};
+_Static_assert(sizeof(struct SbSave) % 4u == 0u, "Storybook save not word sized");
+_Static_assert(sizeof(struct SbSave) <= 128u, "Storybook save too big for the SRAM bank");
+static struct SbSave save_sb;
+static struct SbSave save_seen_sb;
+
+#define SB_SCALE  1                 /* 1 = normal text, 2 = large print */
+#define SB_LINE_H (8 * SB_SCALE + 2)
+#define SB_STAGE_NONE    0
+#define SB_STAGE_QUEST   1
+#define SB_STAGE_JOURNEY 2
+enum { SB_SCR_TITLE, SB_SCR_CONFIRM, SB_SCR_CLASS, SB_SCR_QUEST, SB_SCR_JOURNEY, SB_SCR_DEAD };
+
+static uint8_t sb_scr, sb_sel, sb_drawn_sel = 255, sb_exit_requested;
+static const char *sb_msg = "";
+static uint32_t sb_last_day;
+
+struct SbClass { const char *name, *line1, *line2; uint8_t stat[4]; uint8_t hp; };
+#define SB_CLASS_COUNT 4
+static const struct SbClass sb_classes[SB_CLASS_COUNT] = {
+    { "WARRIOR", "STEEL AND STUBBORNNESS.", "HIT HARD. TAKE MORE.",      { 4, 2, 1, 2 }, 4 },
+    { "RANGER",  "A KEEN EYE, A QUIET STEP.", "THE WILD IS YOUR HOME.",  { 2, 4, 2, 1 }, 2 },
+    { "MAGE",    "OLD WORDS, NEW FIRE.",   "BRAINS OVER BRAWN.",         { 1, 2, 4, 2 }, 0 },
+    { "ROGUE",   "SHADOWS AND SLY SMILES.", "WHY FIGHT WHEN YOU CAN WIN?", { 1, 4, 3, 1 }, 1 }
+};
+static const char *const sb_stat_name[4] = { "MIGHT", "AGILITY", "WITS", "SPIRIT" };
+
+/* Opening questions. stat[i] = which stat (0-3) option i adds +1 to.
+ * Option labels must stay 15 characters or fewer to fit the buttons. */
+struct SbQuestion { const char *text; const char *opt[4]; uint8_t stat[4]; };
+static const struct SbQuestion sb_questions[] = {
+    { "YOU WAKE IN A MOVING WAGON, HANDS BOUND. A GUARD EYES YOU. WHAT DO YOU DO?",
+      { "BREAK THE ROPES", "SLIP THEM LOOSE", "WATCH THE ROAD", "CALM THE GUARD" },
+      { 0, 1, 2, 3 } },
+    { "THE WAGON STOPS IN A SNOWY VILLAGE. A CHILD BEGS YOU TO FIND A LOST DOG.",
+      { "CLEAR THE BRUSH", "RUN THE TRAILS", "FOLLOW TRACKS", "CALL FOR IT" },
+      { 0, 1, 2, 3 } },
+    { "AT THE INN A DRUNK MERCENARY SHOVES YOU. THE WHOLE ROOM GOES QUIET.",
+      { "SHOVE HIM BACK", "DODGE AND LAUGH", "READ THE ROOM", "OUT-TALK HIM" },
+      { 0, 1, 2, 3 } },
+    { "A FAINT HUMMING CALLS FROM AN OLD RUIN ON THE HILL. YOU...",
+      { "BREAK THE DOOR", "CLIMB THE WALLS", "STUDY THE RUNES", "ANSWER THE HUM" },
+      { 0, 1, 2, 3 } },
+    { "NIGHT FALLS ON THE ROAD. A WOLF PACK CIRCLES YOUR CAMP. YOUR PLAN?",
+      { "STAND AND FIGHT", "SLIP INTO TREES", "SET A TRAP", "WARD THE CAMP" },
+      { 0, 1, 2, 3 } },
+    { "WHAT DO YOU WANT MOST FROM THIS WORLD?",
+      { "GLORY", "FREEDOM", "KNOWLEDGE", "PEACE" },
+      { 0, 1, 2, 3 } }
+};
+#define SB_Q_COUNT ((int)(sizeof(sb_questions) / sizeof(sb_questions[0])))
+_Static_assert(sizeof(sb_questions) / sizeof(sb_questions[0]) <= SB_ANS_MAX, "too many Storybook questions for the save");
+
+static const char *const sb_walk_msgs[4] = {
+    "YOU WALK UNTIL THE STARS COME OUT. THE ROAD IS QUIET... FOR NOW.",
+    "A COLD WIND RUNS ACROSS THE HILLS. SOMEWHERE, A BELL RINGS.",
+    "YOU PASS A BURNED WAGON. NO ONE IS LEFT TO ASK WHAT HAPPENED.",
+    "SMOKE RISES FROM A FAR VALLEY. THE WORLD IS BIGGER THAN YOU THOUGHT."
+};
+
+static int sb_has_story(void) {
+    return save_sb.magic == SB_SAVE_MAGIC && save_sb.stage != SB_STAGE_NONE;
+}
+static char *sb_put_str(char *d, const char *s) {
+    while (*s) *d++ = *s++;
+    return d;
+}
+static char *sb_put_num(char *d, uint32_t v) {
+    char t[11]; int n = 0;
+    do { t[n++] = (char)('0' + (v % 10u)); v /= 10u; } while (v && n < 10);
+    while (n) *d++ = t[--n];
+    return d;
+}
+static void sb_center(int y, const char *s, uint16_t col, int scale) {
+    int n = 0; while (s[n]) n++;
+    draw_text_5x7((SCREEN_W - (n * 6 * scale - scale)) / 2, y, s, scale, col);
+}
+/* Word-wrapped text block. Returns the y below the last line drawn. */
+static int sb_wrap(int x, int y, int w, const char *s, uint16_t col, int max_lines) {
+    int cpl = w / (6 * SB_SCALE);
+    char line[48];
+    if (cpl > 46) cpl = 46;
+    while (*s && max_lines-- > 0) {
+        int len = 0, brk = -1;
+        while (s[len] && len < cpl) { if (s[len] == ' ') brk = len; len++; }
+        if (s[len] && s[len] != ' ' && brk > 0) len = brk;
+        for (int i = 0; i < len; i++) line[i] = s[i];
+        line[len] = 0;
+        draw_text_5x7(x, y, line, SB_SCALE, col);
+        y += SB_LINE_H;
+        s += len;
+        while (*s == ' ') s++;
+    }
+    return y;
+}
+static void sb_buttons(const char *const *lab, int n, int y0, int full) {
+    for (int i = 0; i < n; i++)
+        if (full || i == sb_sel || i == sb_drawn_sel)
+            big_button_y(i, lab[i], i == sb_sel, 0, y0);
+    sb_drawn_sel = sb_sel;
+}
+
+/* mode 1 = whole screen, 2 = new content without clearing the frame,
+ * 0 = only the cursor moved. */
+static void sb_draw(int mode) {
+    const uint16_t gold = RGB15(31, 25, 8), white = RGB15(27, 29, 31);
+    const uint16_t dim = RGB15(16, 20, 25), cyan = RGB15(12, 28, 31), red = RGB15(31, 10, 10);
+    char buf[64], *p;
+    vsync();
+    if (mode == 1) { menu_shell_begin(); sb_drawn_sel = 255; }
+    switch (sb_scr) {
+    case SB_SCR_TITLE: {
+        static const char *const with_story[2] = { "CONTINUE", "NEW STORY" };
+        static const char *const no_story[1] = { "NEW STORY" };
+        int has = sb_has_story();
+        if (mode == 1) {
+            sb_center(20, "STORYBOOK", gold, 2);
+            sb_center(42, "A TEXT ADVENTURE", dim, 1);
+            if (has) {
+                p = sb_put_str(buf, sb_classes[save_sb.cls < SB_CLASS_COUNT ? save_sb.cls : 0].name);
+                if (save_sb.stage == SB_STAGE_JOURNEY) { p = sb_put_str(p, "  DAY "); p = sb_put_num(p, save_sb.day); }
+                else p = sb_put_str(p, "  CHOOSING A PATH");
+                *p = 0;
+                sb_center(54, buf, white, 1);
+            }
+            if (save_sb.deaths) {
+                p = sb_put_str(buf, "LIVES LOST: "); p = sb_put_num(p, save_sb.deaths);
+                p = sb_put_str(p, "  BEST: "); p = sb_put_num(p, save_sb.best_days);
+                p = sb_put_str(p, " DAYS"); *p = 0;
+                sb_center(124, buf, dim, 1);
+            }
+            sb_center(138, "A SELECT    B BACK", cyan, 1);
+        }
+        sb_buttons(has ? with_story : no_story, has ? 2 : 1, 70, mode == 1);
+        break;
+    }
+    case SB_SCR_CONFIRM: {
+        static const char *const lab[2] = { "NO, KEEP IT", "YES, START OVER" };
+        if (mode == 1) {
+            sb_center(24, "ABANDON YOUR STORY?", red, 1);
+            sb_wrap(14, 40, 212, "YOUR CURRENT STORY WILL BE LOST FOR GOOD.", white, 2);
+        }
+        sb_buttons(lab, 2, 78, mode == 1);
+        break;
+    }
+    case SB_SCR_CLASS: {
+        static const char *const lab[SB_CLASS_COUNT] = { "WARRIOR", "RANGER", "MAGE", "ROGUE" };
+        const struct SbClass *c = &sb_classes[sb_sel < SB_CLASS_COUNT ? sb_sel : 0];
+        if (mode == 1) sb_center(15, "CHOOSE YOUR CLASS", cyan, 1);
+        sb_buttons(lab, SB_CLASS_COUNT, 28, mode == 1);
+        fill_rect(14, 112, 212, 38, RGB15(0, 0, 0));
+        draw_text_5x7(14, 113, c->line1, 1, white);
+        draw_text_5x7(14, 123, c->line2, 1, white);
+        p = sb_put_str(buf, "MIG "); p = sb_put_num(p, c->stat[0]);
+        p = sb_put_str(p, "  AGI "); p = sb_put_num(p, c->stat[1]);
+        p = sb_put_str(p, "  WIT "); p = sb_put_num(p, c->stat[2]);
+        p = sb_put_str(p, "  SPI "); p = sb_put_num(p, c->stat[3]); *p = 0;
+        draw_text_5x7(14, 136, buf, 1, gold);
+        break;
+    }
+    case SB_SCR_QUEST: {
+        int q = save_sb.qdone < SB_Q_COUNT ? save_sb.qdone : SB_Q_COUNT - 1;
+        if (mode != 0) {
+            if (mode == 2) fill_rect(14, 13, 212, 47, RGB15(0, 0, 0));
+            p = sb_put_str(buf, "QUESTION "); p = sb_put_num(p, (uint32_t)q + 1u);
+            p = sb_put_str(p, " OF "); p = sb_put_num(p, (uint32_t)SB_Q_COUNT); *p = 0;
+            draw_text_5x7(14, 15, buf, 1, cyan);
+            sb_wrap(14, 27, 212, sb_questions[q].text, white, 3);
+        }
+        sb_buttons(sb_questions[q].opt, 4, 62, mode != 0);
+        break;
+    }
+    case SB_SCR_JOURNEY: {
+        static const char *const lab[2] = { "WALK THE ROAD", "TEST: DIE" };
+        if (mode != 0) {
+            if (mode == 2) fill_rect(14, 13, 212, 92, RGB15(0, 0, 0));
+            sb_center(15, "YOUR STORY", gold, 1);
+            p = sb_put_str(buf, sb_classes[save_sb.cls < SB_CLASS_COUNT ? save_sb.cls : 0].name);
+            p = sb_put_str(p, "   DAY "); p = sb_put_num(p, save_sb.day); *p = 0;
+            draw_text_5x7(14, 28, buf, 1, white);
+            p = sb_put_str(buf, "HEALTH "); p = sb_put_num(p, save_sb.hp);
+            p = sb_put_str(p, "/"); p = sb_put_num(p, save_sb.hp_max); *p = 0;
+            draw_text_5x7(14, 38, buf, 1, RGB15(10, 31, 14));
+            for (int r = 0; r < 2; r++) {
+                p = buf;
+                for (int k = 0; k < 2; k++) {
+                    p = sb_put_str(p, sb_stat_name[r * 2 + k]); p = sb_put_str(p, " ");
+                    p = sb_put_num(p, save_sb.stat[r * 2 + k]); p = sb_put_str(p, "   ");
+                }
+                *p = 0;
+                draw_text_5x7(14, 48 + r * 10, buf, 1, gold);
+            }
+            sb_wrap(14, 72, 212, sb_msg, white, 3);
+        }
+        sb_buttons(lab, 2, 108, mode == 1);
+        break;
+    }
+    default: {
+        static const char *const lab[1] = { "BEGIN AGAIN" };
+        if (mode == 1) {
+            sb_center(28, "YOU HAVE FALLEN", red, 2);
+            p = sb_put_str(buf, "YOUR STORY ENDS ON DAY "); p = sb_put_num(p, sb_last_day); p = sb_put_str(p, "."); *p = 0;
+            sb_center(56, buf, white, 1);
+            p = sb_put_str(buf, "LIVES LOST: "); p = sb_put_num(p, save_sb.deaths); *p = 0;
+            sb_center(68, buf, dim, 1);
+            p = sb_put_str(buf, "LONGEST LIFE: "); p = sb_put_num(p, save_sb.best_days);
+            p = sb_put_str(p, " DAYS"); *p = 0;
+            sb_center(80, buf, dim, 1);
+        }
+        sb_buttons(lab, 1, 110, mode == 1);
+        break;
+    }
+    }
+}
+
+/* Story state changes. Lives lost and best life survive every wipe. */
+static void sb_wipe_story(void) {
+    save_sb.stage = SB_STAGE_NONE; save_sb.cls = 0; save_sb.qdone = 0;
+    for (int i = 0; i < 4; i++) save_sb.stat[i] = 0;
+    save_sb.hp = 0; save_sb.hp_max = 0; save_sb.day = 0; save_sb.place = 0;
+    for (int i = 0; i < SB_ANS_MAX; i++) save_sb.ans[i] = 0;
+}
+static void sb_begin_story(int cls) {
+    sb_wipe_story();
+    save_sb.magic = SB_SAVE_MAGIC;
+    save_sb.stage = SB_STAGE_QUEST;
+    save_sb.cls = (uint8_t)cls;
+    for (int i = 0; i < 4; i++) save_sb.stat[i] = sb_classes[cls].stat[i];
+}
+static void sb_finish_creation(void) {
+    save_sb.stage = SB_STAGE_JOURNEY;
+    save_sb.hp_max = (uint16_t)(10 + sb_classes[save_sb.cls].hp + save_sb.stat[0] * 2);
+    save_sb.hp = save_sb.hp_max;
+    save_sb.day = 1; save_sb.place = 0;
+    sb_msg = "YOUR STORY BEGINS. THE ROAD LIES AHEAD.";
+}
+static void sb_die(void) {
+    sb_last_day = save_sb.day;
+    save_sb.deaths++;
+    if (save_sb.day > save_sb.best_days) save_sb.best_days = save_sb.day;
+    sb_wipe_story();
+}
+static void sb_goto(int scr) { sb_scr = (uint8_t)scr; sb_sel = 0; sb_draw(1); }
+static void sb_enter(void) { sb_exit_requested = 0; sb_msg = ""; sb_goto(SB_SCR_TITLE); }
+static int sb_option_count(void) {
+    switch (sb_scr) {
+    case SB_SCR_TITLE:   return sb_has_story() ? 2 : 1;
+    case SB_SCR_CONFIRM: return 2;
+    case SB_SCR_CLASS:   return SB_CLASS_COUNT;
+    case SB_SCR_QUEST:   return 4;
+    case SB_SCR_JOURNEY: return 2;
+    default:             return 1;
+    }
+}
+static void sb_input(uint16_t pressed) {
+    int n = sb_option_count();
+    if (pressed & KEY_DOWN) { sb_sel = (uint8_t)(sb_sel + 1 >= n ? 0 : sb_sel + 1); sb_draw(0); return; }
+    if (pressed & KEY_UP)   { sb_sel = (uint8_t)(sb_sel == 0 ? n - 1 : sb_sel - 1); sb_draw(0); return; }
+    if (pressed & KEY_B) {
+        if (sb_scr == SB_SCR_TITLE) sb_exit_requested = 1;
+        else sb_goto(SB_SCR_TITLE);
+        return;
+    }
+    if (!(pressed & (KEY_A | KEY_START))) return;
+    switch (sb_scr) {
+    case SB_SCR_TITLE:
+        if (!sb_has_story()) { sb_goto(SB_SCR_CLASS); }
+        else if (sb_sel == 1) { sb_goto(SB_SCR_CONFIRM); }
+        else if (save_sb.stage == SB_STAGE_QUEST && save_sb.qdone < SB_Q_COUNT) { sb_goto(SB_SCR_QUEST); }
+        else {
+            if (save_sb.stage == SB_STAGE_QUEST) sb_finish_creation();
+            sb_goto(SB_SCR_JOURNEY);
+        }
+        break;
+    case SB_SCR_CONFIRM:
+        if (sb_sel == 0) sb_goto(SB_SCR_TITLE);
+        else { sb_wipe_story(); sb_goto(SB_SCR_CLASS); }
+        break;
+    case SB_SCR_CLASS:
+        sb_begin_story(sb_sel);
+        sb_goto(SB_SCR_QUEST);
+        break;
+    case SB_SCR_QUEST: {
+        int q = save_sb.qdone;
+        if (q < SB_Q_COUNT) {
+            int st = sb_questions[q].stat[sb_sel];
+            if (st < 4 && save_sb.stat[st] < 99) save_sb.stat[st]++;
+            save_sb.ans[q] = sb_sel;
+            save_sb.qdone++;
+        }
+        if (save_sb.qdone >= SB_Q_COUNT) { sb_finish_creation(); sb_goto(SB_SCR_JOURNEY); }
+        else { sb_sel = 0; sb_draw(2); }
+        break;
+    }
+    case SB_SCR_JOURNEY:
+        if (sb_sel == 0) {
+            save_sb.day++;
+            sb_msg = sb_walk_msgs[save_sb.day & 3u];
+            sb_draw(2);
+        } else { sb_die(); sb_goto(SB_SCR_DEAD); }
+        break;
+    default:
+        sb_goto(SB_SCR_TITLE);
+        break;
+    }
+}
 static __attribute__((aligned(4))) uint8_t save_seen_blob[72];
 static __attribute__((aligned(4))) uint8_t save_seen_blob2[GCR_BLOB2_SIZE];
 static __attribute__((aligned(4))) uint8_t save_seen_blob3[GCR_BLOB3_SIZE];
@@ -12535,7 +12871,8 @@ static void rec_casino_payout(int amt) {
 #define SAVE_BODY_SIZE_V12 (SAVE_BODY_SIZE_V9 - SAVE_INV_PACKED_BYTES + SAVE_INV_PACKED_BYTES_V12 + sizeof(struct DarkOrbitSaveV13))
 #define SAVE_BODY_SIZE_V13 (SAVE_BODY_SIZE_V9 + sizeof(struct DarkOrbitSaveV13))
 #define SAVE_BODY_SIZE_V14 (SAVE_BODY_SIZE_V9 + sizeof(struct DarkOrbitSaveV14))
-#define SAVE_BODY_SIZE  (SAVE_BODY_SIZE_V9 + sizeof(struct DarkOrbitSave))
+#define SAVE_BODY_SIZE_V16 (SAVE_BODY_SIZE_V9 + sizeof(struct DarkOrbitSave))
+#define SAVE_BODY_SIZE  (SAVE_BODY_SIZE_V16 + sizeof(struct SbSave))
 #define SAVE_BODY_SIZE_V8 (8 + SAVE_REC_BYTES + DECK_SLOT_COUNT + \
                          SAVE_DECK_PACKED_BYTES + SAVE_INV_PACKED_BYTES + 72 + \
                          GCR_BLOB2_SIZE + GCR_BLOB3_SIZE_V8)
@@ -12550,7 +12887,7 @@ static void rec_casino_payout(int amt) {
 #define SAVE_BODY_SIZE_V3 (8 + SAVE_REC_BYTES_OLD + SAVE_DECK_SLOTS_OLD + \
                          SAVE_DECK_SLOTS_OLD * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V6)
 #define SAVE_MAGIC      0x56535A43u /* "CZSV" */
-#define SAVE_VERSION    16u /* v16: expanded DarkOrbit blueprint and equipment catalog */
+#define SAVE_VERSION    17u /* v17: + Storybook block; v16: expanded DarkOrbit blueprint and equipment catalog */
 #define SAVE_CATALOG_SIZE_V1 11001 /* before Cozmic Heart */
 #define SAVE_BODY_SIZE_V1 (8 + SAVE_REC_BYTES_OLD + SAVE_DECK_SLOTS_OLD + \
                            SAVE_DECK_SLOTS_OLD * DECK_SIZE * 2 + SAVE_CATALOG_SIZE_V1)
@@ -12603,6 +12940,8 @@ static void save_remember(void) {
     for (int i = 0; i < GCR_BLOB3_SIZE; i++) save_seen_blob3[i] = g_crypt_blob3[i];
     for (unsigned int i = 0; i < sizeof(save_dorbit); i++)
         ((uint8_t *)&save_seen_dorbit)[i] = ((const uint8_t *)&save_dorbit)[i];
+    for (unsigned int i = 0; i < sizeof(save_sb); i++)
+        ((uint8_t *)&save_seen_sb)[i] = ((const uint8_t *)&save_sb)[i];
 }
 static int save_words_differ(const void *a, const void *b,
                              unsigned int bytes) {
@@ -12620,6 +12959,8 @@ static int save_has_changes(void) {
         mus_track != save_seen_track || mus_auto_mute != save_seen_auto_mute) return 1;
     if (save_words_differ(&save_dorbit, &save_seen_dorbit,
                           (unsigned int)sizeof(save_dorbit))) return 1;
+    if (save_words_differ(&save_sb, &save_seen_sb,
+                          (unsigned int)sizeof(save_sb))) return 1;
     for (int s = 0; s < DECK_SLOT_COUNT; s++)
         if (deck_counts[s] != save_seen_counts[s]) return 1;
     if (save_words_differ(&g_records, &save_seen_records,
@@ -12685,6 +13026,8 @@ static void save_write(void) {
     for (int i = 0; i < GCR_BLOB3_SIZE; i++) save_put8(g_crypt_blob3[i]);
     for (unsigned int i = 0; i < sizeof(save_dorbit); i++)
         save_put8(((const uint8_t *)&save_dorbit)[i]);
+    for (unsigned int i = 0; i < sizeof(save_sb); i++)
+        save_put8(((const uint8_t *)&save_sb)[i]);
     save_poke32(base + 4, SAVE_VERSION);
     save_poke32(base + 8, seq);
     save_poke32(base + 12, save_whash ^ seq);
@@ -12704,6 +13047,7 @@ static int save_bank_valid(int bank, uint32_t *seq_out, uint32_t *ver_out) {
     if (save_peek32(base) != SAVE_MAGIC) return 0;
     ver = save_peek32(base + 4);
     if (ver == SAVE_VERSION) body_size = SAVE_BODY_SIZE;
+    else if (ver == 16u) body_size = SAVE_BODY_SIZE_V16;
     else if (ver == 14u) body_size = SAVE_BODY_SIZE_V14;
     else if (ver == 13u) body_size = SAVE_BODY_SIZE_V13;
     else if (ver == 12u) body_size = SAVE_BODY_SIZE_V12;
@@ -12734,6 +13078,7 @@ static void save_fresh_state(void) {
     memset(g_crypt_blob2, 0, sizeof(g_crypt_blob2));
     memset(g_crypt_blob3, 0, sizeof(g_crypt_blob3));
     memset(&save_dorbit, 0, sizeof(save_dorbit));
+    memset(&save_sb, 0, sizeof(save_sb));
     deck_slots_inited = 0;
     init_deck_slots();
     card_inventory_inited = 0;
@@ -12932,6 +13277,14 @@ static void save_load(void) {
                 if (loaded_ver >= 16u) {
                     for (unsigned int i = 0; i < sizeof(save_dorbit); i++)
                         ((uint8_t *)&save_dorbit)[i] = p[i];
+                    if (loaded_ver >= 17u) {
+                        const volatile uint8_t *sbp = p + sizeof(save_dorbit);
+                        for (unsigned int i = 0; i < sizeof(save_sb); i++)
+                            ((uint8_t *)&save_sb)[i] = sbp[i];
+                        if (save_sb.magic != SB_SAVE_MAGIC || save_sb.stage > SB_STAGE_JOURNEY ||
+                            save_sb.cls >= SB_CLASS_COUNT || save_sb.qdone > SB_ANS_MAX)
+                            memset(&save_sb, 0, sizeof(save_sb));
+                    }
                 } else if (loaded_ver >= 14u) {
                     struct DarkOrbitSaveV14 old_dorbit;
                     for (unsigned int i = 0; i < sizeof(old_dorbit); i++)
@@ -49701,6 +50054,263 @@ static int do_rx[DO_ROCKS],do_ry[DO_ROCKS],do_rr[DO_ROCKS],do_rhp[DO_ROCKS],do_r
 /* 0 stone, 1 blue, 2 orange, 3 purple, 4 ultra-rare prismatic. */
 static uint8_t do_rarity[DO_ROCKS];
 static uint8_t do_rainbow[DO_ROCKS]; /* 1 = the rare rainbow rock */
+
+/* ===== THE QUIET BETWEEN =====
+ * Derelict ships drift in the deep field. Mining one open is a salvage
+ * run with a story: every hull has a name, a fate (what happened to it,
+ * which decides the payout) and a log fragment for the station registry.
+ * Halfway through cutting, some of them speak, and the pilot chooses
+ * how to answer. Opening enough of them draws ATTENTION: the deeper
+ * system notices the pilot back. Attention raises derelict frequency,
+ * whisper frequency and contact odds, corrupts derelict names toward
+ * the pilot's own frame, and bends Stargate directions toward HUNGRY.
+ * Warping home lets it lose the scent a little. Gate jumps roll a
+ * TRAIT per direction (wrecks, rich rocks, bosses, calm, plans,
+ * voices, hungry, empty) so the choice of direction is a real choice.
+ * The registry persists in the two dead legacy mineral slots of the
+ * Dark Orbit save (minerals[0]/[1] were always zero), so the save
+ * format and size do not change and old saves read as a clean record. */
+#define DO_FATE_COUNT 24
+#define DO_LOG_COUNT 40
+#define DO_TRAIT_COUNT 8
+static unsigned do_rand(void);
+static int do_world_depth(void);
+static int do_scale_pct(int base,int per_tier);
+static int do_add_gold(int amount);
+static void do_award_mana(uint32_t amount);
+static int do_add_mineral_exact(int type,int amount);
+static void do_award_random_blueprint(unsigned denom);
+static void do_toast_add(int kind,int index,int amount);
+static const char *do_frame_name(int frame);
+static int do_salvage_reward_pct(void);
+static void do_draw_frame_preview(int frame,int x,int y,int ghost);
+static void do_menu_text(int x,int y,const char *s,uint16_t c);
+static void do_draw(void);
+static void do_present(void);
+static void do_draw_number(int x,int y,int value,uint16_t color);
+static int do_mining_cycle_frames(void);
+static int do_mining_laser_count(void);
+static int do_add_asteroid_mineral(int rock,int amount,int final_hit);
+static void do_show_popup(int type,int a,int b,int c,int d);
+static void do_draw_derelict(int i);
+static void do_draw_horror_overlay(void);
+static void do_draw_contact_menu(void);
+static void do_draw_registry(void);
+static void do_derelict_mine_cycle(int i);
+static void do_horror_tick(void);
+/* Per-rock derelict identity; do_derelict[i]=0 means a plain asteroid. */
+static uint8_t do_derelict[DO_ROCKS];
+static uint8_t do_derelict_fate[DO_ROCKS];
+static uint8_t do_derelict_frame[DO_ROCKS];
+static uint8_t do_derelict_voice[DO_ROCKS]; /* 0 pending, 1 resolved, 2 never */
+static uint8_t do_derelict_seen[DO_ROCKS];
+static uint16_t do_derelict_seed[DO_ROCKS];
+static int do_derelict_total[DO_ROCKS];     /* cycles the hull started with */
+/* Registry (saved). */
+static int do_reg_opened=0,do_reg_voices=0,do_reg_contacts=0;
+static int do_attention=0;                  /* 0..99 */
+static int do_reg_deepest_k=0;              /* deepest derelict, in km */
+static int do_reg_last_seed=0;
+static uint64_t do_reg_fate_mask=0;         /* 24 bits */
+static uint64_t do_reg_log_mask=0;          /* 40 bits */
+/* Session state. */
+static int do_derelict_pity=0;              /* rock spawns since a derelict */
+static int do_contact_menu=0;               /* 1 voice, 2 contact, 3 result */
+static int do_contact_sel=0,do_contact_rock=-1,do_contact_fate=0;
+static int do_contact_seed=0,do_contact_frame=0,do_contact_log=0;
+static int do_contact_was_lock=0;
+static const char *do_result_a="",*do_result_b="";
+static int do_whisper_timer=0,do_whisper_show=0,do_whisper_idx=0;
+static int do_trait_active=-1;              /* gate trait in force, or -1 */
+static int do_gate_traits[4]={0,1,2,3};
+static int do_gate_traits_rolled=0;
+static int do_registry_cursor=0;
+static int do_contact_resume=0,do_warp_keep_trait=0;
+static int do_notice_timer=0,do_notice_seed=0,do_notice_fate=0,do_notice_log=-1;
+static const char *const do_fate_name[DO_FATE_COUNT]={
+ "CARGO HOLD","CREW GONE","STILL WARM","NURSERY","CHAPEL","ARMORY",
+ "LIBRARY","GARDEN","CRYO BAY","ENGINE ROOM","MIRROR","THROAT",
+ "HOLLOW","FEAST","CLOCKWORK","CRADLE","TEETH","SIGNAL",
+ "VAULT","ORCHARD","CHOIR","GRAVE","DOOR","FIRST EGG"};
+static const char *const do_fate_line[DO_FATE_COUNT]={
+ "The hold is full. Nobody signed for it.",
+ "Suits in a row. Helmets facing the wall.",
+ "The reactor never got the news.",
+ "Eggs. Warm ones. Not yours.",
+ "Candles, somehow. No air, somehow.",
+ "Racks of charged cells, still humming.",
+ "Charts of places that are not there.",
+ "Green things grew toward the windows.",
+ "One pod is open. One pod is not.",
+ "It idles. It has idled for years.",
+ "Your frame. Your scratches. Older.",
+ "The corridor narrows. It pulses.",
+ "Nothing inside. Nothing was ever inside.",
+ "A table set for one more than crew.",
+ "Every clock stopped at a different now.",
+ "A small bed. A smaller shape under it.",
+ "The hull grew inward. Pointed.",
+ "It broadcasts on a channel you own.",
+ "One lock. It was locked from inside.",
+ "Fruit trees in the dark, heavy and sweet.",
+ "Harmonics in the bulkheads. In tune.",
+ "Names carved where the crew slept.",
+ "A door where no door fits. Ajar.",
+ "It is bigger inside than the ship."};
+static const char *const do_log_line[DO_LOG_COUNT]={
+ "LOG: WE STOPPED ANSWERING ON DAY 9.",
+ "LOG: THE STARS BLINK IN ORDER NOW.",
+ "LOG: DO NOT MINE THE QUIET ONES.",
+ "LOG: IT LEARNED MY NAME FROM THE HULL.",
+ "LOG: CARGO WEIGHT INCREASES AT NIGHT.",
+ "LOG: WE ATE. IT COUNTED.",
+ "LOG: THE GATE POINTS SOMEWHERE ELSE NOW.",
+ "LOG: CAPTAIN SAYS THE EGG IS BALLAST.",
+ "LOG: I AM HUNGRY THEREFORE I AM.",
+ "LOG: EVERY WINDOW SHOWS THE SAME SHIP.",
+ "LOG: WE TURNED OFF THE RADIO. IT SANG.",
+ "LOG: DEPTH IS NOT DISTANCE. DEPTH IS TIME.",
+ "LOG: THE CREW VOTED. THE SHIP VOTED TOO.",
+ "LOG: DO NOT OPEN US ALL THE WAY.",
+ "LOG: IT ONLY WATCHES THE ONES WHO OPEN.",
+ "LOG: OUR SHADOW ARRIVES BEFORE WE DO.",
+ "LOG: THE MOON IS A DOOR THAT STAYS SHUT.",
+ "LOG: WE SOLD THE CARGO. IT BOUGHT US BACK.",
+ "LOG: SLEEP IN SHIFTS. IT DREAMS IN TURNS.",
+ "LOG: THE LAST LOG WAS WRITTEN TOMORROW.",
+ "LOG: IT KNOWS THE WAY HOME. IT WAITS THERE.",
+ "LOG: COUNT THE WRECKS. IT COUNTS YOU.",
+ "LOG: THE HULL HUMS IN MY MOTHER'S VOICE.",
+ "LOG: WE FOUND OUR OWN DISTRESS CALL. OLD.",
+ "LOG: NOTHING OUT HERE IS EMPTY. ONLY QUIET.",
+ "LOG: THE EGGS HATCH INTO SMALLER EGGS.",
+ "LOG: IF YOU READ THIS, IT READ YOU FIRST.",
+ "LOG: WE ANSWERED. THAT WAS THE MISTAKE.",
+ "LOG: WE DID NOT ANSWER. THAT WAS WORSE.",
+ "LOG: THE COMPASS POINTS AT THE PILOT NOW.",
+ "LOG: IT LIKES THE ONES WHO COME BACK.",
+ "LOG: SALVAGE IS JUST GRAVE ROBBING WITH PERMITS.",
+ "LOG: THE VOID HAS A MEMORY AND A MENU.",
+ "LOG: FIRST FORM IS THE FINAL FORM.",
+ "LOG: IT SEEDS GALAXIES LIKE CONFETTI.",
+ "LOG: I AM WHAT I EAT. I EAT IT ALL.",
+ "LOG: THE DOOR WAS NEVER LOCKED. WE WERE.",
+ "LOG: TELL THE STATION WE ARE STILL EN ROUTE.",
+ "LOG: YOUR NAME WAS IN THE MANIFEST. TWICE.",
+ "LOG: IT IS NOT HAUNTED. IT IS OCCUPIED."};
+static const char *const do_name_a[24]={
+ "SSV","HMS","ISV","CSV","MSV","RSV","HSV","OSV","TSV","GSV","LSV","NSV",
+ "PSV","QSV","USV","VSV","WSV","XSV","YSV","ZSV","ASV","BSV","DSV","ESV"};
+static const char *const do_name_b[24]={
+ "MOTH","CANDLE","ORCHARD","THROAT","EGG","CHOIR","HOLLOW","SIGNAL",
+ "CRADLE","FEAST","MIRROR","GARDEN","VAULT","DOOR","GRAVE","CLOCK",
+ "NURSERY","CHAPEL","LIBRARY","TEETH","WIDOW","PILGRIM","STATIC","HUNGER"};
+static const char *const do_trait_name[DO_TRAIT_COUNT]={
+ "WRECKS","RICH ROCKS","BOSSES","CALM","PLANS","VOICES","HUNGRY","EMPTY"};
+static const char *const do_trait_hint[DO_TRAIT_COUNT]={
+ "DERELICTS EVERYWHERE","BETTER ORE","IT SENDS TEETH","FEW HOSTILES",
+ "BLUEPRINTS SURFACE","THEY SPEAK OFTEN","DOUBLE REWARDS, DOUBLE EYES",
+ "ALMOST NOTHING. ALMOST."};
+/* Whispers by attention stage: 5 stages x 4 lines. */
+static const char *const do_whisper_line[20]={
+ "something out here is keeping count.",
+ "a hull drifted past. it was warm.",
+ "the quiet has a shape tonight.",
+ "you are not the first to open one.",
+ "it noticed the cutting.",
+ "it knows the sound of your beam now.",
+ "the wrecks face you as you pass.",
+ "somewhere, a log gained a line.",
+ "it is watching the way you choose.",
+ "the stars blink in order. yours first.",
+ "it has started leaving them for you.",
+ "your name fits in its mouth now.",
+ "do not answer twice in one day.",
+ "it waits where you like to mine.",
+ "the registry is a menu, pilot.",
+ "it is patient. it is so patient.",
+ "come deeper. the good ones are deeper.",
+ "it dreams about your frame.",
+ "you opened the door from your side.",
+ "it does not want the ship. it wants the pilot."};
+static int do_attention_stage(void){
+ if(do_attention>=90)return 4;
+ if(do_attention>=70)return 3;
+ if(do_attention>=45)return 2;
+ if(do_attention>=20)return 1;
+ return 0;
+}
+static const char *do_attention_name(void){
+ static const char *const n[5]={"UNSEEN","NOTICED","WATCHED","EXPECTED","KNOWN"};
+ return n[do_attention_stage()];
+}
+static void do_attention_add(int v){
+ if(do_trait_active==6&&v>0)v*=2;         /* HUNGRY: every eye twice */
+ if(do_trait_active==5&&v>0)v=(v+1)/2;     /* VOICES: it listens, not watches */
+ do_attention+=v;
+ if(do_attention<0)do_attention=0;
+ if(do_attention>99)do_attention=99;
+}
+static void do_derelict_name(int seed,char *buf){
+ /* seed bits: a 5, b 5, number 3. At high attention some hulls are
+  * named for the pilot's own frame instead. */
+ int n=0;const char *a=do_name_a[seed%24];
+ const char *b=do_name_b[(seed/24)%24];
+ int num=(seed/576)%8+1;
+ if(do_attention>=70&&(seed%4)==0){
+  const char *f=do_frame_name(do_frame_equipped);
+  const char *pre="SSV YOUR ";
+  while(pre[n]&&n<20){buf[n]=pre[n];n++;}
+  while(*f&&n<27)buf[n++]=*f++;
+  buf[n]=0;return;
+ }
+ while(*a&&n<8)buf[n++]=*a++;
+ buf[n++]=' ';
+ while(*b&&n<22)buf[n++]=*b++;
+ buf[n++]=' ';buf[n++]=(char)('0'+num);buf[n]=0;
+}
+static int do_reg_log_count(void){
+ int i,c=0;for(i=0;i<DO_LOG_COUNT;i++)if(do_reg_log_mask&(1ULL<<i))c++;
+ return c;
+}
+static int do_reg_fate_count(void){
+ int i,c=0;for(i=0;i<DO_FATE_COUNT;i++)if(do_reg_fate_mask&(1ULL<<i))c++;
+ return c;
+}
+static int do_unlock_log(int idx){
+ if(idx<0||idx>=DO_LOG_COUNT)return 0;
+ if(do_reg_log_mask&(1ULL<<idx))return 0;
+ do_reg_log_mask|=(1ULL<<idx);
+ return 1;
+}
+static int do_unlock_new_log(void){
+ /* ASK ITS NAME always finds a fragment the pilot has not read. */
+ int start=(int)(do_rand()%DO_LOG_COUNT),k;
+ for(k=0;k<DO_LOG_COUNT;k++){
+  int idx=(start+k)%DO_LOG_COUNT;
+  if(do_unlock_log(idx))return idx;
+ }
+ return -1;
+}
+static void do_whisper_set(int idx,int frames){
+ do_whisper_idx=idx;do_whisper_show=frames;
+}
+static void do_gate_roll_traits(void){
+ int pool[DO_TRAIT_COUNT],i,j;
+ for(i=0;i<DO_TRAIT_COUNT;i++)pool[i]=i;
+ for(i=DO_TRAIT_COUNT-1;i>0;i--){
+  j=(int)(do_rand()%(unsigned)(i+1));
+  {int t=pool[i];pool[i]=pool[j];pool[j]=t;}
+ }
+ for(i=0;i<4;i++)do_gate_traits[i]=pool[i];
+ /* The deeper it knows the pilot, the more one direction is HUNGRY. */
+ if(do_attention>=70){
+  int has=0;for(i=0;i<4;i++)if(do_gate_traits[i]==6)has=1;
+  if(!has)do_gate_traits[(int)(do_rand()&3u)]=6;
+ }
+ do_gate_traits_rolled=1;
+}
+
 /* Base opalescent laser is unlimited. Red, green, blue, orange and purple
  * ammo are capped independently at 100,000 shots and can be crafted in pause. */
 static int do_ammo[7]={0,0,0,0,0,0,0}, do_ammo_equipped=0, do_ammo_cursor=0;
@@ -49712,6 +50322,243 @@ static int do_mining_target=-1;
  * drops the lock; the current beam still finishes on its own. */
 static int do_mine_lock=0, do_mine_hold_frames=0, do_mine_orbit_dir=1;
 #define DO_MINE_CHARGE_FRAMES 120
+
+/* ---- The Quiet Between: interaction logic ----
+ * Nothing in here can hurt the pilot. The worst it does is watch,
+ * remember, and leave better salvage where the pilot will find it.
+ * It is not at the edge of anything; it is wherever the pilot
+ * keeps opening hulls, which is the point. */
+static int do_text_len(const char *t){int n=0;while(t[n])n++;return n;}
+static void do_center_menu(int cx,int y,const char *t,uint16_t c){
+ do_menu_text(cx-do_text_len(t)*3,y,t,c);
+}
+static void do_center_small(int cx,int y,const char *t,uint16_t c){
+ draw_text_small(cx-do_text_len(t)*2,y,t,1,c);
+}
+static int do_quiet_reward(int base){
+ int v=do_scale_pct(base,4);
+ v=(v*do_salvage_reward_pct())/100;
+ if(do_trait_active==6)v*=2;               /* HUNGRY pays double */
+ return v<1?1:v;
+}
+static void do_quiet_gate(int amount){
+ do_gate_energy+=amount;
+ if(do_gate_energy>DO_GATE_MAX)do_gate_energy=DO_GATE_MAX;
+ do_gate_notice=180;
+}
+static void do_contact_open(int kind,int rock){
+ do_contact_menu=kind;do_contact_sel=0;do_contact_rock=rock;
+ do_contact_was_lock=do_mine_lock;do_contact_resume=0;
+ do_vx=0;do_vy=0;do_boost_timer=0;
+ if(kind==1)do_reg_voices++;else if(kind==2)do_reg_contacts++;
+ sfx_orbit_event(SFX_DO_TARGET,0);
+ do_draw_contact_menu();do_present();
+}
+static void do_derelict_opened(int i){
+ int fate=do_derelict_fate[i],seed=do_derelict_seed[i];
+ int gold=60,xp=40,mana=6,mineral=4,log;
+ do_contact_fate=fate;do_contact_seed=seed;
+ do_contact_frame=do_derelict_frame[i];
+ do_reg_opened++;do_reg_last_seed=seed;
+ do_reg_fate_mask|=(1ULL<<fate);
+ log=(seed*7+fate*3)%DO_LOG_COUNT;
+ if(fate==1||fate==8||fate==21){           /* the dead keep good notes */
+  int nl=do_unlock_new_log();if(nl>=0)log=nl;
+ }else do_unlock_log(log);
+ do_contact_log=log;
+ do_notice_timer=420;do_notice_seed=seed;
+ do_notice_fate=fate;do_notice_log=log;
+ do_attention_add(3);
+ switch(fate){
+  case 0:gold=180;mineral=8;break;                       /* CARGO HOLD */
+  case 1:xp=90;break;                                    /* CREW GONE */
+  case 2:mana=12;do_quiet_gate(25);break;                /* STILL WARM */
+  case 3:xp=70;mana=20;do_attention_add(2);break;        /* NURSERY */
+  case 4:xp=80;do_attention_add(-6);break;               /* CHAPEL */
+  case 5:{int kind=1+(int)(do_rand()%5u);                /* ARMORY */
+   int qty=do_quiet_reward(40),got=DO_AMMO_MAX-do_ammo[kind];
+   if(got<0)got=0;if(got>qty)got=qty;
+   do_ammo[kind]+=got;do_toast_add(3,kind,got);break;}
+  case 6:do_award_random_blueprint(do_trait_active==4?1u:3u);break; /* LIBRARY */
+  case 7:mineral=10;mana=10;break;                       /* GARDEN */
+  case 8:xp=120;break;                                   /* CRYO BAY */
+  case 9:do_quiet_gate(40);break;                        /* ENGINE ROOM */
+  case 10:xp=100;do_attention_add(4);                    /* MIRROR */
+   do_award_random_blueprint(6u);break;
+  case 11:mana=18;do_attention_add(3);break;             /* THROAT */
+  case 12:xp=30;do_attention_add(-2);break;              /* HOLLOW */
+  case 13:gold=120;mana=12;break;                        /* FEAST */
+  case 14:xp=80;do_quiet_gate(25);break;                 /* CLOCKWORK */
+  case 15:mana=16;do_attention_add(-3);break;            /* CRADLE */
+  case 16:mineral=8;                                     /* TEETH: it lets go */
+   if(do_shield_charge<do_shield_max)do_shield_charge=do_shield_max;
+   break;
+  case 17:do_quiet_gate(50);break;                       /* SIGNAL */
+  case 18:gold=300;do_award_random_blueprint(5u);break;  /* VAULT */
+  case 19:mineral=12;mana=14;break;                      /* ORCHARD */
+  case 20:xp=90;mana=24;break;                           /* CHOIR */
+  case 21:xp=110;do_attention_add(-2);break;             /* GRAVE */
+  case 22:do_attention_add(4);do_quiet_gate(25);         /* DOOR */
+   do_award_random_blueprint(4u);break;
+  case 23:gold=500;xp=300;mana=50;do_attention_add(8);   /* FIRST EGG */
+   do_award_random_blueprint(2u);break;
+  default:break;
+ }
+ gold=do_add_gold(do_quiet_reward(gold));do_toast_add(0,0,gold);
+ xp=do_quiet_reward(xp);do_award_xp((uint32_t)xp);do_toast_add(1,0,xp);
+ do_award_mana((uint32_t)do_quiet_reward(mana));
+ {int mat=do_add_asteroid_mineral(i,do_quiet_reward(mineral),1);
+  do_toast_add(2,mat,do_last_mineral_gained);}
+ sfx_orbit_event(SFX_DO_ASTEROID_BREAK,3);
+ /* Sometimes, opening one is answered. The first one always is:
+  * the pilot should meet the thing that has been leaving these. */
+ {int chance=18+do_attention/2;
+  if(do_trait_active==5||do_trait_active==6)chance+=15;
+  if(do_derelict_voice[i]==1)chance+=10;
+  if(chance>75)chance=75;
+  if(do_reg_opened==1||(int)(do_rand()%100u)<chance){
+   do_contact_open(2,i);return;
+  }
+ }
+ do_whisper_set(do_attention_stage()*4+(int)(do_rand()%4u),360);
+}
+static void do_derelict_mine_cycle(int i){
+ int mat;
+ do_rhp[i]--;
+ mat=do_add_asteroid_mineral(i,1,0);
+ do_show_popup(1,mat,do_last_mineral_gained,0,0);
+ do_award_xp(4u);do_toast_add(1,0,4);
+ if(do_derelict_fate[i]==17||do_derelict_fate[i]==20)
+  do_award_mana(1u);                                     /* it hums along */
+ if(do_rhp[i]<=0){
+  do_derelict_opened(i);
+  do_rhp[i]=-(240+(int)(do_rand()%360u));
+  do_derelict[i]=0;
+  do_vx=0;do_vy=0;do_boost_timer=0;do_mine_lock=0;
+  return;
+ }
+ if(do_derelict_voice[i]==0&&do_rhp[i]<=do_derelict_total[i]/2){
+  /* Halfway through the cut, something inside the hull speaks.
+   * The beam stops. It is polite like that. */
+  do_derelict_voice[i]=1;
+  do_contact_fate=do_derelict_fate[i];
+  do_contact_seed=do_derelict_seed[i];
+  do_contact_frame=do_derelict_frame[i];
+  do_contact_open(1,i);
+  return;
+ }
+ sfx_orbit_event(SFX_DO_MINING_GEM,3);
+ if(do_mine_lock&&!do_combat&&do_mining_laser_count()>0){
+  do_mining_laser_total=do_mining_cycle_frames();
+  do_mining_laser_timer=do_mining_laser_total;
+  do_mining_laser_x=do_rx[i];do_mining_laser_y=do_ry[i];
+ }
+}
+static void do_contact_result(const char *a,const char *b,int resume){
+ do_result_a=a;do_result_b=b;do_contact_resume=resume;
+ do_contact_menu=3;do_contact_sel=0;
+ do_draw_contact_menu();do_present();
+}
+static void do_contact_choose(void){
+ int sel=do_contact_sel;
+ if(do_contact_menu==1){                                 /* a voice */
+  if(sel==0){                                            /* LISTEN */
+   int nl=do_unlock_new_log();
+   if(nl>=0){do_notice_log=nl;do_notice_timer=420;
+    do_notice_seed=do_contact_seed;do_notice_fate=do_contact_fate;}
+   do_award_xp(50u);do_toast_add(1,0,50);
+   do_attention_add(3);
+   do_contact_result("It tells you how the crew sounded.",
+                     "You will remember the tune.",1);
+  }else if(sel==1){                                      /* ANSWER */
+   do_quiet_gate(30);do_award_mana(10u);
+   do_attention_add(6);
+   do_contact_result("Something out there answers back,",
+                     "pleased. The gate drinks deep.",1);
+  }else if(sel==2){                                      /* CUT THE WIRE */
+   int mat;
+   do_award_xp(40u);do_toast_add(1,0,40);
+   do_attention_add(-4);
+   if(do_contact_rock>=0&&do_contact_rock<DO_ROCKS){
+    mat=do_add_asteroid_mineral(do_contact_rock,2,1);
+    do_toast_add(2,mat,do_last_mineral_gained);
+   }
+   do_contact_result("The voice stops mid-word.",
+                     "The quiet feels heavier now.",1);
+  }else{                                                 /* LEAVE HER */
+   do_attention_add(-2);
+   do_contact_result("You back away from the hull.",
+                     "It does not follow. It waits.",0);
+  }
+ }else if(do_contact_menu==2){                           /* contact */
+  if(sel==0){                                            /* ASK ITS NAME */
+   int nl=do_unlock_new_log();
+   if(nl>=0){do_notice_log=nl;do_notice_timer=420;}
+   do_quiet_gate(25);do_attention_add(4);
+   do_contact_result("It gives you a name. It is yours,",
+                     "spelled the way your mother said it.",0);
+  }else if(sel==1){                                      /* ACCEPT */
+   int gold=do_add_gold(do_quiet_reward(120));
+   do_toast_add(0,0,gold);do_award_mana(15u);
+   do_award_random_blueprint(3u);
+   do_attention_add(8);
+   do_contact_result("The salvage is already sorted,",
+                     "labeled, and warm.",0);
+  }else if(sel==2){                                      /* REFUSE */
+   do_award_xp(30u);do_toast_add(1,0,30);
+   do_attention_add(-8);
+   do_contact_result("You close the manifest unsigned.",
+                     "Somewhere, it shrugs. Slowly.",0);
+  }else{                                                 /* RUN */
+   do_attention_add(2);
+   do_vx=do_face_dx*170;do_vy=do_face_dy*170;
+   if(!do_vx&&!do_vy)do_vx=170;
+   do_boost_timer=45;
+   do_contact_result("You burn hard for open dark.",
+                     "It lets you. That is worse.",0);
+  }
+ }
+}
+static void do_contact_close(void){
+ int resume=do_contact_resume,rock=do_contact_rock;
+ do_contact_menu=0;do_contact_resume=0;
+ do_full_frame=1;do_present_full=1;
+ if(resume&&rock>=0&&rock<DO_ROCKS&&do_rhp[rock]>0&&do_derelict[rock]){
+  do_flight_mode=DO_MODE_LOOT;do_combat=0;
+  do_mining_target=rock;
+  do_mine_lock=do_contact_was_lock;do_mine_hold_frames=0;
+  do_mining_laser_total=do_mining_cycle_frames();
+  do_mining_laser_timer=do_mining_laser_total;
+  do_mining_laser_x=do_rx[rock];do_mining_laser_y=do_ry[rock];
+ }
+ do_draw();do_present();
+}
+static void do_horror_tick(void){
+ int i,depth;
+ if(do_notice_timer>0)do_notice_timer--;
+ if(do_whisper_show>0)do_whisper_show--;
+ /* First sight of a hull: it was already facing the pilot. */
+ for(i=0;i<DO_ROCKS;i++){
+  if(do_derelict[i]&&do_rhp[i]>0&&!do_derelict_seen[i]&&
+     do_rx[i]>0&&do_rx[i]<240&&do_ry[i]>0&&do_ry[i]<160){
+   do_derelict_seen[i]=1;
+   if(do_reg_opened==0)do_whisper_set(0,420);
+   else do_whisper_set(do_attention_stage()*4+(int)(do_rand()%4u),360);
+   do_whisper_timer=2400;
+   break;
+  }
+ }
+ depth=do_world_depth();
+ if(do_whisper_timer>0)do_whisper_timer--;
+ if(do_whisper_timer<=0&&!do_contact_menu){
+  int stage=do_attention_stage();
+  if(depth>=500||(do_attention>=20&&depth>=250)){
+   do_whisper_set(stage*4+(int)(do_rand()%4u),420);
+  }
+  do_whisper_timer=3600-stage*600+(int)(do_rand()%1800u);
+  if(do_whisper_timer<1200)do_whisper_timer=1200;
+ }
+}
 /* Fixed weapon-effect pools: mounts fire one at a time in rotation, so a
  * ten-gun frame makes a staggered stream instead of a ten-projectile spike. */
 #define DO_PROJECTILES 24
@@ -49802,6 +50649,9 @@ static int do_scale_pct(int base,int per_tier){int v=(base*do_tier_pct(per_tier)
 static int do_fighter_hp_cap(void){return do_scale_pct(12000,6);}
 static int do_pick_asteroid_rarity(int x,int y){
  unsigned roll=do_rand()%10000u;
+ if(do_trait_active==1)roll=(roll*65u)/100u;              /* RICH ROCKS */
+ else if(do_trait_active==6)roll=(roll*80u)/100u;         /* HUNGRY */
+ else if(do_trait_active==3||do_trait_active==7)roll=roll+(10000u-roll)/3u; /* CALM / EMPTY */
  int dist=do_approx_len(do_abs_int(x-do_station_x),do_abs_int(y-do_station_y));
  /* More color throughout the field: blue rocks are common, while orange,
   * purple and prismatic rocks become increasingly likely farther from base. */
@@ -49860,6 +50710,8 @@ static int do_collector_cap(void){
 }
 static int do_fighter_cap(void){
  /* Layer 2 and out: ONE hostile at a time, they just get stronger. */
+ if(do_trait_active==7)return do_world_depth()<3000?0:1;  /* EMPTY */
+ if(do_trait_active==3)return do_world_depth()<1600?0:1;  /* CALM */
  return do_world_depth()<750?0:1;
 }
 /* Global one-enemy rule: collectors, fighters and bosses all share it. */
@@ -49916,6 +50768,39 @@ static void do_spawn_asteroid(int i){
    do_rx[i]=120+dirx*115;do_ry[i]=80+diry*85;
    do_rhp[i]=18000/do_mining_cycle_frames(); /* 5 min of laser cycles */
    sfx_orbit_event(SFX_DO_BLUEPRINT,0);
+  }
+ }
+ do_derelict[i]=0;do_derelict_seen[i]=0;
+ {int depth=do_world_depth();
+  if(!do_rainbow[i]&&depth>=600){
+   int chance=9+do_attention/5,pity=8,j,alive=0;
+   if(do_trait_active==0){chance=40;pity=3;}              /* WRECKS */
+   if(do_trait_active==7){chance=3;pity=16;}              /* EMPTY */
+   if(do_reg_opened==0&&depth>=1500)chance=100;           /* first contact finds you */
+   for(j=0;j<DO_ROCKS;j++)if(j!=i&&do_derelict[j]&&do_rhp[j]>0)alive++;
+   do_derelict_pity++;
+   if(alive<(do_trait_active==0?3:2)&&
+      ((int)(do_rand()%100u)<chance||do_derelict_pity>=pity)){
+    int fate,frame;
+    do_derelict_pity=0;
+    do_derelict[i]=1;
+    do_derelict_seed[i]=(uint16_t)(do_rand()%8192u);
+    fate=(int)(do_rand()%23u);
+    if(depth>=50000&&(do_rand()%40u)==0u)fate=23;         /* FIRST EGG */
+    do_derelict_fate[i]=(uint8_t)fate;
+    if(fate==11||fate==20)do_derelict_voice[i]=0;         /* THROAT / CHOIR always speak */
+    else do_derelict_voice[i]=
+      ((do_rand()%100u)<(do_trait_active==5?85u:45u))?0:2;
+    if(fate==10&&do_frame_equipped>0)frame=do_frame_equipped; /* MIRROR */
+    else if((do_rand()%20u)==0u)frame=20+(int)(do_rand()%11u);
+    else frame=(int)(do_rand()%20u);
+    if(frame>=DO_FRAME_SLOTS)frame=0;
+    do_derelict_frame[i]=(uint8_t)frame;
+    do_rarity[i]=3;do_rr[i]=20;
+    do_rhp[i]=7+depth/4000;if(do_rhp[i]>14)do_rhp[i]=14;
+    do_derelict_total[i]=do_rhp[i];
+    {int km=depth/1000;if(km>do_reg_deepest_k)do_reg_deepest_k=km;}
+   }
   }
  }
  do_prepare_asteroid(i);
@@ -50184,6 +51069,7 @@ static void do_try_boss_encounter(void){
  if(depth<1100)return;
  if(do_boss_spawn_timer>0){do_boss_spawn_timer--;return;}
  do_boss_spawn_timer=(depth>=250000000)?240:((depth>=10000)?420:900);
+ if(do_trait_active==2)do_boss_spawn_timer/=2;            /* BOSSES */
  {
   unsigned chance;
   if(depth>=250000000)chance=28u;
@@ -50191,6 +51077,9 @@ static void do_try_boss_encounter(void){
   else if(depth>=1700)chance=12u;
   else if(depth>=1400)chance=8u;
   else chance=5u;
+  if(do_trait_active==2)chance*=2u;
+  if(do_trait_active==3)chance/=3u;
+  if(do_trait_active==7)chance=0u;
   if((do_rand()%100u)<chance)do_spawn_boss();
  }
 }
@@ -50969,6 +51858,7 @@ static void do_collect_loot_pod(int i){
 static int do_award_random_blueprint(unsigned denominator){
  int unowned=0,b,pick;
  if(denominator<1u)denominator=1u;
+ if(do_trait_active==4&&denominator>2u)denominator=(denominator+2u)/3u; /* PLANS */
  if(denominator>1u){
   unsigned reduction=(unsigned)(do_gear_count(32)*8);
   denominator=(denominator>reduction+8u)?(denominator-reduction):8u;
@@ -51520,6 +52410,17 @@ static void do_draw_weapon_effects(void){
 static void do_save_capture(void){
  save_dorbit.magic=DARKORBIT_SAVE_MAGIC;
  for(int i=0;i<8;i++)save_dorbit.minerals[i]=(i<2)?0u:do_minerals[i];
+ /* The registry lives in the two dead legacy mineral slots:
+  * [0] opened/voices/contacts/attention/deepest/last seed,
+  * [1] fate mask (24) + log mask (40). Size unchanged. */
+ save_dorbit.minerals[0]=(uint64_t)(do_reg_opened&0x7FFu)
+  |((uint64_t)(do_reg_voices&0x3FFu)<<11)
+  |((uint64_t)(do_reg_contacts&0x3FFu)<<21)
+  |((uint64_t)(do_attention&0x7Fu)<<31)
+  |((uint64_t)(do_reg_deepest_k&0x1FFFu)<<38)
+  |((uint64_t)(do_reg_last_seed&0x1FFFu)<<51);
+ save_dorbit.minerals[1]=(do_reg_fate_mask&0xFFFFFFULL)
+  |(do_reg_log_mask<<24);
  save_dorbit.xp=do_xp;save_dorbit.xp_next=do_xp_next;save_dorbit.xp_level_start=do_xp_level_start;save_dorbit.level=do_level;
  save_dorbit.gold=(uint32_t)(do_gold<0?0:do_gold);
  save_dorbit.enemies_destroyed=do_enemies_destroyed;save_dorbit.asteroids_mined=do_asteroids_mined;save_dorbit.hits_taken=do_hits_taken;
@@ -51542,12 +52443,23 @@ static void do_save_capture(void){
  save_dorbit.gate_energy=(uint32_t)do_gate_energy;
 }
 static void do_save_apply(void){
- if(save_dorbit.magic!=DARKORBIT_SAVE_MAGIC){do_frame_owned_mask=1u;do_blueprint_mask=0;do_save_capture();return;}
+ if(save_dorbit.magic!=DARKORBIT_SAVE_MAGIC){do_frame_owned_mask=1u;do_blueprint_mask=0;
+  do_reg_opened=do_reg_voices=do_reg_contacts=do_attention=0;
+  do_reg_deepest_k=do_reg_last_seed=0;
+  do_reg_fate_mask=do_reg_log_mask=0;do_save_capture();return;}
  for(int i=0;i<8;i++)do_minerals[i]=save_dorbit.minerals[i];
  do_xp=save_dorbit.xp;do_xp_next=save_dorbit.xp_next;do_xp_level_start=save_dorbit.xp_level_start;do_level=save_dorbit.level;
  if(do_level<1)do_level=1;if(do_xp_next<=do_xp_level_start)do_xp_next=do_xp_level_start+100u;
  do_gold=(save_dorbit.gold>999999u)?999999:(int)save_dorbit.gold;
- do_minerals[0]=0;do_minerals[1]=0; /* Unused legacy slots stay empty; they grant no currency. */
+ {uint64_t pk=save_dorbit.minerals[0];
+  do_reg_opened=(int)(pk&0x7FFu);do_reg_voices=(int)((pk>>11)&0x3FFu);
+  do_reg_contacts=(int)((pk>>21)&0x3FFu);do_attention=(int)((pk>>31)&0x7Fu);
+  if(do_attention>99)do_attention=99;
+  do_reg_deepest_k=(int)((pk>>38)&0x1FFFu);
+  do_reg_last_seed=(int)((pk>>51)&0x1FFFu);
+  do_reg_fate_mask=save_dorbit.minerals[1]&0xFFFFFFULL;
+  do_reg_log_mask=save_dorbit.minerals[1]>>24;}
+ do_minerals[0]=0;do_minerals[1]=0; /* Registry slots grant no currency. */
  do_enemies_destroyed=save_dorbit.enemies_destroyed;do_asteroids_mined=save_dorbit.asteroids_mined;do_hits_taken=save_dorbit.hits_taken;
  for(int i=1;i<6;i++)do_ammo[i]=(save_dorbit.ammo[i]>DO_AMMO_MAX)?DO_AMMO_MAX:(int)save_dorbit.ammo[i];
  do_ammo[0]=0;do_ammo[6]=(save_dorbit.ammo[0]>DO_AMMO_MAX)?DO_AMMO_MAX:(int)save_dorbit.ammo[0];
@@ -51605,6 +52517,10 @@ static void do_init(void){
  do_mining_laser_timer=do_mining_laser_total=0;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;do_clear_weapon_effects();do_supply_notice=0;do_ammo_notice=0;do_loot_notice=0;do_loot_next=0;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
  do_station_x=174;do_station_y=106;
+ do_trait_active=-1;do_gate_traits_rolled=0;do_warp_keep_trait=0;
+ do_contact_menu=0;do_contact_rock=-1;do_derelict_pity=0;
+ do_whisper_timer=1500;do_whisper_show=0;do_notice_timer=0;
+ do_registry_cursor=0;
  for(i=0;i<DO_ROCKS;i++)do_spawn_asteroid(i);
  do_enemy_spawn_cd=0;
  for(i=0;i<DO_ENEMIES;i++){do_ehp[i]=0;do_erespawn[i]=480+i*420;do_ehit[i]=0;}
@@ -53530,7 +54446,7 @@ static void do_draw(void){
   if(do_cloak_active){do_track(46,135,88,143);
    draw_text_small(47,136,"CLOAKED",1,RGB15(8,26,31));}
  }
- for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}
+ for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){int r=do_rr[i],rx=do_rx[i],ry=do_ry[i];if(rx+r>=0&&rx-r<SCREEN_W&&ry+r>=0&&ry-r<SCREEN_H){if(do_derelict[i]){do_track(rx-72,ry-36,rx+73,ry+36);do_draw_derelict(i);}else{do_track(rx-r-2,ry-r-2,rx+r+3,ry+r+3);do_draw_asteroid(i);}}}
  if(do_mine_lock&&do_mining_target>=0&&do_mining_target<DO_ROCKS&&do_rhp[do_mining_target]>0){
   int rx=do_rx[do_mining_target],ry=do_ry[do_mining_target],r=do_rr[do_mining_target]+5;
   uint16_t lc=((do_tick>>3)&1)?RGB15(10,28,31):RGB15(4,15,24);
@@ -53726,6 +54642,7 @@ static void do_draw(void){
  if(speed_dirty)do_dirty_add(2,130,190,160);
  if(xp_dirty)do_dirty_add(192,54,240,120);
  if(cargo_dirty)do_dirty_add(192,120,240,160);
+ do_draw_horror_overlay();
  do_prev_count=do_new_count;
  for(i=0;i<do_new_count;i++){
   do_prev_rects[i][0]=do_new_rects[i][0];
@@ -53900,6 +54817,179 @@ static void do_shop_purchase(void){
  do_inventory_owned[it->cat][it->slot]++;do_shop_notice=6;
  sfx_orbit_event(SFX_DO_SHOP_BUY,it->rarity>=4?1:0);
 }
+
+/* ---- The Quiet Between: drawing ---- */
+static void do_draw_derelict(int i){
+ int x=do_rx[i],y=do_ry[i],dx=x-120,dy=y-80;
+ int dist=gcr_art_isqrt(dx*dx+dy*dy);
+ int phase=(int)((do_tick>>4)+(unsigned)do_derelict_seed[i])&7;
+ uint16_t dim=RGB15(7,5,13),rim=RGB15(15,9,24);
+ char name[28];
+ /* A dead ship, drawn as the ship it was, in ghost colors, with a
+  * slow blink somewhere inside it. It looms; it does not chase. */
+ draw_filled_circle(x,y,23,RGB15(2,2,7));
+ draw_filled_circle(x,y,19,dim);
+ do_draw_frame_preview(do_derelict_frame[i],x,y,1);
+ draw_line_15(x-20,y-8,x-13,y-17,rim);
+ draw_line_15(x+13,y-17,x+20,y-8,rim);
+ draw_line_15(x-20,y+9,x-12,y+17,rim);
+ draw_line_15(x+12,y+17,x+20,y+9,rim);
+ if(phase==0)fill_rect(x-1,y-1,3,3,RGB15(24,10,28));
+ else if(phase==4)fill_rect(x,y,1,1,RGB15(16,8,20));
+ if(dist<125){
+  do_derelict_name(do_derelict_seed[i],name);
+  do_center_small(x,y-31,name,RGB15(19,15,26));
+ }
+ if(dist<100){
+  if(do_mining_laser_timer>0&&do_mining_target==i){
+   draw_text_small(x-16,y+25,"CUTTING",1,RGB15(20,16,28));
+   do_draw_number(x+16,y+25,do_rhp[i],RGB15(24,20,30));
+   draw_text_small(x+22,y+25,"/",1,RGB15(14,12,20));
+   do_draw_number(x+27,y+25,do_derelict_total[i],RGB15(14,12,20));
+  }else if(do_flight_mode==DO_MODE_LOOT)
+   do_center_small(x,y+25,"A  OPEN HER",RGB15(22,18,30));
+  else
+   do_center_small(x,y+25,"B  LOOT MODE TO OPEN",RGB15(15,13,22));
+ }
+}
+static void do_draw_horror_overlay(void){
+ if(do_whisper_show>0&&!do_contact_menu){
+  do_track(20,88,220,100);
+  do_center_small(120,90,do_whisper_line[do_whisper_idx&19],
+                  RGB15(17,12,24));
+ }
+ if(do_notice_timer>0&&!do_contact_menu){
+  char name[28];
+  do_track(24,102,216,130);
+  fill_rect(28,104,184,24,RGB15(3,2,8));
+  draw_rect_outline(28,104,184,24,RGB15(13,9,20));
+  do_derelict_name(do_notice_seed,name);
+  do_center_small(120,107,name,RGB15(23,19,30));
+  do_center_small(120,115,do_fate_name[do_notice_fate],
+                  RGB15(16,12,24));
+  if(do_notice_log>=0)
+   draw_text_small_fit(36,121,do_log_line[do_notice_log],168,
+                       RGB15(13,15,20));
+ }
+}
+static void do_draw_contact_menu(void){
+ static const char *const voice_line[4]={
+  "\"please. the door is the wound.\"",
+  "\"you cut like the last one did.\"",
+  "\"we kept a seat warm for you.\"",
+  "\"do not stop. stopping is louder.\""};
+ static const char *const voice_opt[4]={
+  "LISTEN","ANSWER","CUT THE WIRE","LEAVE HER"};
+ static const char *const voice_hint[4]={
+  "A LOG, AND THE TUNE","GATE ENERGY. IT REMEMBERS",
+  "SILENCE, FOR NOW","BACK AWAY. IT WAITS"};
+ static const char *const contact_opt[4]={
+  "ASK ITS NAME","ACCEPT THE SALVAGE","REFUSE","RUN"};
+ static const char *const contact_hint[4]={
+  "A LOG AND GATE ENERGY","RICH. AND NOTICED",
+  "IT LOSES THE SCENT","BURN. IT LETS YOU"};
+ const char **opts=do_contact_menu==1?voice_opt:contact_opt;
+ const char **hints=do_contact_menu==1?voice_hint:contact_hint;
+ char name[28];int k,old=do_ui_font;
+ do_ui_font=1;
+ do_full_frame=1;do_present_full=1;
+ title_star_prev_valid=0;
+ if(bgs_on)bgs_off();
+ gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
+ fill_rect(4,4,232,152,RGB15(3,2,8));
+ draw_rect_outline(4,4,232,152,RGB15(15,10,24));
+ if(do_contact_menu==1)
+  do_center_menu(120,10,"SOMETHING SPEAKS",RGB15(24,17,30));
+ else if(do_contact_menu==2)
+  do_center_menu(120,10,"IT NOTICED YOU",RGB15(24,17,30));
+ else
+  do_center_menu(120,10,"THE QUIET BETWEEN",RGB15(20,15,27));
+ do_derelict_name(do_contact_seed,name);
+ do_center_small(120,22,name,RGB15(19,15,26));
+ draw_filled_circle(120,52,24,RGB15(5,3,12));
+ do_draw_frame_preview(do_contact_frame,120,52,1);
+ if(do_contact_menu==3){
+  do_center_small(120,86,do_result_a,RGB15(22,20,28));
+  do_center_small(120,96,do_result_b,RGB15(17,15,24));
+  do_center_menu(120,126,"A  CONTINUE",RGB15(20,22,28));
+ }else{
+  if(do_contact_menu==1)
+   do_center_small(120,82,voice_line[do_contact_seed&3],
+                   RGB15(21,16,28));
+  else
+   do_center_small(120,82,do_fate_line[do_contact_fate],
+                   RGB15(19,16,25));
+  for(k=0;k<4;k++){
+   int yy=94+k*12;
+   if(k==do_contact_sel){
+    fill_rect(42,yy-2,156,11,RGB15(9,6,16));
+    do_menu_text(48,yy,">",RGB15(28,20,31));
+   }
+   do_menu_text(60,yy,opts[k],
+    k==do_contact_sel?RGB15(27,24,31):RGB15(15,13,21));
+   if(k==do_contact_sel)
+    draw_text_small(150,yy+1,hints[k],1,RGB15(13,11,19));
+  }
+  do_center_small(120,146,"UP/DN  A CHOOSE",RGB15(13,11,18));
+ }
+ do_ui_font=old;
+}
+static void do_draw_registry(void){
+ int i;char name[28];
+ do_full_frame=1;do_present_full=1;
+ title_star_prev_valid=0;
+ if(bgs_on)bgs_off();
+ gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
+ fill_rect(4,4,232,152,RGB15(3,2,8));
+ draw_rect_outline(4,4,232,152,RGB15(15,10,24));
+ do_menu_text(12,8,"THE REGISTRY",RGB15(22,17,30));
+ draw_text_small(168,10,"L/R PAGES",1,RGB15(13,11,18));
+ draw_line_15(12,20,228,20,RGB15(13,10,20));
+ draw_text_small(12,25,"IT IS",1,RGB15(15,13,21));
+ do_menu_text(44,24,do_attention_name(),RGB15(26,19,31));
+ fill_rect(12,36,86,5,RGB15(6,4,11));
+ if(do_attention>0)fill_rect(12,36,(86*do_attention)/99,5,
+                             RGB15(19,10,27));
+ draw_text_small(12,46,"OPENED",1,RGB15(15,13,21));
+ do_draw_number(58,46,do_reg_opened,RGB15(24,21,29));
+ draw_text_small(12,56,"VOICES",1,RGB15(15,13,21));
+ do_draw_number(58,56,do_reg_voices,RGB15(24,21,29));
+ draw_text_small(12,66,"CONTACTS",1,RGB15(15,13,21));
+ do_draw_number(58,66,do_reg_contacts,RGB15(24,21,29));
+ draw_text_small(12,76,"DEEPEST",1,RGB15(15,13,21));
+ do_draw_number(58,76,do_reg_deepest_k,RGB15(24,21,29));
+ draw_text_small(78,76,"KM",1,RGB15(13,11,18));
+ draw_text_small(12,88,"FATES",1,RGB15(15,13,21));
+ do_draw_number(58,88,do_reg_fate_count(),RGB15(24,21,29));
+ draw_text_small(68,88,"/24",1,RGB15(13,11,18));
+ draw_text_small(12,98,"LOGS",1,RGB15(15,13,21));
+ do_draw_number(58,98,do_reg_log_count(),RGB15(24,21,29));
+ draw_text_small(68,98,"/40",1,RGB15(13,11,18));
+ if(do_reg_opened>0){
+  draw_text_small(12,110,"LAST HULL",1,RGB15(13,11,18));
+  do_derelict_name(do_reg_last_seed,name);
+  draw_text_small_fit(12,119,name,92,RGB15(19,15,26));
+ }else{
+  draw_text_small(12,110,"NO HULLS OPENED.",1,RGB15(15,13,21));
+  draw_text_small(12,119,"THEY ARE OUT THERE.",1,RGB15(13,11,18));
+ }
+ /* Fate list: found fates lit, the rest only silhouettes. */
+ for(i=0;i<DO_FATE_COUNT;i++){
+  int xx=112+(i/12)*60,yy=25+(i%12)*9;
+  int found=(do_reg_fate_mask&(1ULL<<i))!=0;
+  draw_text_small_fit(xx,yy,found?do_fate_name[i]:"- - -",56,
+   found?RGB15(21,17,28):RGB15(9,8,13));
+ }
+ draw_line_15(12,134,228,134,RGB15(13,10,20));
+ draw_text_small(12,138,"LOG",1,RGB15(13,11,18));
+ do_draw_number(30,138,do_registry_cursor+1,RGB15(19,15,26));
+ if(do_reg_log_mask&(1ULL<<do_registry_cursor))
+  draw_text_small_fit(48,138,do_log_line[do_registry_cursor],180,
+                      RGB15(17,15,23));
+ else
+  draw_text_small(48,138,"NOT RECOVERED",1,RGB15(11,10,15));
+ draw_text_small(12,148,"UP/DN LOGS  B LAUNCH",1,RGB15(12,10,17));
+}
 static void do_draw_station_shop(void){
  int count=0,i,top;const struct DOShopItem *items=do_shop_current(&count);
  do_full_frame=1;do_present_full=1;
@@ -53939,7 +55029,7 @@ static void do_draw_station_shop(void){
  if(do_shop_notice){
   const char *msg=do_shop_notice==1?"MAX COPIES":(do_shop_notice==2?"LEVEL TOO LOW":(do_shop_notice==3?"BLUEPRINT REQUIRED":(do_shop_notice==4?"NEED DIAMOND + AMETHYST":(do_shop_notice==5?"NOT ENOUGH GOLD":"COPY ADDED"))));
   draw_text_small_fit(18,147,msg,208,do_shop_notice==6?RGB15(10,27,15):RGB15(31,13,8));
- }else{draw_text_small(14,147,"L/R FRAME  <> TAB  UP/DN  A BUY",1,RGB15(13,19,23));draw_text_small(184,147,"SEL SELL",1,RGB15(13,19,23));}
+ }else{draw_text_small(14,147,"L/R PAGES  <> TAB  UP/DN  A BUY",1,RGB15(13,19,23));draw_text_small(184,147,"SEL SELL",1,RGB15(13,19,23));}
 }
 static void do_draw_station_menu_body(void){
  int frame=do_frame_at(do_frame_cursor);
@@ -53948,6 +55038,7 @@ static void do_draw_station_menu_body(void){
  do_full_frame=1;do_present_full=1;
  if(do_station_sell_menu){do_draw_station_sell_menu();return;}
  if(do_station_tab==1){do_draw_station_shop();return;}
+ if(do_station_tab==2){do_draw_registry();return;}
  title_star_prev_valid=0;
  if(bgs_on)bgs_off();
  gcr_backbuffer_begin();clear_vram_fast(RGB15(0,0,0));
@@ -53956,7 +55047,7 @@ static void do_draw_station_menu_body(void){
  fill_rect(4,4,232,152,RGB15(2,5,9));draw_rect_outline(4,4,232,152,RGB15(9,19,25));
  do_menu_text(54,7,"MOON UNIVERSAL STATION",RGB15(18,27,31));
  draw_text_small(12,19,"SHIPYARD / FRAME BAY",1,RGB15(10,22,27));
- draw_text_small(178,19,"L/R ARMORY",1,RGB15(12,20,23));
+ draw_text_small(178,19,"L/R PAGES",1,RGB15(12,20,23));
  draw_line_15(12,27,228,27,RGB15(10,18,23));
  /* Preview panel */
  fill_rect(10,31,70,42,RGB15(3,8,13));draw_rect_outline(10,31,70,42,RGB15(10,18,23));
@@ -54139,6 +55230,7 @@ static void do_draw_pause_body(void){
   do_menu_text(18,105,"KILLS",RGB15(13,20,24));do_draw_u32(110,105,do_enemies_destroyed,RGB15(24,27,29));
   do_menu_text(18,120,"ROCKS MINED",RGB15(13,20,24));do_draw_u64_compact(110,120,do_asteroids_mined,52,RGB15(24,27,29));
   do_menu_text(168,120,"HITS",RGB15(13,20,24));do_draw_u64_compact(198,120,do_hits_taken,30,RGB15(24,27,29));
+  if(do_reg_opened>0){draw_text_small(18,140,"OPENED",1,RGB15(13,11,18));do_draw_number(58,140,do_reg_opened,RGB15(21,17,28));draw_text_small(88,140,"IT IS",1,RGB15(13,11,18));do_menu_text(118,139,do_attention_name(),RGB15(24,17,30));}
   {char hold_text[32]="HOLD: ";int n=6,v=do_cargo_capacity_each();char rev[12];int r=0;do{rev[r++]=(char)('0'+v%10);v/=10;}while(v&&r<10);while(r>0&&n<24)hold_text[n++]=rev[--r];hold_text[n]=0;draw_text_small_fit(18,140,hold_text,205,RGB15(12,19,22));}
  }else if(do_pause_page==5){
   /* Shared pause OPTIONS: MUSIC / SFX / track / AUTO MUTE / BACK */
@@ -54152,6 +55244,9 @@ static void do_warp_to_base(void){
  /* Arrive in dock range of the moon dome with a fresh, quiet field:
   * nothing that was hunting the ship comes through the warp. */
  do_station_x=do_warp_sx;do_station_y=do_warp_sy;do_warp_sx=60;do_warp_sy=30;
+ if(!do_warp_keep_trait){do_trait_active=-1;do_gate_traits_rolled=0;
+  do_attention_add(-3);} /* home lets it lose the scent a little */
+ do_warp_keep_trait=0;do_contact_menu=0;do_whisper_show=0;do_notice_timer=0;
  do_vx=do_vy=0;do_camx=do_camy=0;do_thrust_dx=do_thrust_dy=0;
  do_boost_timer=0;do_braking=0;do_brake_latched=0;do_brake_fx=0;
  do_combat=0;do_flight_mode=DO_MODE_LOOT;do_speed_return_mode=DO_MODE_LOOT;do_current_target=-1;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;
@@ -54203,6 +55298,9 @@ static void do_stargate_jump(int dir){
  else if(dir==2)sx=120-DO_GATE_JUMP_METERS; /* flew east: base is west */
  else sx=120+DO_GATE_JUMP_METERS;
  do_stargate_animation(dir);
+ if(!do_gate_traits_rolled)do_gate_roll_traits();
+ do_trait_active=do_gate_traits[dir&3];do_gate_traits_rolled=0;
+ do_warp_keep_trait=1;
  do_gate_energy=0;do_gate_menu=0;do_gate_notice=0;
  do_warp_sx=sx;do_warp_sy=sy;
  do_paused=0;do_warp_to_base();
@@ -54220,14 +55318,20 @@ static void do_draw_gate_menu(void){
   do_menu_text(30,50,"GATE ENERGY IS FULL.",RGB15(24,27,29));
   do_menu_text(30,66,"USE THE STARGATE TO JUMP",RGB15(24,27,29));
   do_menu_text(30,82,"250000 M FROM BASE?",RGB15(24,27,29));
+  draw_text_small(30,100,"IT IS",1,RGB15(15,13,21));
+  do_menu_text(58,99,do_attention_name(),RGB15(24,17,30));
   do_menu_text(30,120,"A  YES",RGB15(14,31,16));
   do_menu_text(130,120,"B  NOT NOW",RGB15(26,20,14));
  }else{
   do_menu_text(66,14,"CHOOSE DIRECTION",RGB15(18,27,31));
-  do_menu_text(114,40,"N",RGB15(24,31,31));
-  do_menu_text(114,120,"S",RGB15(24,31,31));
-  do_menu_text(170,80,"E",RGB15(24,31,31));
-  do_menu_text(58,80,"W",RGB15(24,31,31));
+  do_menu_text(114,34,"N",RGB15(24,31,31));
+  do_center_small(120,46,do_trait_name[do_gate_traits[0]],RGB15(20,16,28));
+  do_menu_text(114,112,"S",RGB15(24,31,31));
+  do_center_small(120,124,do_trait_name[do_gate_traits[1]],RGB15(20,16,28));
+  do_menu_text(176,72,"E",RGB15(24,31,31));
+  do_center_small(182,86,do_trait_name[do_gate_traits[2]],RGB15(20,16,28));
+  do_menu_text(52,72,"W",RGB15(24,31,31));
+  do_center_small(58,86,do_trait_name[do_gate_traits[3]],RGB15(20,16,28));
   draw_filled_circle(120,80,6,RGB15(6,22,10));draw_filled_circle(120,80,3,RGB15(14,31,16));
   do_menu_text(40,142,"D-PAD JUMPS   B BACK",RGB15(15,20,23));
  }
@@ -54254,14 +55358,30 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  int a_tap=0,a_longpress=0;
  /* Mining beam hum follows the beam exactly: on while the cycle
   * runs in flight, off in pause/station and the moment it ends. */
- sfx_orbit_mining_set(do_mining_laser_timer>0&&!do_paused&&!do_station_menu&&!do_gate_menu);
+ sfx_orbit_mining_set(do_mining_laser_timer>0&&!do_paused&&!do_station_menu&&!do_gate_menu&&!do_contact_menu);
+ if(do_contact_menu){
+  sfx_engine_set(0);
+  if(!pressed){vsync();return;}
+  if(do_contact_menu==3){
+   if(pressed&(KEY_A|KEY_B))do_contact_close();
+  }else if(pressed&KEY_UP)do_contact_sel=(do_contact_sel+3)&3;
+  else if(pressed&KEY_DOWN)do_contact_sel=(do_contact_sel+1)&3;
+  else if(pressed&KEY_A)do_contact_choose();
+  else if((pressed&KEY_B)&&do_contact_menu==1){
+   do_contact_sel=3;do_contact_choose();
+  }
+  if(do_contact_menu==1||do_contact_menu==2){
+   do_draw_contact_menu();do_present();
+  }
+  return;
+ }
  if(do_gate_menu){
   sfx_engine_set(0);
   if(!(keys&KEY_B)){do_b_hold_frames=0;do_b_hold_consumed=0;}
   else if(pressed&KEY_B){do_b_hold_frames=0;do_b_hold_consumed=1;}
   if(!(pressed&KEY_ANY_MASK)){vsync();return;}
   if(do_gate_menu==1){
-   if(pressed&KEY_A){do_gate_menu=2;sfx_orbit_event(SFX_DO_EQUIP,1);do_draw_gate_menu();do_present();}
+   if(pressed&KEY_A){do_gate_menu=2;do_gate_roll_traits();sfx_orbit_event(SFX_DO_EQUIP,1);do_draw_gate_menu();do_present();}
    else if(pressed&KEY_B){
     do_gate_menu=0;do_draw();do_present();
    }
@@ -54316,7 +55436,15 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
     do_draw();do_present();return;
    }
   if(pressed&(KEY_L|KEY_R)){
-   do_station_tab^=1;do_shop_notice=0;do_draw_station_menu();do_present();return;
+   do_station_tab=(do_station_tab+((pressed&KEY_R)?1:2))%3;
+   do_shop_notice=0;do_draw_station_menu();do_present();return;
+  }
+  if(do_station_tab==2){
+   if(pressed&KEY_UP)do_registry_cursor=(do_registry_cursor+DO_LOG_COUNT-1)%DO_LOG_COUNT;
+   else if(pressed&KEY_DOWN)do_registry_cursor=(do_registry_cursor+1)%DO_LOG_COUNT;
+   else if(pressed&KEY_LEFT)do_registry_cursor=(do_registry_cursor+DO_LOG_COUNT-10)%DO_LOG_COUNT;
+   else if(pressed&KEY_RIGHT)do_registry_cursor=(do_registry_cursor+10)%DO_LOG_COUNT;
+   do_draw_station_menu();do_present();return;
   }
   if(do_station_tab==1){
    int count=0;(void)do_shop_current(&count);
@@ -54896,7 +56024,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  }
  for(i=0;i<DO_ROCKS;i++)if(do_rhp[i]>0){
   dx=do_rx[i]-120;dy=do_ry[i]-80;
-  {int d=dx*dx+dy*dy,rarity=(int)do_rarity[i];
+  {int d=dx*dx+dy*dy,rarity=do_derelict[i]?5:(int)do_rarity[i];
    if(d<do_mining_scan_radius()*do_mining_scan_radius()&&(rarity>near_rarity||(rarity==near_rarity&&d<best))){best=d;near=i;near_rarity=rarity;}
   }
  }
@@ -54953,6 +56081,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
  if(do_mining_laser_timer>0){
   do_mining_laser_timer--;
    if(do_mining_laser_timer==0&&do_mining_target>=0&&do_mining_target<DO_ROCKS&&do_rhp[do_mining_target]>0){
+    if(do_derelict[do_mining_target]){do_derelict_mine_cycle(do_mining_target);}else{
     int amount=1+(int)(do_rand()%2u),mat,depleted=0;
     if(do_rainbow[do_mining_target])amount=do_scale_pct(amount*2,5);
     do_rhp[do_mining_target]--;mat=do_add_asteroid_mineral(do_mining_target,amount,0);do_show_popup(1,mat,do_last_mineral_gained,0,0);do_award_xp((uint32_t)(1u+do_rarity[do_mining_target]));do_toast_add(1,0,1+do_rarity[do_mining_target]);
@@ -54977,6 +56106,7 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
      do_mining_laser_y=do_ry[do_mining_target];
     }
    }
+   }
   if(do_mining_laser_timer==0){do_mining_target=-1;do_mode_lock_timer=0;do_mine_lock=0;do_mine_hold_frames=0;}
  }
  for(i=0;i<DO_TOASTS;i++)if(do_toast_timer[i]>0)do_toast_timer[i]--;
@@ -54998,8 +56128,9 @@ static void do_tick_game(uint16_t keys,uint16_t pressed){
   * the brake is still shedding speed, then fade after the stop. */
  if(do_braking){if(do_brake_fx<14)do_brake_fx=14;}
  else if(do_brake_fx>0)do_brake_fx--;
+ do_horror_tick();
  do_tick++;
- if(!do_suppress_draw){do_draw();do_present();}
+ if(!do_suppress_draw&&!do_contact_menu){do_draw();do_present();}
 }
 
 /* All Game Console arcade, multiplayer, and adventure implementations removed. */
@@ -55428,6 +56559,19 @@ reset_duel:
             bgs_draw_current();
             prev_keys = keys; continue;
         }
+        if (duel_phase == PHASE_STORYBOOK) {
+            sb_input(pressed);
+            if (sb_exit_requested) {
+                sb_exit_requested = 0;
+                duel_phase = PHASE_PLAY_MENU;
+                play_menu_sel = 5;
+                play_menu_drawn_sel = -1;
+                vsync(); draw_play_menu(1);
+            } else if (!pressed) {
+                vsync();
+            }
+            prev_keys = keys; continue;
+        }
         if (duel_phase == PHASE_GUIDE) {
             int redraw_guide = 0;
             if (pressed & KEY_B) {
@@ -55483,8 +56627,11 @@ reset_duel:
                 } else if (play_menu_sel == 4) {
                     duel_phase = PHASE_SHOP; shop_sel = 0; shop_shell_drawn = 0;
                     vsync(); draw_shop_screen(shop_sel);
+                } else if (play_menu_sel == 5) {
+                    duel_phase = PHASE_STORYBOOK;
+                    sb_enter();
                 } else if (play_menu_sel == 0) {
-                    /* DarkOrbit launches directly from the Play menu. */
+                    /* DarkOrbit (Cozmic Drift) launches directly from the Play menu. */
                     duel_phase = PHASE_DARKORBIT;
                     music_set_play_context(1);
                     do_init(); do_draw(); do_present();
