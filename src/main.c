@@ -1343,7 +1343,9 @@ static uint16_t do_ui_lift(uint16_t c) {
     m = r > g ? r : g; if (b > m) m = b;
     if (m < 8 || m >= 29) return c;
     r = (r * 29) / m; g = (g * 29) / m; b = (b * 29) / m;
-    if (r > 31) r = 31; if (g > 31) g = 31; if (b > 31) b = 31;
+    if (r > 31) r = 31;
+    if (g > 31) g = 31;
+    if (b > 31) b = 31;
     return (uint16_t)(r | (g << 5) | (b << 10));
 }
 /* Horizontal clip for small text, full screen by default. The deck
@@ -2605,7 +2607,8 @@ static void sfx_synth_begin(SfxSynth *s, int id, int variant,
         CLINKS(0,1024,90,80,68,2400,1400);
         NOTE(0,1280,784,784,52,1); NOTE(512,1280,1047,1047,52,1);
         NOTE(1024,1536,1319,1319,55,1);
-        if (variant) NOTE(1536,1280,1568,1568,58,1); break;
+        if (variant) NOTE(1536,1280,1568,1568,58,1);
+        break;
     case SFX_DO_FRAME: /* heavy frame clunk + power-up hum */
         NOTE(0,1536,73,49,115,3); NOTE(0,2048,294,294,28,2);
         NOTE(0,2048,441,441,18,2); NOISE(0,768,55,3,20,0);
@@ -3395,16 +3398,16 @@ struct MusSec { uint8_t bars, prog, drums, layers, lead, bass, arp_oct, arp_vol;
  * arp_decay 0 keeps the old plucky arp envelope; the slow tracks set
  * it higher so each arp note swells and fades like a pad instead. */
 static const struct MusSec mus_sec[10] = {
-    {  8, 0, 1, 2,  0, 0, 36, 12, 0 },  /* intro: arp + kick          */
-    {  8, 0, 2, 3,  0, 0, 36, 10, 0 },  /* intro 2: bass + hats       */
-    { 16, 0, 3, 11, 1, 0, 24,  7, 0 },  /* verse                      */
-    {  8, 2, 3, 11, 2, 1, 24,  8, 0 },  /* build-up                   */
-    { 16, 1, 4, 11, 3, 0, 24,  8, 0 },  /* chorus                     */
-    {  8, 3, 5, 3,  4, 2, 24,  9, 0 },  /* breakdown                  */
-    {  8, 0, 3, 11, 1, 0, 24,  7, 0 },  /* verse 2                    */
-    {  8, 2, 3, 11, 2, 1, 24,  8, 0 },  /* build-up 2                 */
-    { 16, 1, 4, 11, 3, 0, 24,  8, 2 },  /* final chorus, key up       */
-    {  8, 0, 2, 3,  0, 0, 36, 10, 0 }   /* outro, then loops          */
+    {  8, 0, 1, 2,  0, 0, 36, 12, 0, 0 },  /* intro: arp + kick          */
+    {  8, 0, 2, 3,  0, 0, 36, 10, 0, 0 },  /* intro 2: bass + hats       */
+    { 16, 0, 3, 11, 1, 0, 24,  7, 0, 0 },  /* verse                      */
+    {  8, 2, 3, 11, 2, 1, 24,  8, 0, 0 },  /* build-up                   */
+    { 16, 1, 4, 11, 3, 0, 24,  8, 0, 0 },  /* chorus                     */
+    {  8, 3, 5, 3,  4, 2, 24,  9, 0, 0 },  /* breakdown                  */
+    {  8, 0, 3, 11, 1, 0, 24,  7, 0, 0 },  /* verse 2                    */
+    {  8, 2, 3, 11, 2, 1, 24,  8, 0, 0 },  /* build-up 2                 */
+    { 16, 1, 4, 11, 3, 0, 24,  8, 2, 0 },  /* final chorus, key up       */
+    {  8, 0, 2, 3,  0, 0, 36, 10, 0, 0 }   /* outro, then loops          */
 };
 
 /* ===== Track 2: "Night Drive" - slower, D minor, 110 BPM, about 4:04 ===== */
@@ -3458,16 +3461,16 @@ static const struct MusLead mus_lead_tab2[5] = {
     { mus_lead_break2,  7, (uint16_t)(( 9u << 12) | (0u << 8) | (2u << 6)), 1 }
 };
 static const struct MusSec mus_sec2[10] = {
-    {  8, 3, 1, 2,  0, 0, 36, 12, 0 },  /* intro: arp + kick          */
-    {  8, 3, 2, 3,  0, 0, 36, 10, 0 },  /* intro 2: bass + hats       */
-    { 16, 0, 3, 11, 1, 0, 24,  7, 0 },  /* verse                      */
-    {  8, 2, 3, 11, 2, 1, 24,  8, 0 },  /* build-up                   */
-    { 16, 1, 4, 11, 3, 0, 24,  8, 0 },  /* chorus                     */
-    {  8, 3, 5, 3,  4, 2, 24,  9, 0 },  /* breakdown                  */
-    { 16, 0, 3, 11, 1, 0, 24,  7, 0 },  /* verse 2                    */
-    {  8, 2, 3, 11, 2, 1, 24,  8, 0 },  /* build-up 2                 */
-    { 16, 1, 4, 11, 3, 0, 24,  8, 2 },  /* final chorus, key up       */
-    {  8, 3, 2, 3,  0, 0, 36, 10, 0 }   /* outro, then loops          */
+    {  8, 3, 1, 2,  0, 0, 36, 12, 0, 0 },  /* intro: arp + kick          */
+    {  8, 3, 2, 3,  0, 0, 36, 10, 0, 0 },  /* intro 2: bass + hats       */
+    { 16, 0, 3, 11, 1, 0, 24,  7, 0, 0 },  /* verse                      */
+    {  8, 2, 3, 11, 2, 1, 24,  8, 0, 0 },  /* build-up                   */
+    { 16, 1, 4, 11, 3, 0, 24,  8, 0, 0 },  /* chorus                     */
+    {  8, 3, 5, 3,  4, 2, 24,  9, 0, 0 },  /* breakdown                  */
+    { 16, 0, 3, 11, 1, 0, 24,  7, 0, 0 },  /* verse 2                    */
+    {  8, 2, 3, 11, 2, 1, 24,  8, 0, 0 },  /* build-up 2                 */
+    { 16, 1, 4, 11, 3, 0, 24,  8, 2, 0 },  /* final chorus, key up       */
+    {  8, 3, 2, 3,  0, 0, 36, 10, 0, 0 }   /* outro, then loops          */
 };
 
 /* ===== Track 3: "Neon Runner" - 132 BPM outrun / arcade drive ===== */
@@ -3518,11 +3521,11 @@ static const struct MusLead mus_lead_tab3[5] = {
     { mus_lead_break3,  7, (uint16_t)(( 9u << 12) | (0u << 8) | (2u << 6)), 1 }
 };
 static const struct MusSec mus_sec3[10] = {
-    { 8,0,1,2,0,0,36,12,0 }, { 8,0,2,3,0,0,36,10,0 },
-    {16,0,3,11,1,0,24, 8,0 }, { 8,2,3,11,2,1,24, 9,0 },
-    {16,1,4,11,3,0,24, 9,0 }, { 8,3,5, 3,4,2,24,10,0 },
-    {16,0,3,11,1,0,24, 8,0 }, { 8,2,3,11,2,1,24, 9,0 },
-    {16,1,4,11,3,0,24, 9,2 }, { 8,3,2, 3,0,0,36,10,0 }
+    { 8,0,1,2,0,0,36,12,0,0 }, { 8,0,2,3,0,0,36,10,0,0 },
+    {16,0,3,11,1,0,24, 8,0, 0 }, { 8,2,3,11,2,1,24, 9,0, 0 },
+    {16,1,4,11,3,0,24, 9,0, 0 }, { 8,3,5, 3,4,2,24,10,0, 0 },
+    {16,0,3,11,1,0,24, 8,0, 0 }, { 8,2,3,11,2,1,24, 9,0, 0 },
+    {16,1,4,11,3,0,24, 9,2, 0 }, { 8,3,2, 3,0,0,36,10,0, 0 }
 };
 
 /* ===== Track 4: "Void Signal" - 96 BPM dark, spacious sci-fi ===== */
@@ -3573,11 +3576,11 @@ static const struct MusLead mus_lead_tab4[5] = {
     { mus_lead_break4,  7, (uint16_t)(( 8u << 12) | (0u << 8) | (2u << 6)), 1 }
 };
 static const struct MusSec mus_sec4[10] = {
-    { 8,3,1,2,0,0,36, 8,0 }, { 8,3,2,3,0,0,36, 7,0 },
-    {16,0,2,11,1,2,36, 6,0 }, { 8,4,3,11,2,1,24, 6,0 },
-    {16,1,3,11,3,1,24, 7,0 }, { 8,5,5, 3,4,2,36, 6,0 },
-    {16,0,2,11,1,2,36, 6,0 }, { 8,4,3,11,2,1,24, 6,0 },
-    {16,1,4,11,3,1,24, 7,1 }, { 8,3,2, 3,0,0,36, 7,0 }
+    { 8,3,1,2,0,0,36, 8,0, 0 }, { 8,3,2,3,0,0,36, 7,0, 0 },
+    {16,0,2,11,1,2,36, 6,0, 0 }, { 8,4,3,11,2,1,24, 6,0, 0 },
+    {16,1,3,11,3,1,24, 7,0, 0 }, { 8,5,5, 3,4,2,36, 6,0, 0 },
+    {16,0,2,11,1,2,36, 6,0, 0 }, { 8,4,3,11,2,1,24, 6,0, 0 },
+    {16,1,4,11,3,1,24, 7,1, 0 }, { 8,3,2, 3,0,0,36, 7,0, 0 }
 };
 
 /* ===== Track 5: "Arcade Ascent" - 144 BPM bright boss-rush synth ===== */
@@ -3628,11 +3631,11 @@ static const struct MusLead mus_lead_tab5[5] = {
     { mus_lead_break5,  7, (uint16_t)((10u << 12) | (0u << 8) | (2u << 6)), 1 }
 };
 static const struct MusSec mus_sec5[10] = {
-    { 8,0,1,2,0,0,36,12,0 }, { 8,0,2,3,0,0,36,11,0 },
-    {16,0,3,11,1,0,24, 9,0 }, { 8,2,3,11,2,1,24,10,0 },
-    {16,1,4,11,3,0,24,10,0 }, { 8,3,5, 3,4,2,24,11,0 },
-    {16,0,3,11,1,0,24, 9,0 }, { 8,2,3,11,2,1,24,10,0 },
-    {16,1,4,11,3,0,24,10,2 }, { 8,3,2, 3,0,0,36,11,0 }
+    { 8,0,1,2,0,0,36,12,0,0 }, { 8,0,2,3,0,0,36,11,0,0 },
+    {16,0,3,11,1,0,24, 9,0, 0 }, { 8,2,3,11,2,1,24,10,0,0 },
+    {16,1,4,11,3,0,24,10,0,0 }, { 8,3,5, 3,4,2,24,11,0, 0 },
+    {16,0,3,11,1,0,24, 9,0, 0 }, { 8,2,3,11,2,1,24,10,0,0 },
+    {16,1,4,11,3,0,24,10,2,0 }, { 8,3,2, 3,0,0,36,11,0, 0 }
 };
 
 /* ===== Track 6: "Deep Relay" - 72 BPM slow deep sci-fi, D minor ===== */
@@ -4950,7 +4953,7 @@ static const uint8_t mus_prog27[4][8] = {
     { 4,4,5,5,7,7,3,0 },
     { 0,5,0,4,0,7,5,3 }
 };
-static const uint8_t mus_arp_pat27[16] = { 0,MUS_R,MUS_R,MUS_R,2,MUS_R,MUS_R,1,MUS_R,MUS_R,3,MUS_R,MUS_R,MUS_R,2,MUS_R,MUS_R };
+static const uint8_t mus_arp_pat27[16] = { 0,MUS_R,MUS_R,MUS_R,2,MUS_R,MUS_R,1,MUS_R,MUS_R,3,MUS_R,MUS_R,MUS_R,2,MUS_R };
 static const uint8_t mus_lead_verse27[4][16] = {
     { 76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,71,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
     { 72,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,76,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H,MUS_H },
@@ -5169,35 +5172,35 @@ static const char *const mus_track_names[MUS_TRACK_COUNT] = {
     "GHOST RIDERS", "IRON MAN"
 };
 static const struct MusSong mus_songs[MUS_TRACK_COUNT] = {
-    { mus_sec,  10, MUS_BARS, MUS_STEP_TICKS, mus_prog,  mus_chord_root,  mus_chord_minor,  mus_lead_tab,  mus_arp_pat  },
-    { mus_sec2, 10, 112,      2234,           mus_prog2, mus_chord_root2, mus_chord_minor2, mus_lead_tab2, mus_arp_pat2 },
-    { mus_sec3, 10, 112,      1862,           mus_prog3, mus_chord_root3, mus_chord_minor3, mus_lead_tab3, mus_arp_pat3 },
-    { mus_sec4, 10, 112,      2560,           mus_prog4, mus_chord_root4, mus_chord_minor4, mus_lead_tab4, mus_arp_pat4 },
-    { mus_sec5, 10, 112,      1707,           mus_prog5, mus_chord_root5, mus_chord_minor5, mus_lead_tab5, mus_arp_pat5 },
-    { mus_sec6,  8,  64,      3413,           mus_prog6, mus_chord_root6, mus_chord_minor6, mus_lead_tab6, mus_arp_pat6 },
-    { mus_sec7,  8,  64,      3724,           mus_prog7, mus_chord_root7, mus_chord_minor7, mus_lead_tab7, mus_arp_pat7 },
-    { mus_sec8,  8,  64,      3151,           mus_prog8, mus_chord_root8, mus_chord_minor8, mus_lead_tab8, mus_arp_pat8 },
-    { mus_sec9, 10, 96,      1755,           mus_prog9, mus_chord_root9, mus_chord_minor9, mus_lead_tab9, mus_arp_pat9 },
-    { mus_sec10,10, 96,      1638,           mus_prog10,mus_chord_root10,mus_chord_minor10,mus_lead_tab10,mus_arp_pat10 },
-    { mus_sec11,10, 96,      1781,           mus_prog11,mus_chord_root11,mus_chord_minor11,mus_lead_tab11,mus_arp_pat11 },
-    { mus_sec12, 9, 96,      1755,           mus_prog12,mus_chord_root12,mus_chord_minor12,mus_lead_tab12,mus_arp_pat12 },
-    { mus_sec13, 8, 80,      2194,           mus_prog13,mus_chord_root13,mus_chord_minor13,mus_lead_tab13,mus_arp_pat13 },
-    { mus_sec14, 9, 96,      1536,           mus_prog14,mus_chord_root14,mus_chord_minor14,mus_lead_tab14,mus_arp_pat14 },
-    { mus_sec15,10, 104,      1982,           mus_prog15,mus_chord_root15,mus_chord_minor15,mus_lead_tab15,mus_arp_pat15 },
-    { mus_sec16, 8,  88,      2926,           mus_prog16,mus_chord_root16,mus_chord_minor16,mus_lead_tab16,mus_arp_pat16 },
-    { mus_sec17, 9,  96,      1575,           mus_prog17,mus_chord_root17,mus_chord_minor17,mus_lead_tab17,mus_arp_pat17 },
-    { mus_sec18, 9,  96,      2671,           mus_prog18,mus_chord_root18,mus_chord_minor18,mus_lead_tab18,mus_arp_pat18 },
-    { mus_sec19, 9,  96,      2083,           mus_prog19,mus_chord_root19,mus_chord_minor19,mus_lead_tab19,mus_arp_pat19 },
-    { mus_sec20,10, 104,      1661,           mus_prog20,mus_chord_root20,mus_chord_minor20,mus_lead_tab20,mus_arp_pat20 },
-    { mus_sec21, 9, 104,      2731,           mus_prog21,mus_chord_root21,mus_chord_minor21,mus_lead_tab21,mus_arp_pat21 },
-    { mus_sec22,10, 112,      1683,           mus_prog22,mus_chord_root22,mus_chord_minor22,mus_lead_tab22,mus_arp_pat22 },
-    { mus_sec23, 9,  96,      1950,           mus_prog23,mus_chord_root23,mus_chord_minor23,mus_lead_tab23,mus_arp_pat23 },
+    { mus_sec,  10, MUS_BARS, MUS_STEP_TICKS, mus_prog,  mus_chord_root,  mus_chord_minor,  mus_lead_tab,  mus_arp_pat, 0  },
+    { mus_sec2, 10, 112,      2234,           mus_prog2, mus_chord_root2, mus_chord_minor2, mus_lead_tab2, mus_arp_pat2, 0 },
+    { mus_sec3, 10, 112,      1862,           mus_prog3, mus_chord_root3, mus_chord_minor3, mus_lead_tab3, mus_arp_pat3, 0 },
+    { mus_sec4, 10, 112,      2560,           mus_prog4, mus_chord_root4, mus_chord_minor4, mus_lead_tab4, mus_arp_pat4, 0 },
+    { mus_sec5, 10, 112,      1707,           mus_prog5, mus_chord_root5, mus_chord_minor5, mus_lead_tab5, mus_arp_pat5, 0 },
+    { mus_sec6,  8,  64,      3413,           mus_prog6, mus_chord_root6, mus_chord_minor6, mus_lead_tab6, mus_arp_pat6, 0 },
+    { mus_sec7,  8,  64,      3724,           mus_prog7, mus_chord_root7, mus_chord_minor7, mus_lead_tab7, mus_arp_pat7, 0 },
+    { mus_sec8,  8,  64,      3151,           mus_prog8, mus_chord_root8, mus_chord_minor8, mus_lead_tab8, mus_arp_pat8, 0 },
+    { mus_sec9, 10, 96,      1755,           mus_prog9, mus_chord_root9, mus_chord_minor9, mus_lead_tab9, mus_arp_pat9, 0 },
+    { mus_sec10,10, 96,      1638,           mus_prog10,mus_chord_root10,mus_chord_minor10,mus_lead_tab10,mus_arp_pat10, 0 },
+    { mus_sec11,10, 96,      1781,           mus_prog11,mus_chord_root11,mus_chord_minor11,mus_lead_tab11,mus_arp_pat11, 0 },
+    { mus_sec12, 9, 96,      1755,           mus_prog12,mus_chord_root12,mus_chord_minor12,mus_lead_tab12,mus_arp_pat12, 0 },
+    { mus_sec13, 8, 80,      2194,           mus_prog13,mus_chord_root13,mus_chord_minor13,mus_lead_tab13,mus_arp_pat13, 0 },
+    { mus_sec14, 9, 96,      1536,           mus_prog14,mus_chord_root14,mus_chord_minor14,mus_lead_tab14,mus_arp_pat14, 0 },
+    { mus_sec15,10, 104,      1982,           mus_prog15,mus_chord_root15,mus_chord_minor15,mus_lead_tab15,mus_arp_pat15, 0 },
+    { mus_sec16, 8,  88,      2926,           mus_prog16,mus_chord_root16,mus_chord_minor16,mus_lead_tab16,mus_arp_pat16, 0 },
+    { mus_sec17, 9,  96,      1575,           mus_prog17,mus_chord_root17,mus_chord_minor17,mus_lead_tab17,mus_arp_pat17, 0 },
+    { mus_sec18, 9,  96,      2671,           mus_prog18,mus_chord_root18,mus_chord_minor18,mus_lead_tab18,mus_arp_pat18, 0 },
+    { mus_sec19, 9,  96,      2083,           mus_prog19,mus_chord_root19,mus_chord_minor19,mus_lead_tab19,mus_arp_pat19, 0 },
+    { mus_sec20,10, 104,      1661,           mus_prog20,mus_chord_root20,mus_chord_minor20,mus_lead_tab20,mus_arp_pat20, 0 },
+    { mus_sec21, 9, 104,      2731,           mus_prog21,mus_chord_root21,mus_chord_minor21,mus_lead_tab21,mus_arp_pat21, 0 },
+    { mus_sec22,10, 112,      1683,           mus_prog22,mus_chord_root22,mus_chord_minor22,mus_lead_tab22,mus_arp_pat22, 0 },
+    { mus_sec23, 9,  96,      1950,           mus_prog23,mus_chord_root23,mus_chord_minor23,mus_lead_tab23,mus_arp_pat23, 0 },
     { mus_sec24, 9,  72,      2560,           mus_prog24,mus_chord_root24,mus_chord_minor24,mus_lead_tab24,mus_arp_pat24, 12 }, /* waltz */
-    { mus_sec25, 8,  64,      3511,           mus_prog25,mus_chord_root25,mus_chord_minor25,mus_lead_tab25,mus_arp_pat25 },
-    { mus_sec26, 8,  64,      2926,           mus_prog26,mus_chord_root26,mus_chord_minor26,mus_lead_tab26,mus_arp_pat26 },
-    { mus_sec27, 8,  64,      3840,           mus_prog27,mus_chord_root27,mus_chord_minor27,mus_lead_tab27,mus_arp_pat27 },
-    { mus_sec28, 9,  64,      2048,           mus_prog28,mus_chord_root28,mus_chord_minor28,mus_lead_tab28,mus_arp_pat28 },
-    { mus_sec29, 9,  56,      3151,           mus_prog29,mus_chord_root29,mus_chord_minor29,mus_lead_tab29,mus_arp_pat29 }
+    { mus_sec25, 8,  64,      3511,           mus_prog25,mus_chord_root25,mus_chord_minor25,mus_lead_tab25,mus_arp_pat25, 0 },
+    { mus_sec26, 8,  64,      2926,           mus_prog26,mus_chord_root26,mus_chord_minor26,mus_lead_tab26,mus_arp_pat26, 0 },
+    { mus_sec27, 8,  64,      3840,           mus_prog27,mus_chord_root27,mus_chord_minor27,mus_lead_tab27,mus_arp_pat27, 0 },
+    { mus_sec28, 9,  64,      2048,           mus_prog28,mus_chord_root28,mus_chord_minor28,mus_lead_tab28,mus_arp_pat28, 0 },
+    { mus_sec29, 9,  56,      3151,           mus_prog29,mus_chord_root29,mus_chord_minor29,mus_lead_tab29,mus_arp_pat29, 0 }
 };
 static const struct MusSong *mus_cur;   /* set in music_init() */
 static uint8_t  mus_vol_lvl;            /* 0..10 (0 = off), set in music_init() */
@@ -16888,9 +16891,12 @@ static void gcr_tf_comet(const struct GcrTf *f, int type, int cx, int cy,
 }
 static void gcr_art_trophy_fish(int cx, int cy, int maxw, int maxh,
                                 int tier, int type, int variant, int bw, int bh) {
-    if (tier < 0) tier = 0; if (tier > 12) tier = 12;
-    if (type < 0) type = 0; if (type > 63) type = 63;
-    if (variant < 0) variant = 0; if (variant > 23) variant = 23;
+    if (tier < 0) tier = 0;
+    if (tier > 12) tier = 12;
+    if (type < 0) type = 0;
+    if (type > 63) type = 63;
+    if (variant < 0) variant = 0;
+    if (variant > 23) variant = 23;
     const struct GcrFishLook *k = &gcr_fish_look[type & 63];
     struct GcrTf f;
     f.x0 = cx - bw; f.x1 = cx + bw; f.y0 = cy - bh; f.y1 = cy + bh;
@@ -28385,7 +28391,8 @@ static uint16_t loadbar_sand_color(int x, int y, int shade) {
     int sh = shade;
     if ((h & 7u) == 0u && sh < 2) sh++;
     if ((h & 15u) == 8u && sh > 0) sh--;
-    if (sh < 0) sh = 0; if (sh > 2) sh = 2;
+    if (sh < 0) sh = 0;
+    if (sh > 2) sh = 2;
     return ((h & 127u) == 0u) ? (uint16_t)0x7FFF : loadbar_sand_pal[hue][sh];
 }
 static void paint_load_bar_segment(int x, int w, int kind, const struct LoadBarPalette *pal) {
@@ -50377,7 +50384,8 @@ static void do_derelict_opened(int i){
   case 4:xp=80;do_attention_add(-6);break;               /* CHAPEL */
   case 5:{int kind=1+(int)(do_rand()%5u);                /* ARMORY */
    int qty=do_quiet_reward(40),got=DO_AMMO_MAX-do_ammo[kind];
-   if(got<0)got=0;if(got>qty)got=qty;
+   if(got<0)got=0;
+   if(got>qty)got=qty;
    do_ammo[kind]+=got;do_toast_add(3,kind,got);break;}
   case 6:do_award_random_blueprint(do_trait_active==4?1u:3u);break; /* LIBRARY */
   case 7:mineral=10;mana=10;break;                       /* GARDEN */
@@ -50635,7 +50643,8 @@ static int do_approx_len(int x,int y){int ax=do_abs_int(x),ay=do_abs_int(y);retu
 static int do_world_depth(void){
  int dx=do_abs_int(do_station_x-120),dy=do_abs_int(do_station_y-80);
  int d=do_approx_len(dx,dy);if(d<0)d=0;
- if(d>20000000)d=20000000;return d;
+ if(d>20000000)d=20000000;
+ return d;
 }
 /* ===== VOID TIERS =====
  * Every 10,000 m from base is one tier (capped at 400). Bonus boxes, units,
@@ -51167,8 +51176,10 @@ static void do_update_fighters(void){
     }else if(sx==0&&sy==0)do_fx_fp[i]+=(i<j?-24:24);
    }}
   x=(int)(do_fx_fp[i]>>8);y=(int)(do_fy_fp[i]>>8);
-  if(x<-34)do_fx_fp[i]=-34*256;if(x>274)do_fx_fp[i]=274*256;
-  if(y<-34)do_fy_fp[i]=-34*256;if(y>194)do_fy_fp[i]=194*256;
+  if(x<-34)do_fx_fp[i]=-34*256;
+  if(x>274)do_fx_fp[i]=274*256;
+  if(y<-34)do_fy_fp[i]=-34*256;
+  if(y>194)do_fy_fp[i]=194*256;
   if(do_fhit[i]>0)do_fhit[i]--;
   if(do_ffire_cd[i]>0)do_ffire_cd[i]--;
   if(!do_cloak_active && do_ffire_cd[i]==0 && !do_fshot_live && d2<170*170 && mag>0 &&
@@ -51377,12 +51388,14 @@ static uint64_t do_cargo_used(void){
 }
 static int do_cargo_percent(void){
  uint64_t used=do_cargo_used(),cap=(uint64_t)do_cargo_capacity_each()*5u;
- if(!cap)return 0;if(used>=cap)return 100;
+ if(!cap)return 0;
+ if(used>=cap)return 100;
  return (int)(((uint32_t)used*100u)/(uint32_t)cap);
 }
 static int do_cargo_bar_fill(int width){
  uint64_t used=do_cargo_used(),cap=(uint64_t)do_cargo_capacity_each()*5u;
- if(width<1||!cap||!used)return 0;if(used>=cap)return width;
+ if(width<1||!cap||!used)return 0;
+ if(used>=cap)return width;
  return (int)(((uint32_t)used*(uint32_t)width)/(uint32_t)cap);
 }
 static int do_blueprint_count(void){
@@ -51431,7 +51444,8 @@ static void do_toast_add(int kind,int index,int amount){
 }
 static int do_add_gold(int amount){
  int gained=999999-do_gold;
- if(gained<0)gained=0;if(gained>amount)gained=amount;
+ if(gained<0)gained=0;
+ if(gained>amount)gained=amount;
  do_gold+=gained;return gained;
 }
 static void do_award_mana(uint32_t amount){
@@ -51469,13 +51483,13 @@ static const char *do_loadout_item_name(int cat,int slot){
   "NOVA BEAM ARRAY","EVENT HORIZON SILO","STARFALL REPEATER","ABYSSAL BEAM CHOIR","GRAVITY TORPEDO","SOLAR FLARE REPEATER",
   "QUASAR NEEDLER","PHOTON PIERCER","RIFT CANNON","HELIX REPEATER","STARFORGE LANCE","ANNIHILATOR POD",
   "VOID RAILGUN","COMET SWARM","PHASE SCATTERER","SUPERNOVA ARRAY",
-  "PARTICLE CANNON","MINIGUN","CHROMA ARC CASTER","STARFALL CLUSTER POD","VOID NEEDLESTORM","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE"};
+  "PARTICLE CANNON","MINIGUN","CHROMA ARC CASTER","STARFALL CLUSTER POD","VOID NEEDLESTORM","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE"};
  static const char *const mining[DO_ITEM_SLOTS]={
   "BASIC MINING LASER","PULSE MINER","DEEP CORE LASER","ORE HOUND","QUARRY BEAM","PRISM DRILL",
   "SINGULARITY BORER","QUASAR BORER","VOID EXTRACTOR","WORLDSEED BORER","NEUTRINO EXTRACTOR","CORE-SPLITTER DRILL",
   "MANTLE RAKER","CRYSTAL HARMONIC","TIDAL FRACTURER","DARKMATTER BORE","STARFORGE DRILL","GRAVITY SIFTER",
   "PLANET EATER","PRISMATIC CORE TAP","EVENTIDE EXTRACTOR","INFINITY HARVESTER",
-   "PRISMATIC VEIN TAP","RAINBOW CORE SIPHON","DIAMOND HEART BORER"};
+   "PRISMATIC VEIN TAP","RAINBOW CORE SIPHON","DIAMOND HEART BORER","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE"};
  static const char *const special[DO_ITEM_SLOTS]={
   "AFTERBURNER","CLOAK DEVICE","SHIELD CAPACITOR","TARGETING COMPUTER","MINING OVERCHARGE","WEAPON OVERCHARGE",
   "BEAM SPLITTER","REPAIR DRONE","QUANTUM STABILIZER","GRAVITY ANCHOR","PHASE ANCHOR","CHRONO DRIVE",
@@ -51488,7 +51502,7 @@ static const char *do_loadout_item_name(int cat,int slot){
   "ECLIPSE SHIELD","WORLDHEART SHIELD","MIRROR AEGIS","BASTION MIRROR","PHASE MIRROR","AEON BARRIER",
   "ION BULWARK","SPECTRAL AEGIS","GRAVITY WALL","STARFORGE BARRIER","NULLFIELD SKIN","PRISMATIC RAMPART",
   "EVENT HORIZON WARD","SOLARIS GUARD","CHRONO VAULT","INFINITY AEGIS",
-   "AURORA VEIL","CHRONO AEGIS PRIME","PRISMATIC PHOENIX WARD","INFINITY CROWN AEGIS"};
+   "AURORA VEIL","CHRONO AEGIS PRIME","PRISMATIC PHOENIX WARD","INFINITY CROWN AEGIS","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE"};
  if(cat<0||cat>3||slot<0||slot>=DO_ITEM_SLOTS)return "EMPTY SLOT";
  if(cat==0)return weapon[slot];
  if(cat==1)return mining[slot];
@@ -51509,11 +51523,11 @@ static int do_pickup_radius(void){int r=18+3*do_gear_count(13)+10*do_gear_count(
 static int do_salvage_reward_pct(void){return 100+5*do_gear_count(21)+10*do_gear_count(32);}
 /* Shield layers add into one pool. Their passive traits also add, with caps
  * so ten copies stay strong without becoming invulnerable. */
-static const uint16_t do_shield_cap_spec[DO_ITEM_SLOTS]={100,150,210,290,380,460,560,700,260,520,680,900,1000,1200,1450,1700,2000,2300,2700,3100,3600,4200,4800,5400,6000,7000};
-static const uint8_t do_shield_reflect_spec[DO_ITEM_SLOTS]={0,5,0,15,20,10,0,10,35,25,32,0,18,42,12,30,8,50,22,28,35,40,30,20,45,55};
-static const uint8_t do_shield_resist_spec[DO_ITEM_SLOTS]={0,0,10,5,0,0,20,10,0,15,0,25,8,18,28,12,35,20,30,15,40,45,35,50,40,50};
-static const uint8_t do_shield_regen_spec[DO_ITEM_SLOTS]={0,0,0,0,2,0,3,5,1,2,0,3,2,3,4,5,6,7,8,9,10,12,12,16,14,18};
-static const uint16_t do_shield_nova_spec[DO_ITEM_SLOTS]={0,0,0,0,0,120,0,0,0,80,0,0,0,180,260,0,320,420,520,0,650,800,600,900,1200,1500};
+static const uint16_t do_shield_cap_spec[DO_ITEM_SLOTS]={100,150,210,290,380,460,560,700,260,520,680,900,1000,1200,1450,1700,2000,2300,2700,3100,3600,4200,4800,5400,6000,7000,0,0,0,0,0,0,0};
+static const uint8_t do_shield_reflect_spec[DO_ITEM_SLOTS]={0,5,0,15,20,10,0,10,35,25,32,0,18,42,12,30,8,50,22,28,35,40,30,20,45,55,0,0,0,0,0,0,0};
+static const uint8_t do_shield_resist_spec[DO_ITEM_SLOTS]={0,0,10,5,0,0,20,10,0,15,0,25,8,18,28,12,35,20,30,15,40,45,35,50,40,50,0,0,0,0,0,0,0};
+static const uint8_t do_shield_regen_spec[DO_ITEM_SLOTS]={0,0,0,0,2,0,3,5,1,2,0,3,2,3,4,5,6,7,8,9,10,12,12,16,14,18,0,0,0,0,0,0,0};
+static const uint16_t do_shield_nova_spec[DO_ITEM_SLOTS]={0,0,0,0,0,120,0,0,0,80,0,0,0,180,260,0,320,420,520,0,650,800,600,900,1200,1500,0,0,0,0,0,0,0};
 static int do_shield_count(void){
  int i,n=0;for(i=0;i<DO_SHIELD_SLOTS;i++)n+=do_inventory_equipped[2][i]>10?10:do_inventory_equipped[2][i];return n;
 }
@@ -51738,7 +51752,7 @@ static const char *do_loadout_stat_text(int cat,int slot){
   "MINING YIELD 620%","MINING YIELD 700%","MINING YIELD 780%","MINING YIELD 860%",
   "MINING YIELD 960%","MINING YIELD 1080%","MINING YIELD 1200%","MINING YIELD 1350%",
   "MINING YIELD 1500%","MINING YIELD 1700%",
-   "YIELD 1950% PRISMATIC","YIELD 2200% CYCLE -4F","YLD 2500% DIAMOND CHANCE"};
+   "YIELD 1950% PRISMATIC","YIELD 2200% CYCLE -4F","YLD 2500% DIAMOND CHANCE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE"};
  static const char *const shield[DO_ITEM_SLOTS]={
   "SHIELD CAP 100","CAP 150 REFLECT 5%","CAP 210 RESIST 10%","CAP 290 REFLECT 15%",
   "CAP 380 REFLECT 20%","CAP 460 NOVA 120","CAP 560 RESIST 20%","CAP 700 REGEN 5",
@@ -51746,7 +51760,7 @@ static const char *do_loadout_stat_text(int cat,int slot){
   "CAP 1000 REFLECT 18%","CAP 1200 RESIST 18% REGEN 3","CAP 1450 RESIST 28% NOVA 260",
   "CAP 1700 REFLECT 30% REGEN 5","CAP 2000 RESIST 35% NOVA 320","CAP 2300 REFLECT 50% NOVA 420",
   "CAP 2700 RESIST 30% NOVA 520","CAP 3100 REFLECT 28% REGEN 9","CAP 3600 RESIST 40% REGEN 10","CAP 4200 RESIST 45% NOVA 800",
-   "CAP 4800 REFLECT 30%","CAP 5400 RESIST 50%","CAP 6000 PHOENIX REFILL","CAP 7000 REFLECT 55%"};
+   "CAP 4800 REFLECT 30%","CAP 5400 RESIST 50%","CAP 6000 PHOENIX REFILL","CAP 7000 REFLECT 55%","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE","UNAVAILABLE"};
  static const char *const gear[DO_ITEM_SLOTS]={
   "BOOSTER +30F PER COPY","CLOAK / EXTRA SPEED","SHIELD CAP +50% EACH","RANGE + CRIT EACH",
   "MINING +50% EACH","WEAPON DMG +20% EACH","CHAIN +1 FOE EACH","REPAIR +1 EACH",
@@ -51806,7 +51820,8 @@ static int do_add_mineral_exact(int type,int amount){
  }
  if(amount<1)amount=1;
  cap=do_cargo_capacity_each();gained=cap-(int)do_minerals[type];
- if(gained<0)gained=0;if(gained>amount)gained=amount;
+ if(gained<0)gained=0;
+ if(gained>amount)gained=amount;
  do_minerals[type]+=(uint64_t)gained;do_last_mineral_gained=gained;return type;
 }
 static int do_add_weighted_mineral(int amount,int rarity,int mining_yield){
@@ -51821,7 +51836,8 @@ static int do_add_weighted_mineral(int amount,int rarity,int mining_yield){
   amount=(amount*do_mining_yield_percent())/100;
   if(amount<1)amount=1;
  }
- if(rarity<0)rarity=0;if(rarity>4)rarity=4;
+ if(rarity<0)rarity=0;
+ if(rarity>4)rarity=4;
  if(roll<cut[rarity][0])type=5;
  else if(roll<cut[rarity][1])type=7;
  else if(roll<cut[rarity][2])type=6;
@@ -52123,14 +52139,17 @@ static int do_fire_mount(int slot,int copy,int mount_index,int total_mounts){
   int duration;
   if(kind==2){
    duration=(major*100+279)/280;
-   if(duration<16)duration=16;if(duration>48)duration=48;
+   if(duration<16)duration=16;
+   if(duration>48)duration=48;
   }else if(slot==23){
    duration=(major*100+1399)/1400;
-   if(duration<2)duration=2;if(duration>5)duration=5;
+   if(duration<2)duration=2;
+   if(duration>5)duration=5;
   }else{
    int speed100=do_laser_speed100(ammo);
    duration=(major*100+speed100-1)/speed100;
-   if(duration<4)duration=4;if(duration>24)duration=24;
+   if(duration<4)duration=4;
+   if(duration>24)duration=24;
   }
   do_proj_live[i]=1;do_proj_kind[i]=(uint8_t)kind;do_proj_slot[i]=(uint8_t)slot;
   do_proj_ammo[i]=(uint8_t)ammo;do_proj_crit[i]=(uint8_t)crit;
@@ -52299,7 +52318,8 @@ static void do_draw_boss(int i){
  {int left=x-17,top=y-30;if(left<2)left=2;if(left>204)left=204;if(top<2)top=2;
   fill_rect(left,top,34,4,RGB15(1,2,5));
   {int maxhp=do_boss_max_hp(do_boss_kind),fill=maxhp>0?(do_fhp[i]*30)/maxhp:0;
-   if(fill<0)fill=0;if(fill>30)fill=30;
+   if(fill<0)fill=0;
+   if(fill>30)fill=30;
    if(fill>0)fill_rect(left+2,top+1,fill,2,bright);}
  }
 }
@@ -52449,7 +52469,8 @@ static void do_save_apply(void){
   do_reg_fate_mask=do_reg_log_mask=0;do_save_capture();return;}
  for(int i=0;i<8;i++)do_minerals[i]=save_dorbit.minerals[i];
  do_xp=save_dorbit.xp;do_xp_next=save_dorbit.xp_next;do_xp_level_start=save_dorbit.xp_level_start;do_level=save_dorbit.level;
- if(do_level<1)do_level=1;if(do_xp_next<=do_xp_level_start)do_xp_next=do_xp_level_start+100u;
+ if(do_level<1)do_level=1;
+ if(do_xp_next<=do_xp_level_start)do_xp_next=do_xp_level_start+100u;
  do_gold=(save_dorbit.gold>999999u)?999999:(int)save_dorbit.gold;
  {uint64_t pk=save_dorbit.minerals[0];
   do_reg_opened=(int)(pk&0x7FFu);do_reg_voices=(int)((pk>>11)&0x3FFu);
@@ -52512,8 +52533,10 @@ static void do_init(void){
  do_station_menu=do_station_sell_menu=do_station_sell_notice=0;do_station_tab=0;do_shop_category=do_shop_cursor=do_shop_notice=0;do_frame_cursor=do_frame_equipped=do_frame_notice=0;do_wreck_mask=0;do_wreck_frame=-1;do_frame_hull=DO_MINING_FRAME_HULL_MAX;do_frame_blowout_timer=0;do_enemies_destroyed=do_asteroids_mined=do_hits_taken=0;
  do_craft_type=1;do_craft_batch=0;do_craft_notice=0;do_mode_lock_timer=0;
  do_move_frac_x=do_move_frac_y=0;do_face_dx=1;do_face_dy=0;
- for(i=0;i<8;i++)do_minerals[i]=0;do_gold=0;do_xp=0;do_xp_next=100;do_xp_level_start=0;do_level=1;do_tick=0;do_seed=do_rand()|1u;
- for(i=0;i<7;i++)do_ammo[i]=0;do_ammo_equipped=0;do_ammo_cursor=0;
+ for(i=0;i<8;i++)do_minerals[i]=0;
+ do_gold=0;do_xp=0;do_xp_next=100;do_xp_level_start=0;do_level=1;do_tick=0;do_seed=do_rand()|1u;
+ for(i=0;i<7;i++)do_ammo[i]=0;
+ do_ammo_equipped=0;do_ammo_cursor=0;
  do_mining_laser_timer=do_mining_laser_total=0;do_mining_target=-1;do_mine_lock=0;do_mine_hold_frames=0;do_clear_weapon_effects();do_supply_notice=0;do_ammo_notice=0;do_loot_notice=0;do_loot_next=0;
  /* Moonbase sits beyond the lower-right edge; only a slice is visible. */
  do_station_x=174;do_station_y=106;
@@ -52565,7 +52588,8 @@ static void do_draw_station(void){
   * disc stays cheap when the player is near the base. */
  int cx=x+DO_MOON_R,cy=y+DO_MOON_R,r=DO_MOON_R,top=cy-r,bottom=cy+r,py;
  if(cx-r>=SCREEN_W||cy-r>=SCREEN_H||cx+r<0||cy+r<0)return;
- if(top<0)top=0;if(bottom>=SCREEN_H)bottom=SCREEN_H-1;
+ if(top<0)top=0;
+ if(bottom>=SCREEN_H)bottom=SCREEN_H-1;
  {int half=-1;
  for(py=top;py<=bottom;py++){
   int dy=py-cy;
@@ -52632,9 +52656,12 @@ static void do_fill_triangle_scan(int x0,int y0,int x1,int y1,int x2,int y2,uint
  }
  int y,miny=y0,maxy=y0;
  int32_t s01=0,s12=0,s20=0,x01,x12,x20;
- if(y1<miny)miny=y1;if(y2<miny)miny=y2;
- if(y1>maxy)maxy=y1;if(y2>maxy)maxy=y2;
- if(miny<0)miny=0;if(maxy>=SCREEN_H)maxy=SCREEN_H-1;
+ if(y1<miny)miny=y1;
+ if(y2<miny)miny=y2;
+ if(y1>maxy)maxy=y1;
+ if(y2>maxy)maxy=y2;
+ if(miny<0)miny=0;
+ if(maxy>=SCREEN_H)maxy=SCREEN_H-1;
  /* Precompute each edge slope once. The former inner scanline loop divided
   * up to three times for every row of every triangle; ARM7 integer division
   * is especially expensive. 16.16 stepping replaces those repeated divides
@@ -52664,7 +52691,8 @@ static uint16_t do_gc(int ghost,int r,int g,int b){
  int l,gr,bl;
  if(!ghost)return RGB15(r,g,b);
  l=(r*3+g*6+b)/10;gr=l/2+2;bl=(l*3)/4+4;
- if(gr>31)gr=31;if(bl>31)bl=31;
+ if(gr>31)gr=31;
+ if(bl>31)bl=31;
  return RGB15(l/5,gr,bl);
 }
 #define SK(r,g,b) do_gc(ghost,(r),(g),(b))
@@ -53791,11 +53819,13 @@ static void do_draw_diamond_panel(int x,int y,int w,int h,const char *foot,int s
  }
 }
 static void do_draw_battery_icon(int x,int y,int type,int phase){
- if(type<0)type=0;if(type>6)type=6;
+ if(type<0)type=0;
+ if(type>6)type=6;
  /* Normal laser icon stays plain white; only its bolt cycles. */
  uint16_t c=(type==0)?RGB15(24,27,29):do_laser_color(type,phase);
  int fill=(type==0)?9:((do_ammo[type]*9)/DO_AMMO_MAX);
- if(type>0&&do_ammo[type]>0&&fill<1)fill=1;if(fill>9)fill=9;
+ if(type>0&&do_ammo[type]>0&&fill<1)fill=1;
+ if(fill>9)fill=9;
  fill_rect(x,y+1,14,9,RGB15(1,2,5));
  draw_rect_outline(x,y+1,14,9,RGB15(14,20,25));
  fill_rect(x+14,y+3,2,5,RGB15(18,22,26));
@@ -53957,7 +53987,8 @@ static void do_draw_hull_shield_hud(void){
  fill_rect(30,32,44,7,RGB15(2,4,6));draw_rect_outline(30,32,44,7,RGB15(9,13,16));
  if(do_shield_is_equipped()){
   fill=do_shield_max>0?(do_shield_charge*42)/do_shield_max:0;
-  if(fill<0)fill=0;if(fill>42)fill=42;
+  if(fill<0)fill=0;
+  if(fill>42)fill=42;
   if(fill>0)fill_rect(31,33,fill,5,RGB15(8,20,31));
   do_draw_number_m(78,32,do_shield_charge,RGB15(18,25,31));
  }else do_menu_text(78,32,"NONE",RGB15(15,18,21));
@@ -54125,7 +54156,10 @@ static void do_bg_paint(int x0,int y0,int x1,int y1){
   }
   do_bg_ready=1;
  }
- if(x0<0)x0=0;if(y0<0)y0=0;if(x1>SCREEN_W)x1=SCREEN_W;if(y1>SCREEN_H)y1=SCREEN_H;
+ if(x0<0)x0=0;
+ if(y0<0)y0=0;
+ if(x1>SCREEN_W)x1=SCREEN_W;
+ if(y1>SCREEN_H)y1=SCREEN_H;
  if(x1<=x0||y1<=y0)return;
  if(!do_bg_skip_fill)fill_rect_px(x0,y0,x1-x0,y1-y0,RGB15(0,0,0));
  for(i=0;i<DO_STARS;i++){
@@ -54438,7 +54472,8 @@ static void do_draw(void){
   do_draw_number_m(24,147,speed,(do_boost_timer>0||speed>DO_SILVER_CORE_SPEED)?RGB15(31,12,9):RGB15(20,25,22));
   fill_rect(46,148,52,6,RGB15(2,4,6));draw_rect_outline(46,148,52,6,RGB15(9,13,16));
   if(speed<=cruise)green=cruise>0?(speed*38)/cruise:0;else{green=38;red=boost>cruise?((speed-cruise)*12)/(boost-cruise):0;}
-  if(green>38)green=38;if(red>12)red=12;
+  if(green>38)green=38;
+  if(red>12)red=12;
   if(green>0)fill_rect(47,149,green,4,RGB15(6,27,10));
   if(red>0)fill_rect(85,149,red,4,RGB15(31,6,5));
   fill_rect(102,145,10,10,bc);draw_rect_outline(102,145,10,10,RGB15(2,5,6));
@@ -54800,7 +54835,9 @@ static const struct DOShopItem *do_shop_current(int *count){
 static int do_shop_owned_count(const struct DOShopItem *it){return it?do_inventory_owned[it->cat][it->slot]:0;}
 static void do_shop_purchase(void){
  int count=0;const struct DOShopItem *items=do_shop_current(&count);const struct DOShopItem *it;
- if(count<=0)return;if(do_shop_cursor<0)do_shop_cursor=0;if(do_shop_cursor>=count)do_shop_cursor=count-1;
+ if(count<=0)return;
+ if(do_shop_cursor<0)do_shop_cursor=0;
+ if(do_shop_cursor>=count)do_shop_cursor=count-1;
  it=&items[do_shop_cursor];
  if(do_shop_owned_count(it)>=(it->cat==3&&it->slot==22?1:10)){do_shop_notice=1;sfx_orbit_event(SFX_DO_DENIED,1);return;}
  if(do_level<it->level){do_shop_notice=2;sfx_orbit_event(SFX_DO_DENIED,2);return;}
@@ -55166,7 +55203,8 @@ static void do_draw_pause_body(void){
    for(i=0;i<7;i++){int yy=32+i*15;if(i==do_inv_cursor)do_menu_text(10,yy,">",RGB15(31,25,8));do_draw_battery_icon(26,yy-1,i,do_tick>>2);draw_text_small_fit(48,yy+1,do_ammo_name(i),92,do_laser_color(i,do_tick>>2));if(i==0)do_draw_infinity(148,yy+2,RGB15(10,28,18));else do_draw_u64_compact(148,yy+1,(uint64_t)(do_ammo[i]<0?0:do_ammo[i]),48,RGB15(24,27,29));if(i==do_ammo_equipped)draw_text_small(206,yy+1,"ON",1,RGB15(10,26,16));}
   }else{
    int cat=do_inv_tab-2,slots=do_inventory_slot_count(do_inv_tab),top=do_inv_cursor-2;
-   if(top<0)top=0;if(top>slots-5&&slots>5)top=slots-5;
+   if(top<0)top=0;
+   if(top>slots-5&&slots>5)top=slots-5;
    for(i=top;i<slots&&i<top+5;i++){
     int row=i-top,yy=32+row*18,owned=do_inventory_owned[cat][i],active=do_inventory_equipped[cat][i];
     if(i==do_inv_cursor){fill_rect(10,yy-2,220,15,RGB15(5,12,17));draw_rect_outline(10,yy-2,220,15,RGB15(12,23,28));}
